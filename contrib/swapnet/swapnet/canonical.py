@@ -72,9 +72,29 @@ def _pairs(pairs):
         obj[key] = value
     return obj
 
+def _bound_nesting(raw: bytes):
+    """Bound nesting before parsing, in one pass and without recursion.
+
+    _validate() places the top-level value at depth 0, so a container at depth d is
+    the (d+1)-th open bracket and more than MAX_DEPTH+1 open brackets never validate.
+    Brackets inside strings do not count.
+    """
+    depth, in_string, escaped = 0, False, False
+    for c in raw:
+        if in_string:
+            if escaped: escaped = False
+            elif c == 0x5C: escaped = True      # backslash
+            elif c == 0x22: in_string = False   # closing quote
+        elif c == 0x22: in_string = True
+        elif c == 0x5B or c == 0x7B:            # [ {
+            depth += 1
+            require(depth <= MAX_DEPTH + 1, "JSON_LIMIT", "JSON complexity limit exceeded")
+        elif (c == 0x5D or c == 0x7D) and depth: depth -= 1  # ] }
+
 def loads(raw):
     if type(raw) is str: raw = raw.encode("utf-8")
     require(type(raw) is bytes and len(raw) <= MAX_FRAME, "FRAME_LIMIT", "Message exceeds limit")
+    _bound_nesting(raw)
     try:
         obj = json.loads(raw.decode("ascii"), object_pairs_hook=_pairs,
                          parse_float=lambda _: (_ for _ in ()).throw(SwapError("FLOAT", "Float forbidden")),
