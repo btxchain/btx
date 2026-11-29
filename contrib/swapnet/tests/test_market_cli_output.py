@@ -55,6 +55,38 @@ class MarketOutputTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.path.stat().st_mode) & 0o077, 0)
         self.assertEqual(self.stdout.getvalue(), str(self.path.resolve()) + '\n')
 
+    @unittest.skipUnless(os.name == 'posix', 'renaming open files requires POSIX semantics')
+    def test_moved_receipt_during_request(self):
+        moved = self.path.with_name('moved')
+
+        def complete(*args, **kwargs):
+            self.path.rename(moved)
+            return self.reply
+
+        self.run.side_effect = complete
+        self.assertNotEqual(self.invoke('--output', str(self.path)), 0)
+        self.run.assert_called_once()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(moved.read_text(), '')
+        self.assertEqual(self.stdout.getvalue(), '')
+        self.assertIn('operation succeeded', self.stderr.getvalue())
+
+    def test_replaced_receipt_after_write(self):
+        replacement = self.path.with_name('other')
+        replacement.write_text('keep this receipt')
+        other_stat = replacement.stat()
+        # Model a replacement immediately after the result has been written.
+        def replace_during_flush(fd):
+            self.enter_patch(patch.object(Path, 'lstat', return_value=other_stat))
+
+        with patch.object(market.os, 'fsync', side_effect=replace_during_flush):
+            self.assertNotEqual(self.invoke('--output', str(self.path)), 0)
+        self.run.assert_called_once()
+        self.assertTrue(self.path.exists())
+        self.assertEqual(replacement.read_text(), 'keep this receipt')
+        self.assertEqual(self.stdout.getvalue(), '')
+        self.assertIn('operation succeeded', self.stderr.getvalue())
+
     def test_native_refusal(self):
         self.run.return_value = subprocess.CompletedProcess([], 7, '', 'mode refused')
         self.assertEqual(self.invoke('--output', str(self.path)), 7)
