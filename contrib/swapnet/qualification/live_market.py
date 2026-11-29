@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit,quote
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from swapnet.market_application import MarketApplication  # actual production class
+from swapnet.market_application import Application as MarketApplication
 
 class RPC:
  def __init__(self,cfg):
