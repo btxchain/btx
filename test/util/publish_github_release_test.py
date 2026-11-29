@@ -193,6 +193,20 @@ class PublishGitHubReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "references asset not present"):
                 self.module.ensure_bundle(bundle_dir)
 
+    def test_ensure_bundle_rejects_stale_manifest_asset_digest(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bundle_dir = self._build_bundle(
+                pathlib.Path(tmpdir),
+                manifest_overrides={"assets": [{"name": "snapshot.dat", "sha256": "0" * 64}]},
+            )
+            asset = bundle_dir / "snapshot.dat"
+            asset.write_bytes(b"current snapshot")
+            with (bundle_dir / "SHA256SUMS").open("a", encoding="utf-8") as checksums:
+                checksums.write(f"{self.module.sha256_file(asset)}  {asset.name}\n")
+
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch.*snapshot.dat"):
+                self.module.ensure_bundle(bundle_dir)
+
     def test_ensure_bundle_rejects_missing_platform_asset_reference(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             bundle_dir = self._build_bundle(
