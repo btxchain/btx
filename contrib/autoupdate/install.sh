@@ -2020,20 +2020,20 @@ main() {
     die "could not activate prepared release"
   fi
 
-  if [[ -n "$detected_pid" && "$BTX_AUTO_RESTART" == "1" ]]; then
+  if [[ -n "$detected_pid" && "$BTX_AUTO_RESTART" == "1" ]] ||
+     [[ -z "$detected_pid" && "$BTX_START_IF_STOPPED" == "1" ]]; then
     stage "restart"
     restart_node "$BTX_LINK_DIR/btxd" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "$BTX_INSTALL_ROOT/logs" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
-    # The node was running before; verify the new binary is actually healthy (RPC reachable) and
-    # roll back to the previous release if it crash-loops, so a bad release cannot down the fleet.
     if [[ "${BTX_HEALTH_PROBE:-1}" == "1" ]]; then
       stage "health-probe"
       if ! health_probe "$BTX_LINK_DIR/btx-cli" "$datadir" "$conf_path" "$chain_flag" ${BTX_PROBE_RPC_ARGS[@]+"${BTX_PROBE_RPC_ARGS[@]}"}; then
+        if [[ -z "$detected_pid" ]]; then
+          die "newly started node failed its RPC health probe; inspect $BTX_INSTALL_ROOT/logs/restart.log"
+        fi
         rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
       fi
       status_event "health-probe" "healthy"
     fi
-  elif [[ -z "$detected_pid" && "$BTX_START_IF_STOPPED" == "1" ]]; then
-    restart_node "$BTX_LINK_DIR/btxd" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "$BTX_INSTALL_ROOT/logs" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
   else
     note "No running BTX node needed a restart"
   fi
