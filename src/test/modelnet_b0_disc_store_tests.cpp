@@ -755,6 +755,96 @@ BOOST_AUTO_TEST_CASE(store_10b_shared_artifact_stays_active_until_last_transfer_
     BOOST_CHECK(!f.receiver.TransferActive(f.entry.model_id));
 }
 
+// A failed automatic download left the FETCHING entry its manifest had
+// added, also when no piece ever came. Such entries stayed and filled the
+// catalog's MAX_CATALOG_MODELS entries. The job now drops an entry it added
+// (InstallFromManifest reports that) once it is still empty.
+BOOST_AUTO_TEST_CASE(store_10d_forget_empty_fetch_only_drops_an_empty_download)
+{
+    const fs::path dir = m_path_root / "store-10d";
+    modelnet::ModelCatalog host(dir / "host", 128 << 20);
+    const auto entry = ImportTiny(host, dir / "source", 0xB4, true);
+    std::string err;
+    UniValue json;
+    BOOST_REQUIRE(host.GetManifest(entry.model_id, json, err));
+    std::vector<unsigned char> piece;
+    std::vector<modelnet::Digest48> proof;
+    uint64_t size{0};
+    BOOST_REQUIRE(host.GetVerifiedPiece(entry.artifact_id, 0, 0, piece, proof, size, err));
+    modelnet::CatalogEntry got;
+    {
+        modelnet::ModelCatalog cat(dir / "receiver", 128 << 20);
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err)); // not listed
+
+        // Still active: kept.
+        bool created{false};
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, false, &created), err);
+        BOOST_CHECK(created);
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, false, &created), err);
+        BOOST_CHECK(!created); // the same download again adds nothing
+        cat.BeginTransfer(entry.artifact_id);
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
+        cat.EndTransfer(entry.artifact_id);
+        BOOST_REQUIRE(cat.Find(entry.model_id, got));
+        BOOST_CHECK(got.incomplete);
+        BOOST_CHECK(got.admission == modelnet::AdmissionLevel::FETCHING);
+
+        // No piece on disk, nothing protecting it: dropped, and saved so.
+        BOOST_CHECK_MESSAGE(cat.ForgetEmptyFetch(entry.model_id, err), err);
+        BOOST_CHECK(!cat.Find(entry.model_id, got));
+    }
+    {
+        modelnet::ModelCatalog cat(dir / "receiver", 128 << 20);
+        BOOST_CHECK(!cat.Find(entry.model_id, got));
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, false), err);
+        BOOST_REQUIRE(cat.PutFetchedPiece(entry.artifact_id, 0, 0, piece, proof, size,
+                                          entry.core.files[0].pieces_root, err));
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
+        BOOST_CHECK(cat.Find(entry.model_id, got));
+    }
+    {
+        // Pinned by the operator: kept.
+        modelnet::ModelCatalog cat(dir / "pinned", 128 << 20);
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, false), err);
+        BOOST_REQUIRE(cat.PinModel(entry.model_id, true, err));
+        BOOST_REQUIRE(cat.MarkIncomplete(entry.model_id, true, err)); // a repair: FETCHING again
+        BOOST_REQUIRE(cat.Find(entry.model_id, got));
+        BOOST_CHECK(got.pinned && got.admission == modelnet::AdmissionLevel::FETCHING);
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
+        // Unpinned again it is no longer FETCHING: the operator handled it.
+        BOOST_REQUIRE(cat.PinModel(entry.model_id, false, err));
+        BOOST_REQUIRE(cat.Find(entry.model_id, got));
+        BOOST_CHECK(got.incomplete && got.admission != modelnet::AdmissionLevel::FETCHING);
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
+        BOOST_CHECK(cat.Find(entry.model_id, got));
+    }
+    {
+        // A download of a model this node already lists, here an imported one
+        // whose pieces are gone, adds no entry, so a failed job drops none.
+        modelnet::ModelCatalog cat(dir / "imported", 128 << 20);
+        BOOST_REQUIRE(cat.ImportPath(fs::PathToString(WriteTinyModel(dir / "own-source", 0xB4)), false, got, err));
+        BOOST_REQUIRE(got.model_id == entry.model_id);
+        BOOST_REQUIRE(cat.Store().RemoveArtifact(entry.artifact_id, err));
+        BOOST_REQUIRE(cat.MarkIncomplete(entry.model_id, true, err));
+        bool created{true};
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, false, &created), err);
+        BOOST_CHECK(!created);
+        // A complete copy it already holds adds nothing either.
+        modelnet::ModelCatalog whole(dir / "whole", 128 << 20);
+        BOOST_REQUIRE(whole.ImportPath(fs::PathToString(WriteTinyModel(dir / "whole-source", 0xB4)), false, got, err));
+        created = true;
+        BOOST_REQUIRE_MESSAGE(whole.InstallFromManifest(json, err, false, &created), err);
+        BOOST_CHECK(!created);
+    }
+    {
+        // A whole, verified copy is not a download in progress.
+        modelnet::ModelCatalog cat(dir / "complete", 128 << 20);
+        BOOST_REQUIRE_MESSAGE(cat.InstallFromManifest(json, err, true), err);
+        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
+        BOOST_CHECK(cat.Find(entry.model_id, got));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(store_11_resume_quota_refuses_invalid_cached_credit)
 {
     ResumeQuotaFixture f{m_path_root / "store-11"};

@@ -110,6 +110,12 @@ public:
      *  it, its artifact directory. Refuses while the artifact is active and does
      *  not unpin or unseed on that refusal. */
     bool RemoveModel(const Digest48& model_id, Digest48& artifact_out, std::string& err);
+    /** Drop the entry a failed download created (InstallFromManifest said
+     *  so) when it is still FETCHING, not pinned, not in transfer and has no
+     *  piece on disk. The caller makes sure the download created it. Returns
+     *  true when it was dropped; false when there was nothing to drop or the
+     *  catalog could not be saved (err set, entry kept). */
+    bool ForgetEmptyFetch(const Digest48& model_id, std::string& err);
     void SetQuotaBytes(uint64_t bytes);
     void BeginTransfer(const Digest48& artifact);
     void EndTransfer(const Digest48& artifact);
@@ -127,7 +133,9 @@ public:
     /** Mark FETCHING so getmodel will TryHydrateFromCloud. Does not rewrite identity. */
     bool MarkIncomplete(const Digest48& model_or_artifact, bool incomplete, std::string& err);
     bool NoteUsefulBytes(const Digest48& model_or_artifact, int64_t served_delta, int64_t received_delta, std::string& err);
-    bool InstallFromManifest(const UniValue& manifest, std::string& err, bool complete = true);
+    /** created, when given, is set to whether this call added a new entry. */
+    bool InstallFromManifest(const UniValue& manifest, std::string& err, bool complete = true,
+                             bool* created = nullptr);
     bool VerifyFileDigest(const Digest48& artifact, uint32_t file_index, const Digest48& expected, std::string& err);
     /**
      * Rebuild the original directory tree from verified pieces into dest.
