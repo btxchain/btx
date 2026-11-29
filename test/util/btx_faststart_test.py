@@ -81,6 +81,24 @@ class BTXFaststartTest(unittest.TestCase):
             self.assertIn("rpcbind=127.0.0.1", text)
             self.assertTrue(text.rstrip().endswith("txindex=1"))
 
+    def test_snapshot_preflight_preserves_existing_preset_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.dict(self.module.os.environ, clear=True):
+            root = pathlib.Path(tmpdir)
+            workdir = root / "faststart"
+            conf = self.module.write_preset_conf(workdir, "service", "regtest")
+            original = conf.read_bytes()
+            args = ["miner", "--chain=regtest", f"--datadir={root}"]
+            cases = (
+                (["--snapshot-manifest", str(root / "missing.json")], FileNotFoundError),
+                (["--snapshot-url", "https://example.invalid/snapshot.dat"], KeyError),
+            )
+            for source, error in cases:
+                with self.subTest(source=source), mock.patch.object(self.module.subprocess, "run") as rpc:
+                    with self.assertRaises(error):
+                        self.module.main([*args, *source])
+                    rpc.assert_not_called()
+                    self.assertEqual(conf.read_bytes(), original)
+
     def test_require_snapshot_sha256_rejects_missing_hash_by_default(self):
         with self.assertRaisesRegex(KeyError, "missing snapshot_sha256/sha256"):
             self.module.require_snapshot_sha256(
