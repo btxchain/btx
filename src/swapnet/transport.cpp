@@ -83,12 +83,13 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
 bool Transport::Send(PeerId id,const std::string& command,const std::string& payload) {
     std::lock_guard<std::mutex> lock(m_mutex);auto it=m_peers.find(id);
     if (!m_enabled||it==m_peers.end()||!it->second.admitted||command=="swhello"||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME||m_out.size()>=MAX_QUEUE)return false;
+    // The application relays only end-to-end authenticated bounded envelopes.
+    if(std::count_if(m_out.begin(),m_out.end(),[id](const Frame& f){return f.peer==id;})>=32)return false;
+    // The shared budget serves every peer: spend it only on a frame this peer's queue accepts.
     if (btx::p2p::AuthoritativeCore().Running()) {
         auto shared=m_shared_sessions.find(id);
         if (shared==m_shared_sessions.end() || !btx::p2p::AuthoritativeCore().Charge(btx::p2p::Service::SwapNet,shared->second,payload.size(),true)) return false;
     }
-    // The application relays only end-to-end authenticated bounded envelopes.
-    if(std::count_if(m_out.begin(),m_out.end(),[id](const Frame& f){return f.peer==id;})>=32)return false;
     m_out.push_back({id,command,payload});return true;
 }
 std::optional<Frame> Transport::TakeInbound() {
