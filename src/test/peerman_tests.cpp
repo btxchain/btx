@@ -16417,6 +16417,68 @@ BOOST_AUTO_TEST_CASE(oversized_loose_tx_is_not_decoded)
     BOOST_CHECK(nonstd_decoded);
 }
 
+
+// An addr or addrv2 message announcing more than MAX_ADDR_TO_SEND entries is
+// rejected from its count, before the entries are decoded. The messages below
+// announce their count but carry only a few bytes, so a decoded message ends
+// in a deserialization error while an undecoded one is rejected by its count.
+BOOST_AUTO_TEST_CASE(oversized_addr_count_is_checked_before_decoding)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    const auto disconnects{[&](NodeId id, const std::string& type, std::vector<unsigned char> payload) {
+        CNode peer{id,
+                   /*sock=*/nullptr,
+                   CAddress{PeermanTestService(0x1700007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+                   /*nKeyedNetGroupIn=*/uint64_t(0x1700 + id),
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/"addr-sender",
+                   ConnectionType::INBOUND,
+                   /*inbound_onion=*/false,
+                   /*network_key=*/0};
+        const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+        connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                          PROTOCOL_VERSION, /*relay_txs=*/true);
+        connman.AddTestNode(peer);
+        connman.FlushSendBuffer(peer);
+        CSerializedNetMsg msg;
+        msg.m_type = type;
+        msg.data = std::move(payload);
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        const bool disconnected{peer.fDisconnect};
+        peerman.FinalizeNode(peer);
+        connman.RemoveTestNode(peer);
+        return disconnected;
+    }};
+    const auto truncated{[](uint64_t count) {
+        DataStream ss;
+        WriteCompactSize(ss, count);
+        std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+        out.insert(out.end(), 8, 0x00);
+        return out;
+    }};
+    const uint64_t max_addr{1000}; // MAX_ADDR_TO_SEND in net_processing.cpp
+    {
+        ASSERT_DEBUG_LOG("addrv2 message size = 1001");
+        BOOST_CHECK(disconnects(830, NetMsgType::ADDRV2, truncated(max_addr + 1)));
+    }
+    {
+        ASSERT_DEBUG_LOG("addr message size = 1001");
+        BOOST_CHECK(disconnects(831, NetMsgType::ADDR, truncated(max_addr + 1)));
+    }
+    // A count within the limit is decoded as before.
+    {
+        ASSERT_DEBUG_LOG("deserialization error while parsing addrv2");
+        BOOST_CHECK(disconnects(832, NetMsgType::ADDRV2, truncated(max_addr)));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // Fresh RegTestingSetup is genesis (tip=0), matching the 2026-08-26 field
