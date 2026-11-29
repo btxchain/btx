@@ -5,6 +5,7 @@ from .errors import require
 
 MAX_PROVIDERS=2048
 MAX_PAIRS=16
+MAX_TTL=600
 
 class Catalog:
     def __init__(self,store,network,verify):
@@ -18,7 +19,7 @@ class Catalog:
         require(b['network'] == self.network,"NETWORK","Provider belongs to a different BTX network")
         require(type(b['identity']) is str and 1 <= len(b['identity']) <= 256,"IDENTITY","Invalid provider identity")
         integer(b['sequence'],lo=1); integer(b['issued_at']); integer(b['expires_at'])
-        require(b['issued_at'] <= now < b['expires_at'] <= b['issued_at']+600,"ADVERTISEMENT_TTL","Advertisement stale or future-dated")
+        require(b['issued_at'] <= now < b['expires_at'] <= b['issued_at']+MAX_TTL,"ADVERTISEMENT_TTL","Advertisement stale or future-dated")
         require(b['settlement'] == ['sha256-htlc-v1'],"SETTLEMENT","Unknown settlement protocol")
         require(type(b['pairs']) is list and 0 < len(b['pairs']) <= MAX_PAIRS,"PAIRS","Invalid pair list")
         unique=set()
@@ -35,6 +36,15 @@ class Catalog:
         require(self.verify(b['identity'],sig,msg) is True,"BAD_SIGNATURE","Provider signature rejected")
         raw=dumps(envelope)
         with self.store.transaction() as db:
+            # The expiry lives in its own table so an older build can still write
+            # peer_sequences. A row without one (older database, or written by an
+            # older build) keeps its watermark for at least one more lifetime.
+            db.execute('INSERT OR IGNORE INTO peer_sequence_expiry SELECT s.identity,MAX(?,COALESCE(p.expires,0)) '
+                       'FROM peer_sequences s LEFT JOIN providers p ON p.identity=s.identity',(now,))
+            # A watermark outlives every advertisement it can reject. Removing it
+            # only after the maximum valid lifetime cannot resurrect an old one.
+            db.execute('DELETE FROM peer_sequences WHERE identity IN (SELECT identity FROM peer_sequence_expiry WHERE expires<?)',(now-MAX_TTL,))
+            db.execute('DELETE FROM peer_sequence_expiry WHERE expires<?',(now-MAX_TTL,))
             row=db.execute('SELECT sequence FROM peer_sequences WHERE identity=?',(b['identity'],)).fetchone()
             require(row is None or b['sequence'] > row[0],"REPLAY","Provider sequence did not increase")
             db.execute('DELETE FROM providers WHERE expires<=?',(now,))
@@ -46,6 +56,7 @@ class Catalog:
                 require(db.execute('SELECT COUNT(*) FROM peer_sequences').fetchone()[0] < MAX_PROVIDERS*4,
                         "IDENTITY_LIMIT","Persistent identity limit reached")
             db.execute('INSERT INTO peer_sequences VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET sequence=excluded.sequence',(b['identity'],b['sequence']))
+            db.execute('INSERT INTO peer_sequence_expiry VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET expires=excluded.expires',(b['identity'],b['expires_at']))
             db.execute('INSERT INTO providers VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET expires=excluded.expires,body=excluded.body',(b['identity'],b['expires_at'],raw))
         return b['identity']
 
