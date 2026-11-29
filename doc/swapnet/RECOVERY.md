@@ -29,6 +29,7 @@ Run it from a source checkout with Python 3.11 or later and `cryptography` insta
 | Counterparty never funds | Wait for the local refund deadline and broadcast the durable refund. |
 | Claim reorganized out after revealing secret | Keep `secret_exposed=true`; reconcile and rebroadcast the authorized claim/recovery path. |
 | Mandate revoked during a funded swap | Reject new commitments, preserve fixed-beneficiary claim/refund recovery. |
+| Bitcoin Core was offline when BTX started with a saved Bitcoin wallet policy | Bring the configured Bitcoin Core endpoint current and load its original funding and watch wallets. Restart BTX on the same datadir. Check `getswapwalletinfo` for startup errors and inspect the original swap ID with `getswap` before resuming it. An already-running BTX host can still report `ASSET_UNAVAILABLE` after Core returns. |
 | Chain unavailable/stale/wrong genesis | Stop risky advancement; preserve state; reconnect the correct verifier. |
 | Claim/refund fee too low | Use `bumpswapfee` within signed/local absolute caps; never change beneficiary. |
 | EVM claim creates credit but no final payout | Continue the exact authorized pull withdrawal; do not report complete prematurely. |
