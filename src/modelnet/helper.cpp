@@ -11866,7 +11866,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         cat.BeginTransfer(artifact);
         *active_artifact = artifact;
     }
-    if (!cat.EnforceDownloadQuota(vm, err, stop)) return false;
+    // An automatic job was picked because the peer said the model fits the
+    // free quota. The manifest gives the real size; a larger model must not
+    // remove this node's other models to make room.
+    if (!cat.EnforceDownloadQuota(vm, err, stop, /*may_evict=*/!automatic)) return false;
     {
         std::string ierr;
         if (!cat.InstallFromManifest(man, ierr, /*complete=*/false)) {
@@ -13644,7 +13647,9 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     }
     if (!got) return;
     std::string err;
-    if (!cat.EnforceQuota(pick.bytes, err)) return;
+    // The pick fits what the peer said; the quota of the store can be smaller
+    // than the policy's, and the size is only the peer's word: do not evict.
+    if (!cat.EnforceQuota(pick.bytes, err, /*may_evict=*/false)) return;
     {
         std::string admission_code;
         if (!LivePathAllowed(pick.model_id.Hex(), false, admission_code)) return;

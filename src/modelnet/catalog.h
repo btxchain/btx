@@ -83,7 +83,7 @@ class ModelCatalog {
     void DropPieceTreeCache(const Digest48& artifact) const;
     void DropPieceTreeCache(const Digest48& artifact, uint32_t file_index) const;
 
-    bool EnforceQuotaLocked(uint64_t need_bytes, std::string& err);
+    bool EnforceQuotaLocked(uint64_t need_bytes, std::string& err, bool may_evict = true);
     bool PersistLocked(std::string& err);
     bool LoadLocked(std::string& err);
     void DemandSeedLocked(CatalogEntry& e);
@@ -96,11 +96,13 @@ public:
     void SetPolicy(PreservationPolicy p);
     PreservationPolicy Policy() const;
     bool ApplyDemandSeed(const Digest48& model_id, std::string& err);
-    bool EnforceQuota(uint64_t need_bytes, std::string& err);
+    bool EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict = true);
     /** Admit a verified download, crediting proof-verified pieces only while
-     *  its artifact is active and protected from quota eviction. */
+     *  its artifact is active and protected from quota eviction. With
+     *  may_evict false the download must fit the free quota: no other model
+     *  is removed for it. */
     bool EnforceDownloadQuota(const VerifiedManifest& manifest, std::string& err,
-                              const std::atomic<bool>* stop = nullptr);
+                              const std::atomic<bool>* stop = nullptr, bool may_evict = true);
     bool PinModel(const Digest48& model_id, bool on, std::string& err);
     /** True while this model's artifact is marked active (fetch or serve). */
     bool TransferActive(const Digest48& model_id) const;
