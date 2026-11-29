@@ -68,7 +68,7 @@ export function walletView(app,{tab}={}){
   return el('section',{class:'panel'},el('h2',{},'Request payment'),field('Amount (optional)',amount),field('Label (optional)',label),field('Address type',addressType),field('Message (optional)',message),create,out,el('h3',{},'Request history'),note('This history is local to Atlas. It is not a wallet transaction and it does not prove a payment.'),history);
  }
  async function historyTab(){
-  let offset=0,raw=[];const area=el('div');
+  let offset=0,displayedOffset=0,pageRequest=0,raw=[];const area=el('div');
   const category=el('select',{'aria-label':'Transaction category'},...[['','all'],['send','send'],['receive','receive'],['generate','generate'],['immature','immature'],['orphan','orphan']].map(([value,label])=>el('option',{value},label)));
   const query=el('input',{type:'search',placeholder:'Filter transactions','aria-label':'Filter transactions',autocomplete:'off'});
   const rowActions=(_v,row)=>{
@@ -112,9 +112,18 @@ export function walletView(app,{tab}={}){
   const paint=()=>{
    const rows=historyFilter(raw,{category:category.value,query:query.value});
    const exportRows=rows.map(row=>({time:formatObservedTime(row.time),category:row.category,amount:app.state.state.privacy?'hidden':row.amount,address:addressShown(row.address),confirmations:row.confirmations,txid:row.txid}));
-   area.replaceChildren(table(rows,columns,{search:false,onSelect:showTransaction}),el('div',{class:'row'},button('Export this page',()=>app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv').catch(e=>toast(e.message,'danger'))),button('Export loaded history',()=>{exportLoadedHistory().catch(e=>toast(e.message,'danger'));})),exportStatus,note(`Native page starts at transaction ${offset}; this is not a consistent multi-page snapshot. Privacy mode hides amounts and addresses in the export.`));
+   area.replaceChildren(table(rows,columns,{search:false,onSelect:showTransaction}),el('div',{class:'row'},button('Export this page',()=>app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv').catch(e=>toast(e.message,'danger'))),button('Export loaded history',()=>{exportLoadedHistory().catch(e=>toast(e.message,'danger'));})),exportStatus,note(`Native page starts at transaction ${displayedOffset}; this is not a consistent multi-page snapshot. Privacy mode hides amounts and addresses in the export.`));
   };
-  const load=async()=>{const listed=await read('listtransactions',['*',100,offset,true]);raw=Array.isArray(listed)?listed:[];paint();};
+  const load=async()=>{
+   const request=++pageRequest,requestedOffset=offset;
+   let listed;
+   try{listed=await read('listtransactions',['*',100,requestedOffset,true]);}
+   catch(error){if(request===pageRequest){offset=displayedOffset;throw error;}return;}
+   if(request!==pageRequest)return;
+   displayedOffset=requestedOffset;
+   raw=Array.isArray(listed)?listed:[];
+   paint();
+  };
   category.addEventListener('change',paint);query.addEventListener('input',paint);
   content.append(el('div',{class:'row'},field('Category',category),field('Filter',query),button('Newer',()=>{offset=Math.max(0,offset-100);load().catch(e=>toast(e.message,'danger'));}),button('Older',()=>{offset+=100;load().catch(e=>toast(e.message,'danger'));})),area);
   await load();
