@@ -20636,6 +20636,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
     if (msg_type == NetMsgType::BLOCKTXN)
     {
+        // A blocktxn for a block this peer has no request in flight for is
+        // ignored below. Look at the block hash first so such a message is not
+        // decoded: its transactions can expand to far more memory than their
+        // wire size. Any request in flight counts, as a blocktxn also credits
+        // the received bytes of a block request (NoteInFlightRequestPayload).
+        if (vRecv.size() >= uint256::size()) {
+            uint256 hash;
+            std::copy_n(UCharCast(vRecv.data()), uint256::size(), hash.begin());
+            const bool in_flight{WITH_LOCK(cs_main, {
+                const CNodeState* state{State(pfrom.GetId())};
+                if (state == nullptr) return false;
+                return std::any_of(state->vBlocksInFlight.begin(), state->vBlocksInFlight.end(),
+                                   [&](const QueuedBlock& entry) {
+                                       return entry.pindex != nullptr && entry.pindex->GetBlockHash() == hash;
+                                   });
+            })};
+            if (!in_flight) {
+                LogDebug(BCLog::NET, "Peer %d sent us block transactions for block we weren't expecting\n", pfrom.GetId());
+                return;
+            }
+        }
         BlockTransactions resp;
         const size_t payload_bytes{vRecv.size()};
         vRecv >> resp;

@@ -16479,6 +16479,44 @@ BOOST_AUTO_TEST_CASE(oversized_addr_count_is_checked_before_decoding)
     }
 }
 
+// A blocktxn for a block that has no request in flight from this peer is
+// ignored without being decoded. The trailing byte makes a decoded message
+// trip the trailing-data check and disconnect the inbound peer.
+BOOST_AUTO_TEST_CASE(unexpected_blocktxn_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    CNode peer{/*id=*/840,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1800007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x18,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"blocktxn-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    BlockTransactions resp;
+    resp.blockhash = uint256::ONE;
+    CSerializedNetMsg msg{NetMsg::Make(NetMsgType::BLOCKTXN, resp)};
+    msg.data.push_back(0x00);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(!peer.fDisconnect);
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+}
+
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // Fresh RegTestingSetup is genesis (tip=0), matching the 2026-08-26 field
