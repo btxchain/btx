@@ -102,6 +102,25 @@ static void test_flooding_peer_leaves_shared_budget() {
     assert(transport.Send(2, "swprov", frame));
 }
 
+static void test_full_peer_queue_leaves_shared_budget() {
+    const std::string network(64, 'a');
+    btx::p2p::AuthoritativeCore().Start(network);
+    Transport transport(network);
+    for (PeerId id : {3, 4}) {
+        transport.PeerReady(id, 1000);
+        assert(transport.Receive(id, "swhello", "2:" + network, 1000));
+    }
+    while (transport.TakeOutbound()) {}
+    // Fill peer 3's outbound queue with small frames.
+    for (int n = 0; n < 32; ++n) assert(transport.Send(3, "swprov", "{}"));
+    const std::string frame(Transport::MAX_FRAME, 'x');
+    // Four MiB more for peer 3 at one instant: its full queue refuses every frame.
+    for (int n = 0; n < 64; ++n) assert(!transport.Send(3, "swprov", frame));
+    // The refused frames did not spend the node-wide budget.
+    assert(transport.Send(4, "swprov", frame));
+    assert(transport.Receive(4, "swprov", frame, 1000));
+}
+
 int main() {
     const std::string network(64,'a');Transport t(network);
     assert(t.GetStats().enabled);t.PeerReady(1,1000);
@@ -135,5 +154,6 @@ int main() {
     test_hello_with_full_queue();
     // Starts the process-wide core, which has no Stop(): keep it last.
     test_flooding_peer_leaves_shared_budget();
+    test_full_peer_queue_leaves_shared_budget();
     std::cout<<"transport: all assertions passed\n";
 }
