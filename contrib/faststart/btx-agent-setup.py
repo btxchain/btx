@@ -141,6 +141,28 @@ def default_asset_base(source: str) -> str:
     return str(Path(source).resolve().parent)
 
 
+def manifest_file_name(value: Any, field: str) -> str:
+    """Return a name from the release manifest that is safe to join to a directory.
+
+    checksum_file, signature_file and release_tag are read before SHA256SUMS
+    and its signature are checked, so whoever serves the manifest picks them.
+    The archive and snapshot manifest names come from the manifest after the
+    checksum check, but an unsigned release has SHA256SUMS from the same host.
+    An absolute name, a ".." component or a Windows drive ("D:") would put
+    the download outside the cache, or the install outside ~/.local/btx, so
+    only a single plain path component is accepted. "%", "?" and "#" are
+    refused as well, because the name is also appended to the asset URL.
+    """
+    if (
+        not isinstance(value, str)
+        or value in {"", ".", ".."}
+        or value.strip() != value
+        or any(ch in value for ch in ("/", "\\", ":", "\x00", "%", "?", "#"))
+    ):
+        raise ValueError(f"release manifest {field} must be a bare file name: {value!r}")
+    return value
+
+
 def resolve_asset_source(asset_base: str, asset_name: str) -> str:
     if is_url(asset_base):
         return asset_base.rstrip("/") + "/" + asset_name
@@ -753,6 +775,8 @@ def main(argv: list[str]) -> int:
     manifest = load_json_source(manifest_source, headers=github_asset_headers)
     platform_id = args.platform or detect_platform_id()
     release_tag = args.release_tag or manifest.get("release_tag") or "current"
+    if not args.release_tag and manifest.get("release_tag"):
+        manifest_file_name(release_tag, "release_tag")
     install_dir = absolute_path(
         Path(args.install_dir).expanduser()
         if args.install_dir
@@ -766,7 +790,10 @@ def main(argv: list[str]) -> int:
     asset_base = args.asset_base_url or default_asset_base(manifest_reference_source)
     def resolved_asset_source(asset_name: str) -> str:
         return github_asset_urls.get(asset_name, resolve_asset_source(asset_base, asset_name))
-    checksum_name = manifest.get("checksum_file") or DEFAULT_CHECKSUM_FILE_NAME
+    checksum_name = manifest_file_name(
+        manifest.get("checksum_file") or DEFAULT_CHECKSUM_FILE_NAME,
+        "checksum_file",
+    )
     checksum_path = download_to_path(
         resolved_asset_source(checksum_name),
         cache_dir / checksum_name,
@@ -781,6 +808,7 @@ def main(argv: list[str]) -> int:
     )
     signature_name = manifest.get("signature_file")
     if signature_name:
+        manifest_file_name(signature_name, "signature_file")
         signature_path = download_to_path(
             resolved_asset_source(signature_name),
             cache_dir / signature_name,
@@ -795,8 +823,10 @@ def main(argv: list[str]) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     archive_info = resolve_platform_asset(manifest, platform_id)
-    archive_name = archive_info["asset_name"]
+    archive_name = manifest_file_name(archive_info["asset_name"], "asset_name")
     snapshot_manifest_name = manifest.get("snapshot_manifest")
+    if snapshot_manifest_name:
+        manifest_file_name(snapshot_manifest_name, "snapshot_manifest")
     if args.preset and not snapshot_manifest_name:
         raise KeyError("release manifest does not advertise snapshot_manifest; cannot bootstrap with --preset")
 

@@ -913,6 +913,90 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertEqual(verified, [("SHA256SUMS", "SHA256SUMS.asc", "gpg")])
 
+    def test_manifest_file_name_accepts_only_one_component(self):
+        for name in ("SHA256SUMS", "SHA256SUMS.asc", "v0.34.17", "btx-0.34.17-x86_64-linux-gnu.tar.gz"):
+            self.assertEqual(self.module.manifest_file_name(name, "checksum_file"), name)
+        # "D:" and "C:x" name a drive on Windows; "%", "?" and "#" would change the asset URL.
+        for name in ("", ".", "..", " SHA256SUMS", "a/b", "a\\b", "/abs", "x\x00", "D:", "C:x",
+                     "%2e%2e%2fx", "x?y", "x#y", None, 7):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "checksum_file must be a bare"):
+                self.module.manifest_file_name(name, "checksum_file")
+
+    def test_manifest_file_names_cannot_leave_the_cache(self):
+        # checksum_file, signature_file and release_tag are read from the manifest before
+        # SHA256SUMS and its signature are checked, so whoever serves the manifest picks them.
+        # Each must be a bare name; nothing may be written outside the cache or ~/.local/btx.
+        def set_platform_asset(manifest, value):
+            manifest["platform_assets"]["linux-x86_64"]["asset_name"] = value
+
+        cases = (
+            ("checksum_file", "../../outside/SHA256SUMS"),
+            ("checksum_file", "ABSOLUTE"),
+            ("checksum_file", ".."),
+            ("checksum_file", ["SHA256SUMS"]),
+            ("signature_file", "../../outside/SHA256SUMS.asc"),
+            ("release_tag", "../../../outside"),
+            ("asset_name", "../../outside/btx.tar.gz"),
+            ("snapshot_manifest", "../../outside/snapshot.manifest.json"),
+        )
+        for field, value in cases:
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                release = root / "srv" / "a" / "release"
+                release.mkdir(parents=True)
+                archive_path = self._build_fake_archive(release)
+                manifest_path = self._write_manifest(release, archive_path, include_signature=True)
+                # The traversal names resolve to root/srv/outside on the server side, so on the
+                # unfixed code the downloads succeed and land in root/home/outside.
+                served = root / "srv" / "outside"
+                served.mkdir()
+                for name in ("SHA256SUMS", "SHA256SUMS.asc"):
+                    (served / name).write_bytes((release / name).read_bytes())
+                (served / "btx.tar.gz").write_bytes(archive_path.read_bytes())
+                (served / "snapshot.manifest.json").write_bytes((release / "snapshot.manifest.json").read_bytes())
+                if value == "ABSOLUTE":
+                    value = str(root / "home" / "outside" / "SHA256SUMS")
+
+                served_for_value = release / "snapshot.manifest.json" if field == "snapshot_manifest" else archive_path
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if field == "asset_name":
+                    set_platform_asset(manifest, value)
+                    manifest["assets"].append({"name": value, "sha256": self.module.sha256_file(archive_path)})
+                else:
+                    manifest[field] = value
+                manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+                sums = [
+                    f"{self.module.sha256_file(manifest_path)}  {manifest_path.name}",
+                    f"{self.module.sha256_file(archive_path)}  {archive_path.name}",
+                    f"{self.module.sha256_file(release / 'snapshot.manifest.json')}  snapshot.manifest.json",
+                    f"{self.module.sha256_file(served_for_value)}  {value}",
+                ]
+                for target in (release / "SHA256SUMS", served / "SHA256SUMS"):
+                    target.write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+                home = root / "home"
+                cache_dir = home / "cache" / "c"
+                argv = [
+                    "--release-manifest",
+                    manifest_path.as_uri(),
+                    "--platform",
+                    "linux-x86_64",
+                    "--cache-dir",
+                    str(cache_dir),
+                    "--json",
+                ]
+                if field != "release_tag":
+                    argv += ["--install-dir", str(home / "install")]
+                with mock.patch.object(self.module, "verify_checksum_signature"), \
+                        mock.patch.object(self.module.Path, "home", return_value=home), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(ValueError, f"{field} must be a bare file name"):
+                        self.module.main(argv)
+
+                self.assertFalse((home / "outside").exists())
+                self.assertFalse((root / "outside").exists())
+                self.assertFalse((home / "install").exists())
+
     def test_repo_release_uses_github_api_asset_downloads_with_token(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
