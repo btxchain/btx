@@ -109,6 +109,20 @@ bool IsSymlink(const fs::path& path);
  */
 bool IsSymlink(const fs::path& path, std::error_code& ec);
 
+/**
+ * Resolve a file to run and return its real path only if no user other than
+ * uid, root and members of the owning groups can have written or swapped it:
+ * the file and every directory above it must belong to uid or root, the file
+ * must be a regular file with a single link that others may not write, a
+ * directory others may write must be sticky (like /tmp), and every symlink on
+ * the way must belong to uid or root, so another user cannot aim one at an
+ * unrelated program or directory. Group write is not refused, since most
+ * distributions give each user a private group. Run the returned path, not
+ * the input, so a link cannot be re-aimed between the check and the start.
+ * uid defaults to the effective user id. Always std::nullopt on Windows.
+ */
+std::optional<fs::path> TrustedExecutablePath(const fs::path& path, std::optional<uint32_t> uid = std::nullopt);
+
 #ifdef WIN32
 fs::path GetSpecialFolderPath(int nFolder, bool fCreate = true);
 #endif
