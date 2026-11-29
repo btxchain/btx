@@ -20,6 +20,11 @@ COMMANDS={
  'bitcoin-setup':'setupswapbitcoin','asset-policy':'setswapassetpolicy','recovery-export':'exportswaprecovery',
  'swaps':'listswaps','refund':'refundswap','resume':'resumeswap','cancel':'cancelswap'
 }
+def verify_output_path(path, reserved):
+ if not os.path.samestat(reserved, path.lstat()):
+  raise OSError(f'output path no longer refers to the reserved receipt: {path}')
+
+
 def main(argv=None):
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('command',choices=COMMANDS);p.add_argument('--cli',default='btx-cli')
@@ -58,12 +63,14 @@ def main(argv=None):
    print(completed.stdout, end='')
   else:
    try:
+    verify_output_path(args.output, reserved)
     output.write(completed.stdout)
     output.flush()
     os.fsync(output.fileno())
     output.close()
+    verify_output_path(args.output, reserved)
    except (OSError, ValueError) as error:
-    print(f'Native operation succeeded, but its result could not be saved: {error}. '
+    print(f'Native operation succeeded, but its result could not be saved at the requested path: {error}. '
           'Check the node state before retrying.', file=sys.stderr)
     return 1
    saved = True
