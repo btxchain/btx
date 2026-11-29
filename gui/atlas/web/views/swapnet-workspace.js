@@ -95,7 +95,7 @@ export function swapnetWorkspace(app){
   const load=async()=>{
    const generation=++quoteSequence;
    try{selectedRequest=value(rid.input);const data=await read('getswapquotes',{request_id:selectedRequest},c);if(generation!==quoteSequence)return;results.replaceChildren();
-    if(!(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
+    if(!data.declined && !(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
     for(const q of data.quotes||[]){
      const fee=text('Maximum outgoing network fees (input-asset atoms)');
      const minimum=text('Minimum received (output-asset atoms)',q.minimum_receive_atoms||'0');
