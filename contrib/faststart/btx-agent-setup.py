@@ -216,6 +216,18 @@ def is_github_api_url(source: str) -> bool:
     return source.startswith(f"{GITHUB_API_BASE}/")
 
 
+def curl_header_config(headers: dict[str, str]) -> str:
+    # Headers go to curl on stdin so the token never appears in its command
+    # line, where other local users can read it.
+    lines = []
+    for header_name, header_value in headers.items():
+        header = f"{header_name}: {header_value}"
+        if any(character in header for character in ("\r", "\n", "\x00", '"', "\\")):
+            raise ValueError("HTTP header contains characters unsafe for curl config input")
+        lines.append(f'header = "{header}"\n')
+    return "".join(lines)
+
+
 def download_with_curl(source: str, destination: Path, headers: dict[str, str]) -> Path:
     curl_bin = shutil.which("curl")
     if curl_bin is None:
@@ -224,20 +236,21 @@ def download_with_curl(source: str, destination: Path, headers: dict[str, str]) 
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_destination = destination.with_suffix(destination.suffix + ".part")
+    config = curl_header_config(headers)
     command = [
         curl_bin,
+        "--config",
+        "-",
         "--fail",
         "--location",
         "--silent",
         "--show-error",
         "--output",
         str(temp_destination),
+        source,
     ]
-    for header_name, header_value in headers.items():
-        command.extend(["--header", f"{header_name}: {header_value}"])
-    command.append(source)
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, input=config, text=True)
         temp_destination.replace(destination)
     finally:
         temp_destination.unlink(missing_ok=True)

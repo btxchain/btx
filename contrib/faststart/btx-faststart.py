@@ -156,25 +156,38 @@ def is_github_release_asset_api_url(source: str) -> bool:
     return source.startswith(f"{GITHUB_API_BASE}/repos/") and "/releases/assets/" in source
 
 
+def curl_header_config(headers: dict[str, str]) -> str:
+    # Headers go to curl on stdin so the token never appears in its command
+    # line, where other local users can read it.
+    lines = []
+    for header_name, header_value in headers.items():
+        header = f"{header_name}: {header_value}"
+        if any(character in header for character in ("\r", "\n", "\x00", '"', "\\")):
+            raise ValueError("HTTP header contains characters unsafe for curl config input")
+        lines.append(f'header = "{header}"\n')
+    return "".join(lines)
+
+
 def download_with_curl(source: str, destination: Path, headers: dict[str, str]) -> Path:
     curl_bin = shutil.which("curl")
     if curl_bin is None:
         raise RuntimeError(
             "curl is required to download GitHub release assets when the Python HTTP client cannot"
         )
+    config = curl_header_config(headers)
     command = [
         curl_bin,
+        "--config",
+        "-",
         "--fail",
         "--location",
         "--silent",
         "--show-error",
         "--output",
         str(destination),
+        source,
     ]
-    for header_name, header_value in headers.items():
-        command.extend(["--header", f"{header_name}: {header_value}"])
-    command.append(source)
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, input=config, text=True)
     return destination
 
 

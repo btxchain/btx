@@ -1155,10 +1155,12 @@ class BTXAgentSetupTest(unittest.TestCase):
                 )
 
     def test_github_asset_download_falls_back_to_curl_on_remote_disconnect(self):
+        token = "ghp_argv_must_not_show_this"
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             destination = root / "archive.tar.gz"
             recorded: list[list[str]] = []
+            stdin: list[str] = []
             original_urlopen = self.module.urllib.request.urlopen
             original_which = self.module.shutil.which
             original_run = self.module.subprocess.run
@@ -1174,6 +1176,7 @@ class BTXAgentSetupTest(unittest.TestCase):
 
                 def fake_run(cmd, check, **kwargs):
                     recorded.append(list(cmd))
+                    stdin.append(kwargs.get("input"))
                     temp_path = pathlib.Path(cmd[cmd.index("--output") + 1])
                     temp_path.write_bytes(b"archive-bytes")
                     class Result:
@@ -1186,7 +1189,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                 output = self.module.download_to_path(
                     "https://api.github.com/repos/example/btx/releases/assets/123",
                     destination,
-                    headers={"Authorization": "Bearer token", "Accept": "application/octet-stream"},
+                    headers={"Authorization": f"Bearer {token}", "Accept": "application/octet-stream"},
                 )
             finally:
                 self.module.urllib.request.urlopen = original_urlopen
@@ -1197,7 +1200,25 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), b"archive-bytes")
             self.assertEqual(recorded[0][0], "/usr/bin/curl")
             self.assertIn("--location", recorded[0])
-            self.assertIn("Authorization: Bearer token", recorded[0])
+            # The token reaches curl on stdin, never on its command line.
+            self.assertFalse(any(token in arg for arg in recorded[0]), "token found in curl argv")
+            self.assertEqual(recorded[0][recorded[0].index("--config") + 1], "-")
+            self.assertIn(f'header = "Authorization: Bearer {token}"\n', stdin[0])
+            self.assertIn('header = "Accept: application/octet-stream"\n', stdin[0])
+
+    def test_curl_fallback_rejects_header_line_breaks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = pathlib.Path(tmpdir) / "archive.tar.gz"
+            with mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/curl"), \
+                    mock.patch.object(self.module.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "unsafe for curl config"):
+                    self.module.download_with_curl(
+                        "https://api.github.com/repos/example/btx/releases/assets/123",
+                        destination,
+                        {"Authorization": "Bearer token\nurl = \"https://example.invalid\""},
+                    )
+            run.assert_not_called()
+            self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [])
 
     def test_load_json_source_falls_back_to_curl_for_github_asset_api(self):
         recorded: list[list[str]] = []

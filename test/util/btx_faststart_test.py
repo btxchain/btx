@@ -401,26 +401,36 @@ class BTXFaststartTest(unittest.TestCase):
         self.assertEqual(recorded_requests[1][1].get("accept"), self.module.GITHUB_BINARY_ACCEPT)
 
     def test_download_snapshot_falls_back_to_curl_for_github_asset_disconnect(self):
+        token = "ghp_argv_must_not_show_this"
         original_open_url = self.module.open_url
-        original_download_with_curl = self.module.download_with_curl
+        original_which = self.module.shutil.which
+        original_run = self.module.subprocess.run
         original_github_release_headers = self.module.github_release_headers
 
         try:
             def fake_open_url(source, *, headers=None):
                 raise http.client.RemoteDisconnected("closed")
 
-            recorded: list[tuple[str, pathlib.Path, dict[str, str]]] = []
+            recorded: list[tuple[list[str], str]] = []
 
-            def fake_download_with_curl(source, destination, headers):
-                recorded.append((source, destination, headers))
-                destination.write_bytes(b"snapshot-bytes\n")
-                return destination
+            def fake_which(name):
+                if name == "curl":
+                    return "/usr/bin/curl"
+                return original_which(name)
+
+            def fake_run(cmd, check, **kwargs):
+                recorded.append((list(cmd), kwargs.get("input")))
+                pathlib.Path(cmd[cmd.index("--output") + 1]).write_bytes(b"snapshot-bytes\n")
+                class Result:
+                    returncode = 0
+                return Result()
 
             self.module.open_url = fake_open_url
-            self.module.download_with_curl = fake_download_with_curl
+            self.module.shutil.which = fake_which
+            self.module.subprocess.run = fake_run
             self.module.github_release_headers = lambda _source: (
                 "https://api.github.com/repos/example/btx/releases/assets/2",
-                self.module.github_api_headers("test-token", accept=self.module.GITHUB_BINARY_ACCEPT),
+                self.module.github_api_headers(token, accept=self.module.GITHUB_BINARY_ACCEPT),
             )
             with tempfile.TemporaryDirectory() as tmpdir:
                 destination = pathlib.Path(tmpdir) / "snapshot.dat"
@@ -432,16 +442,33 @@ class BTXFaststartTest(unittest.TestCase):
                 self.assertEqual(destination.read_bytes(), b"snapshot-bytes\n")
         finally:
             self.module.open_url = original_open_url
-            self.module.download_with_curl = original_download_with_curl
+            self.module.shutil.which = original_which
+            self.module.subprocess.run = original_run
             self.module.github_release_headers = original_github_release_headers
 
         self.assertEqual(len(recorded), 1)
-        self.assertEqual(
-            recorded[0][0],
-            "https://api.github.com/repos/example/btx/releases/assets/2",
-        )
-        self.assertEqual(recorded[0][2]["Accept"], self.module.GITHUB_BINARY_ACCEPT)
-        self.assertEqual(recorded[0][2]["Authorization"], "Bearer test-token")
+        argv, stdin = recorded[0]
+        self.assertEqual(argv[0], "/usr/bin/curl")
+        self.assertEqual(argv[-1], "https://api.github.com/repos/example/btx/releases/assets/2")
+        # The token reaches curl on stdin, never on its command line.
+        self.assertFalse(any(token in arg for arg in argv), "token found in curl argv")
+        self.assertEqual(argv[argv.index("--config") + 1], "-")
+        self.assertIn(f'header = "Accept: {self.module.GITHUB_BINARY_ACCEPT}"\n', stdin)
+        self.assertIn(f'header = "Authorization: Bearer {token}"\n', stdin)
+
+    def test_curl_fallback_rejects_header_line_breaks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = pathlib.Path(tmpdir) / "snapshot.dat"
+            with mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/curl"), \
+                    mock.patch.object(self.module.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "unsafe for curl config"):
+                    self.module.download_with_curl(
+                        "https://api.github.com/repos/example/btx/releases/assets/2",
+                        destination,
+                        {"Authorization": "Bearer token\nurl = \"https://example.invalid\""},
+                    )
+            run.assert_not_called()
+            self.assertFalse(destination.exists())
 
     def test_snapshot_from_args_uses_logical_release_download_url_for_filename_only_manifest(self):
         manifest_url = "https://github.com/example/btx/releases/download/v29.2/snapshot.manifest.json"
