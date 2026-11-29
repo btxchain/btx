@@ -4108,14 +4108,15 @@ RPCHelpMan backupwalletbundlearchive()
         throw JSONRPCError(RPC_WALLET_ERROR, "Insufficient memory while finalizing the wallet bundle archive");
     }
     const Span<const unsigned char> archive_bytes{UCharCast(archive_stream.data()), archive_stream.size()};
-    const uint256 archive_sha256 = Hash(archive_bytes);
+    std::array<unsigned char, CSHA256::OUTPUT_SIZE> archive_sha256;
+    CSHA256().Write(archive_bytes.data(), archive_bytes.size()).Finalize(archive_sha256.data());
     WriteBinaryFileAtomically(archive_path, archive_bytes);
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("wallet_name", wallet->GetName());
     result.pushKV("archive_file", fs::PathToString(fs::absolute(archive_path)));
     result.pushKV("bundle_name", bundle_name);
-    result.pushKV("archive_sha256", archive_sha256.GetHex());
+    result.pushKV("archive_sha256", HexStr(archive_sha256));
     result.pushKV("unlocked_by_rpc", artifacts.unlocked_by_rpc);
     result.pushKV("wallet_encrypted", wallet->IsCrypted());
     result.pushKV("wallet_passphrase_included", false);
