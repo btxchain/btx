@@ -224,6 +224,12 @@ def validate_manifest_contract(manifest: dict[str, Any], checksums: dict[str, st
                     f"{RELEASE_MANIFEST_NAME} references asset not present in {CHECKSUM_FILE_NAME}: {asset_name}"
                 )
 
+            manifest_sha256 = entry.get("sha256")
+            if isinstance(manifest_sha256, str) and manifest_sha256 and manifest_sha256.lower() != checksums[asset_name]:
+                raise ValueError(
+                    f"Checksum mismatch between {RELEASE_MANIFEST_NAME} and {CHECKSUM_FILE_NAME} for {asset_name}"
+                )
+
     for field_name in ("snapshot_asset", "snapshot_manifest"):
         asset_name = manifest.get(field_name)
         if asset_name is None:
