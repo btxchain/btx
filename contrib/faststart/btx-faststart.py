@@ -818,6 +818,13 @@ def main(argv: list[str]) -> int:
         shared_path = Path(args.matmul_service_challenge_file).expanduser().resolve()
         extra_conf.append(f"matmulservicechallengefile={shared_path}")
 
+    snapshot_url, snapshot_sha256, snapshot_name, snapshot_entry = snapshot_from_args(args)
+    require_snapshot_sha256(
+        snapshot_url,
+        snapshot_sha256,
+        args.allow_missing_snapshot_sha256,
+    )
+
     operator_pubkeys = args.matmul_trusted_pubkeys or []
     try:
         conf_path = write_preset_conf(
@@ -831,12 +838,6 @@ def main(argv: list[str]) -> int:
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    snapshot_url, snapshot_sha256, snapshot_name, snapshot_entry = snapshot_from_args(args)
-    require_snapshot_sha256(
-        snapshot_url,
-        snapshot_sha256,
-        args.allow_missing_snapshot_sha256,
-    )
     snapshot_path = workdir / snapshot_name
 
     cli_cmd = rpc_base_cmd(
