@@ -358,7 +358,7 @@ Notes: [doc/release-notes/release-notes-0.34.9.md](doc/release-notes/release-not
 
 1. **Install** the [v0.34.16 stable archive](https://github.com/btxchain/btx/releases/tag/v0.34.16)
    or choose the [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18)
-   for testing. The v0.34.18 upload is the Linux x86-64 CPU archive.
+   for testing. The v0.34.18 upload is the Linux x86-64 CPU archive, plus a CUDA 13 archive when that asset is on the page.
    [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease.
    See [Download-and-Go](doc/btx-download-and-go.md#download-and-verify-the-archive)
    for compatibility and checksum verification, or [build from source](#building-from-source)
