@@ -57,7 +57,7 @@ A new journal starts as `taker` so quote requests are available without a separa
 
 The worker preserves fixed-beneficiary claim/refund authority and continues watching completed records for deep reorgs. A pause does not erase existing signatures or invalidate on-chain contracts. A wallet may need to be loaded/unlocked normally; recovery cannot bypass consensus timelocks or invent missing keys.
 
-Export encrypted recovery with a long independent passphrase entered twice in password fields. Back up the native BTX wallet separately. Restore only with the node stopped and into an empty directory using the packaged restore tool. Do not run two recovered copies of the same EVM account concurrently. A shared discovery cache is not a financial backup.
+With the node running, export encrypted recovery using a long independent passphrase entered twice in the password fields. Back up the native BTX wallet separately. For the 0.34.17 Linux CPU download, use the [offline restore instructions](RECOVERY.md#restore) and the tool from the matching source checkout. Stop the node before restoring into an empty directory. Do not run two recovered copies of the same EVM account concurrently. A shared discovery cache is not a financial backup.
 
 ## Inspect outcomes honestly
 
