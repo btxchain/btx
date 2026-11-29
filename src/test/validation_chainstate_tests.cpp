@@ -2479,6 +2479,135 @@ BOOST_FIXTURE_TEST_CASE(chainstate_dual_quorum_sibling_follows_signed_frontier, 
     BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == sibling);
 }
 
+BOOST_FIXTURE_TEST_CASE(chainstate_trusted_mirror_non_heavier_reorg_reoffers_tip_descendants, TestChain100Setup)
+{
+    // feature_matmul_trusted_mirror_convergence.py with -checkblockindex: a
+    // trusted mirror moved to an attested tip with no more work than the one
+    // it left. The stored blocks above the new tip were not candidates (the
+    // gate refused them under the old attested tip), nothing offered them
+    // again after the move, and CheckBlockIndex aborted on the first one
+    // (`c->setBlockIndexCandidates.count(pindex)`).
+    ChainstateManager& chainman = *Assert(m_node.chainman);
+    Chainstate& chainstate = chainman.ActiveChainstate();
+    auto& mode = const_cast<kernel::MatMulValidationMode&>(
+        chainman.m_options.matmul_validation_mode);
+    const auto saved_mode{mode};
+    struct Restore {
+        kernel::MatMulValidationMode& mode;
+        kernel::MatMulValidationMode saved_mode;
+        ~Restore()
+        {
+            node::matmul_trusted::ResetForTest();
+            mode = saved_mode;
+        }
+    } restore{mode, saved_mode};
+    mode = kernel::MatMulValidationMode::TRUSTED;
+
+    const CScript script = GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+    CBlockIndex* const parent{WITH_LOCK(::cs_main, return chainstate.m_chain.Tip())};
+    BOOST_REQUIRE(parent != nullptr);
+
+    // parent -> W1 -> W2 -> W3, then the equal-work twin L1 on parent. The
+    // node ends on L1 and keeps the three W bodies.
+    std::vector<CBlockIndex*> winner;
+    winner.reserve(3);
+    for (int i = 0; i < 3; ++i) {
+        const CBlock block{CreateAndProcessBlock({}, script)};
+        CBlockIndex* idx{WITH_LOCK(::cs_main, {
+            return chainman.m_blockman.LookupBlockIndex(block.GetHash());
+        })};
+        BOOST_REQUIRE(idx != nullptr);
+        winner.push_back(idx);
+    }
+    CBlockIndex* const w1{winner[0]};
+    CBlockIndex* const w2{winner[1]};
+    CBlockIndex* const w3{winner[2]};
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == w3);
+    BlockValidationState state;
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, w1));
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == parent);
+    CKey twin_dest;
+    twin_dest.MakeNewKey(/*fCompressed=*/true);
+    const CBlock twin_block{CreateAndProcessBlock(
+        {}, GetScriptForDestination(PKHash(twin_dest.GetPubKey())))};
+    CBlockIndex* const l1{WITH_LOCK(::cs_main, {
+        return chainman.m_blockman.LookupBlockIndex(twin_block.GetHash());
+    })};
+    BOOST_REQUIRE(l1 != nullptr);
+    BOOST_REQUIRE(l1 != w1);
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == l1);
+
+    // Every attestation comes from a pin key that is not the local signer,
+    // so this node's own disconnects withdraw none of them.
+    CKey signer;
+    signer.MakeNewKey(/*fCompressed=*/true);
+    CKey peer;
+    peer.MakeNewKey(/*fCompressed=*/true);
+    const uint256 chain_id{uint256::ONE};
+    const uint256 replay_ctx{
+        uint256::FromHex(std::string(64, 'b')).value()};
+    matmul::trusted::StoreConfig config;
+    config.chain_id = chain_id;
+    config.replay_authority_context = replay_ctx;
+    config.trusted_signers = {signer.GetPubKey(), peer.GetPubKey()};
+    config.threshold = 1;
+    config.local_signer = signer;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/true, /*serve=*/false,
+        std::chrono::milliseconds{50}, error));
+    BOOST_REQUIRE(node::matmul_trusted::IsTrustedMirror());
+    for (const CBlockIndex* idx : std::vector<const CBlockIndex*>{l1, w1, w2, w3}) {
+        BOOST_REQUIRE(InjectHistoricalAttestation(
+                          peer, chain_id, replay_ctx, idx->GetBlockHash(),
+                          idx->nHeight) ==
+                      matmul::trusted::AddResult::Accepted);
+    }
+    // The signed frontier is one block above W3, on a header this node does
+    // not have. No stored index is then on the signed-frontier chain, so
+    // FindUniqueCompetingAttestedIndex nominates the fork child W1 and not
+    // W3, and the move ends on a tip with the same work as L1.
+    const uint256 unknown_frontier{
+        uint256::FromHex(std::string(64, 'a')).value()};
+    BOOST_REQUIRE(InjectHistoricalAttestation(
+                      peer, chain_id, replay_ctx, unknown_frontier,
+                      w3->nHeight + 1) ==
+                  matmul::trusted::AddResult::Accepted);
+    {
+        LOCK(::cs_main);
+        chainstate.ResetBlockFailureFlags(w1);
+        BOOST_REQUIRE(w1->nChainWork == l1->nChainWork);
+        BOOST_REQUIRE(node::matmul_trusted::HasQuorum(
+            l1->GetBlockHash(), l1->nHeight));
+        BOOST_REQUIRE(node::matmul_trusted::HasQuorum(
+            w3->GetBlockHash(), w3->nHeight));
+        BOOST_REQUIRE(!chainman.IndexIsOnSignedFrontierChain(w3));
+        // Under the attested tip L1 the gate keeps the other branch out.
+        BOOST_REQUIRE_EQUAL(chainstate.setBlockIndexCandidates.count(w2), 0);
+        BOOST_REQUIRE_EQUAL(chainstate.setBlockIndexCandidates.count(w3), 0);
+        BOOST_REQUIRE_EQUAL(chainman.FindUniqueCompetingAttestedIndex(), w1);
+    }
+
+    // The mirror moves L1 -> W1 and stops: W1 is the nominated target. W2 and
+    // W3 now extend the tip, have quorum and have their bodies, so
+    // CheckBlockIndex at the end of this call requires both as candidates.
+    state = BlockValidationState{};
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    {
+        LOCK(::cs_main);
+        BOOST_REQUIRE_EQUAL(chainstate.m_chain.Tip(), w1);
+        BOOST_CHECK_EQUAL(chainstate.setBlockIndexCandidates.count(w2), 1);
+        BOOST_CHECK_EQUAL(chainstate.setBlockIndexCandidates.count(w3), 1);
+    }
+    chainman.CheckBlockIndex();
+
+    // The next activation connects the stored attested suffix.
+    state = BlockValidationState{};
+    BOOST_REQUIRE(chainstate.ActivateBestChain(state));
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == w3);
+    chainman.CheckBlockIndex();
+}
+
 BOOST_FIXTURE_TEST_CASE(chainstate_attested_tip_suffix_catchup_is_unique_competing, TestChain100Setup)
 {
     // Live 2026-08-15: signer tip already had quorum; the unique attested

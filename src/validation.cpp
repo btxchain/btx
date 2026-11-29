@@ -10943,6 +10943,34 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         }
     }
 
+    // The trusted-mirror gate in TryAddBlockIndexCandidate is relative to the
+    // tip, and DisconnectTip does not maintain the candidate set. After a
+    // mirror reorg, stored blocks above the new tip that were refused or
+    // pruned under an earlier tip can be required by CheckBlockIndex. Offer
+    // them again through TryAddBlockIndexCandidate; parked branches are
+    // skipped, not unparked. Local bookkeeping only: nothing is erased.
+    if (fBlocksDisconnected && node::matmul_trusted::IsTrustedMirror() &&
+        m_chain.Tip() != nullptr) {
+        std::vector<CBlockIndex*> walk{m_chain.Tip()};
+        const std::function<void(CBlockIndex&)> queue_child{
+            [&walk](CBlockIndex& child) { walk.push_back(&child); }};
+        for (size_t i{0}; i < walk.size(); ++i) {
+            CBlockIndex* const index{walk[i]};
+            if (index != m_chain.Tip()) {
+                // Nothing above a failed, bodiless, unlinked or parked block
+                // can be connected from this tip.
+                if (!index->IsValid(BLOCK_VALID_TRANSACTIONS) ||
+                    (index->nStatus & BLOCK_HAVE_DATA) == 0 ||
+                    !index->HaveNumChainTxs() ||
+                    m_chainman.IsOnParkedReorgBranch(index)) {
+                    continue;
+                }
+                TryAddBlockIndexCandidate(index);
+            }
+            m_blockman.ForEachBlockChild(*index, queue_child);
+        }
+    }
+
     if (fBlocksDisconnected) {
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
