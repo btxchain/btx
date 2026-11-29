@@ -1,6 +1,7 @@
 # Model RPC catalogue
 
-**Candidate and evidence:** this source tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=1`); the last shipping tag recorded here is **v0.34.15**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+See [ModelNet release and evidence](README.md#release-and-evidence) for the
+build version, downloads and scope of the linked evidence.
 
 `btxd` (when `-DWITH_MODELNET=ON`) proxies these to `btx-modeld` via
 the supervised helper's Unix socket (or an explicit `-modelrpcsocket`). If the helper is down, calls **fail closed**. The same
@@ -15,8 +16,7 @@ The `note` / `coverage_disclaimer` strings state **current network view; not a
 complete global directory**. Low `remote_count` is normal. Never interpret results
 as a global census.
 
-**Release posture:** this tree is **0.35.0rc1**. The last shipping tag
-remains **v0.34.15**. First-run walkthrough:
+First-run walkthrough:
 [first-run.md](first-run.md). Local generate: [generate.md](generate.md). CLI:
 [../../contrib/modelnet/btx-model](../../contrib/modelnet/btx-model).
 
@@ -815,9 +815,9 @@ Do not collapse prepare/sign/submit.
 
 ## Cloud / events / watches / profile (fail closed)
 
-These helper RPCs **exist** in this tree
-(`CLIENT_VERSION_IS_RELEASE=true` for the 0.35.0rc1 candidate (native release evidence remains separate)). **`btx-model` still fails closed** if an
-older helper is missing the method.
+These helper RPCs **exist** in this tree. Native release evidence remains
+separate. **`btx-model` still fails closed** if an older helper is missing
+the method.
 No PASS. Live HTTPS/R2 WAN is **NOT_RUN** (OpenSSL HTTPS transport is
 compiled; no live origin round-trip). SCALE huge / 400GiB body stream is
 **NOT_RUN**. GUI is source-only (`BUILD_GUI=OFF`; `bitcoin-qt` was not built
