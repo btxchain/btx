@@ -1356,7 +1356,8 @@ class TestHandler:
                               subprocess.Popen([sys.executable, self.tests_dir + test_argv[0]] + test_argv[1:] + self.flags + portseed_arg + tmpdir_arg,
                                                text=True,
                                                stdout=log_stdout,
-                                               stderr=log_stderr),
+                                               stderr=log_stderr,
+                                               env={**os.environ, "PYTHONIOENCODING": "utf-8"}),
                               testdir,
                               log_stdout,
                               log_stderr))
