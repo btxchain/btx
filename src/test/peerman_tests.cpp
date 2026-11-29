@@ -15,6 +15,7 @@
 #include <netbase.h>
 #include <node/matmul_rc_admission.h>
 #include <node/matmul_trusted_attestations.h>
+#include <node/attested_utxo_snapshot_p2p.h>
 #include <node/block_chunk_transport.h>
 #include <node/miner.h>
 #include <node/transaction.h>
@@ -8792,6 +8793,18 @@ BOOST_AUTO_TEST_CASE(followed_tip_child_progress_lane_scales_with_catchup_backlo
         source.fPauseSend = false;
         (void)connman.ProcessMessagesOnce(source);
         connman.FlushSendBuffer(source);
+        // The ticket queues header-first ExactReplay on the tip-child lane.
+        // Send the body once that verdict is in, so it connects on arrival.
+        // A body that arrives before that verdict can be retained for a retry
+        // that only the mmrecover worker runs; this fixture does not start it.
+        const uint256 hash{block.GetHash()};
+        BOOST_REQUIRE(PeermanWaitFor([&] {
+            LOCK(::cs_main);
+            const CBlockIndex* index{
+                m_node.chainman->m_blockman.LookupBlockIndex(hash)};
+            return index != nullptr &&
+                   (index->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0;
+        }));
         source.fPauseSend = false;
         BOOST_REQUIRE(connman.ReceiveMsgFrom(
             source, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(block))));
@@ -8800,21 +8813,32 @@ BOOST_AUTO_TEST_CASE(followed_tip_child_progress_lane_scales_with_catchup_backlo
         connman.FlushSendBuffer(source);
     };
 
-    send_body(lead[0]);
-    send_body(lead[1]);
-
     const uint256 first_hash{lead[0].GetHash()};
     const uint256 second_hash{lead[1].GetHash()};
-    BOOST_REQUIRE(PeermanWaitFor([&] {
-        LOCK(::cs_main);
-        const CBlockIndex* a{
-            m_node.chainman->m_blockman.LookupBlockIndex(first_hash)};
-        const CBlockIndex* b{
-            m_node.chainman->m_blockman.LookupBlockIndex(second_hash)};
-        return a != nullptr && b != nullptr &&
-               m_node.chainman->ActiveChain().Contains(a) &&
-               m_node.chainman->ActiveChain().Contains(b);
-    }));
+    // Deliver the bodies one at a time: the second body is the tip-child
+    // only once the first is active. A body verified on the
+    // async worker is released only after it is active (the worker ends its
+    // lifecycle after ProcessNewBlock, and BlockConnected runs on the
+    // scheduler thread), so wait for the release too before the next step.
+    const auto wait_connected_and_released = [&](const uint256& hash) {
+        return PeermanWaitFor([&] {
+            {
+                LOCK(::cs_main);
+                const CBlockIndex* index{
+                    m_node.chainman->m_blockman.LookupBlockIndex(hash)};
+                if (index == nullptr ||
+                    !m_node.chainman->ActiveChain().Contains(index)) {
+                    return false;
+                }
+            }
+            m_node.validation_signals->SyncWithValidationInterfaceQueue();
+            return !peerman.HasMatMulRetainedBodyForTest(hash);
+        });
+    };
+    send_body(lead[0]);
+    BOOST_REQUIRE(wait_connected_and_released(first_hash));
+    send_body(lead[1]);
+    BOOST_REQUIRE(wait_connected_and_released(second_hash));
     BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(first_hash));
     BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(second_hash));
     BOOST_CHECK(!source.fDisconnect);
@@ -9833,6 +9857,296 @@ static std::unique_ptr<CNode> MakeOutboundConsensusPeer(NodeId id, int keyed)
         CAddress{}, strprintf("hdr-sync-%d", id),
         ConnectionType::OUTBOUND_FULL_RELAY,
         /*inbound_onion=*/false, /*network_key=*/0);
+}
+
+// An oversized utxomanifest must be rejected before its manifest is parsed.
+// The signatures vector would otherwise expand from a few MB of two-byte wire
+// entries to hundreds of MB in memory on the message-handler thread, before
+// any size or solicitation check runs. The guard makes the handler return in
+// microseconds; without it the deserialization dominates and takes far longer.
+BOOST_AUTO_TEST_CASE(utxomanifest_oversized_is_rejected_before_parse)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    CNode peer{/*id=*/800,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1400007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x14,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"utxomanifest-flooder",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizeFlooder {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizeFlooder()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize_flooder{connman, peerman, peer};
+
+    // About 3,000,000 two-byte signature entries: roughly 6 MB on the wire,
+    // well over the 84-byte fixed header plus the manifest byte cap.
+    node::AttestedUTXOSnapshotManifestMsg msg;
+    msg.manifest.signatures.resize(3'000'000);
+    CSerializedNetMsg wire{NetMsg::Make(NetMsgType::UTXOMANIFEST, msg)};
+    BOOST_REQUIRE_GT(
+        wire.data.size(),
+        size_t{84} + node::ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_BYTES);
+
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(wire)));
+    peer.fPauseSend = false;
+    const auto start{std::chrono::steady_clock::now()};
+    (void)connman.ProcessMessagesOnce(peer);
+    const auto elapsed_ms{std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start)
+                              .count()};
+    BOOST_TEST_MESSAGE("utxomanifest handler elapsed_ms=" << elapsed_ms);
+
+    // The guard returns before expanding the signatures vector. A tolerant
+    // bound keeps this green on any machine while the unguarded deserialization
+    // of ~4M entries stays far above it.
+    BOOST_CHECK_LT(elapsed_ms, 300);
+}
+
+// A per-netgroup attestation verify budget is shared by every peer in the
+// netgroup. When several peers in one keyed netgroup drain it, an honest peer
+// in the same netgroup must not be banned for the misses its neighbours caused.
+BOOST_AUTO_TEST_CASE(mmattest_shared_netgroup_budget_miss_spares_honest_peer)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    CKey signer;
+    signer.MakeNewKey(/*fCompressed=*/true);
+    matmul::trusted::StoreConfig config;
+    config.chain_id = uint256::FromHex(std::string(64, '1')).value();
+    config.replay_authority_context =
+        uint256::FromHex(std::string(64, '2')).value();
+    config.trusted_signers = {signer.GetPubKey()};
+    config.threshold = 1;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/true, /*serve=*/false,
+        std::chrono::milliseconds{50}, error));
+    BOOST_REQUIRE(node::matmul_trusted::IsTrustedMirror());
+    struct MirrorReset {
+        ~MirrorReset() { node::matmul_trusted::ResetForTest(); }
+    } mirror_reset;
+
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    // Mock time is frozen for the whole case so no token bucket refills: the
+    // drained per-netgroup budget stays drained while the honest peer sends.
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+    peerman.SetBestBlock(tip->nHeight,
+                         std::chrono::seconds{tip->GetBlockTime()});
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+
+    const ServiceFlags services{ServiceFlags(
+        NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS |
+        NODE_MATMUL_ATTESTATION_ARCHIVE)};
+    // Every peer below shares this keyed netgroup, so they all draw on one
+    // per-netgroup attestation verify budget.
+    const uint64_t shared_netgroup{0x99};
+
+    // The honest peer gets a public (documentation-range) address so a wrong
+    // penalty is a real 24h Ban(), not just a local disconnect.
+    CNode honest{/*id=*/500,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanPublicService(), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/shared_netgroup,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"honest-attestor",
+                 ConnectionType::INBOUND,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    BOOST_REQUIRE(!honest.addr.IsLocal());
+    connman.Handshake(honest, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(honest);
+    connman.FlushSendBuffer(honest);
+    struct FinalizeHonest {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        BanMan* banman;
+        CNode& node;
+        ~FinalizeHonest()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+            if (banman) banman->Unban(node.addr);
+        }
+    } finalize_honest{connman, peerman, m_node.banman.get(), honest};
+
+    // Drain the per-netgroup verify budget (burst 256) with peers in the same
+    // netgroup. Each peer's own attestation bucket (burst 64) admits four
+    // count-16 messages, so six peers over-drain the shared 256 well past zero.
+    // The filler attestations are never valid; they are skipped after the
+    // budget is already spent, so they draw the budget without a disconnect.
+    const std::vector<matmul::trusted::ExactReplayAttestation> filler(16);
+    for (int a = 0; a < 6; ++a) {
+        CNode drainer{/*id=*/600 + a,
+                      /*sock=*/nullptr,
+                      CAddress{PeermanTestService(0x0a00007f + a),
+                               NODE_NETWORK},
+                      /*nKeyedNetGroupIn=*/shared_netgroup,
+                      /*nLocalHostNonceIn=*/0,
+                      CAddress{},
+                      /*addrNameIn=*/strprintf("netgroup-drainer-%d", a),
+                      ConnectionType::INBOUND,
+                      /*inbound_onion=*/false,
+                      /*network_key=*/0};
+        connman.Handshake(drainer, /*successfully_connected=*/true, services,
+                          services, PROTOCOL_VERSION, /*relay_txs=*/true);
+        connman.AddTestNode(drainer);
+        connman.FlushSendBuffer(drainer);
+        for (int m = 0; m < 4; ++m) {
+            drainer.fPauseSend = false;
+            BOOST_REQUIRE(connman.ReceiveMsgFrom(
+                drainer, NetMsg::Make(NetMsgType::MMATTEST, filler)));
+            drainer.fPauseSend = false;
+            (void)connman.ProcessMessagesOnce(drainer);
+            connman.FlushSendBuffer(drainer);
+        }
+        peerman.FinalizeNode(drainer);
+        connman.RemoveTestNode(drainer);
+    }
+
+    // The honest peer sends well-formed, correctly signed attestations at a
+    // rate its own bucket (burst 64) easily affords. Each one still misses the
+    // drained per-netgroup budget.
+    matmul::trusted::ExactReplayStatement statement;
+    statement.chain_id = uint256::FromHex(std::string(64, '1')).value();
+    statement.block_hash = MineTipChild(m_node, *tip, /*extra_time=*/0).GetHash();
+    statement.block_height = tip->nHeight + 1;
+    statement.replay_authority_context =
+        uint256::FromHex(std::string(64, '2')).value();
+    const auto attestation{matmul::trusted::SignStatement(statement, signer)};
+    BOOST_REQUIRE(attestation.has_value());
+    const std::vector<matmul::trusted::ExactReplayAttestation> honest_msg{
+        *attestation};
+    for (int i = 0; i < node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER;
+         ++i) {
+        honest.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            honest, NetMsg::Make(NetMsgType::MMATTEST, honest_msg)));
+        honest.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(honest);
+        connman.FlushSendBuffer(honest);
+    }
+
+    // The honest peer carried none of the blame for the shared budget.
+    BOOST_CHECK(!honest.fDisconnect);
+    BOOST_REQUIRE(m_node.banman);
+    BOOST_CHECK(!m_node.banman->IsBanned(honest.addr));
+
+    // The same shared per-netgroup budget serves MMATTEST, MMATTESTPQ and
+    // MMATREFUTE, and one per-peer ban counter is shared across them. An honest
+    // MMATREFUTE sender in the same drained netgroup must be spared too. The
+    // filler refutations never reach deserialization: the handler returns at
+    // the drained-budget check first.
+    CNode honest_refute{/*id=*/700,
+                        /*sock=*/nullptr,
+                        CAddress{LookupNumeric("203.0.113.9",
+                                               Params().GetDefaultPort()),
+                                 NODE_NETWORK},
+                        /*nKeyedNetGroupIn=*/shared_netgroup,
+                        /*nLocalHostNonceIn=*/0,
+                        CAddress{},
+                        /*addrNameIn=*/"honest-refuter",
+                        ConnectionType::INBOUND,
+                        /*inbound_onion=*/false,
+                        /*network_key=*/0};
+    BOOST_REQUIRE(!honest_refute.addr.IsLocal());
+    connman.Handshake(honest_refute, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(honest_refute);
+    connman.FlushSendBuffer(honest_refute);
+    struct FinalizeRefuter {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        BanMan* banman;
+        CNode& node;
+        ~FinalizeRefuter()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+            if (banman) banman->Unban(node.addr);
+        }
+    } finalize_refuter{connman, peerman, m_node.banman.get(), honest_refute};
+
+    const std::vector<matmul::trusted::ExactReplayRefutation> refute_filler(1);
+    for (int i = 0; i < node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER;
+         ++i) {
+        honest_refute.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            honest_refute, NetMsg::Make(NetMsgType::MMATREFUTE, refute_filler)));
+        honest_refute.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(honest_refute);
+        connman.FlushSendBuffer(honest_refute);
+    }
+    BOOST_CHECK(!honest_refute.fDisconnect);
+    BOOST_CHECK(!m_node.banman->IsBanned(honest_refute.addr));
+
+    // MMATTESTPQ draws on the same drained budget. Its handler reads only the
+    // count and the sender's own bucket before the shared budget, so these
+    // fillers return at the budget miss without being deserialized.
+    CNode honest_pq{/*id=*/701,
+                    /*sock=*/nullptr,
+                    CAddress{LookupNumeric("203.0.113.10",
+                                           Params().GetDefaultPort()),
+                             NODE_NETWORK},
+                    /*nKeyedNetGroupIn=*/shared_netgroup,
+                    /*nLocalHostNonceIn=*/0,
+                    CAddress{},
+                    /*addrNameIn=*/"honest-pq-attestor",
+                    ConnectionType::INBOUND,
+                    /*inbound_onion=*/false,
+                    /*network_key=*/0};
+    BOOST_REQUIRE(!honest_pq.addr.IsLocal());
+    connman.Handshake(honest_pq, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(honest_pq);
+    connman.FlushSendBuffer(honest_pq);
+    FinalizeRefuter finalize_pq{connman, peerman, m_node.banman.get(),
+                                honest_pq};
+
+    const std::vector<matmul::trusted::ExactReplayPqAttestation> pq_filler(1);
+    for (int i = 0; i < node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER;
+         ++i) {
+        honest_pq.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            honest_pq, NetMsg::Make(NetMsgType::MMATTESTPQ, pq_filler)));
+        honest_pq.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(honest_pq);
+        connman.FlushSendBuffer(honest_pq);
+    }
+    BOOST_CHECK(!honest_pq.fDisconnect);
+    BOOST_CHECK(!m_node.banman->IsBanned(honest_pq.addr));
 }
 
 BOOST_AUTO_TEST_CASE(stale_tip_with_inflight_and_forty_peers_sends_getheaders)

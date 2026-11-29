@@ -11569,6 +11569,11 @@ bool PeerManagerImpl::TryLowWorkHeadersSync(
                          "skipping low-work headers presync restart from peer=%d "
                          "(address already failed; backoff not elapsed)\n",
                          pfrom.GetId());
+            } else if (!HeadersSyncState::PresyncSlotAvailable()) {
+                LogDebug(BCLog::NET,
+                         "skipping low-work headers presync from peer=%d "
+                         "(eight presync windows already open)\n",
+                         pfrom.GetId());
             } else {
             // Note: we could advance to the last header in this set that is
             // known to us, rather than starting at the first header (which we
@@ -21302,6 +21307,22 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
     }
 
     if (msg_type == NetMsgType::UTXOMANIFEST) {
+        // A valid message is an 84-byte fixed header (two uint256, one int32,
+        // one uint64 and two uint32) plus a manifest bounded by
+        // ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_BYTES, which is re-checked once
+        // the manifest is parsed. Reject an oversized message before parsing
+        // it: the manifest's signatures vector would otherwise expand to
+        // hundreds of MB in memory from a few MB of two-byte entries first.
+        static constexpr size_t UTXOMANIFEST_FIXED_HEADER_BYTES{84};
+        static_assert(UTXOMANIFEST_FIXED_HEADER_BYTES ==
+                          sizeof(uint256) + sizeof(int32_t) + sizeof(uint64_t) +
+                              2 * sizeof(uint32_t) + sizeof(uint256),
+                      "utxomanifest fixed header drifted from its fields");
+        if (vRecv.size() > UTXOMANIFEST_FIXED_HEADER_BYTES +
+                               node::ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_BYTES) {
+            Misbehaving(*peer, "utxomanifest too large");
+            return;
+        }
         node::AttestedUTXOSnapshotManifestMsg msg;
         vRecv >> msg;
         if (!vRecv.empty()) {
@@ -22018,11 +22039,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 "Ignoring mmattest over source verify budget count=%u "
                 "peer=%d netgroup=%u\n",
                 count, pfrom.GetId(), pfrom.nKeyedNetGroup);
-            peer->m_matmul_protocol_ignored += 1;
-            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
-                    peer->m_matmul_protocol_ignored)) {
-                BanHammeringPeer(pfrom, *peer, "aggressive mmattest");
-            }
+            // The source verify budget is shared across a keyed netgroup, so a
+            // miss here can be caused by another peer in the same netgroup.
+            // It must not feed this peer's hammer-ban counter, which is what
+            // the per-peer bucket above is for; otherwise one source could get
+            // an honest co-netgroup attestor banned.
             return;
         }
         peer->m_matmul_protocol_ignored = 0;
@@ -22410,11 +22431,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                      "Ignoring mmattestpq over source verify budget count=%u "
                      "peer=%d netgroup=%u\n",
                      count, pfrom.GetId(), pfrom.nKeyedNetGroup);
-            peer->m_matmul_protocol_ignored += 1;
-            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
-                    peer->m_matmul_protocol_ignored)) {
-                BanHammeringPeer(pfrom, *peer, "aggressive mmattestpq");
-            }
+            // Shared per-netgroup budget: a miss must not ban this peer. See
+            // the MMATTEST handler above.
             return;
         }
         peer->m_matmul_protocol_ignored = 0;
@@ -22628,11 +22646,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 "Ignoring mmatrefute over source verify budget count=%u "
                 "peer=%d netgroup=%u\n",
                 count, pfrom.GetId(), pfrom.nKeyedNetGroup);
-            peer->m_matmul_protocol_ignored += 1;
-            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
-                    peer->m_matmul_protocol_ignored)) {
-                BanHammeringPeer(pfrom, *peer, "aggressive mmatrefute");
-            }
+            // Shared per-netgroup budget: a miss must not ban this peer. See
+            // the MMATTEST handler above.
             return;
         }
         for (uint64_t i = 0; i < count; ++i) {
