@@ -302,6 +302,8 @@ $ btx-cli -stdinbundlepassphrase \
 
 This is the preferred sealed-offline backup flow when operators want a single encrypted file per wallet without relying on external archive tooling.
 
+Compare the returned `archive_sha256` with `sha256sum mywallet.bundle.btx` after copying the file. Older BTX versions reported the double SHA-256 digest in reverse byte order under the same name. To check a saved value from those versions, hash the **binary** SHA-256 digest a second time and reverse the 32 result bytes before converting to hex. The archive format is unchanged.
+
 The archive holds the same plaintext `listdescriptors_private.json` inside its encryption, so for the PQ seeds the archive passphrase is the only protection: whoever has the archive and its archive passphrase can spend without the wallet passphrase. Choose a strong archive passphrase and keep it apart from the archive. `restorewalletbundlearchive` itself restores only the encrypted `backupwallet` file, which still needs the wallet passphrase to spend.
 
 ### 1.4.4 BTX Secure Backup Utility
