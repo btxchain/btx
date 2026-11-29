@@ -34,6 +34,46 @@ class BTXFaststartTest(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
 
+    def test_monitor_returns_when_snapshot_is_validated_before_restart(self):
+        ordinary = {"blocks": 20, "validated": True}
+        pending = {"blocks": 120, "snapshot_blockhash": "11" * 32, "validated": False}
+        validated = {**pending, "validated": True}
+        responses = [
+            {"chainstates": [ordinary, pending]},
+            {"chainstates": [validated]},
+            AssertionError("polled again after native background validation completed"),
+        ]
+        output = io.StringIO()
+        with mock.patch.object(self.module, "rpc_json", side_effect=responses) as rpc, \
+             mock.patch.object(self.module.time, "sleep") as sleep, \
+             contextlib.redirect_stdout(output):
+            self.module.monitor_chainstates(["btx-cli"], poll_secs=3, follow=False)
+        self.assertEqual(rpc.call_args_list, [mock.call(["btx-cli"], "getchainstates")] * 2)
+        sleep.assert_called_once_with(3)
+        self.assertEqual(output.getvalue().count("chainstate bootstrap complete"), 1)
+
+    def test_completion_requires_one_explicitly_validated_chainstate(self):
+        for chainstates, expected in (
+            ([{"validated": True}], True),
+            ([{"snapshot_blockhash": "11" * 32, "validated": False}], False),
+            ([{"validated": False}], False),
+            ([{}], False),
+            ([], False),
+            ([{"validated": True}, {"validated": False}], False),
+        ):
+            with self.subTest(chainstates=chainstates):
+                self.assertEqual(self.module.is_complete(chainstates), expected)
+
+    def test_follow_keeps_watching_after_snapshot_validation(self):
+        validated = {"chainstates": [{"snapshot_blockhash": "11" * 32, "validated": True}]}
+        output = io.StringIO()
+        with mock.patch.object(self.module, "rpc_json", side_effect=[validated, validated, StopIteration]), \
+             mock.patch.object(self.module.time, "sleep") as sleep, \
+             contextlib.redirect_stdout(output), self.assertRaises(StopIteration):
+            self.module.monitor_chainstates(["btx-cli"], poll_secs=3, follow=True)
+        self.assertEqual(sleep.call_args_list, [mock.call(3), mock.call(3)])
+        self.assertEqual(output.getvalue().count("chainstate bootstrap complete"), 1)
+
     def test_snapshot_from_args_reads_manifest_entry(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
