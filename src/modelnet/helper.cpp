@@ -4719,7 +4719,8 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                                       const Digest48& model_id, std::string& err, std::atomic<bool>* stop,
                                       const fs::path& pinfile, RetrieveProgress* progress,
                                       const std::vector<std::string>& extra_peers, bool automatic,
-                                      std::optional<Digest48>* active_artifact);
+                                      std::optional<Digest48>* active_artifact,
+                                      std::optional<Digest48>* created_entry);
 
 namespace {
 
@@ -5029,11 +5030,21 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
     // stay on disk; RetrieveFreeFromPeer skips them via GetPiece.
     auto work = [job, &cat, model_id]() {
         std::optional<Digest48> active_artifact;
+        // The catalog entry this job's manifest added, if it added one.
+        std::optional<Digest48> created_entry;
         auto end_transfer = [&] {
             if (active_artifact) cat.EndTransfer(*active_artifact);
         };
         auto failed = [&](const std::string& e) {
             end_transfer();
+            // An automatic job installs the manifest before any piece comes.
+            // When none came, the FETCHING entry it added would stay and
+            // count against the catalog's MAX_CATALOG_MODELS entries. Only an
+            // entry this job added goes; one that was there before stays.
+            if (job->automatic && created_entry) {
+                std::string forget_err;
+                (void)cat.ForgetEmptyFetch(*created_entry, forget_err);
+            }
             UniValue r(UniValue::VOBJ);
             r.pushKV("schema_version", 2);
             r.pushKV("status", "failed");
@@ -5140,7 +5151,8 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
                     }
                 }
                 if (RetrieveFreeFromPeerScoped(cat, pq, host, port, model_id, rerr, &job->cancel,
-                                               pinfile, &job->progress, extras, job->automatic, &active_artifact)) {
+                                               pinfile, &job->progress, extras, job->automatic, &active_artifact,
+                                               &created_entry)) {
                     std::string seed_err;
                     DemandSeedIfDownloadable(cat, model_id, seed_err);
                     CatalogEntry got;
@@ -11772,7 +11784,8 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                                       const Digest48& model_id, std::string& err, std::atomic<bool>* stop,
                                       const fs::path& pinfile, RetrieveProgress* progress,
                                       const std::vector<std::string>& extra_peers, bool automatic,
-                                      std::optional<Digest48>* active_artifact)
+                                      std::optional<Digest48>* active_artifact,
+                                      std::optional<Digest48>* created_entry)
 {
     {
         std::string admission_code;
@@ -11869,7 +11882,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
     if (!cat.EnforceDownloadQuota(vm, err, stop)) return false;
     {
         std::string ierr;
-        if (!cat.InstallFromManifest(man, ierr, /*complete=*/false)) {
+        bool created = false;
+        const bool installed = cat.InstallFromManifest(man, ierr, /*complete=*/false, &created);
+        if (created && created_entry) *created_entry = vm.model_id;
+        if (!installed) {
             err = ierr.empty() ? "manifest admission" : ierr;
             return false;
         }
@@ -12746,7 +12762,8 @@ bool RetrieveFreeFromPeer(ModelCatalog& cat, Pq1Context& pq, const std::string& 
                           RetrieveProgress* progress, const std::vector<std::string>& extra_peers)
 {
     return RetrieveFreeFromPeerScoped(cat, pq, host, port, model_id, err, stop, pinfile,
-                                      progress, extra_peers, /*automatic=*/false, /*active_artifact=*/nullptr);
+                                      progress, extra_peers, /*automatic=*/false, /*active_artifact=*/nullptr,
+                                      /*created_entry=*/nullptr);
 }
 
 int UnixRpcReplyTimeoutMs(const std::string& method)

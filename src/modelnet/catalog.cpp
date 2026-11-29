@@ -571,6 +571,23 @@ bool ModelCatalog::TransferActive(const Digest48& model_id) const
     return false;
 }
 
+bool ModelCatalog::ForgetEmptyFetch(const Digest48& model_id, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    const auto it = std::find_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {
+        return m.model_id == model_id;
+    });
+    if (it == m_models.end() || it->admission != AdmissionLevel::FETCHING || it->pinned ||
+        m_active_artifacts.count(it->artifact_id) || m_store.ArtifactBytes(it->artifact_id) != 0) {
+        return false;
+    }
+    const CatalogEntry prior = *it;
+    const auto pos = m_models.erase(it);
+    if (PersistLocked(err)) return true;
+    m_models.insert(pos, prior);
+    return false;
+}
+
 bool ModelCatalog::RemoveModel(const Digest48& model_id, Digest48& artifact_out, std::string& err)
 {
     std::lock_guard<std::mutex> lock(m_mu);
@@ -1750,8 +1767,9 @@ bool ModelCatalog::MaterializeCheckout(const Digest48& model_or_artifact, const 
     return true;
 }
 
-bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& err, bool complete)
+bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& err, bool complete, bool* created)
 {
+    if (created) *created = false;
     VerifiedManifest vm;
     if (!VerifyManifestAgainstRequest(manifest, vm, err)) return false;
     for (const auto& f : vm.core.files) {
@@ -1834,6 +1852,7 @@ bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& er
     }
     e.imported_at = GetTime();
     m_models.push_back(e);
+    if (created) *created = true;
     return PersistLocked(err);
 }
 
