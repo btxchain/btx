@@ -695,6 +695,41 @@ BOOST_AUTO_TEST_CASE(store_10_resume_quota_preserves_unrelated_models)
     }
 }
 
+// An automatic download is chosen because the peer says the model fits the
+// free quota. The verified manifest can name a larger one; that download then
+// removed an unpinned model of this node to make room.
+BOOST_AUTO_TEST_CASE(store_10c_automatic_download_does_not_evict)
+{
+    ResumeQuotaFixture f{m_path_root / "store-10c"};
+    const auto own = ImportTiny(f.receiver, f.base / "own-source", 0xB3, false);
+    const auto unpinned_kept = [&] {
+        modelnet::CatalogEntry kept;
+        std::vector<unsigned char> bytes;
+        std::string e;
+        return f.receiver.Find(own.model_id, kept) &&
+               f.receiver.Store().GetPiece(own.artifact_id, 0, 0, bytes, e) && bytes == TinySafeTensors(0xB3);
+    };
+    std::string err;
+    // The rest of the target fits only if the unpinned model goes.
+    BOOST_CHECK(!f.receiver.EnforceDownloadQuota(f.manifest, err, nullptr, /*may_evict=*/false));
+    BOOST_CHECK_MESSAGE(err.find("does not evict") != std::string::npos, err);
+    BOOST_CHECK(unpinned_kept());
+    BOOST_CHECK(!f.receiver.EnforceQuota(f.size - f.first.size(), err, /*may_evict=*/false));
+    BOOST_CHECK(unpinned_kept());
+    BOOST_CHECK_MESSAGE(f.receiver.EnforceQuota(0, err, /*may_evict=*/false), err);
+
+    // With room for both, nothing has to go and the download is admitted.
+    f.receiver.SetQuotaBytes(f.size + own.core.files[0].size);
+    BOOST_CHECK_MESSAGE(f.receiver.EnforceDownloadQuota(f.manifest, err, nullptr, /*may_evict=*/false), err);
+    BOOST_CHECK(unpinned_kept());
+
+    // A download the operator asked for may still make room.
+    f.receiver.SetQuotaBytes(f.size);
+    BOOST_CHECK_MESSAGE(f.receiver.EnforceDownloadQuota(f.manifest, err), err);
+    modelnet::CatalogEntry gone;
+    BOOST_CHECK(!f.receiver.Find(own.model_id, gone));
+}
+
 BOOST_AUTO_TEST_CASE(store_10b_shared_artifact_stays_active_until_last_transfer_ends)
 {
     // Two catalog entries can name one artifact (RemoveModel counts them), and

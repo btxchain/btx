@@ -411,15 +411,15 @@ bool ModelCatalog::ApplyDemandSeed(const Digest48& model_id, std::string& err)
     return false;
 }
 
-bool ModelCatalog::EnforceQuota(uint64_t need_bytes, std::string& err)
+bool ModelCatalog::EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict)
 {
     std::lock_guard<std::mutex> lock(m_mu);
     m_store.EvictUnpinned();
-    return EnforceQuotaLocked(need_bytes, err);
+    return EnforceQuotaLocked(need_bytes, err, may_evict);
 }
 
 bool ModelCatalog::EnforceDownloadQuota(const VerifiedManifest& manifest, std::string& err,
-                                        const std::atomic<bool>* stop)
+                                        const std::atomic<bool>* stop, bool may_evict)
 {
     const auto cancelled = [&] {
         if (!stop || !stop->load()) return false;
@@ -481,10 +481,10 @@ bool ModelCatalog::EnforceDownloadQuota(const VerifiedManifest& manifest, std::s
             if (fs::file_size(path, ec) == credit.bytes && !ec) need_bytes -= credit.bytes;
         }
     }
-    return EnforceQuotaLocked(need_bytes, err);
+    return EnforceQuotaLocked(need_bytes, err, may_evict);
 }
 
-bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err)
+bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, bool may_evict)
 {
     const uint64_t cap = m_policy.storage_quota_bytes ? std::min(m_policy.storage_quota_bytes, m_store.QuotaBytes()) : m_store.QuotaBytes();
     if (!cap) {
@@ -492,6 +492,10 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err)
         return false;
     }
     if (m_store.UsedBytes() + need_bytes <= cap) return true;
+    if (!may_evict) {
+        err = "automatic download does not evict: the model needs more than the free quota";
+        return false;
+    }
     const int64_t now = GetTime();
     std::vector<EvictItem> items;
     items.reserve(m_models.size());
