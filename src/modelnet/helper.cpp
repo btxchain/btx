@@ -4184,6 +4184,23 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             fq.cursor = body["cursor"].get_str();
         }
         fq.scope = SearchScope::LOCAL;
+        // The feed records a model event for every local catalog row that
+        // IngestCatalogIntoSearch put into the index, with no peer filter. A
+        // peer may only see the models PeerMayListModel allows, as ext/search,
+        // query, availability and ext/resolve enforce. Published signed
+        // records are unaffected.
+        std::set<std::string> local_models, listable;
+        {
+            UniValue listed;
+            cat.List(listed);
+            if (listed.exists("models")) {
+                for (const auto& m : listed["models"].getValues()) {
+                    if (!m.exists("model_id") || !m["model_id"].isStr()) continue;
+                    local_models.insert(m["model_id"].get_str());
+                    if (PeerMayListModel(cat, m)) listable.insert(m["model_id"].get_str());
+                }
+            }
+        }
         std::lock_guard<std::mutex> lock(g_search_mu);
         std::string next;
         // This is a peer route. Funding events come only from local pledges and from
@@ -4195,6 +4212,21 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             if (ev.event_type == FeedEventType::RELEASE_FUNDING_CHANGED ||
                 ev.event_type == FeedEventType::RELEASE_FUNDED) continue;
             if (FeedHidesModel(ev.model_id, ev.rec)) continue;
+            // These events carry the model's index row. Release campaign and
+            // funding events stay: a release card is announced to peers before
+            // its model is published.
+            const bool carries_row{ev.event_type == FeedEventType::MODEL_PUBLISHED ||
+                                   ev.event_type == FeedEventType::MODEL_METADATA_UPDATED ||
+                                   ev.event_type == FeedEventType::MODEL_BECAME_AVAILABLE ||
+                                   ev.event_type == FeedEventType::MODEL_BECAME_FRAGILE ||
+                                   ev.event_type == FeedEventType::MODEL_UNLOCKED ||
+                                   ev.event_type == FeedEventType::RELEASE_SECRET_DISCLOSED};
+            const std::string id{(ev.model_id.IsNull() ? ev.rec.model_id : ev.model_id).Hex()};
+            // A local catalog row is unsigned; feed.json does not keep the
+            // local_catalog flag, so an unsigned row for a model in the local
+            // catalog counts as local too. Signed published records stay.
+            const bool local_row{ev.rec.local_catalog || (ev.rec.sig.empty() && local_models.count(id))};
+            if (carries_row && local_row && !listable.count(id)) continue;
             items.push_back(std::move(ev));
         }
         std::vector<ModelEconomyEntry> entries;
