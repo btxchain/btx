@@ -1,6 +1,6 @@
 # BTX Node
 
-**Candidate and evidence:** this source tree is **0.34.17** (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=17`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_IS_RELEASE=true`); the last final shipping tag recorded here is **v0.34.16**. The `v0.34.17` tag on this branch is a prerelease. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=18`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_IS_RELEASE=true`); the last final shipping tag recorded here is **v0.34.16**. The `v0.34.18` tag on this branch is a prerelease. `v0.34.17` is the previous prerelease. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 BTX is **hard money** — MatMul proof of work, independently validated by
 **ExactReplay** — plus an isolated **Native Model Network**.
@@ -17,7 +17,7 @@ network-layer anonymity.
 **release campaigns**, **creation bounties**, and **preservation**. Later
 0.34 lines added origin-independent fetch, `.btx` / `btx://` retrieve,
 checkout, optional GPU **load**, and **local generate** when the replica
-matches this host. This branch is **0.34.17**. The map of processes,
+matches this host. This branch is **0.34.18**. The map of processes,
 documents, and in-process records is
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 A BTX node already has compute; the Native Model Network delivers models
@@ -81,13 +81,13 @@ shielded state. Do not read this tree as shipping a live shielded pool.
 This repository contains the full node implementation, wallet, mining
 infrastructure, Native Model Network helper, and test suites.
 
-This working tree is **0.34.17** (`CLIENT_VERSION_MINOR=34`,
-`CLIENT_VERSION_BUILD=17`, `CLIENT_VERSION_RC=0`,
-`CLIENT_VERSION_IS_RELEASE=true`). `btxd -version` prints `v0.34.17`.
-The last final shipping tag is **v0.34.16**. The `v0.34.17` tag on this
-branch is a prerelease. Do not recut `v0.34.16` or earlier final tags.
+This working tree is **0.34.18** (`CLIENT_VERSION_MINOR=34`,
+`CLIENT_VERSION_BUILD=18`, `CLIENT_VERSION_RC=0`,
+`CLIENT_VERSION_IS_RELEASE=true`). `btxd -version` prints `v0.34.18`.
+The last final shipping tag is **v0.34.16**. The `v0.34.18` tag on this
+branch is a prerelease. `v0.34.17` is the previous prerelease. Do not recut `v0.34.16` or earlier final tags.
 
-Notes: [doc/release-notes-0.34.17.md](doc/release-notes-0.34.17.md).
+Notes: [doc/release-notes-0.34.18.md](doc/release-notes-0.34.18.md).
 Structure: [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
 ## Current delivery bounds
@@ -144,7 +144,7 @@ fabric stay in the passport's capability vector. Details:
 - [Later releases](#later-releases)
 - [Start here](#start-here)
 - [Pay With Compute](#pay-with-compute)
-- [This tree — 0.34.17](#this-tree--03417)
+- [This tree — 0.34.18](#this-tree--03418)
 - [Previous shipping release — v0.34.15](#previous-shipping-release--v03415)
 - [Previous release — v0.34.14](#previous-release--v03414)
 - [Earlier release — v0.34.13](#earlier-release--v03413)
@@ -180,10 +180,10 @@ fabric stay in the passport's capability vector. Details:
 
 ---
 
-## This tree — 0.34.17
+## This tree — 0.34.18
 
-**This branch reports v0.34.17.** The `v0.34.17` tag is a prerelease, not
-the final shipping tag. `btxd` is the monetary node and, by default, the
+**This branch reports v0.34.18.** The `v0.34.18` tag is a prerelease, not
+the final shipping tag. `v0.34.17` is the previous prerelease. `btxd` is the monetary node and, by default, the
 swarm participant. With Modelnet compiled, `-modelnet` is on. `btxd` starts
 `btx-modeld` and the swarm observer thread. The observer supervises the
 packaged `btx-guardd` over private inherited stdio and records readiness in
@@ -196,7 +196,7 @@ required for that default. There is no separate `btx-swarmd` or
 The candidate is not release-qualified. Automatic spend stays 0. The
 process map, the public contract, and the in-process records are in
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
-Notes: [doc/release-notes-0.34.17.md](doc/release-notes-0.34.17.md).
+Notes: [doc/release-notes-0.34.18.md](doc/release-notes-0.34.18.md).
 
 ## Previous shipping release — v0.34.15
 
@@ -357,8 +357,9 @@ Notes: [doc/release-notes/release-notes-0.34.9.md](doc/release-notes/release-not
 ## Get a node
 
 1. **Install** the [v0.34.16 stable archive](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-   or choose the [v0.34.17 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.17)
-   for testing. Both uploads offer Linux x86-64 CPU and CUDA 13 archives.
+   or choose the [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18)
+   for testing. The v0.34.18 upload is the Linux x86-64 CPU archive.
+   [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease.
    See [Download-and-Go](doc/btx-download-and-go.md#download-and-verify-the-archive)
    for compatibility and checksum verification, or [build from source](#building-from-source)
    if you need a different platform or the Qt desktop.

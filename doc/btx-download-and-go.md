@@ -1,7 +1,8 @@
 # BTX Download-and-Go Guide
 
 > **Downloads:** [v0.34.16 stable](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-> and [v0.34.17 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.17).
+> and [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18).
+> [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease.
 > Start with the [manual archive verification](#download-and-verify-the-archive).
 > For a fresh mainnet chainstate, use the compiled
 > [assumeutxo-228000](https://github.com/btxchain/btx/releases/tag/assumeutxo-228000)
@@ -49,16 +50,19 @@ paths, see [BTX Mining Node Snapshot Runbook](btx-mining-node-snapshot-runbook.m
 
 ### Download and verify the archive
 
-Both release pages currently offer Linux x86-64 CPU and CUDA 13 archives.
-The uploads omit Qt, macOS and Windows binaries. The stable upload also
-explicitly omits Atlas. CUDA 13 requires a compatible NVIDIA driver on the
-host. The v0.34.17 prerelease requires GLIBC 2.38, GLIBCXX 3.4.32 and
+The stable page offers Linux x86-64 CPU and CUDA 13 archives. The v0.34.18
+prerelease offers the Linux x86-64 CPU archive. The uploads omit Qt, macOS
+and Windows binaries. The stable upload also explicitly omits Atlas. CUDA 13
+requires a compatible NVIDIA driver on the host. The v0.34.18 prerelease requires GLIBC 2.38, GLIBCXX 3.4.32 and
 CXXABI 1.3.15. Ubuntu 22.04 is below that glibc floor. Review the compatibility
-notes on the release page for the exact asset.
+notes on the release page for the exact asset. The v0.34.18 page has the Linux
+CPU archive. It does not add a CUDA archive.
 
 Run the example in a fresh download directory to keep archive contents separate.
 It selects the stable CPU archive. To test the prerelease, change
-`release_tag` to `v0.34.17`. For CUDA 13, set `archive_variant=-cuda13`.
+`release_tag` to `v0.34.18`. The v0.34.17 prerelease is the one with a CUDA 13
+archive. For that archive, set `release_tag` to `v0.34.17` and
+`archive_variant=-cuda13`.
 
 ```bash
 (
