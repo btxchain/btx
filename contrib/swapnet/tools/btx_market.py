@@ -42,15 +42,46 @@ def main(argv=None):
  if args.wallet:command.append('-rpcwallet='+args.wallet)
  if args.regtest:command.append('-regtest=1')
  command.extend(['-stdin',COMMANDS[args.command]])
- completed=subprocess.run(command,input=json.dumps(request,separators=(',',':'))+'\n',text=True,capture_output=True,timeout=180,check=False)
- request.clear()
- if completed.returncode:
-  print(completed.stderr.strip() or 'Native operation failed',file=sys.stderr);return completed.returncode
+ output = None
+ saved = False
  if args.output:
-  fd=os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-  with os.fdopen(fd,'w') as out:out.write(completed.stdout);out.flush();os.fsync(out.fileno())
-  print(str(args.output.resolve()))
- else:print(completed.stdout,end='')
+  fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+  output = os.fdopen(fd, 'w')
+  reserved = os.fstat(fd)
+ try:
+  completed = subprocess.run(command, input=json.dumps(request, separators=(',', ':')) + '\n',
+                             text=True, capture_output=True, timeout=180, check=False)
+  if completed.returncode:
+   print(completed.stderr.strip() or 'Native operation failed', file=sys.stderr)
+   return completed.returncode
+  if output is None:
+   print(completed.stdout, end='')
+  else:
+   try:
+    output.write(completed.stdout)
+    output.flush()
+    os.fsync(output.fileno())
+    output.close()
+   except (OSError, ValueError) as error:
+    print(f'Native operation succeeded, but its result could not be saved: {error}. '
+          'Check the node state before retrying.', file=sys.stderr)
+    return 1
+   saved = True
+   print(str(args.output.resolve()))
+ finally:
+  request.clear()
+  if output is not None and not saved:
+   try:
+    output.close()
+   except OSError:
+    pass
+   try:
+    if os.path.samestat(reserved, args.output.lstat()):
+     args.output.unlink()
+   except FileNotFoundError:
+    pass
+   except OSError as error:
+    print(f'Could not clean up the incomplete result file: {error}', file=sys.stderr)
  return 0
 if __name__=='__main__':
  try:raise SystemExit(main())
