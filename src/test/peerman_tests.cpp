@@ -16329,6 +16329,94 @@ BOOST_AUTO_TEST_CASE(dropped_deep_holes_stay_fetch_suppressed_across_tip_moves)
                             << "; expected:" << describe(expected_released));
 }
 
+
+// A loose tx payload that cannot be accepted must not be decoded. Each case
+// appends one trailing byte: a decoded payload then trips the trailing-data
+// check and the inbound peer is disconnected, an undecoded one is ignored.
+static std::vector<unsigned char> LooseTxWithTrailingByte(size_t witness_item_bytes)
+{
+    CMutableTransaction mtx;
+    mtx.version = 2;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    mtx.vin[0].scriptWitness.stack.emplace_back(witness_item_bytes, 0x00);
+    mtx.vout.emplace_back(0, CScript{});
+    DataStream ss;
+    ss << TX_WITH_WITNESS(mtx);
+    std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+    out.push_back(0x00);
+    return out;
+}
+
+static bool LooseTxDisconnects(node::NodeContext& node, NodeId id, ServiceFlags their_services,
+                               const std::vector<std::vector<unsigned char>>& payloads)
+{
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*node.connman);
+    PeerManager& peerman = *node.peerman;
+    CNode peer{id,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1600007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/uint64_t(0x1600 + id),
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"loose-tx-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags ours{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, their_services, ours,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    for (const auto& payload : payloads) {
+        if (peer.fDisconnect) break;
+        CSerializedNetMsg msg;
+        msg.m_type = NetMsgType::TX;
+        msg.data = payload;
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+    }
+    const bool disconnected{peer.fDisconnect};
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+    return disconnected;
+}
+
+BOOST_AUTO_TEST_CASE(oversized_loose_tx_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    BOOST_REQUIRE(m_node.mempool->m_opts.require_standard);
+    const ServiceFlags plain{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    const ServiceFlags shielded{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_SHIELDED)};
+    const size_t standard{static_cast<size_t>(MAX_STANDARD_TX_WEIGHT)};
+    const size_t shielded_max{Params().GetConsensus().nMaxShieldedTxSize};
+
+    // A small payload is still decoded.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 820, plain, {LooseTxWithTrailingByte(1000)}));
+    // Over the standard weight from a peer without shielded relay: ignored.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 821, plain, {LooseTxWithTrailingByte(standard + 1000)}));
+    // A shielded relay peer may send a larger payload, up to the shielded cap.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 822, shielded, {LooseTxWithTrailingByte(2 * standard)}));
+    // Over the shielded cap: ignored even from a shielded relay peer.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 823, shielded, {LooseTxWithTrailingByte(shielded_max + 1000)}));
+
+    // Payloads over the standard weight spend the shielded relay budget before
+    // they are decoded. With the clock held, the burst of one full protocol
+    // message lets seven 2.1 MB payloads through and refuses the eighth.
+    std::vector<std::vector<unsigned char>> burst(7, LooseTxWithTrailingByte(2 * standard - 300'000));
+    for (auto& p : burst) p.pop_back(); // decodable: rejected by policy, not misbehaving
+    burst.push_back(LooseTxWithTrailingByte(2 * standard - 300'000));
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 824, shielded, burst));
+
+    // Without standardness the payload is decoded as before.
+    m_node.mempool->m_opts.require_standard = false;
+    const bool nonstd_decoded{LooseTxDisconnects(m_node, 825, plain, {LooseTxWithTrailingByte(standard + 1000)})};
+    m_node.mempool->m_opts.require_standard = true;
+    BOOST_CHECK(nonstd_decoded);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 // Fresh RegTestingSetup is genesis (tip=0), matching the 2026-08-26 field
