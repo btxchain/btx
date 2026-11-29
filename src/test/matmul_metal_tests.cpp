@@ -1065,6 +1065,17 @@ BOOST_AUTO_TEST_CASE(metal_nonce_threshold_tuner_holds_when_pass_rate_in_target_
     BOOST_CHECK_EQUAL(tuned.threshold, 4'000'000'000'000'000'000ULL);
 }
 
+BOOST_AUTO_TEST_CASE(metal_muldiv_saturates_when_the_quotient_does_not_fit)
+{
+    // 1e18 * 192 / 8 is 2.4e19, past UINT64_MAX. MSVC's _udiv128 traps on
+    // that quotient. The other compilers used to truncate it. Both paths
+    // now return the top of the range.
+    BOOST_CHECK_EQUAL(
+        btx::metal::MulDivU64ByU32(1'000'000'000'000'000'000ULL, 192U, 8U),
+        std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_EQUAL(btx::metal::MulDivU64ByU32(1000ULL, 6U, 4U), 1500ULL);
+}
+
 BOOST_AUTO_TEST_CASE(metal_nonce_threshold_tuner_increases_when_pass_rate_too_low)
 {
     const auto tuned = btx::metal::TuneNoncePrefilterThreshold({
