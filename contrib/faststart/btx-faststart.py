@@ -704,7 +704,8 @@ def format_chainstate(state: dict[str, Any], index: int) -> str:
 
 
 def is_complete(chainstates: list[dict[str, Any]]) -> bool:
-    return len(chainstates) == 1 and not chainstates[0].get("snapshot_blockhash")
+    # A fully validated snapshot keeps its base hash until the next restart.
+    return len(chainstates) == 1 and chainstates[0].get("validated") is True
 
 
 def monitor_chainstates(cli_cmd: list[str], poll_secs: int, follow: bool) -> None:
