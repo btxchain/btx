@@ -117,6 +117,7 @@ def create_fake_tools(root):
           printf '%s\\n' "$$" > "$datadir/pid"
           # Every pid this release ran as, so a test can check that none of them outlives a rollback.
           printf '%s\\n' "$$" >> "$datadir/source-btxd.pids"
+          if [ "${BTX_TEST_EXIT_ON_START:-0}" = "1" ]; then exit 42; fi
           # Healthy = leave a readiness marker. Unhealthy = stay alive (so the basic liveness check
           # passes) but never become ready, so the RPC health probe fails and triggers rollback.
           if [ "${BTX_TEST_RESTART_UNHEALTHY:-0}" != "1" ]; then
@@ -549,6 +550,36 @@ def test_healthy_restart_passes_health_probe():
                     raise AssertionError(f"status log missing {needle!r}:\n{status_text}")
         finally:
             _kill_datadir_daemon(scenario.target_datadir)
+
+
+def test_initially_stopped_node():
+    for name, requested, exits in (("cold-start-exit", True, True),
+                                   ("cold-start", True, False),
+                                   ("leave-stopped", False, False)):
+        with Scenario(name, {"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                             "BTX_TEST_PGREP_PID": "", "BTX_START_IF_STOPPED": str(int(requested)),
+                             "BTX_TEST_EXIT_ON_START": str(int(exits))}) as scenario:
+            stop_process(scenario.target)
+            (scenario.target_datadir / "pid").unlink()
+            try:
+                result = scenario.run_installer()
+                status = [json.loads(line) for line in
+                          (scenario.tmp / "install" / "status.jsonl").read_text().splitlines()]
+                events = [(event["stage"], event["state"]) for event in status]
+                launched = (scenario.target_datadir / "source-btxd.pids").exists()
+                if launched != requested:
+                    raise AssertionError(f"{name}: launched={launched}, expected {requested}")
+                if exits:
+                    assert_failure(result)
+                    if ("health-probe", "failed") not in events or ("complete", "ok") in events:
+                        raise AssertionError(f"{name}: {events}")
+                else:
+                    assert_success(result)
+                    if ("complete", "ok") not in events or (("health-probe", "healthy") in events) != requested:
+                        raise AssertionError(f"{name}: {events}")
+            finally:
+                if (scenario.target_datadir / "node.ready").exists():
+                    _kill_datadir_daemon(scenario.target_datadir)
 
 
 def test_unhealthy_restart_triggers_rollback_path():
@@ -1108,6 +1139,7 @@ def main():
         test_binary_verification_failure_does_not_stop_target,
         test_manual_mode_refuses_ambiguous_processes,
         test_healthy_restart_passes_health_probe,
+        test_initially_stopped_node,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
         test_failed_activation_restarts_previous_release,
