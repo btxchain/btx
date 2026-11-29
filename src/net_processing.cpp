@@ -11212,6 +11212,18 @@ bool PeerManagerImpl::ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::
     return true;
 }
 
+/** Read the leading CompactSize of a message without consuming it, or
+ *  nullopt if the message is too short to hold one. */
+static std::optional<uint64_t> PeekLeadingCompactSize(const DataStream& stream)
+{
+    DataStream head{std::span{stream}.first(std::min<size_t>(stream.size(), 9))};
+    try {
+        return ReadCompactSize(head, /*range_check=*/false);
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+}
+
 bool PeerManagerImpl::AdmitLooseTxPayload(Peer& peer, const CNode& node, const std::string& msg_type,
                                           size_t payload_size, bool& shielded_budget_charged)
 {
@@ -19132,6 +19144,18 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             CAddress::V2_NETWORK :
             CAddress::V1_NETWORK,
         };
+
+        // Check the entry count before decoding: a decoded address takes
+        // several times its wire size, so a message of a million entries
+        // costs hundreds of MB before the count check below rejects it.
+        if (const auto count{PeekLeadingCompactSize(vRecv)}; count && *count > MAX_ADDR_TO_SEND) {
+            if (!SetupAddressRelay(pfrom, *peer)) {
+                LogDebug(BCLog::NET, "ignoring %s message from %s peer=%d\n", msg_type, pfrom.ConnectionTypeAsString(), pfrom.GetId());
+                return;
+            }
+            Misbehaving(*peer, strprintf("%s message size = %u", msg_type, *count));
+            return;
+        }
 
         std::vector<CAddress> vAddr;
 
