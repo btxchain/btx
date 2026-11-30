@@ -4,9 +4,8 @@ This runbook sets up a new mainnet mining node from the latest snapshot
 published with a BTX release. It assumes `btxd` and `btx-cli` already exist,
 either from a local build or a pre-packaged release archive.
 
-Example paths use `/var/btx/`:
+The examples keep node data under `/var/btx/`:
 
-- `/var/btx/bin/`: BTX binaries and bundled helper scripts
 - `/var/btx/data/`: node datadir
 - `/var/btx/snapshots/<release>/`: downloaded snapshot bundle
 - `/var/btx/logs/`: operator logs
@@ -20,30 +19,45 @@ Create a dedicated user and directories:
 
 ```bash
 sudo useradd --system --home /var/btx --shell /usr/sbin/nologin btx || true
-sudo install -d -o btx -g btx -m 0750 /var/btx/bin
 sudo install -d -o btx -g btx -m 0750 /var/btx/data
 sudo install -d -o btx -g btx -m 0750 /var/btx/logs
 sudo install -d -o btx -g btx -m 0750 /var/btx/snapshots
 ```
 
-Install or copy the already-built binaries:
+Choose one of the following layouts. Use absolute paths that the `btx` user
+can read and traverse. Keep these settings in the shell used for this runbook.
+
+**Linux release archive.** Keep the extracted package together. Its launchers
+in `bin/` use the neighboring `libexec/` and `lib/` directories. Set the
+package root to the directory containing those directories:
 
 ```bash
-sudo install -o root -g root -m 0755 /path/to/btxd /var/btx/bin/btxd
-sudo install -o root -g root -m 0755 btx-cli /var/btx/bin/btx-cli
+BTX_ROOT=/opt/btx-0.34.18
+BTX_BIN_DIR="$BTX_ROOT/bin"
+BTX_MINING_DIR="$BTX_ROOT/contrib/mining"
 ```
 
-Confirm the binaries are available:
+**Local build.** Set the binary directory to the build output and the helper
+directory to the matching source checkout:
 
 ```bash
-/var/btx/bin/btxd -version
-/var/btx/bin/btx-cli -version
+BTX_BIN_DIR=/path/to/build/bin
+BTX_MINING_DIR=/path/to/btx/contrib/mining
+```
+
+Check both executables as the service user. The optional third command prints help for the
+live-mining helper used in section 8:
+
+```bash
+sudo -u btx "$BTX_BIN_DIR/btxd" -version
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -version
+sudo -u btx "$BTX_MINING_DIR/start-live-mining.sh" --help
 ```
 
 Stop any old process using the target datadir before continuing:
 
 ```bash
-/var/btx/bin/btx-cli -datadir=/var/btx/data stop || true
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data stop || true
 pgrep -af 'btxd.*-datadir=/var/btx/data' || true
 lsof +D /var/btx/data | head
 ```
@@ -137,8 +151,8 @@ risk.
 Start `btxd` and wait for RPC readiness:
 
 ```bash
-sudo -u btx /var/btx/bin/btxd -datadir=/var/btx/data -daemonwait
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getblockchaininfo
+sudo -u btx "$BTX_BIN_DIR/btxd" -datadir=/var/btx/data -daemonwait
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getblockchaininfo
 ```
 
 The local block tip may still be near genesis. That is expected on a fresh
@@ -153,11 +167,11 @@ Poll the header chain for the manifest block hash. Use non-verbose
 ```bash
 SNAPSHOT_BLOCKHASH="$(jq -r .blockhash "$SNAPSHOT_DIR/snapshot.manifest.json")"
 
-until sudo -u btx /var/btx/bin/btx-cli \
+until sudo -u btx "$BTX_BIN_DIR/btx-cli" \
     -datadir=/var/btx/data \
     getblockheader "$SNAPSHOT_BLOCKHASH" false >/dev/null 2>&1
 do
-    sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getblockchaininfo \
+    sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getblockchaininfo \
         | jq '{blocks, headers, initialblockdownload}'
     sleep 5
 done
@@ -172,7 +186,7 @@ snapshot failure when headers are still syncing.
 Run `loadtxoutset` with an unlimited CLI timeout:
 
 ```bash
-sudo -u btx /var/btx/bin/btx-cli \
+sudo -u btx "$BTX_BIN_DIR/btx-cli" \
     -datadir=/var/btx/data \
     -rpcclienttimeout=0 \
     loadtxoutset "$SNAPSHOT_DIR/snapshot.dat" \
@@ -189,8 +203,8 @@ Expected output includes:
 After success, inspect the active chainstates:
 
 ```bash
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getchainstates
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getblockchaininfo
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getchainstates
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getblockchaininfo
 ```
 
 The snapshot chainstate should be active at or beyond the snapshot base height,
@@ -203,14 +217,14 @@ Before handing the node to mining automation, confirm the datadir can restart
 from the snapshot state:
 
 ```bash
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data stop
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data stop
 
 until ! pgrep -af 'btxd.*-datadir=/var/btx/data' >/dev/null; do
     sleep 1
 done
 
-sudo -u btx /var/btx/bin/btxd -datadir=/var/btx/data -daemonwait
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getblockchaininfo
+sudo -u btx "$BTX_BIN_DIR/btxd" -datadir=/var/btx/data -daemonwait
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getblockchaininfo
 ```
 
 The daemon should reopen the snapshot chainstate and continue syncing without
@@ -221,7 +235,7 @@ requiring historical pre-snapshot block files.
 Check mining state:
 
 ```bash
-sudo -u btx /var/btx/bin/btx-cli -datadir=/var/btx/data getmininginfo
+sudo -u btx "$BTX_BIN_DIR/btx-cli" -datadir=/var/btx/data getmininginfo
 ```
 
 The chain guard may report:
@@ -235,15 +249,15 @@ the current tip. They are warnings and recovery triggers, not stop signals:
 keep miners requesting work while the node catches up.
 
 If using the bundled live-mining helper, point it at the same datadir, config,
-and binaries. Adjust the helper path to match the extracted release layout:
+and binaries. Use the paths selected in preflight:
 
 ```bash
-/var/btx/bin/contrib/mining/start-live-mining.sh \
+sudo -u btx "$BTX_MINING_DIR/start-live-mining.sh" \
     --datadir=/var/btx/data \
     --conf=/var/btx/data/btx.conf \
     --chain=main \
-    --cli=/var/btx/bin/btx-cli \
-    --daemon=/var/btx/bin/btxd \
+    --cli="$BTX_BIN_DIR/btx-cli" \
+    --daemon="$BTX_BIN_DIR/btxd" \
     --wallet=miner
 ```
 
@@ -253,7 +267,7 @@ requires a BIP 9 template-request object; on mainnet, call it with the `segwit`
 rule:
 
 ```bash
-sudo -u btx /var/btx/bin/btx-cli \
+sudo -u btx "$BTX_BIN_DIR/btx-cli" \
     -datadir=/var/btx/data \
     getblocktemplate '{"rules":["segwit"]}'
 ```
