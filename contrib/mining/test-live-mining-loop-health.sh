@@ -678,7 +678,7 @@ JSON
     ;;
   getpeerinfo)
     cat <<JSON
-[{"inbound":false,"addr":"192.0.2.1:19335","connection_type":"manual","minping":0.001,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.2:19335","connection_type":"manual","minping":0.002,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.3:19335","connection_type":"manual","minping":0.003,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.4:19335","connection_type":"manual","minping":0.004,"synced_headers":100,"synced_blocks":100}]
+[{"inbound":false,"addr":"192.168.2.1:19335","connection_type":"manual","minping":0.001,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.2:19335","connection_type":"manual","minping":0.002,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.3:19335","connection_type":"manual","minping":0.003,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.4:19335","connection_type":"manual","minping":0.004,"synced_headers":100,"synced_blocks":100}]
 JSON
     ;;
   generatetoaddress)
@@ -1038,20 +1038,25 @@ chmod +x "${TMPDIR}/fake-cli-launch-cwd"
 (
   cd "${TMPDIR}"
   STATE_DIR="${STATE_DIR}" \
+  EXPECTED_PIDFILE="${RESULTS_DIR}/live-mining-loop.pid" \
   BTX_MINING_CLI="./fake-cli-launch-cwd" \
   BTX_MINING_MAX_LOOPS=2 \
   BTX_MINING_START_VERIFY_SECS=0 \
   /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
     --results-dir=results-launch-cwd \
     --address-file=address.txt \
+    --should-mine-command='test "$(cat "$EXPECTED_PIDFILE")" = "$$" && kill -0 "$$" && echo "$$" > "$STATE_DIR/observed-pid"' \
     --sleep=0 \
-    --launch-cwd=stable-launch-cwd >/dev/null
+    --launch-cwd=stable-launch-cwd > "${STATE_DIR}/launcher.out"
 )
 
 for _ in 1 2 3 4 5; do
-  [[ -f "${STATE_DIR}/cwd.txt" ]] && break
+  [[ -s "${STATE_DIR}/observed-pid" && ! -e "${RESULTS_DIR}/live-mining-loop.pid" ]] && break
   sleep 1
 done
+test -s "${STATE_DIR}/observed-pid"
+test ! -e "${RESULTS_DIR}/live-mining-loop.pid"
+grep -Fq "pid file: ${RESULTS_DIR}/live-mining-loop.pid launch_cwd:" "${STATE_DIR}/launcher.out"
 grep -qx "${EXPECTED_LAUNCH_CWD}" "${STATE_DIR}/cwd.txt"
 
 STATE_DIR="${TMPDIR}/state-backend-requirement"
