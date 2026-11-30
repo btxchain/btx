@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
     def rpc_getswapmode(self,ctx):return self.participation.info()
     def rpc_setswapmode(self,ctx,mode):
         self.authority.owner(ctx)
+        was_recovering=self.participation.mode=='recovery'
         result=self.participation.set(mode)
         if not self.participation.may_make():
             self.journal.set_setting('own_advertisement',None)
@@ -72,6 +73,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             # revoked. Advertisements expire; no new capacity is allocated.
         else:
             self._last_advertisement=0
+        if was_recovering and self.participation.mode!='recovery':
+            for peer in sorted(self.peers):
+                self._announce_market_capability(peer)
         return {**result,'pending_authorized_swaps_continue':True}
 
     def rpc_getswaphealth(self,ctx):
@@ -145,13 +149,16 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             self.shared_core('record',{'service':'swapnet','key':b['provider']+'|'+b['offer_id'],
                                       'sequence':b['sequence'],'expires_at':b['expires_at'],'record':raw})
 
+    def _announce_market_capability(self,peer):
+        self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
+
     def peer_connected(self,peer):
         integer(peer,lo=0,hi=(1<<53)-1)
         if peer in self.peers:return
         require(len(self.peers)<128,'PEER_LIMIT','Peer limit reached');self.peers.add(peer)
         if self.participation.mode!='recovery':
             self.send(peer,'swget',dumps({'after':'','limit':32}).decode())
-            self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
+            self._announce_market_capability(peer)
         if self.participation.may_make():
             ad=self.journal.setting('own_advertisement')
             if ad and ad['body']['expires_at']>self.now():self.send(peer,'swprov',dumps(ad).decode())
@@ -209,7 +216,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                     'CAPABILITY','Unsupported public market capability')
             first=peer not in self.market_peers;self.market_peers.add(peer)
             if first and self.participation.mode!='recovery':
-                self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
+                self._announce_market_capability(peer)
                 self._start_offer_page(peer)
             return
         if command in {'swoget','swopage','swoffer','sworeq'}:
