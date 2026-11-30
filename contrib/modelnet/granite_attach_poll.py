@@ -207,7 +207,12 @@ def main() -> int:
     models = listed.get("models") or []
     if not models:
         raise SystemExit("listmodels empty: %s" % listed)
-    m = models[0]
+    model_id = job.get("model_id")
+    if not model_id:
+        raise SystemExit("completed job did not report a model_id")
+    m = next((entry for entry in models if entry.get("model_id") == model_id), None)
+    if m is None:
+        raise SystemExit("completed model %s missing from catalog" % model_id)
     if int(m.get("bytes") or 0) != args.expect_bytes:
         raise SystemExit("bytes %s != %s" % (m.get("bytes"), args.expect_bytes))
     if m.get("seeded") is not True:
@@ -220,6 +225,7 @@ def main() -> int:
         "content_admission": m.get("content_admission"),
         "elapsed_poll_s": int(time.time() - t0),
         "job_id": job.get("job_id"),
+        "model_id": model_id,
     }))
     return 0
 
