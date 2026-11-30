@@ -73,7 +73,7 @@ class QualificationTest(unittest.TestCase):
             output = Path(temp)
             binary = output / "fixture.bin"
             binary.write_bytes(b"fixture")
-            cfg = {"candidate_build": {"btxd": str(binary), "sha256": hashlib.sha256(b"fixture").hexdigest(),
+            cfg = {"cases": [{"name": "settle"}], "candidate_build": {"btxd": str(binary), "sha256": hashlib.sha256(b"fixture").hexdigest(),
                                         "source_manifest_sha256": "fixture", "build_receipt": str(binary)},
                    "a": {"url": "http://localhost:1", "wallet": "a"},
                    "b": {"url": "http://localhost:2", "wallet": "b"},
