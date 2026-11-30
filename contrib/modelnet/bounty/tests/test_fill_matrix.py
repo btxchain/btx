@@ -49,6 +49,67 @@ class EvidenceMatrixTest(unittest.TestCase):
             self.assertEqual(["PASS","NOT_RUN"], [r["status"] for r in rows])
             self.assertEqual(receipt["evidence_sha256"], rows[0]["evidence_sha256"])
 
+    def test_external_log_refusal_and_staged_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "checkout"
+            suite = root / "contrib/modelnet/bounty/tests"
+            suite.mkdir(parents=True)
+            for name in ("build-evidence-from-e2e-all.py", "fill-matrix-from-evidence.py", "acceptance-matrix.csv"):
+                shutil.copyfile(Path(__file__).with_name(name), suite / name)
+            matrix = suite / "acceptance-matrix.csv"
+            initial_matrix = matrix.read_bytes()
+            episode = root / "episode.json"
+            initial_episode = b'{"previous": true}\n'
+            log_bytes = b"E2E_ALL PASS\n"
+
+            def produce(log):
+                return subprocess.run([sys.executable, str(suite / "build-evidence-from-e2e-all.py"),
+                                       str(log), str(episode)], capture_output=True, text=True)
+
+            def reconcile():
+                return subprocess.run([sys.executable, str(suite / "fill-matrix-from-evidence.py"),
+                                       str(episode)], capture_output=True, text=True)
+
+            for dirname in ("logs", "checkout-sibling"):
+                with self.subTest(external=dirname):
+                    external = Path(directory) / dirname / "run.log"
+                    external.parent.mkdir()
+                    external.write_bytes(log_bytes)
+                    episode.write_bytes(initial_episode)
+                    refused = produce(external)
+                    self.assertNotEqual(0, refused.returncode)
+                    self.assertIn("Copy the log inside the checkout", refused.stderr)
+                    self.assertEqual(initial_episode, episode.read_bytes())
+                    self.assertEqual(initial_matrix, matrix.read_bytes())
+                    self.assertEqual(log_bytes, external.read_bytes())
+
+            staged = root / "logs" / "run.log"
+            staged.parent.mkdir()
+            shutil.copyfile(Path(directory) / "logs" / "run.log", staged)
+            produced = produce(staged)
+            self.assertEqual(0, produced.returncode, produced.stderr)
+            rows = json.loads(episode.read_text())["rows"]
+            self.assertTrue(rows)
+            self.assertEqual({str(staged.relative_to(root))}, {r["evidence_path"] for r in rows})
+            self.assertEqual({hashlib.sha256(log_bytes).hexdigest()}, {r["evidence_sha256"] for r in rows})
+            accepted = reconcile()
+            self.assertEqual(0, accepted.returncode, accepted.stderr)
+            with matrix.open(newline="") as source:
+                status = {r["test_id"]: r["status"] for r in csv.DictReader(source)}
+            self.assertEqual("PASS", status["BOUNTY-RELEASE-008"])
+            accepted_matrix = matrix.read_bytes()
+            # A stale episode cannot advance the matrix after the log changes or moves.
+            staged.write_bytes(b"other log\n")
+            changed = reconcile()
+            self.assertNotEqual(0, changed.returncode)
+            self.assertIn("SHA-256 mismatch", changed.stderr)
+            self.assertEqual(accepted_matrix, matrix.read_bytes())
+            staged.unlink()
+            missing = reconcile()
+            self.assertNotEqual(0, missing.returncode)
+            self.assertIn("cannot read evidence log", missing.stderr)
+            self.assertEqual(accepted_matrix, matrix.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()
