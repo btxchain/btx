@@ -132,25 +132,48 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         driver=self.coordinator._driver(buy_asset);driver.ready()
         self._maker()  # create the production quote ledger before reserving public capacity
         env=self.public.publish(policy,sizes,kind,slots,ttl,str(driver.inventory()),self.now(),offer_id=offer_id)
-        self._publish_offer(env)
-        return {'offer':env,'advertised':True,'remote_liquidity_guaranteed':False}
+        delivery = self._publish_offer(env)
+        return {'offer':env,'advertised':delivery['peers_queued'] > 0,'remote_liquidity_guaranteed':False,
+                'committed_locally':True,'dissemination':delivery}
 
     def rpc_withdrawswapoffer(self,ctx,offer_id):
         self.authority.owner(ctx)
-        env=self.public.withdraw(hex32(offer_id),self.now());self._publish_offer(env)
-        return {'withdrawal':env,'requester_bound_commitments_preserved':True}
+        env=self.public.withdraw(hex32(offer_id),self.now())
+        return {'withdrawal':env,'requester_bound_commitments_preserved':True,
+                'committed_locally':True,'dissemination':self._publish_offer(env)}
 
     def rpc_getswapmakercapacity(self,ctx):
         self.authority.owner(ctx);return self.public.local_capacity(self.now())
 
     def _publish_offer(self,env,exclude=None):
         raw=dumps(env).decode()
-        for peer in sorted(self.market_peers):
-            if peer!=exclude:self.send(peer,'swoffer',raw)
+        # Local publish and withdrawal have already committed. Return their signed
+        # identity even when native dissemination fails. For forwarded records,
+        # preserve the existing receive-side error handling.
+        peers = self.market_peers.difference({exclude})
+        queued = 0
+        errors = 0
+        for peer in sorted(peers):
+            try:
+                if self.send(peer, 'swoffer', raw):
+                    queued += 1
+            except RuntimeError:
+                if exclude is not None:
+                    raise
+                errors += 1
+        catalog = 'unavailable'
         if self.shared_core:
             b=env['body']
-            self.shared_core('record',{'service':'swapnet','key':b['provider']+'|'+b['offer_id'],
-                                      'sequence':b['sequence'],'expires_at':b['expires_at'],'record':raw})
+            try:
+                result = self.shared_core('record', {'service':'swapnet','key':b['provider']+'|'+b['offer_id'],
+                                                     'sequence':b['sequence'],'expires_at':b['expires_at'],'record':raw})
+                catalog = 'recorded' if result.get('recorded') is True else 'refused'
+            except SwapError:
+                if exclude is not None:
+                    raise
+                catalog = 'error'
+        return {'peers_attempted':len(peers), 'peers_queued':queued, 'peer_errors':errors,
+                'shared_catalog':catalog}
 
     def _announce_market_capability(self,peer):
         self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())

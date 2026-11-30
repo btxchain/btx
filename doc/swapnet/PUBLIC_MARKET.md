@@ -37,3 +37,14 @@ A direct public-tier request is not broadcast to every node when a maker route i
 ## Failure records
 
 A signed explicit refusal is retained with its signer and request binding. Silence is a local timeout, not proof of maker malice. No automatic collateral penalty or global reputation ban is imposed. A provider can charge a wide spread; the recipient can decline. No official oracle, price floor, affiliated token or market-maker whitelist is required.
+
+## Publication and withdrawal results
+
+A successful local commit returns the signed offer or withdrawal and its offer ID.
+When `committed_locally` is true, inspect that ID before acting again. Publishing
+without an offer ID creates a new offer and can reserve additional firm capacity.
+`advertised` means at least one native peer queue accepted the announcement.
+The `dissemination` fields count the attempted queues, accepted enqueues and
+transport exceptions, and report whether the shared local catalog recorded the
+announcement. A peer enqueue does not confirm remote receipt.
+If the RPC response itself is lost, inspect the local offers before resubmitting.
