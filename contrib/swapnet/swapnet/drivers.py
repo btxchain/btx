@@ -76,6 +76,16 @@ class UTXODriver:
         self.adapter.check_chain();info=self.wallet('getwalletinfo')
         require(info.get('private_keys_enabled',True),'WALLET_READONLY','Funding wallet cannot sign')
         return True
+    def status_ready(self):
+        self.ready()
+        if self.family == 'btc' and self.watch is not self.wallet:
+            try:
+                self.watch('getwalletinfo')
+            except SwapError as error:
+                if error.code != 'CHAIN_RPC':
+                    raise
+                raise SwapError('WATCH_WALLET', 'Cannot read the configured Bitcoin watch wallet') from error
+        return True
     def clock(self):
         now=self.now();self.adapter.check_chain();height=self.rpc('getblockcount');tip=self.rpc('getbestblockhash')
         header=self.rpc('getblockheader',tip)
