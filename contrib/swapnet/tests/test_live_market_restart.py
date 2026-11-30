@@ -122,3 +122,83 @@ class RestartQualificationTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypatch):
+    import json
+
+    from swapnet.market_lifecycle import Participation
+
+    main = Lab.run_case.__globals__['main']
+    binary = tmp_path / 'btxd'
+    binary.write_bytes(b'disposable fixture')
+    config = tmp_path / 'lab.json'
+    trace = []
+    nodes = []
+
+    class MemoryJournal:
+        def __init__(self):
+            self.settings = {}
+
+        def setting(self, key, default=None):
+            return self.settings.get(key, default)
+
+        def set_setting(self, key, value):
+            self.settings[key] = value
+
+    class FixtureNode:
+        def __init__(self, cfg):
+            self.participation = Participation(MemoryJournal())
+            nodes.append(self)
+
+        def call(self, method, *args):
+            assert method == 'getblockchaininfo'
+            return {'chain': 'regtest'}
+
+        def market(self, method, values=None):
+            if method == 'setswapmode':
+                return self.participation.set(values['mode'])
+            if method == 'getswapnetworkinfo':
+                return {'automatic_spend_atoms': '0'}
+            if method == 'getswap':
+                return {'funding_broadcast': True, 'stage': 'complete'}
+            if method == 'listswapoperations':
+                return {'operations': [{'kind': 'fund'}]}
+            if method == 'exportswapreceipt':
+                return {}
+            raise AssertionError(method)
+
+    def start(lab, case, public):
+        trace.append((case['name'], lab.a.participation.mode, lab.b.participation.mode))
+        if case['name'] == 'forced-failure':
+            raise RuntimeError('fixture failure before trade')
+        lab.a.participation.require_trade()
+        lab.b.participation.require_make()
+        return lab.a, lab.b, case['name']
+
+    monkeypatch.setitem(main.__globals__, 'RPC', FixtureNode)
+    monkeypatch.setattr(Lab, 'start', start)
+    observed = []
+    for names in (['pause', 'settle'], ['settle', 'pause'], ['settle'], ['forced-failure', 'settle']):
+        cfg = {'a': {}, 'b': {}, 'miners': {}, 'cases': [
+            {'name': name, 'scenario': 'pause' if name == 'pause' else 'settle'} for name in names],
+            'candidate_build': {'btxd': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+                                'source_manifest_sha256': 'fixture', 'build_receipt': str(binary)}}
+        config.write_text(json.dumps(cfg))
+        trace.clear()
+        nodes.clear()
+        output = tmp_path / 'output'
+        monkeypatch.setattr(sys, 'argv', ['live_market.py', '--lab', str(config), '--output', str(output)])
+        assert main() == 2
+        report = json.loads((output / 'NATIVE_LIFECYCLE_REPORT.json').read_text())
+        verdicts = [report['tests'].get(name, {}).get('status') for name in names]
+        modes = [node.participation.mode for node in nodes]
+        assert not report['complete']
+        observed.append((list(trace), verdicts, modes))
+    print('case starts, verdicts, and final modes:', observed)
+    assert observed == [
+        ([('pause', 'maker', 'maker'), ('settle', 'maker', 'maker')], ['PASS', 'PASS'], ['maker', 'maker']),
+        ([('settle', 'maker', 'maker'), ('pause', 'maker', 'maker')], ['PASS', 'PASS'], ['recovery', 'recovery']),
+        ([('settle', 'maker', 'maker')], ['PASS'], ['maker', 'maker']),
+        ([('forced-failure', 'maker', 'maker')], ['FAIL', None], ['maker', 'maker']),
+    ]

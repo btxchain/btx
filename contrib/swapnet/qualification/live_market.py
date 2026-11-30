@@ -236,8 +236,15 @@ def main():
  report={'schema_version':1,'tests':{},'complete':False,'production_authorized':False,'test_driver':'real local RPC; no mocked chain substitution'}
  try:
   lab=Lab(cfg,a.output);lab.preflight()
+  previous_scenario = None
   for case in cfg['cases']:
-   try:report['tests'][case['name']]=lab.run_case(case)
+   try:
+    if previous_scenario == 'pause':
+     for node in (lab.a, lab.b):
+      node.market('setswapmode', {'mode': 'maker'})
+     lab.record('lab_maker_mode_restored', case=case['name'])
+    report['tests'][case['name']] = lab.run_case(case)
+    previous_scenario = case.get('scenario', 'settle')
    except Exception as e:report['tests'][case['name']]={'status':'FAIL','error':str(e)};break
  except Exception as e:report['preflight']={'status':'FAIL','error':str(e)}
  for name in UNTESTED_GATES:
