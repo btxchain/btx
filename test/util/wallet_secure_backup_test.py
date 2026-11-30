@@ -100,31 +100,36 @@ class WalletSecureBackupTest(unittest.TestCase):
                     return ""
                 raise AssertionError(f"unexpected text RPC {method}")
 
-        ctx = PlaintextFakeCLIContext()
-        warnings_handle = StringIO()
-        with tempfile.TemporaryDirectory() as tempdir:
-            wallet_dir = Path(tempdir) / "wallet"
-            result = wallet_secure_backup.export_wallet(
-                ctx,
-                "wallet",
-                wallet_dir,
-                unlock_timeout=30,
-                skip_viewing_keys=False,
-                warnings_handle=warnings_handle,
-            )
+        for wallet in ("wallet", "team/wallet"):
+            with self.subTest(wallet=wallet):
+                ctx = PlaintextFakeCLIContext()
+                warnings_handle = StringIO()
+                with tempfile.TemporaryDirectory() as tempdir:
+                    wallet_dir = Path(tempdir) / wallet
+                    result = wallet_secure_backup.export_wallet(
+                        ctx,
+                        wallet,
+                        wallet_dir,
+                        unlock_timeout=30,
+                        skip_viewing_keys=False,
+                        warnings_handle=warnings_handle,
+                    )
 
-            self.assertEqual(result["backup_file"], str(wallet_dir / "wallet.backup.dat"))
-            self.assertTrue(result["integrity_ok"])
-            self.assertEqual(result["integrity_warnings"], ["rehydrate after unlock"])
-            self.assertTrue((wallet_dir / "getbalances.json").is_file())
-            balances = (wallet_dir / "getbalances.json").read_text(encoding="utf-8")
-            self.assertIn('"trusted": "3.5"', balances)
-            integrity = (wallet_dir / "z_verifywalletintegrity.json").read_text(encoding="utf-8")
-            self.assertIn('"integrity_ok": true', integrity)
-            backup_index = next(i for i, call in enumerate(ctx.calls) if call[0] == "backupwallet")
-            integrity_index = next(i for i, call in enumerate(ctx.calls) if call[0] == "z_verifywalletintegrity")
-            self.assertLess(integrity_index, backup_index)
-            self.assertIn("rehydrate after unlock", warnings_handle.getvalue())
+                    self.assertEqual(result["backup_file"], str(wallet_dir / f"{wallet_dir.name}.backup.dat"))
+                    backup = next(call for call in ctx.calls if call[0] == "backupwallet")
+                    self.assertEqual(backup[1], (result["backup_file"],))
+                    self.assertEqual(backup[2]["wallet"], wallet)
+                    self.assertTrue(result["integrity_ok"])
+                    self.assertEqual(result["integrity_warnings"], ["rehydrate after unlock"])
+                    self.assertTrue((wallet_dir / "getbalances.json").is_file())
+                    balances = (wallet_dir / "getbalances.json").read_text(encoding="utf-8")
+                    self.assertIn('"trusted": "3.5"', balances)
+                    integrity = (wallet_dir / "z_verifywalletintegrity.json").read_text(encoding="utf-8")
+                    self.assertIn('"integrity_ok": true', integrity)
+                    backup_index = next(i for i, call in enumerate(ctx.calls) if call[0] == "backupwallet")
+                    integrity_index = next(i for i, call in enumerate(ctx.calls) if call[0] == "z_verifywalletintegrity")
+                    self.assertLess(integrity_index, backup_index)
+                    self.assertIn("rehydrate after unlock", warnings_handle.getvalue())
 
     def test_archive_export_passes_placeholder_wallet_passphrase_and_bool(self):
         ctx = FakeCLIContext()

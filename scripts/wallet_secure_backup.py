@@ -209,6 +209,7 @@ def export_wallet(
     skip_viewing_keys: bool,
     warnings_handle,
 ) -> dict[str, Any]:
+    backup_file = wallet_dir / f"{wallet_dir.name}.backup.dat"
     key_dir = wallet_dir / "shielded_viewing_keys"
     ensure_dir(wallet_dir)
     ensure_dir(key_dir)
@@ -224,7 +225,7 @@ def export_wallet(
         record_integrity_result(warnings_handle, wallet, integrity)
         write_json(wallet_dir / "z_verifywalletintegrity.json", integrity)
 
-        ctx.run_text("backupwallet", str(wallet_dir / f"{wallet}.backup.dat"), wallet=wallet)
+        ctx.run_text("backupwallet", str(backup_file), wallet=wallet)
         write_json(wallet_dir / "getwalletinfo.json", info)
         write_json(wallet_dir / "getbalances.json", ctx.run_json("getbalances", wallet=wallet))
         write_json(wallet_dir / "z_gettotalbalance.json", ctx.run_json("z_gettotalbalance", wallet=wallet))
@@ -262,7 +263,7 @@ def export_wallet(
         "private_keys_enabled": info.get("private_keys_enabled", True),
         "encrypted": "unlocked_until" in info,
         "unlocked_by_script": unlocked_by_script,
-        "backup_file": str(wallet_dir / f"{wallet}.backup.dat"),
+        "backup_file": str(backup_file),
         "export_dir": str(wallet_dir),
         "integrity_ok": bool(integrity.get("integrity_ok", False)),
         "integrity_warnings": integrity.get("warnings", []),
