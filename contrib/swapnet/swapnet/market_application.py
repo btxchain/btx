@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if decline:result={**result,'declined':decline}
         return result
 
+    def rpc_getswapbootstrapinfo(self,ctx):
+        info = super().rpc_getswapbootstrapinfo(ctx)
+        if not self.participation.info()['discovery_enabled']:
+            info['discovery'] = 'paused'
+        return info
+
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
                 'public_offer_protocol':1,'public_offer_peers':len(self.market_peers),
