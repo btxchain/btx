@@ -1,6 +1,6 @@
 # Journal migration, modes and rollback
 
-The extension adds public-offer, finite-slot, request, refusal and preview records to the maintained SQLite journal and advances `PRAGMA user_version` to **3**. Version 2 data is migrated additively. Unsupported versions fail closed. A pre-extension binary that accepts only 0/2 must refuse version 3 rather than ignoring financial capacity commitments. Do not reset the version flag manually.
+The public market adds offer, finite-slot, request, refusal and preview tables to the version 2 journal. Fresh and existing version 2 journals retain SQLite `PRAGMA user_version=2`. `getswaphealth.database_schema` reports that stored version. An unsupported journal version still stops startup. Before any rollback, [follow the maintenance procedure](MIGRATION_AND_ROLLBACK.md#rollback). The version number alone cannot tell you whether an older binary understands the current market records. Never reset the version flag manually.
 
 Before upgrading, export the [encrypted SwapNet recovery bundle](RECOVERY.md#backup) while the node is running and back up the native BTX wallet separately. Save both backups outside the installation and datadir, then stop the node cleanly and preserve the old application binaries. Backups and chain data are not replaced by the shared catalog. Source rollback cannot undo contracts or authorize a second payment.
 
