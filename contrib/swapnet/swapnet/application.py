@@ -336,7 +336,7 @@ class Application:
                 'raw_transactions_redacted':True}
     def rpc_getswaphealth(self,ctx):
         return {'audit_head':self.store.verify_audit(),'database_schema':2,'last_tick_error':self.last_tick_error,
-                'pending_outbox':len(self.journal.due(self.now(),2048)),'sessions':len(self.journal.all())}
+                'pending_outbox':self.journal.pending_outbox_count(),'sessions':len(self.journal.all())}
     def rpc_getswapbootstrapinfo(self,ctx):
         return {'mechanism':'existing_btx_peers','separate_seeds':False,'admitted_peers':len(self.peers),
                 'fabricated_liquidity':False,'discovery':'active' if self.peers else 'awaiting_compatible_peer'}
