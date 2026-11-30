@@ -132,6 +132,9 @@ class BlockDataCopier:
         return bytes(data)
 
     def writeBlock(self, inhdr, blk_hdr, rawblock):
+        expected_size, = struct.unpack("<I", inhdr[4:])
+        if len(blk_hdr) + len(rawblock) != expected_size:
+            sys.exit(f"Incomplete block data at height {self.blkCountOut}")
         blockSizeOnDisk = len(inhdr) + len(blk_hdr) + len(rawblock)
         if not self.fileOutput and ((self.outsz + blockSizeOnDisk) > self.maxOutSz):
             self.outF.close()
@@ -222,9 +225,8 @@ class BlockDataCopier:
                 print("Input file " + fname)
                 try:
                     self.inF = open(fname, "rb")
-                except IOError:
-                    print("Premature end of block data")
-                    return
+                except OSError as err:
+                    sys.exit(f"Cannot open {fname} after {self.blkCountOut} of {len(self.blkindex)} blocks: {err}")
 
             hdr_offset = self.inF.tell()
             inhdr = self.read_xored(self.inF, 8)
@@ -348,6 +350,6 @@ if __name__ == '__main__':
 
     # Block hash map won't be byte-reversed. Neither should the genesis hash.
     if not settings['genesis'] in blkmap:
-        print("Genesis block not found in hashlist")
+        sys.exit("Genesis block not found in hashlist")
     else:
         BlockDataCopier(settings, blkindex, blkmap).run()
