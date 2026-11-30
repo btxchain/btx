@@ -92,5 +92,9 @@ def main(argv=None):
  return 0
 if __name__=='__main__':
  try:raise SystemExit(main())
- except (OSError,ValueError,subprocess.TimeoutExpired) as e:
+ except subprocess.TimeoutExpired:
+  print('Native CLI timed out. The operation outcome is unknown. Check node state before retrying.',
+        file=sys.stderr)
+  raise SystemExit(1)
+ except (OSError,ValueError) as e:
   print(str(e),file=sys.stderr);raise SystemExit(1)
