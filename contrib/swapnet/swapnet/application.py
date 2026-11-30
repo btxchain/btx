@@ -350,7 +350,9 @@ class Application:
         require(r and not r[1] and loads(r[0])['principal']==ctx.name and loads(r[0])['asset']==m.buy_asset,'MANDATE_SCOPE','Maker mandate must cover local output asset and principal')
         for fee in (max_local_fee_atoms,refund_fee_atoms,claim_fee_atoms):atoms(fee,positive=True)
         require(atoms(refund_fee_atoms)<=atoms(max_local_fee_atoms),'FEE_CAP','Refund exceeds outgoing fee authorization')
-        self.coordinator._driver(m.sell_asset).ready();self.coordinator._driver(m.buy_asset).ready()
+        if enabled:
+            self.coordinator._driver(m.sell_asset).ready()
+            self.coordinator._driver(m.buy_asset).ready()
         items=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])!=(m.sell_asset,m.buy_asset)]
         if enabled:items.append({'market':asdict(m),'mandate_id':mandate_id,'principal':ctx.name,'wallet':ctx.wallet,
                                 'max_local_fee_atoms':max_local_fee_atoms,'refund_fee_atoms':refund_fee_atoms,'claim_fee_atoms':claim_fee_atoms})
