@@ -407,11 +407,13 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
             if candidates and attempt<len(candidates):
                 self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
-            else:
-                sent=0
-                for peer in sorted(self.market_peers):
-                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode());sent+=1
-                    if sent==8:break
+            elif self.market_peers:
+                peers = sorted(self.market_peers)
+                # After directed attempts, try the next group on each bounded retry.
+                fanout = 8
+                start = (attempt - len(candidates)) * fanout % len(peers)
+                for peer in (peers[start:] + peers[:start])[:fanout]:
+                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode())
             with self.store.transaction() as db:
                 db.execute('UPDATE sn_public_requests SET attempts=attempts+1,next_try=? WHERE request_id=?',(now+min(20,3*(attempt+1)),rid))
 
