@@ -126,6 +126,10 @@ class Journal:
             require(db.execute('SELECT count(*) FROM sn_outbox WHERE acknowledged=0').fetchone()[0]<2048,'OUTBOX_LIMIT','Outbox full')
             db.execute('INSERT OR IGNORE INTO sn_outbox VALUES(?,?,?,?,?,0,0)',(mid,recipient,command,dumps(packet),now))
         return mid
+    def pending_outbox_count(self):
+        with self.store.lock:
+            return self.store.db.execute('SELECT count(*) FROM sn_outbox WHERE acknowledged=0').fetchone()[0]
+
     def due(self,now,limit=32):
         with self.store.lock:
             rows=self.store.db.execute('SELECT id,recipient,command,body,attempts FROM sn_outbox WHERE acknowledged=0 AND next_try<=? ORDER BY next_try LIMIT ?',(now,limit)).fetchall()
