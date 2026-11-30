@@ -44,7 +44,22 @@ fi
 mkdir -p "${BACKUP_DIR}"
 
 timestamp="$(date +%Y%m%d-%H%M%S)"
-base="${BACKUP_DIR}/${WALLET}-${timestamp}"
+stem="${BACKUP_DIR}/${WALLET}-${timestamp}"
+# Reserve the name before opening any backup file. The reservation directory
+# sits beside the outputs, so ordinary backups keep their original flat layout.
+base="${stem}"
+if ! mkdir "${base}" 2>/dev/null; then
+  base="$(mktemp -d "${stem}-XXXXXX")"
+fi
+while :; do
+  previous=("${base}".*)
+  if [[ ! -e "${previous[0]:-}" && ! -L "${previous[0]:-}" ]]; then
+    break
+  fi
+  rmdir "${base}"
+  base="$(mktemp -d "${stem}-XXXXXX")"
+done
+trap 'rmdir "${base}"' EXIT
 bundle_dir="${base}.bundle"
 bundle_result="${base}.bundle.json"
 wallet_backup="${base}.sqlite.bak"
