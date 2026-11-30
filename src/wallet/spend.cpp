@@ -1667,11 +1667,17 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         CWallet& wallet,
         const std::vector<CRecipient>& vecSend,
         std::optional<unsigned int> change_pos,
-        const CCoinControl& coin_control,
+        const CCoinControl& coin_control_in,
         bool sign,
         bool* inputs_failed)
 {
     AssertLockHeld(wallet.cs_wallet);
+
+    // Inside the ML-DSA disable window CWallet::SignTransaction signs the
+    // SLH-DSA leaf. Size and fund the transaction for that leaf too, so the
+    // fee covers its larger witness and sigop cost.
+    CCoinControl coin_control{coin_control_in};
+    coin_control.m_preferred_pq_signing_algo = wallet.PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo);
 
     if (vecSend.empty()) {
         return util::Error{_("Transaction must have at least one recipient")};

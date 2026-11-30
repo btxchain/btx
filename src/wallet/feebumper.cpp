@@ -169,6 +169,9 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
 
     // We are going to modify coin control later, copy to reuse
     CCoinControl new_coin_control(coin_control);
+    // Size the replacement, also in the fee rate check below, for the leaf it
+    // is signed with: SLH-DSA inside the ML-DSA disable window.
+    new_coin_control.m_preferred_pq_signing_algo = wallet.PQSigningAlgoForNextBlock(new_coin_control.m_preferred_pq_signing_algo);
 
     LOCK(wallet.cs_wallet);
     errors.clear();
