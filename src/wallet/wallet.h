@@ -1105,6 +1105,12 @@ public:
     void SetBroadcastTransactions(bool broadcast) { fBroadcastTransactions = broadcast; }
     /** Return whether wallet-authored transactions for the next block require FIPS-205 SLH-DSA signatures. */
     bool SlhdsaFips205ForNextBlock() const;
+    /** Return the P2MR leaf preference for a transaction signed for the next block.
+     *  An explicit preference is returned unchanged. Without one, prefer SLH-DSA
+     *  once the mempool refuses ML-DSA spends for the next block (the ML-DSA
+     *  disable height and its relay window); otherwise std::nullopt, which keeps
+     *  the ML-DSA-first default. */
+    std::optional<PQAlgorithm> PQSigningAlgoForNextBlock(std::optional<PQAlgorithm> requested) const;
 
     /** Return whether transaction can be abandoned */
     bool TransactionCanBeAbandoned(const uint256& hashTx) const;

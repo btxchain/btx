@@ -322,6 +322,10 @@ public:
     //! Virtual bytes charged per sigop by relay policy (-bytespersigop).
     virtual unsigned int bytesPerSigOp() = 0;
 
+    //! Whether the mempool refuses ML-DSA-44 spends for the next block: from
+    //! the ML-DSA disable height minus the emergency relay window onward.
+    virtual bool isMLDSADisallowedForNextBlock() = 0;
+
     //! Check if any block has been pruned.
     virtual bool havePruned() = 0;
 
