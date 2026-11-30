@@ -70,15 +70,29 @@ export function swapnetWorkspace(app){
   const c=context(),action=controls(c);
   const panel=box('Public maker offers',note('Signed firm offers reserve capacity at the maker. They are not collateralized guarantees. Indicative offers may change when quoted.'));
   content.replaceChildren(panel);
-  let cursor='';const records=[];
+  let cursor='',pageError=null;const records=[];
   try{
    for(let pages=0;pages<32;pages++){
-    const page=await read('listswappublicoffers',{after:cursor,limit:64},c);records.push(...(page.offers||[]));
+    let page;
+    try{
+     page=await read('listswappublicoffers',{after:cursor,limit:64},c);
+    }catch(e){
+     if(!current(c))return;
+     pageError=e?.message||'Catalog read failed.';
+     break;
+    }
+    records.push(...(page.offers||[]));
     if(!page.next_cursor)break;cursor=page.next_cursor;
     if(pages===31)panel.append(note('Display reached its bounded page limit. More records may exist.'));
    }
+   if(!current(c))return;
    const rows=offerRows({offers:records});
-   if(!rows.length)panel.append(note('No live public offers are known. Discovery remains active. No liquidity is invented. Connect an invitation or use a private request for a known pair.'));
+   if(pageError){
+    const message=rows.length?'Public offers are partial. Refresh to retry.':'Public offers could not be loaded completely.';
+    panel.append(note(`${message} ${pageError}`,'warning'));
+   }else if(!rows.length){
+    panel.append(note('No live public offers are known. Discovery remains active. No liquidity is invented. Connect an invitation or use a private request for a known pair.'));
+   }
    for(const row of rows){
     const request=action('Request exact signed quote',()=>reviewed('requestpublicswapquote',
       {provider:row.provider,offer_id:row.offerId,tier:row.tier},async r=>{selectedRequest=r.request_id;await showQuotes();}));
