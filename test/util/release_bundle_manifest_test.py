@@ -192,6 +192,33 @@ class ReleaseBundleManifestTest(unittest.TestCase):
                     ]
                 )
 
+    def test_retry_collection_after_missing_platform(self):
+        self._bypass_archive_gate()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            bundle = root / "bundle"
+            args = ["--output-dir", str(bundle), "--source", str(inputs), "--required-platform", "linux-x86_64"]
+            (inputs / "release-notes.txt").write_text("release notes")
+            with self.assertRaisesRegex(ValueError, "Missing required platform assets"):
+                self.module.main(args)
+            self.assertFalse(bundle.exists() and any(bundle.iterdir()))
+
+            archive = inputs / "btx-29.2-x86_64-linux-gnu.tar.gz"
+            archive.write_bytes(b"archive fixture")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main(args), 0)
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertTrue((bundle / "SHA256SUMS").is_file())
+            manifest = json.loads((bundle / "btx-release-manifest.json").read_text())
+            self.assertIn("linux-x86_64", manifest["platform_assets"])
+            sentinel = bundle / "operator.txt"
+            sentinel.write_text("keep")
+            with self.assertRaisesRegex(FileExistsError, "not empty"):
+                self.module.main(args)
+            self.assertEqual(sentinel.read_text(), "keep")
+
     def test_main_accepts_stable_matrix_and_includes_optional_platforms(self):
         self._bypass_archive_gate()
         with tempfile.TemporaryDirectory() as tmpdir:
