@@ -38,7 +38,7 @@ class LinearizeDataTest(unittest.TestCase):
                     (work / f"blk{index:05d}.dat").write_bytes(source)
                 (work / "hashes").write_text(f"{first_hash}\n{second_hash}\n", encoding="ascii")
                 (work / "export.cfg").write_text(
-                    f"genesis={genesis}\nnetmagic=fabfb5da\ninput={work}\nhashlist=hashes\noutput_file=bootstrap.dat\n",
+                    f"genesis={genesis}\nnetmagic=fabfb5da\nblock_header_sz=80\ninput={work}\nhashlist=hashes\noutput_file=bootstrap.dat\n",
                     encoding="ascii",
                 )
                 script = Path(__file__).resolve().with_name("linearize-data.py")
