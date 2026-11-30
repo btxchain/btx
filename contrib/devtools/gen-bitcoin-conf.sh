@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+set -euo pipefail
 export LC_ALL=C
 TOPDIR=${TOPDIR:-$(git rev-parse --show-toplevel)}
 BUILDDIR=${BUILDDIR:-$TOPDIR/build}
@@ -14,7 +15,7 @@ EXAMPLE_CONF_FILE=${EXAMPLE_CONF_FILE:-$SHARE_EXAMPLES_DIR/btx.conf}
 [ ! -x "$BTXD" ] && echo "$BTXD not found or not executable." && exit 1
 
 DIRTY=""
-VERSION_OUTPUT=$($BTXD --version)
+VERSION_OUTPUT=$("$BTXD" --version)
 if [[ $VERSION_OUTPUT == *"dirty"* ]]; then
   DIRTY="${DIRTY}${BTXD}\n"
 fi
@@ -24,6 +25,11 @@ then
   echo -e "WARNING: $BTXD was built from a dirty tree.\n"
   echo -e "To safely generate a btx.conf file, please commit your changes to $BTXD, rebuild, then run this script again.\n"
 fi
+
+# Read the entire help text successfully before opening the destination.
+help_output="$(mktemp)"
+trap 'rm -f "$help_output"' EXIT
+"$BTXD" --help > "$help_output"
 
 echo 'Generating example btx.conf file in share/examples/'
 
@@ -49,8 +55,7 @@ EOF
 # parse the output from btxd --help
 # adding newlines is a bit funky to ensure portability for BSD
 # see here for more details: https://stackoverflow.com/a/24575385
-${BTXD} --help \
-    | sed '1,/Options:/d' \
+sed '1,/Options:/d' "$help_output" \
     | sed -E '/^[[:space:]]{2}-help/,/^[[:space:]]*$/d' \
     | sed -E 's/^[[:space:]]{2}\-/#/' \
     | sed -E 's/^[[:space:]]{7}/# /' \
