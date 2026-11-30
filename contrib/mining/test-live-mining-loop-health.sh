@@ -1035,15 +1035,18 @@ esac
 EOF
 chmod +x "${TMPDIR}/fake-cli-launch-cwd"
 
-STATE_DIR="${STATE_DIR}" \
-BTX_MINING_CLI="${TMPDIR}/fake-cli-launch-cwd" \
-BTX_MINING_MAX_LOOPS=2 \
-BTX_MINING_START_VERIFY_SECS=0 \
-/bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
-  --results-dir="${RESULTS_DIR}" \
-  --address-file="${TMPDIR}/address.txt" \
-  --sleep=0 \
-  --launch-cwd="${LAUNCH_CWD}" >/dev/null
+(
+  cd "${TMPDIR}"
+  STATE_DIR="${STATE_DIR}" \
+  BTX_MINING_CLI="./fake-cli-launch-cwd" \
+  BTX_MINING_MAX_LOOPS=2 \
+  BTX_MINING_START_VERIFY_SECS=0 \
+  /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
+    --results-dir=results-launch-cwd \
+    --address-file=address.txt \
+    --sleep=0 \
+    --launch-cwd=stable-launch-cwd >/dev/null
+)
 
 for _ in 1 2 3 4 5; do
   [[ -f "${STATE_DIR}/cwd.txt" ]] && break
