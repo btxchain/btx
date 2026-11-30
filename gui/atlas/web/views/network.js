@@ -107,7 +107,11 @@ export function networkView(app) {
     const graph = buildGraph(sources, {privacy});
     const models = graph.nodes.filter(node => node.network === 'models').map(node => ({label: node.label, state: node.state, id: node.id}));
     modelHost.replaceChildren(table(models, ['label', 'state'], {onSelect: row => app.focus(row.id), empty:'No model peers observed.'}));
-    app.mempoolSamples = sessionSamples(app.mempoolSamples, info, Date.now());
+    const observation = sources.getmempoolinfo;
+    if (observation && observation !== app.lastMempoolObservation) {
+      app.mempoolSamples = sessionSamples(app.mempoolSamples, info, Date.now());
+      app.lastMempoolObservation = observation;
+    }
     const samples = app.mempoolSamples;
     const peak = Math.max(1, ...samples.map(sample => sample.size));
     mempoolHost.replaceChildren(samples.length ? el('div', {class:'mempool-bars', role:'img', 'aria-label':`${samples.length} mempool samples this session`}, ...samples.map(sample => el('span', {style:`height:${Math.max(4, Math.round(sample.size / peak * 48))}px`, title:`${sample.size} transactions`}))) : note('No mempool sample yet.'));
