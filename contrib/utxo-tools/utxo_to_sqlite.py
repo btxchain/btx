@@ -122,10 +122,6 @@ def main():
         print(f"Error: provided output file '{args.outfile}' already exists.")
         sys.exit(1)
 
-    # create database table
-    con = sqlite3.connect(args.outfile)
-    con.execute("CREATE TABLE utxos(txid TEXT, vout INT, value INT, coinbase INT, height INT, scriptpubkey TEXT)")
-
     # read metadata (magic bytes, version, network magic, block hash, UTXO count)
     f = open(args.infile, 'rb')
     magic_bytes = f.read(5)
@@ -143,6 +139,10 @@ def main():
     network_string = NET_MAGIC_BYTES.get(network_magic, f"unknown network ({network_magic.hex()})")
     print(f"UTXO Snapshot for {network_string} at block hash "
           f"{block_hash[::-1].hex()[:32]}..., contains {num_utxos} coins")
+
+    # create database table
+    con = sqlite3.connect(args.outfile)
+    con.execute("CREATE TABLE utxos(txid TEXT, vout INT, value INT, coinbase INT, height INT, scriptpubkey TEXT)")
 
     start_time = time.time()
     write_batch = []
