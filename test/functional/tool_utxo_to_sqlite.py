@@ -108,7 +108,7 @@ class UtxoToSqliteTest(BitcoinTestFramework):
         output_filename = os.path.join(self.options.tmpdir, "utxos.sqlite")
         base_dir = self.config["environment"]["SRCDIR"]
         utxo_to_sqlite_path = os.path.join(base_dir, "contrib", "utxo-tools", "utxo_to_sqlite.py")
-        subprocess.run([sys.executable, utxo_to_sqlite_path, input_filename, output_filename],
+        subprocess.run([sys.executable, utxo_to_sqlite_path, "--transparent-only", input_filename, output_filename],
                        check=True, stderr=subprocess.STDOUT)
 
         self.log.info('Verify that both UTXO sets match by comparing their MuHash')
@@ -121,10 +121,10 @@ class UtxoToSqliteTest(BitcoinTestFramework):
             fifo_filename = os.path.join(self.options.tmpdir, "utxos.fifo")
             os.mkfifo(fifo_filename)
             output_direct_filename = os.path.join(self.options.tmpdir, "utxos_direct.sqlite")
-            p = subprocess.Popen([sys.executable, utxo_to_sqlite_path, fifo_filename, output_direct_filename],
+            p = subprocess.Popen([sys.executable, utxo_to_sqlite_path, "--transparent-only", fifo_filename, output_direct_filename],
                                  stderr=subprocess.STDOUT)
             node.dumptxoutset(fifo_filename, "latest")
-            p.wait(timeout=10)
+            assert_equal(p.wait(timeout=10), 0)
             muhash_direct_sqlite = calculate_muhash_from_sqlite_utxos(output_direct_filename)
             assert_equal(muhash_sqlite, muhash_direct_sqlite)
             os.remove(fifo_filename)
