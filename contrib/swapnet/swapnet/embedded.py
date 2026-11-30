@@ -69,7 +69,7 @@ class Host:
             except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
         self.app=MarketApplication(self.store,self.network,self.identity,self.vault,self.drivers,self.send,
                              configure_asset=self.configure_asset,wallet_info=self.wallet_info,
-                             clear_startup_error=lambda asset:self.startup_errors.pop(asset,None),
+                             clear_startup_error=self.clear_startup_error,
                              export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
                              client_version=self.config.get('client_version'),
                              startup_mode=self.config.get('market_startup_mode') or None,
@@ -79,6 +79,11 @@ class Host:
         # btxd refuses native RPC until this host is built (RPC warmup), so
         # reserved funding inputs are locked again from the first ticks.
         self._relock_pending=set(self.drivers)
+    def clear_startup_error(self, asset):
+        self.startup_errors.pop(asset, None)
+        if asset.startswith('btc:'):
+            self.startup_errors.pop('bitcoin_auto', None)
+
     def native(self,method,*params):return self._call('',method,params)
     def selected_wallet(self):
         wallets=self.native('listwallets')
