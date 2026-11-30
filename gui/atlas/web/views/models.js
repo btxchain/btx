@@ -12,7 +12,17 @@ export function modelsView(app){
  const query=el('input',{type:'search',placeholder:'Search locally known models…','aria-label':'Model search'}),scope=el('select',{},el('option',{value:'LOCAL'},'Local catalogue'),el('option',{value:'NETWORK'},'Network search — explicit disclosure')),results=el('div'),tabs=el('nav',{class:'tabs'});let selected='Catalogue',transferPaint=0;
  const names=['Catalogue','Downloads','Shared','Collections','Preservation','Peers','Identity','Capabilities'];
  function transferView(envelope){
-  return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:row=>dialog('Transfer',el('div',{},jsonView(row,{open:true}),button('Inspect native job',()=>operationDialog(app,'getmodeljob',[row.job_id])),button('Cancel job — native review',()=>operationDialog(app,'cancelmodeljob',[row.job_id]))))}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
+  const showTransfer=row=>{
+   const detail=el('div',{},jsonView(row,{open:true}));
+   if(typeof row.job_id==='string'&&row.job_id.trim()){
+    detail.append(button('Inspect native job',()=>operationDialog(app,'getmodeljob',[row.job_id])),
+     button('Cancel job — native review',()=>operationDialog(app,'cancelmodeljob',[row.job_id])));
+   }else{
+    detail.append(note('This model has no native transfer job.'));
+   }
+   dialog('Transfer',detail);
+  };
+  return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:showTransfer}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
  }
  const renderRows=data=>{const rows=sourceRows(data);results.replaceChildren(note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.'),table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m)}));};
  const search=button('Search',async()=>{search.disabled=true;try{const p=[{text:query.value,scope:scope.value,limit:100}];if(scope.value==='NETWORK'){const prepared=await app.bridge.prepare('searchmodels',p);renderRows((await app.bridge.execute(prepared.id)).result);}else renderRows((await app.bridge.read('searchmodels',p)).result);}catch(e){results.replaceChildren(note(e.message,'danger'));}finally{search.disabled=false;}},'primary');
