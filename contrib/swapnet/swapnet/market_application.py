@@ -81,7 +81,11 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         return {**result,'pending_authorized_swaps_continue':True}
 
     def rpc_getswaphealth(self,ctx):
-        return {**super().rpc_getswaphealth(ctx),'database_schema':3,'downgrade_requires_explicit_migration':True}
+        health = super().rpc_getswaphealth(ctx)
+        with self.store.lock:
+            health['database_schema'] = self.store.db.execute('PRAGMA user_version').fetchone()[0]
+        health['downgrade_requires_explicit_migration'] = True
+        return health
 
     def rpc_getswapquotes(self,ctx,request_id):
         result=self.service.rpc_getswapquotes(self._context(ctx),request_id)
