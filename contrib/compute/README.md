@@ -36,6 +36,7 @@ The worker pipes the job JSON into `reference-job-runner.py` and submits the
 ```
 python3 contrib/compute/reference-access-gate.py \
   --regtest --datadir "$DATADIR" --grant grant.json \
+  --trusted-issuer "<provider-pubkey>" \
   --subject "<subject-pubkey>" --resource "urn:btx:pwc:demo-model" --json
 ```
 
