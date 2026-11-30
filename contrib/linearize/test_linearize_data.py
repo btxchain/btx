@@ -22,29 +22,39 @@ class LinearizeDataTest(unittest.TestCase):
     def test_complete_and_incomplete_exports(self):
         first_hash, first = record(1)
         second_hash, second = record(2)
+        incomplete = "Incomplete block data at height 1"
         cases = [
-            ("complete", second + first, first_hash, True),
-            ("missing tail", first, first_hash, False),
-            ("truncated tail", first + second[:-1], first_hash, False),
-            ("wrong genesis", first + second, "0" * 64, False),
+            ("complete", [first + second], first_hash, "", first + second),
+            ("out of order", [second + first], first_hash, "", first + second),
+            ("missing tail", [first], first_hash, "missing file", first),
+            ("truncated tail", [first + second[:-1]], first_hash, incomplete, first),
+            ("truncated cached block", [second[:-1], first], first_hash, incomplete, first),
+            ("wrong genesis", [first + second], "0" * 64, "Genesis block not found in hashlist", None),
         ]
-        for name, source, genesis, complete in cases:
+        for name, files, genesis, error, expected_output in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
-                (work / "blk00000.dat").write_bytes(source)
+                for index, source in enumerate(files):
+                    (work / f"blk{index:05d}.dat").write_bytes(source)
                 (work / "hashes").write_text(f"{first_hash}\n{second_hash}\n", encoding="ascii")
                 (work / "export.cfg").write_text(
-                    f"genesis={genesis}\nnetmagic=fabfb5da\ninput=.\nhashlist=hashes\noutput_file=bootstrap.dat\n",
+                    f"genesis={genesis}\nnetmagic=fabfb5da\ninput={work}\nhashlist=hashes\noutput_file=bootstrap.dat\n",
                     encoding="ascii",
                 )
                 script = Path(__file__).resolve().with_name("linearize-data.py")
-                run = subprocess.run([sys.executable, script, "export.cfg"], cwd=work, capture_output=True, timeout=5)
-                if complete:
-                    self.assertEqual(run.returncode, 0, run.stderr)
-                    self.assertEqual((work / "bootstrap.dat").read_bytes(), first + second)
+                run = subprocess.run([sys.executable, script, "export.cfg"], cwd=work, capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, 1 if error else 0, run.stderr)
+                if error == "missing file":
+                    self.assertTrue(run.stderr.startswith(f"Cannot open {work / 'blk00001.dat'} after 1 of 2 blocks: "), run.stderr)
+                    self.assertEqual(len(run.stderr.splitlines()), 1, run.stderr)
                 else:
-                    self.assertNotEqual(run.returncode, 0)
-                    self.assertTrue(run.stderr)
+                    self.assertEqual(run.stderr.strip(), error)
+                self.assertNotIn("Traceback", run.stderr)
+                output = work / "bootstrap.dat"
+                if expected_output is None:
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(output.read_bytes(), expected_output)
 
 
 if __name__ == "__main__":
