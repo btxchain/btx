@@ -42,7 +42,16 @@ export function settingsView(app){
   if(raw!==''&&next===''){templateNote.replaceChildren(note('The transaction link template was not kept.','danger'));template.value=txExplorerTemplate(typeof app.preferences.txExplorer==='string'?app.preferences.txExplorer:'');return;}
   app.preferences.txExplorer=next;app.savePreferences();template.value=next;templateNote.replaceChildren();
  });
- const readHelp=button('Read node command-line help',async()=>{try{const result=await app.bridge.read('help');helpOut.replaceChildren();dialog('Node command-line help',jsonView(result,{open:true}));}catch(e){helpOut.replaceChildren(note(e.message||String(e),'danger'));}});
+ const readHelp=button('Read node RPC help',async()=>{
+   try {
+     const reply=await app.bridge.read('help');
+     if(typeof reply?.result!=='string')throw Error('RPC help text is unavailable.');
+     helpOut.replaceChildren();
+     dialog(reply.synthetic?'Demo RPC help':'Node RPC help',jsonView(reply.result,{open:true,title:'RPC commands'}));
+   } catch(e) {
+     helpOut.replaceChildren(note(e.message||String(e),'danger'));
+   }
+ });
  root.append(el('section',{class:'panel'},el('h2',{},'About this interface'),el('div',{class:'fields'},...[['Name',facts.name],['Role',facts.role],['Qualification',facts.qualification],['Spends',facts.spends]].map(([label,value])=>el('p',{},el('span',{},label),': ',value))),note('The Qt client remains available until the native gates are run.'),el('div',{class:'row'},readHelp),helpOut,field('Transaction link template',template,'It is local to Atlas, replaces %s with a transaction id, and is not a node setting.'),templateNote,note('First run. The data directory and RPC cookie are chosen in the native dialogs. Atlas does not create a chain and does not migrate a wallet by copying files.')));
  return root;
 }
