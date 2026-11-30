@@ -361,8 +361,8 @@ def stage_file(source: Path, dest_dir: Path, *, dest_name: str | None = None) ->
     return destination
 
 
-def collect_sources(sources: list[str], dest_dir: Path) -> list[tuple[str, Path]]:
-    staged: list[tuple[str, Path]] = []
+def collect_sources(sources: list[str], dest_dir: Path, required_platforms: list[str] | None = None) -> list[tuple[str, Path]]:
+    inputs: list[tuple[str, Path]] = []
     seen_names: set[str] = set()
 
     for raw_source in sources:
@@ -375,10 +375,13 @@ def collect_sources(sources: list[str], dest_dir: Path) -> list[tuple[str, Path]
                     f"Duplicate asset name after flattening: {item.name} (from {item})"
                 )
             seen_names.add(item.name)
-            staged_path = stage_file(item, dest_dir)
-            staged.append((str(item), staged_path))
+            inputs.append((str(item), item))
 
-    return staged
+    # Only the source archives can supply a required platform. Check their
+    # flattened names before copying anything into the release directory.
+    if required_platforms is not None:
+        validate_required_platforms(collect_platform_assets(inputs), required_platforms)
+    return [(source, stage_file(path, dest_dir)) for source, path in inputs]
 
 
 def stage_snapshot_artifacts(args: argparse.Namespace, dest_dir: Path) -> list[tuple[str, Path]]:
@@ -609,7 +612,7 @@ def main(argv: list[str]) -> int:
     ensure_empty_dir(bundle_dir)
 
     staged_assets: list[tuple[str, Path]] = []
-    staged_assets.extend(collect_sources(list(args.source), bundle_dir))
+    staged_assets.extend(collect_sources(list(args.source), bundle_dir, args.required_platform))
     staged_assets.extend(stage_snapshot_artifacts(args, bundle_dir))
     attestation_staged, attestation_assets = stage_attestation_artifacts(
         list(args.attestations_dir),
