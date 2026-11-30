@@ -265,7 +265,9 @@ class Application:
     def rpc_listswapassets(self,ctx):
         out=[]
         for asset,d in self.drivers.items():
-            try:d.ready();ready=True;reason=None
+            try:
+                getattr(d, 'status_ready', d.ready)()
+                ready=True;reason=None
             except SwapError as e:ready=False;reason=e.code
             out.append({'asset':asset,'family':d.family,'ready':ready,'reason':reason})
         return {'assets':out,'unknown_assets_enabled':False}
