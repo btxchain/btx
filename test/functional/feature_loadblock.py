@@ -43,7 +43,6 @@ class LoadblockTest(BitcoinTestFramework):
         cfg_file = data_dir / "linearize.cfg"
         bootstrap_file = Path(self.options.tmpdir) / "bootstrap.dat"
         genesis_block = self.nodes[0].getblockhash(0)
-        block_header_size = len(bytes.fromhex(self.nodes[0].getblockheader(genesis_block, False)))
         blocks_dir = self.nodes[0].blocks_path
         hash_list = tempfile.NamedTemporaryFile(dir=data_dir,
                                                 mode='w',
@@ -60,7 +59,6 @@ class LoadblockTest(BitcoinTestFramework):
             cfg.write(f"output_file={bootstrap_file}\n")
             cfg.write("max_height=100\n")
             cfg.write("netmagic=fabfb5da\n")
-            cfg.write(f"block_header_sz={block_header_size}\n")
             cfg.write(f"input={blocks_dir}\n")
             cfg.write(f"genesis={genesis_block}\n")
             cfg.write(f"hashlist={hash_list.name}\n")

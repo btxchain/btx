@@ -311,9 +311,9 @@ if __name__ == '__main__':
     settings['rev_hash_bytes'] = settings['rev_hash_bytes'].lower()
 
     if 'netmagic' not in settings:
-        settings['netmagic'] = 'f9beb4d9'
+        settings['netmagic'] = 'b7545801'
     if 'genesis' not in settings:
-        settings['genesis'] = '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
+        settings['genesis'] = '75a998a39d2d6e25a9ca7de2cc659309c4105839c06cd435ba2b1aabf0fa4601'
     if 'input' not in settings:
         settings['input'] = 'input'
     if 'hashlist' not in settings:
@@ -329,7 +329,7 @@ if __name__ == '__main__':
     if 'debug_output' not in settings:
         settings['debug_output'] = 'false'
     if 'block_header_sz' not in settings:
-        settings['block_header_sz'] = 80
+        settings['block_header_sz'] = 182
 
     settings['max_out_sz'] = int(settings['max_out_sz'])
     settings['split_timestamp'] = int(settings['split_timestamp'])
