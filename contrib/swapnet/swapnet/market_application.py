@@ -5,6 +5,7 @@ settlement authority. This layer adds discovery, public offers and explicit UX.
 """
 from __future__ import annotations
 from dataclasses import asdict
+from itertools import islice
 import secrets
 
 from .application import Application as BaseApplication, METHODS as BASE_METHODS
@@ -32,6 +33,7 @@ MARKET_METHODS={
 }
 MARKET_COMMANDS=frozenset({'swcap','swoget','swopage','swoffer','sworeq'})
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
+READINESS_PAIR_LIMIT = 100
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,setup_bitcoin=None,
@@ -100,14 +102,15 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         assets=super().rpc_listswapassets(ctx)
         ready={a['asset'] for a in assets['assets'] if a['ready']}
         advertised=[]
-        for env in self.public.page(self.now(),limit=100)['offers']:
-            b=env['body']
-            advertised.append({'sell_asset':b['sell_asset'],'buy_asset':b['buy_asset'],
-                               'verifiers_ready':b['sell_asset'] in ready and b['buy_asset'] in ready})
+        pairs = self.public.offer_counts_by_pair(self.now())
+        for sell_asset, buy_asset in islice(pairs, READINESS_PAIR_LIMIT):
+            advertised.append({'sell_asset': sell_asset, 'buy_asset': buy_asset,
+                               'verifiers_ready': sell_asset in ready and buy_asset in ready})
         return {'participation':self.participation.info(),'wallet_loaded':wallet.get('wallet_loaded',False),
                 'wallet_warning':wallet.get('wallet_warning'),'assets':assets['assets'],
                 'advertised_pairs':advertised,'peer_count':len(self.peers),
-                'configured_verifiers_required':True,'public_offer_count':len(advertised),
+                'configured_verifiers_required':True,'public_offer_count':sum(pairs.values()),
+                'advertised_pair_count':len(pairs),'advertised_pairs_truncated':len(pairs)>READINESS_PAIR_LIMIT,
                 'automatic_spend_atoms':'0','fiat_supported':False}
 
     def rpc_listswappublicoffers(self,ctx,after='',limit=32,sell_asset=None,buy_asset=None):

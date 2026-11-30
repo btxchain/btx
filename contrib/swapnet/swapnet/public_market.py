@@ -7,6 +7,7 @@ All database methods use the production Store transaction/lock contracts.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict
 import secrets
 from typing import Any, Callable
@@ -269,19 +270,35 @@ class PublicMarket:
             require(now<b['expires_at'] and not b['withdrawn'],'OFFER_EXPIRED','Offer is expired or withdrawn')
         return env
 
+    def _catalog(self, now: int, *, after: str = '', include_withdrawn: bool = False):
+        with self.store.lock:
+            records = self.store.db.execute(
+                'SELECT provider,offer_id,body FROM sn_public_offers '
+                'WHERE expires>? ORDER BY provider,offer_id', (now,),
+            ).fetchall()
+        for provider, offer_id, data in records:
+            key = provider + '|' + offer_id
+            if key <= after:
+                continue
+            envelope = loads(data)
+            if include_withdrawn or not envelope['body']['withdrawn']:
+                yield key, envelope
+
+    def offer_counts_by_pair(self, now: int) -> Counter:
+        counts = Counter()
+        for _, envelope in self._catalog(now):
+            body = envelope['body']
+            counts[body['sell_asset'], body['buy_asset']] += 1
+        return counts
+
     def page(self, now: int, *, after: str = '', limit: int = 32,
              sell_asset: str | None = None, buy_asset: str | None = None,
              include_withdrawn: bool = False) -> dict:
         integer(limit,lo=1,hi=100)
         require(type(after) is str and len(after)<=600,'CURSOR','Invalid catalog cursor')
         rows=[]
-        with self.store.lock:
-            raw=self.store.db.execute('SELECT provider,offer_id,body FROM sn_public_offers WHERE expires>? ORDER BY provider,offer_id',(now,)).fetchall()
-        for provider,oid,data in raw:
-            key=provider+'|'+oid
-            if key<=after:continue
-            env=loads(data);b=env['body']
-            if not include_withdrawn and b['withdrawn']:continue
+        for key,env in self._catalog(now,after=after,include_withdrawn=include_withdrawn):
+            b=env['body']
             if sell_asset is not None and b['sell_asset']!=sell_asset:continue
             if buy_asset is not None and b['buy_asset']!=buy_asset:continue
             rows.append((key,env))
