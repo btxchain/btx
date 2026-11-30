@@ -1,0 +1,117 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {buttonNamed, findAll, fire, installDom, settle} from './dom-stub.mjs';
+import {swapnetWorkspace} from '../web/views/swapnet-workspace.js';
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return {promise, resolve};
+}
+
+function mount(t) {
+  installDom();
+  const reads = [];
+  const replies = {
+    listwallets: [],
+    getswapnetworkinfo: {},
+    getswapreadiness: {ready: true},
+    getswapmode: {mode: 'observe', discovery_enabled: true},
+    getswapauthinfo: {},
+    listswappublicoffers: {offers: []},
+    listswaps: {swaps: [{swap_id: 'sample-swap', stage: 'committed'}]},
+  };
+  const bridge = {
+    epoch: 1,
+    async read(method) {
+      reads.push(method);
+      assert.ok(Object.hasOwn(replies, method), method);
+      return {result: await replies[method]};
+    },
+    prepare: () => assert.fail('Status refresh must not prepare an operation'),
+    execute: () => assert.fail('Status refresh must not execute an operation'),
+  };
+  const root = swapnetWorkspace({bridge});
+  t.after(() => root.dispose());
+  return {
+    root, reads, replies,
+    async click(name) {
+      const target = buttonNamed(root, name);
+      assert.ok(target, name);
+      fire(target, 'click');
+      await settle();
+    },
+    field: name => findAll(root, node => node.getAttribute('aria-label') === name)[0],
+  };
+}
+
+test('Refresh updates activity in place and preserves the current form', async t => {
+  const ui = mount(t);
+  await settle();
+  await ui.click('Swaps & recovery');
+  assert.match(ui.root.textContent, /committed · sample-swap/);
+  const input = ui.field('Confirm recovery passphrase');
+  assert.ok(input);
+  input.value = 'disposable test input';
+  ui.replies.listswaps = {swaps: [{swap_id: 'sample-swap', stage: 'complete'}]};
+  await ui.click('Refresh');
+  assert.match(ui.root.textContent, /Swaps and recovery/);
+  assert.match(ui.root.textContent, /complete · sample-swap/);
+  assert.doesNotMatch(ui.root.textContent, /committed · sample-swap/);
+  assert.equal(ui.field('Confirm recovery passphrase'), input);
+  assert.equal(input.value, 'disposable test input');
+  assert.equal(ui.reads.filter(method => method === 'listswaps').length, 2);
+});
+
+test('Refresh updates readiness without replacing the open verifier form', async t => {
+  const ui = mount(t);
+  await settle();
+  await ui.click('Verifier setup');
+  const input = ui.field('Bitcoin loopback RPC URL');
+  assert.ok(input);
+  input.value = 'http://127.0.0.1:18443';
+  ui.replies.getswapmode = {mode: 'recovery', discovery_enabled: false};
+  await ui.click('Refresh');
+  assert.match(ui.root.textContent, /Mode: recovery/);
+  assert.equal(ui.field('Bitcoin loopback RPC URL'), input);
+  assert.equal(input.value, 'http://127.0.0.1:18443');
+  assert.equal(ui.reads.filter(method => method === 'listswappublicoffers').length, 1);
+});
+
+test('a late activity read cannot replace the newest refresh result', async t => {
+  const ui = mount(t);
+  await settle();
+  const old = deferred();
+  ui.replies.listswaps = old.promise;
+  await ui.click('Swaps & recovery');
+  ui.replies.listswaps = {swaps: [{swap_id: 'sample-swap', stage: 'complete'}]};
+  await ui.click('Refresh');
+  assert.match(ui.root.textContent, /complete · sample-swap/);
+  old.resolve({swaps: [{swap_id: 'sample-swap', stage: 'committed'}]});
+  await settle();
+  assert.match(ui.root.textContent, /complete · sample-swap/);
+  assert.doesNotMatch(ui.root.textContent, /committed · sample-swap/);
+});
+
+test('late readiness cannot replace a subsequently selected form', async t => {
+  const doc = mount(t);
+  await settle();
+  const slow = deferred();
+  doc.replies.getswapreadiness = slow.promise;
+  await doc.click('Refresh');
+  await doc.click('Verifier setup');
+  const input = doc.field('Bitcoin loopback RPC URL');
+  assert.ok(input);
+  slow.resolve({ready: true});
+  await settle();
+  assert.equal(doc.field('Bitcoin loopback RPC URL'), input);
+});
+
+test('Refresh on Markets still reads the current offers', async t => {
+  const ui = mount(t);
+  await settle();
+  assert.match(ui.root.textContent, /Public maker offers/);
+  await ui.click('Refresh');
+  assert.match(ui.root.textContent, /Public maker offers/);
+  assert.equal(ui.reads.filter(method => method === 'listswappublicoffers').length, 2);
+});

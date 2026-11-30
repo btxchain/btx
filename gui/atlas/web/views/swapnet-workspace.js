@@ -9,6 +9,7 @@ export function swapnetWorkspace(app){
  const status=el('div',{class:'surface-stack'}),review=el('section',{class:'panel'}),content=el('div',{class:'surface-stack'});
  const wallet=el('select',{'aria-label':'Native BTX wallet'}),walletRow=el('label',{},'Native wallet ',wallet);
  let epoch=0,selectedRequest=null,auth=null,contextRevision=0,reviewSequence=0,alive=true,readyApproval=null,executePending=0;
+ let refreshPanel=showMarkets;
  const context=()=>({revision:contextRevision,epoch:app.bridge.epoch,wallet:wallet.value||null});
  const current=c=>alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===(wallet.value||null)&&(c.review===undefined||c.review===reviewSequence);
  const stale=()=>Object.assign(Error('The market context changed. Review a fresh operation.'),{code:'STALE_CONTEXT'});
@@ -63,10 +64,11 @@ export function swapnetWorkspace(app){
    if(generation!==epoch||!current(c))return;auth=who;
    status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode.mode}. Discovery: ${mode.discovery_enabled?'on':'off'}. Existing authorized swaps continue recovery.`),
     note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
-   await showMarkets();
+   if(refreshPanel)await refreshPanel();
   }catch(e){if(generation===epoch&&current(c))status.replaceChildren(note(e.message,'warning'));}
  }
  async function showMarkets(){
+  refreshPanel=showMarkets;
   const c=context(),action=controls(c);
   const panel=box('Public maker offers',note('Signed firm offers reserve capacity at the maker. They are not collateralized guarantees. Indicative offers may change when quoted.'));
   content.replaceChildren(panel);
@@ -89,6 +91,7 @@ export function swapnetWorkspace(app){
   }catch(e){if(e?.code!=='STALE_CONTEXT'&&alive)panel.append(note(e.message,'warning'));}
  }
  async function showQuotes(){
+  refreshPanel=null;
   const c=context(),action=controls(c);
   const rid=text('Request identifier',selectedRequest||'');const panel=box('Requester-bound quotes',rid.node);
   const results=el('div',{class:'surface-stack'});let quoteSequence=0;
@@ -156,6 +159,7 @@ export function swapnetWorkspace(app){
    action('Review local reserved capacity',()=>reviewed('getswapmakercapacity',{},r=>capacity.replaceChildren(jsonView(r,{open:true})))),capacity));
  }
  function showPeers(initial=''){
+  refreshPanel=null;
   const c=context(),action=controls(c);
   const invitation=area('Signed SwapNet invitation');invitation.input.value=initial;
   const privateConsent=checkbox('Allow a private or reserved IP endpoint (never loopback or link-local)'),dnsConsent=checkbox('Allow owner-reviewed DNS resolution through the node’s configured network policy');
@@ -192,26 +196,39 @@ export function swapnetWorkspace(app){
  async function showActivity(){
   const c=context(),action=controls(c);
   const panel=box('Swaps and recovery',note('Pausing new activity does not revoke already authorized swaps. They may still complete reserved funding, claims, or refunds. Keep both verifiers available.'));
+  const activity=el('div',{class:'surface-stack'});
+  panel.append(activity);
   content.replaceChildren(panel);
-  try{const r=await read('listswaps',{limit:100},c);
-   for(const swap of r.swaps||[]){const actions=el('div',{class:'actions'});
-    for(const method of ['resumeswap','refundswap','cancelswap','exportswapreceipt'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id})));
-    panel.append(box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions));
+  let activitySequence=0;
+  async function loadActivity(){
+   const ticket=++activitySequence;
+   try{
+    const r=await read('listswaps',{limit:100},c);
+    if(ticket!==activitySequence)return;
+    const rows=(r.swaps||[]).map(swap=>{
+     const actions=el('div',{class:'actions'});
+     for(const method of ['resumeswap','refundswap','cancelswap','exportswapreceipt'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id})));
+     return box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions);
+    });
+    activity.replaceChildren(...(rows.length?rows:[note('No local swaps.')]));
+   }catch(e){
+    if(ticket===activitySequence&&e?.code!=='STALE_CONTEXT'&&alive)activity.replaceChildren(note(e.message,'warning'));
    }
-   if(!(r.swaps||[]).length)panel.append(note('No local swaps.'));
-  }catch(e){if(e?.code!=='STALE_CONTEXT'&&alive)panel.append(note(e.message,'warning'));}
+  }
+  refreshPanel=loadActivity;
   const pass=text('Recovery export passphrase','', 'password'),repeat=text('Confirm recovery passphrase','','password');
   panel.append(pass.node,repeat.node,action('Review encrypted recovery export',()=>{
    const secret=pass.input.value,confirmation=repeat.input.value;pass.input.value='';repeat.input.value='';
    if(secret!==confirmation||secret.length<20){failure(Error('Use matching strong independent passphrases, at least 20 characters.'));return;}
    reviewed('exportswaprecovery',{passphrase:secret});
   }),note('Back up the native BTX wallet separately. The recovery bundle must not be restored while its original owner is still active.'));
+  await loadActivity();
  }
- const navigate=show=>()=>{invalidate();review.replaceChildren();return show();};
+ const navigate=show=>()=>{invalidate();refreshPanel=null;review.replaceChildren();return show();};
  const nav=el('div',{class:'actions'},button('Markets',navigate(showMarkets)),button('Quotes',navigate(showQuotes)),button('Private-size RFQ',navigate(showPrivate)),
   button('Provide liquidity',navigate(showMaker)),button('Peer invitations',navigate(()=>showPeers())),button('Verifier setup',navigate(showSetup)),button('Swaps & recovery',navigate(showActivity)),button('Refresh',refresh));
  root.append(walletRow,nav,status,content,review);
- wallet.addEventListener('change',()=>{selectedRequest=null;auth=null;invalidate();content.replaceChildren(note('Reading the selected wallet context…'));review.replaceChildren(note(executePending?'Wallet changed. An earlier operation may still be in progress; inspect Activity before retrying.':'Wallet changed. Previously prepared operations must be re-reviewed.'));refresh();});
+ wallet.addEventListener('change',()=>{selectedRequest=null;auth=null;invalidate();refreshPanel=showMarkets;content.replaceChildren(note('Reading the selected wallet context…'));review.replaceChildren(note(executePending?'Wallet changed. An earlier operation may still be in progress; inspect Activity before retrying.':'Wallet changed. Previously prepared operations must be re-reviewed.'));refresh();});
  root.dispose=()=>{if(!alive)return;invalidate();alive=false;};
  (async()=>{try{const names=await read('listwallets');for(const name of names||[])wallet.append(el('option',{value:name},name));if(names?.length===1)wallet.value=names[0];}catch{}await refresh();})();
  // A router can pass a startup link here; it opens only the inert preview form.
