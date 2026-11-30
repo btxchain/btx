@@ -7,7 +7,7 @@ regtest; EVM must be chain 31337. The runner refuses missing native build eviden
 It never turns a skipped/rejected case into PASS and never launches cloud jobs.
 """
 from __future__ import annotations
-import argparse,base64,datetime,hashlib,http.client,inspect,json,os,secrets,subprocess,sys,time
+import argparse,base64,datetime,hashlib,http.client,inspect,json,os,secrets,shutil,socket,subprocess,sys,time
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit,quote
@@ -65,13 +65,58 @@ def wait(fn,timeout=120,step=None):
   time.sleep(.5)
  raise TimeoutError('Bounded native condition not reached; last='+repr(last))
 
+UNTESTED_GATES = ('refund_matrix', 'reorg_before_after_secret', 'exact_four_wallet_balance_reconciliation', 'cross_platform')
+
 class Lab:
  def __init__(self,cfg,out):
   self.cfg=cfg;self.out=out;self.a=RPC(cfg['a']);self.b=RPC(cfg['b']);self.miners={k:RPC(v) for k,v in cfg['miners'].items()};self.events=[]
  def record(self,event,**values):
   self.events.append({'time':time.time(),'event':event,**values})
   (self.out/'events.json').write_text(json.dumps(self.events,indent=2,default=str))
+ def validate_case_plan(self):
+  cases = self.cfg.get('cases')
+  if not isinstance(cases, list) or not cases:
+   raise ValueError('At least one qualification case is required')
+  names = set(UNTESTED_GATES)
+  for case in cases:
+   if not isinstance(case, dict) or case.get('scenario', 'settle') not in ('settle', 'pause', 'restart'):
+    raise ValueError('Unsupported qualification scenario')
+   name = case.get('name')
+   if not isinstance(name, str) or not name.strip() or name in names:
+    raise ValueError('Qualification case needs a unique nonempty name outside reserved report gates')
+   names.add(name)
+   if case.get('scenario') == 'restart':
+    commands = self.cfg.get('restart')
+    for key in ('a', 'b'):
+     argv = commands.get(key) if isinstance(commands, dict) else None
+     if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and '\x00' not in arg for arg in argv)
+         or not argv[0] or not shutil.which(argv[0])):
+      raise ValueError(f'Restart case needs an executable local argv for {key}')
+
+ def restart_node(self, node, key):
+  node.call('stop')
+  def stopped():
+   # The daemon may already have removed the cookie while its old RPC listener is still up.
+   try:
+    with socket.create_connection((node.url.hostname, node.url.port or 80), timeout=1):
+     return False
+   except ConnectionRefusedError:
+    return True
+  wait(stopped, 120)
+  launcher = subprocess.Popen(self.cfg['restart'][key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+  def ready():
+   code = launcher.poll()
+   if code not in (None, 0):
+    raise RuntimeError(f'Restart command for {key} exited with status {code}')
+   try:
+    return node.call('getblockchaininfo')['chain'] == 'regtest'
+   except (OSError, RuntimeError, http.client.HTTPException):
+    return False
+  wait(ready, 120)
+
  def preflight(self):
+  self.validate_case_plan()
   build=self.cfg['candidate_build'];binary=Path(build['btxd'])
   if sha(binary)!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
   if not build.get('source_manifest_sha256') or not build.get('build_receipt'):raise RuntimeError('Exact candidate source/build receipt required')
@@ -173,14 +218,7 @@ class Lab:
    a.market('setswapmode',{'mode':'recovery'});b.market('setswapmode',{'mode':'recovery'})
   elif scenario=='restart':
    for node,key in ((a,'a' if a is self.a else 'b'),(b,'a' if b is self.a else 'b')):
-    argv=self.cfg.get('restart',{}).get(key)
-    if not argv or not isinstance(argv,list):raise RuntimeError('Restart case requires an explicit local argv array')
-    node.call('stop');time.sleep(1)
-    subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    def ready():
-     try:return node.call('getblockchaininfo')['chain']=='regtest'
-     except (OSError,RuntimeError,http.client.HTTPException):return False
-    wait(ready,120)
+    self.restart_node(node, key)
   elif scenario!='settle':raise ValueError('Unsupported scenario; do not silently label refund/reorg as settled')
   left,right=wait(lambda:self.settled(a,b,sid),600,self.step)
   for label,node in [('initiator',a),('responder',b)]:
@@ -202,7 +240,7 @@ def main():
    try:report['tests'][case['name']]=lab.run_case(case)
    except Exception as e:report['tests'][case['name']]={'status':'FAIL','error':str(e)};break
  except Exception as e:report['preflight']={'status':'FAIL','error':str(e)}
- for name in ('refund_matrix','reorg_before_after_secret','exact_four_wallet_balance_reconciliation','cross_platform'):
+ for name in UNTESTED_GATES:
   report['tests'][name]={'status':'NOT_RUN','reason':'This script does not establish this gate; no success is inferred from settlement.'}
  (a.output/'NATIVE_LIFECYCLE_REPORT.json').write_text(json.dumps(report,indent=2,default=str))
  print(json.dumps(report,indent=2,default=str));return 2
