@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit,quote
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from swapnet.public_market import MAX_OFFERS
 from swapnet.market_application import Application as MarketApplication
 
 class RPC:
@@ -75,15 +76,17 @@ class Lab:
   if sha(binary)!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
   if not build.get('source_manifest_sha256') or not build.get('build_receipt'):raise RuntimeError('Exact candidate source/build receipt required')
   if not Path(build['build_receipt']).is_file():raise RuntimeError('Build receipt not present')
-  for name,node in [('a',self.a),('b',self.b)]:
+  participants = [('a', self.a), ('b', self.b)]
+  for _, node in participants:
    if node.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest BTX')
    if node.market('getswapnetworkinfo')['automatic_spend_atoms']!='0':raise RuntimeError('Unexpected implicit-spend status')
-   node.market('setswapmode',{'mode':'maker'})
-   self.record('native_identity',node=name,network=node.market('getswapnetworkinfo'),build_sha256=sha(binary))
   for family,miner in self.miners.items():
    if family=='evm':
     if int(miner.call('eth_chainId'),16)!=31337:raise RuntimeError('Refusing non-local EVM chain')
    elif miner.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest mining client')
+  for name, node in participants:
+   node.market('setswapmode',{'mode':'maker'})
+   self.record('native_identity',node=name,network=node.market('getswapnetworkinfo'),build_sha256=sha(binary))
   self.record('preflight_passed')
  def step(self):
   for family,miner in self.miners.items():
@@ -112,12 +115,25 @@ class Lab:
    template={**case.get('public_publish',{}),'sell_asset':case['sell_asset'],'buy_asset':case['buy_asset'],
     'sizes':[case['sell_atoms']],'sell_sizes':[case['sell_atoms']],'kind':'firm','ttl':300,'ttl_seconds':300,'slots':1}
    published=b.market('publishswapoffer',request_for('publishswapoffer',template))
+   expected = published['offer']
+   deadline = time.monotonic() + 60
    def observed():
-    page=a.market('listswappublicoffers',{})
-    rows=page.get('offers',page.get('records',[]))
-    for row in rows:
-     body=row.get('body',row.get('envelope',{}).get('body',{}))
-     if body.get('sell_asset')==case['sell_asset'] and body.get('buy_asset')==case['buy_asset'] and not body.get('withdrawn'):return body
+    cursor = ''
+    page_size = 100
+    for _ in range((MAX_OFFERS + page_size - 1) // page_size):
+     if time.monotonic() >= deadline:
+      raise TimeoutError('Timed out reading the published offer')
+     page = a.market('listswappublicoffers', {'sell_asset': case['sell_asset'],
+                                             'buy_asset': case['buy_asset'], 'after': cursor, 'limit': page_size})
+     for offer in page['offers']:
+      if offer == expected:
+       return offer['body']
+     next_cursor = page['next_cursor']
+     if not next_cursor:
+      break
+     if next_cursor <= cursor:
+      raise RuntimeError('Public offer catalog cursor did not advance')
+     cursor = next_cursor
     return None
    body=wait(observed,60,self.step)
    values={'provider':body['provider'],'offer_id':body['offer_id'],'sequence':body['sequence'],'tier':0,'tier_index':0,'sell_atoms':case['sell_atoms']}
