@@ -3879,8 +3879,6 @@ bool CrossesShieldedMempoolHeightGate(const Consensus::Params& consensus,
            crosses(consensus.nShieldedUnshieldVelocityEndHeight);
 }
 
-constexpr int32_t MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS{960};
-
 /**
  * A helper which calculates heights of inputs of a given transaction.
  *
@@ -3915,15 +3913,20 @@ std::optional<std::vector<int>> CalculatePrevHeights(
 }
 } // namespace
 
-bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height)
+std::optional<int32_t> GetMLDSAMempoolCutoffHeight(const Consensus::Params& consensusParams)
 {
     const int32_t disable_height = consensusParams.nMLDSADisableHeight;
-    if (disable_height == std::numeric_limits<int32_t>::max()) return false;
+    if (disable_height == std::numeric_limits<int32_t>::max()) return std::nullopt;
 
-    const int64_t emergency_start = std::max<int64_t>(
+    return static_cast<int32_t>(std::max<int64_t>(
         0,
-        static_cast<int64_t>(disable_height) - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS);
-    return static_cast<int64_t>(next_block_height) >= emergency_start;
+        static_cast<int64_t>(disable_height) - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS));
+}
+
+bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height)
+{
+    const std::optional<int32_t> cutoff_height = GetMLDSAMempoolCutoffHeight(consensusParams);
+    return cutoff_height.has_value() && next_block_height >= *cutoff_height;
 }
 
 bool IsSLHDSAFips205RequiredForMempool(const Consensus::Params& consensusParams, int next_block_height)
