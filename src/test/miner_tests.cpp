@@ -925,14 +925,28 @@ void MinerTestingSetup::TestBasicMining(const CScript& scriptPubKey, const std::
         tx.vout[0].scriptPubKey = GetScriptForDestination(ScriptHash(script));
         hash = tx.GetHash();
         AddToMempool(tx_mempool, entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(true).FromTx(tx));
+        const Txid valid_p2sh_parent = hash;
         tx.vin[0].prevout.hash = hash;
         tx.vin[0].scriptSig = CScript() << std::vector<unsigned char>(script.begin(), script.end());
         tx.vout[0].nValue -= LOWFEE;
         hash = tx.GetHash();
         AddToMempool(tx_mempool, entry.Fee(LOWFEE).Time(Now<NodeSeconds>()).SpendsCoinbase(false).FromTx(tx));
         const Txid invalid_p2sh_child = hash;
-        (void)invalid_p2sh_child;
-        BOOST_REQUIRE(mining->createNewBlock(options));
+        {
+            // The template leaves out the child that fails block validation and
+            // keeps its valid parent, instead of falling back to an empty block.
+            auto block_template{mining->createNewBlock(options)};
+            BOOST_REQUIRE(block_template);
+            const CBlock block{block_template->getBlock()};
+            bool has_parent{false};
+            bool has_child{false};
+            for (const auto& block_tx : block.vtx) {
+                has_parent |= block_tx->GetHash() == valid_p2sh_parent;
+                has_child |= block_tx->GetHash() == invalid_p2sh_child;
+            }
+            BOOST_CHECK(has_parent);
+            BOOST_CHECK(!has_child);
+        }
 
         // Delete the dummy blocks again.
         while (m_node.chainman->ActiveChain().Tip()->nHeight > nHeight) {
