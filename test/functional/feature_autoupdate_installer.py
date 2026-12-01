@@ -648,6 +648,82 @@ def test_rollback_stops_the_release_that_failed_its_probe():
                         pass
 
 
+def _status_events(path):
+    return [(event["stage"], event["state"]) for event in
+            map(json.loads, path.read_text(encoding="utf8").splitlines())]
+
+
+def test_rolled_back_version_is_not_retried_on_every_check():
+    # After a rollback the previous release runs again, and its btxd launches the installer again
+    # on its next check for the same manifest. Inside the backoff that run must not stop the node.
+    with Scenario("rollback-backoff", {"BTX_AUTO_RESTART": "1", "BTX_TEST_RESTART_UNHEALTHY": "1",
+                                       "BTX_HEALTH_TIMEOUT_SECONDS": "2"}) as scenario:
+        install = scenario.tmp / "install"
+        previous = install / "releases" / "old"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd", PREBUILT_BTXD)
+        write_executable(previous / "bin" / "btx-cli", PREBUILT_BTXCLI)
+        (previous / "manifest.json").write_text('{"git_commit": "old"}', encoding="utf8")
+        current = install / "current"
+        current.symlink_to(previous)
+        record = install / "update-backoff.json"
+        status = install / "status.jsonl"
+        node_pid = scenario.target_datadir / "pid"
+        failed_pids = scenario.target_datadir / "source-btxd.pids"
+
+        def read_record():
+            if not record.exists():
+                raise AssertionError("the rollback left no update-backoff record")
+            return json.loads(record.read_text(encoding="utf8"))
+
+        def relaunch_from_running_node(env):
+            # The node that runs now launches the installer for the same manifest.
+            scenario.extra_env.update(env)
+            scenario.extra_env["BTX_AUTOUPDATE_PID"] = node_pid.read_text(encoding="utf8").strip()
+            status.unlink(missing_ok=True)
+            return scenario.run_installer()
+
+        try:
+            result = scenario.run_installer()
+            assert_failure(result)
+            if "rolled back to the previous release" not in result.stdout + result.stderr:
+                raise AssertionError(f"expected a rollback:\n{result.stdout}\n{result.stderr}")
+            got = read_record()
+            if (got.get("version"), got.get("commit"), got.get("count")) != ("99.0.0", scenario.commit, 1):
+                raise AssertionError(f"unexpected update-backoff record: {got!r}")
+
+            # Same manifest, inside the backoff: skipped before the stop stage.
+            old_pid = int(node_pid.read_text(encoding="utf8").strip())
+            result = relaunch_from_running_node({})
+            assert_success(result)
+            events = _status_events(status)
+            if ("update-backoff", "skipped") not in events or ("stop-node", "begin") in events:
+                raise AssertionError(f"the rolled-back version was retried at once: {events}")
+            if not _pid_alive(old_pid) or current.resolve() != previous.resolve():
+                raise AssertionError("the skipped run touched the running node or the active release")
+
+            # After the backoff the next run tries again, and a second rollback makes the count 2.
+            result = relaunch_from_running_node({"BTX_UPDATE_BACKOFF_SECONDS": "0"})
+            assert_failure(result)
+            if ("stop-node", "begin") not in _status_events(status) or read_record().get("count") != 2:
+                raise AssertionError(f"expected a second attempt and rollback: {read_record()!r}")
+
+            # A manual run clears the record and installs the release.
+            result = relaunch_from_running_node({"BTX_AUTOUPDATE": "0", "BTX_UPDATE_BACKOFF_SECONDS": "3600",
+                                                 "BTX_TEST_RESTART_UNHEALTHY": "0"})
+            assert_success(result)
+            if record.exists() or current.resolve() == previous.resolve():
+                raise AssertionError("a manual run did not clear the record and install the release")
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+            if failed_pids.exists():
+                for pid in map(int, failed_pids.read_text(encoding="utf8").split()):
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+
+
 def test_failed_activation_restarts_previous_release():
     with Scenario("activation-swap", {"BTX_AUTO_RESTART": "1"}) as scenario:
         install = scenario.tmp / "install"
@@ -701,6 +777,8 @@ def test_failed_activation_restarts_previous_release():
                 raise AssertionError("failed swap left a temporary current link")
 
             scenario.extra_env["BTX_AUTOUPDATE_PID"] = (scenario.target_datadir / "pid").read_text().strip()
+            # The failed activation was a rollback; retry as if its backoff had passed.
+            scenario.extra_env["BTX_UPDATE_BACKOFF_SECONDS"] = "0"
             assert_success(scenario.run_installer())
             if current.resolve() == previous.resolve():
                 raise AssertionError("healthy retry did not activate the new release")
@@ -1142,6 +1220,7 @@ def main():
         test_initially_stopped_node,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
+        test_rolled_back_version_is_not_retried_on_every_check,
         test_failed_activation_restarts_previous_release,
         test_unusable_previous_release_leaves_running_node_untouched,
         test_prebuilt_binary_is_used_without_source_build,
