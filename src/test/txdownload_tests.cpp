@@ -114,8 +114,7 @@ BOOST_FIXTURE_TEST_CASE(tx_rejection_types, TestChain100Setup)
 {
     Assert(m_node.mempool)->m_opts.require_standard = false;
     CTxMemPool& pool = *Assert(m_node.mempool);
-    FastRandomContext det_rand{true};
-    node::TxDownloadOptions DEFAULT_OPTS{pool, det_rand, DEFAULT_MAX_ORPHAN_TRANSACTIONS, true};
+    node::TxDownloadOptions DEFAULT_OPTS{.m_mempool = pool, .m_max_orphan_txs = DEFAULT_MAX_ORPHAN_TRANSACTIONS, .m_deterministic_txrequest = true};
 
     // A new TxDownloadManagerImpl is created for each tx so we can just reuse the same one.
     TxValidationState state;
@@ -173,8 +172,7 @@ BOOST_FIXTURE_TEST_CASE(handle_missing_inputs, TestChain100Setup)
 {
     Assert(m_node.mempool)->m_opts.require_standard = false;
     CTxMemPool& pool = *Assert(m_node.mempool);
-    FastRandomContext det_rand{true};
-    node::TxDownloadOptions DEFAULT_OPTS{pool, det_rand, DEFAULT_MAX_ORPHAN_TRANSACTIONS, true};
+    node::TxDownloadOptions DEFAULT_OPTS{.m_mempool = pool, .m_max_orphan_txs = DEFAULT_MAX_ORPHAN_TRANSACTIONS, .m_deterministic_txrequest = true};
     NodeId nodeid{1};
     node::TxDownloadConnectionInfo DEFAULT_CONN{/*m_preferred=*/false, /*m_relay_permissions=*/false, /*m_wtxid_relay=*/true};
 

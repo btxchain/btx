@@ -174,8 +174,7 @@ FUZZ_TARGET(txdownloadman, .init = initialize)
     bilingual_str error;
     CTxMemPool pool{MemPoolOptionsForTest(g_setup->m_node), error};
     const auto max_orphan_count = fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(0, 300);
-    FastRandomContext det_rand{true};
-    node::TxDownloadManager txdownloadman{node::TxDownloadOptions{pool, det_rand, max_orphan_count, true}};
+    node::TxDownloadManager txdownloadman{node::TxDownloadOptions{.m_mempool = pool, .m_max_orphan_txs = max_orphan_count, .m_deterministic_txrequest = true}};
 
     std::chrono::microseconds time{244466666};
 
@@ -306,8 +305,7 @@ FUZZ_TARGET(txdownloadman_impl, .init = initialize)
     bilingual_str error;
     CTxMemPool pool{MemPoolOptionsForTest(g_setup->m_node), error};
     const auto max_orphan_count = fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(0, 300);
-    FastRandomContext det_rand{true};
-    node::TxDownloadManagerImpl txdownload_impl{node::TxDownloadOptions{pool, det_rand, max_orphan_count, true}};
+    node::TxDownloadManagerImpl txdownload_impl{node::TxDownloadOptions{.m_mempool = pool, .m_max_orphan_txs = max_orphan_count, .m_deterministic_txrequest = true}};
 
     std::chrono::microseconds time{244466666};
 
