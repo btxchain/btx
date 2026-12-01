@@ -3929,6 +3929,14 @@ bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int n
     return cutoff_height.has_value() && next_block_height >= *cutoff_height;
 }
 
+bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
+                                   int previous_next_block_height,
+                                   int current_next_block_height)
+{
+    return !IsMLDSADisallowedForMempool(consensusParams, previous_next_block_height) &&
+           IsMLDSADisallowedForMempool(consensusParams, current_next_block_height);
+}
+
 bool IsSLHDSAFips205RequiredForMempool(const Consensus::Params& consensusParams, int next_block_height)
 {
     return consensusParams.IsShieldedC002Active(next_block_height);
@@ -9790,9 +9798,14 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
         }
         const int32_t previous_next_block_height{pindexNew->nHeight};
         const int32_t current_next_block_height{NextBlockHeightOrLimit(pindexNew->nHeight)};
+        // The ML-DSA relay window only stops new spends at admission; one admitted
+        // before it opened stays until this re-check runs with the next block's flags.
         if (CrossesShieldedMempoolHeightGate(m_chainman.GetConsensus(),
                                              previous_next_block_height,
-                                             current_next_block_height)) {
+                                             current_next_block_height) ||
+            CrossesMLDSAMempoolHeightGate(m_chainman.GetConsensus(),
+                                          previous_next_block_height,
+                                          current_next_block_height)) {
             RemoveStaleShieldedAnchorMempoolTransactions(*m_mempool, m_chain, m_chainman, this);
         }
     }
