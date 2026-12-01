@@ -3876,7 +3876,10 @@ bool CrossesShieldedMempoolHeightGate(const Consensus::Params& consensus,
            crosses(consensus.nShieldedV2SendZeroOutputExitActivationHeight) ||
            crosses(consensus.nShieldedRecoveryExitActivationHeight) ||
            crosses(consensus.nShieldedUnshieldVelocityActivationHeight) ||
-           crosses(consensus.nShieldedUnshieldVelocityEndHeight);
+           crosses(consensus.nShieldedUnshieldVelocityEndHeight) ||
+           // Not shielded, but the same recheck: RemoveStaleShieldedAnchorMempoolTransactions
+           // drops what the content-elimination block rules refuse from this height.
+           crosses(consensus.nContentEliminationHeight);
 }
 
 constexpr int32_t MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS{960};
@@ -4276,6 +4279,36 @@ void RemoveStaleShieldedPoolBalanceMempoolTransactions(CTxMemPool& pool,
     pool.removeForReorg(chain, stale_pool_filter);
 }
 
+/** The per-transaction content-elimination block rules (no OP_RETURN output,
+ *  financial P2MR witness only) for a block at next_block_height, so the
+ *  mempool does not hold what that block could not include. Relay policy
+ *  (-acceptnonstdtxn, -datacarrier) can admit both before this check. */
+static bool CheckContentEliminationForNextBlock(const CTransaction& tx,
+                                                const CCoinsViewCache& view,
+                                                const Consensus::Params& consensus,
+                                                int32_t next_block_height,
+                                                std::string& reject_reason,
+                                                std::string& debug_message)
+{
+    if (!consensus.IsContentEliminationActive(next_block_height)) return true;
+    for (const CTxOut& txout : tx.vout) {
+        if (!txout.scriptPubKey.empty() && txout.scriptPubKey[0] == OP_RETURN) {
+            reject_reason = "bad-txns-opreturn-forbidden";
+            debug_message = "OP_RETURN data outputs are disabled on BTX";
+            return false;
+        }
+    }
+    if (tx.HasWitness()) {
+        std::string witness_reject;
+        if (!IsFinancialP2MRWitness(tx, view, "bad-txns-witness-", witness_reject)) {
+            reject_reason = "bad-txns-nonfinancial-witness";
+            debug_message = witness_reject;
+            return false;
+        }
+    }
+    return true;
+}
+
 void RemoveStaleShieldedAnchorMempoolTransactions(CTxMemPool& pool,
                                                   CChain& chain,
                                                   ChainstateManager& chainman,
@@ -4348,6 +4381,22 @@ void RemoveStaleShieldedAnchorMempoolTransactions(CTxMemPool& pool,
                          tx.GetHash().ToString(),
                          validation_height,
                          public_flow_reject);
+                return true;
+            }
+            std::string content_reject;
+            std::string content_debug;
+            if (!CheckContentEliminationForNextBlock(tx,
+                                                     view,
+                                                     chainman.GetConsensus(),
+                                                     validation_height,
+                                                     content_reject,
+                                                     content_debug)) {
+                LogDebug(BCLog::MEMPOOL,
+                         "removing mempool tx %s: %s at height %d (%s)\n",
+                         tx.GetHash().ToString(),
+                         content_reject,
+                         validation_height,
+                         content_debug);
                 return true;
             }
             TxValidationState script_state;
@@ -5465,6 +5514,23 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // Check for non-standard witnesses.
     if (tx.HasWitness() && m_pool.m_opts.require_standard && !IsWitnessStandard(tx, m_view, "bad-witness-", reason, ignore_rejects)) {
         return state.Invalid(TxValidationResult::TX_WITNESS_MUTATED, reason);
+    }
+
+    // From the content-elimination height the next block cannot include an
+    // OP_RETURN output or a non-financial P2MR witness, whatever relay policy
+    // allows. Not a consensus failure for the sender: a peer one block behind
+    // may still see the fork as inactive.
+    {
+        std::string content_reject;
+        std::string content_debug;
+        if (!CheckContentEliminationForNextBlock(tx,
+                                                 m_view,
+                                                 m_active_chainstate.m_chainman.GetConsensus(),
+                                                 m_active_chainstate.m_chain.Height() + 1,
+                                                 content_reject,
+                                                 content_debug)) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, content_reject, content_debug);
+        }
     }
 
     int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, STANDARD_SCRIPT_VERIFY_FLAGS);
