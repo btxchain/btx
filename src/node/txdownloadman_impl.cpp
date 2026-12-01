@@ -90,7 +90,7 @@ std::vector<TxOrphanage::OrphanTxBase> TxDownloadManager::GetOrphanTransactions(
 void TxDownloadManager::SetMaxOrphanTxs(uint32_t max_orphan_txs)
 {
     m_impl->m_opts.m_max_orphan_txs = max_orphan_txs;
-    m_impl->m_orphanage.LimitOrphans(max_orphan_txs, m_impl->m_opts.m_rng);
+    m_impl->m_orphanage.LimitOrphans(max_orphan_txs, m_impl->m_rng);
 }
 
 // TxDownloadManagerImpl
@@ -348,7 +348,7 @@ void TxDownloadManagerImpl::MempoolAcceptedTx(const CTransactionRef& tx)
     m_txrequest.ForgetTxHash(tx->GetHash());
     m_txrequest.ForgetTxHash(tx->GetWitnessHash());
 
-    m_orphanage.AddChildrenToWorkSet(*tx, m_opts.m_rng);
+    m_orphanage.AddChildrenToWorkSet(*tx, m_rng);
     // If it came from the orphanage, remove it. No-op if the tx is not in txorphanage.
     m_orphanage.EraseTx(tx->GetWitnessHash());
 }
@@ -443,7 +443,7 @@ node::RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(const CTransaction
                 // DoS prevention: do not allow m_orphanage to grow unbounded (see CVE-2012-3789)
                 // Note that, if the orphanage reaches capacity, it's possible that we immediately evict
                 // the transaction we just added.
-                m_orphanage.LimitOrphans(m_opts.m_max_orphan_txs, m_opts.m_rng);
+                m_orphanage.LimitOrphans(m_opts.m_max_orphan_txs, m_rng);
             } else {
                 unique_parents.clear();
                 LogDebug(BCLog::MEMPOOL, "not keeping orphan with rejected parents %s (wtxid=%s)\n",

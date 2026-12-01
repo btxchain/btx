@@ -9562,7 +9562,7 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_banman(banman),
       m_chainman(chainman),
       m_mempool(pool),
-      m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.max_orphan_txs, opts.deterministic_rng,
+      m_txdownloadman(node::TxDownloadOptions{pool, opts.max_orphan_txs, opts.deterministic_rng,
                                               [this](const GenTxid& gtxid) { return OwnStemTx(gtxid) != nullptr; }}),
       m_warnings{warnings},
       m_opts{opts}
