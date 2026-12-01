@@ -395,14 +395,27 @@ resolve_btx_util_path() {
   return 1
 }
 
+# Map BTX_AUTOUPDATE_PUBKEY_ALGO to the name btx-util verifyupdatesig takes. The PQ aliases are the
+# ones btxd accepts (AutoUpdatePQAlgoFromName). secp256k1/ecdsa selects openssl only when it is
+# named. Any other name fails, so it can never fall through to the classical key.
+release_signature_scheme() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    ml-dsa-44|ml_dsa_44|mldsa44|ml-dsa) printf '%s\n' ml-dsa-44 ;;
+    slh-dsa-128s|slh_dsa_128s|slhdsa128s|slh-dsa) printf '%s\n' slh-dsa-128s ;;
+    secp256k1|ecdsa) printf '%s\n' secp256k1 ;;
+    *) return 1 ;;
+  esac
+}
+
 verify_detached_signature() {
   local file_path="$1"
   local sig_path="$2"
   local pub_path="$3"
   local algo
-  algo="$(printf '%s' "$BTX_AUTOUPDATE_PUBKEY_ALGO" | tr '[:upper:]' '[:lower:]')"
+  algo="$(release_signature_scheme "$BTX_AUTOUPDATE_PUBKEY_ALGO")" \
+    || die "unsupported release signature scheme '${BTX_AUTOUPDATE_PUBKEY_ALGO}' (expected ml-dsa-44 or slh-dsa-128s)"
   case "$algo" in
-    ml-dsa-44|mldsa44|slh-dsa-128s|slhdsa128s)
+    ml-dsa-44|slh-dsa-128s)
       [[ -n "$BTX_AUTOUPDATE_PUBKEY" ]] \
         || die "post-quantum signature verification requested ($algo) but BTX_AUTOUPDATE_PUBKEY is empty"
       local util
@@ -411,7 +424,7 @@ verify_detached_signature() {
       "$util" verifyupdatesig "$algo" "$BTX_AUTOUPDATE_PUBKEY" "$file_path" "$sig_path" >/dev/null 2>&1 \
         || die "post-quantum ($algo) signature verification failed for $(basename "$file_path")"
       ;;
-    *)
+    secp256k1)
       openssl dgst -sha256 -verify "$pub_path" -signature "$sig_path" "$file_path" >/dev/null 2>&1 \
         || die "signature verification failed for $(basename "$file_path")"
       ;;
@@ -423,15 +436,15 @@ verify_detached_signature() {
 # trusted) rather than aborting the whole update.
 verify_artifact_signature() {
   local file_path="$1" sig_path="$2" pub_path="$3" algo
-  algo="$(printf '%s' "$BTX_AUTOUPDATE_PUBKEY_ALGO" | tr '[:upper:]' '[:lower:]')"
+  algo="$(release_signature_scheme "$BTX_AUTOUPDATE_PUBKEY_ALGO")" || return 1
   case "$algo" in
-    ml-dsa-44|mldsa44|slh-dsa-128s|slhdsa128s)
+    ml-dsa-44|slh-dsa-128s)
       [[ -n "$BTX_AUTOUPDATE_PUBKEY" ]] || return 1
       local util
       util="$(resolve_btx_util_path)" || return 1
       "$util" verifyupdatesig "$algo" "$BTX_AUTOUPDATE_PUBKEY" "$file_path" "$sig_path" >/dev/null 2>&1
       ;;
-    *)
+    secp256k1)
       openssl dgst -sha256 -verify "$pub_path" -signature "$sig_path" "$file_path" >/dev/null 2>&1
       ;;
   esac

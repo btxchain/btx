@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Regression harness for contrib/autoupdate/install.sh restart_node (#188) and
-# residual command-line reconstruction (#189). Does not build the node.
+# Regression harness for contrib/autoupdate/install.sh restart_node (#188),
+# residual command-line reconstruction (#189) and release signature scheme
+# names. Does not build the node.
 export LC_ALL=C
 set -euo pipefail
 
@@ -249,5 +250,69 @@ if [[ -n "$child_pid" ]]; then
   kill "$child_pid" >/dev/null 2>&1 || true
   wait "$child_pid" >/dev/null 2>&1 || true
 fi
+
+# --- Release signature scheme: every spelling btxd accepts reaches btx-util under its canonical
+# name, and an unknown name is refused before openssl or btx-util runs.
+scheme_dir="$TMP_DIR/scheme"
+mkdir -p "$scheme_dir/bin"
+scheme_log="$scheme_dir/calls.log"
+for tool in btx-util bin/openssl; do
+  cat >"$scheme_dir/$tool" <<EOF
+#!/bin/sh
+printf '%s %s\n' "\${0##*/}" "\$*" >>"$scheme_log"
+exit 0
+EOF
+  chmod +x "$scheme_dir/$tool"
+done
+: >"$scheme_dir/file"
+: >"$scheme_dir/file.sig"
+: >"$scheme_dir/release.pub"
+
+# Runs one verifier with the given scheme name; sets scheme_rc and scheme_calls.
+run_scheme() {
+  local verifier="$1" algo="$2"
+  : >"$scheme_log"
+  rm -f "$scheme_dir/status.jsonl"
+  set +e
+  (
+    PATH="$scheme_dir/bin:$PATH"
+    BTX_UTIL="$scheme_dir/btx-util"
+    BTX_AUTOUPDATE_PUBKEY="00"
+    BTX_AUTOUPDATE_PUBKEY_ALGO="$algo"
+    BTX_STATUS_FILE="$scheme_dir/status.jsonl"
+    "$verifier" "$scheme_dir/file" "$scheme_dir/file.sig" "$scheme_dir/release.pub"
+  ) >/dev/null 2>&1
+  scheme_rc=$?
+  set -e
+  scheme_calls="$(cat "$scheme_log")"
+}
+
+for verifier in verify_detached_signature verify_artifact_signature; do
+  for algo in ml-dsa-44 ml_dsa_44 mldsa44 ml-dsa ML_DSA_44; do
+    run_scheme "$verifier" "$algo"
+    [[ "$scheme_rc" -eq 0 ]] || fail "$verifier $algo: exit $scheme_rc, calls: $scheme_calls"
+    [[ "$scheme_calls" == "btx-util verifyupdatesig ml-dsa-44 00 $scheme_dir/file $scheme_dir/file.sig" ]] \
+      || fail "$verifier $algo: expected btx-util with ml-dsa-44, got: $scheme_calls"
+  done
+  for algo in slh-dsa-128s slh_dsa_128s slhdsa128s slh-dsa SLH-DSA; do
+    run_scheme "$verifier" "$algo"
+    [[ "$scheme_rc" -eq 0 ]] || fail "$verifier $algo: exit $scheme_rc, calls: $scheme_calls"
+    [[ "$scheme_calls" == "btx-util verifyupdatesig slh-dsa-128s 00 $scheme_dir/file $scheme_dir/file.sig" ]] \
+      || fail "$verifier $algo: expected btx-util with slh-dsa-128s, got: $scheme_calls"
+  done
+  # A classical scheme is still used when it is named.
+  run_scheme "$verifier" secp256k1
+  [[ "$scheme_rc" -eq 0 && "$scheme_calls" == openssl\ dgst* ]] \
+    || fail "$verifier secp256k1: exit $scheme_rc, calls: $scheme_calls"
+  for algo in ml-dsa-65 ed25519 rsa; do
+    run_scheme "$verifier" "$algo"
+    [[ "$scheme_rc" -ne 0 ]] || fail "$verifier accepted the unknown scheme $algo (calls: $scheme_calls)"
+    [[ -z "$scheme_calls" ]] || fail "$verifier ran a verifier for the unknown scheme $algo: $scheme_calls"
+  done
+done
+# The fatal verifier records why the run stopped.
+run_scheme verify_detached_signature ml-dsa-65
+grep -q '"state": "failed".*unsupported release signature scheme' "$scheme_dir/status.jsonl" \
+  || fail "unknown scheme left no failed status record"
 
 echo "autoupdate_install_restart_test: PASS"
