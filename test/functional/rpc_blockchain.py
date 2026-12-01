@@ -139,6 +139,7 @@ class BlockchainTest(BitcoinTestFramework):
             'initialblockdownload',
             'matmulvalidationmode',
             'mediantime',
+            'pq_signing',
             'pruned',
             'shielded_retention',
             'size_on_disk',
