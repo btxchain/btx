@@ -237,6 +237,15 @@ CAmount GetBlockSubsidyForBlock(int nHeight, const CBlock& block, const CBlockIn
 bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height);
 
 /**
+ * True when connecting a block moves the next-block height into the ML-DSA
+ * mempool cutoff window. Spends admitted before the window opened must then be
+ * re-checked against the next block's script flags.
+ */
+bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
+                                   int previous_next_block_height,
+                                   int current_next_block_height);
+
+/**
  * Policy-only C-002 SLH-DSA/FIPS-205 cutoff check for mempool admission.
  * Returns true when mempool script checks should verify SLH-DSA signatures in
  * FIPS-205 mode for the given next-block height.
