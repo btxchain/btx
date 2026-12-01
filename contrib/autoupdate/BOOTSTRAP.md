@@ -248,7 +248,10 @@ btx-util verifyupdatesig ml-dsa-44 <pubkey-hex> version.txt version.txt.sig   # 
 Key environment variables (see the top of `install.sh` for the full list):
 
 - `BTX_AUTOUPDATE_PUBKEY_ALGO` / `BTX_AUTOUPDATE_PUBKEY` — release scheme + key
-  (normally forwarded by the node).
+  (normally forwarded by the node). The installer takes the same PQ scheme names
+  as btxd (`ml-dsa-44`, `ml_dsa_44`, `mldsa44`, `ml-dsa`, and the matching
+  `slh-dsa-128s` spellings). An unknown name stops the run; it is never checked
+  against the classical key.
 - `BTX_HEALTH_PROBE` (default 1) / `BTX_HEALTH_TIMEOUT_SECONDS` (default 60) —
   post-restart RPC health probe; on failure the installer rolls back to the
   previously active release.
