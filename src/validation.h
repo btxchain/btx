@@ -229,6 +229,16 @@ void RefreshDeferredReorgHeartbeat();
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
 CAmount GetBlockSubsidyForBlock(int nHeight, const CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& consensusParams);
 
+/** Blocks before nMLDSADisableHeight from which the mempool refuses ML-DSA spends. */
+inline constexpr int32_t MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS{960};
+
+/**
+ * First next-block height at which the mempool refuses ML-DSA spends:
+ * nMLDSADisableHeight - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS, at least 0.
+ * std::nullopt when no ML-DSA disable height is configured.
+ */
+std::optional<int32_t> GetMLDSAMempoolCutoffHeight(const Consensus::Params& consensusParams);
+
 /**
  * Policy-only ML-DSA cutoff check for mempool admission.
  * Returns true when mempool script checks should reject ML-DSA spends at the
