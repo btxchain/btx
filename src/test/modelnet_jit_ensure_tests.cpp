@@ -1180,4 +1180,26 @@ BOOST_AUTO_TEST_CASE(each_case_starts_with_an_empty_capability_store)
     modelnet::GlobalCapabilityBroker().Release(1 << 20, 0, 0, false);
 }
 
+// Plans and the host budget used to carry over from earlier cases and suites
+// in the same run: capability_plans_and_locks_are_bounded failed when an
+// earlier case had kept a plan under one of its ids, and ensure cases failed
+// with "host budget" after modelnet_jit_journey_tests had set an 8 MiB limit.
+BOOST_AUTO_TEST_CASE(each_case_starts_with_an_empty_capability_store)
+{
+    // What an earlier case could leave behind.
+    const auto plan = StorePlan();
+    modelnet::MemoryLimits lim;
+    lim.host_physical_bytes = 64;
+    std::string err;
+    BOOST_REQUIRE(modelnet::GlobalCapabilityBroker().Configure(lim, err));
+    BOOST_REQUIRE(!modelnet::GlobalCapabilityBroker().Reserve(1 << 20, 0, 0, false, err));
+
+    // What the next case's setup does.
+    ResetCapabilityTestState();
+    modelnet::CapabilityPlan kept;
+    BOOST_CHECK(!modelnet::LookupCapabilityPlan(plan.plan_id, kept));
+    BOOST_CHECK_MESSAGE(modelnet::GlobalCapabilityBroker().Reserve(1 << 20, 0, 0, false, err), err);
+    modelnet::GlobalCapabilityBroker().Release(1 << 20, 0, 0, false);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
