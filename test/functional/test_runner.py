@@ -441,6 +441,7 @@ BASE_SCRIPTS = [
     'p2p_initial_headers_sync.py',
     'feature_nulldummy.py',
     'mempool_accept.py',
+    'mempool_content_elimination.py --descriptors',
     'mempool_fee_histogram.py',
     'mempool_expiry.py',
     'rpc_sort_multisig.py',
