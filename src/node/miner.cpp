@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <set>
 #include <type_traits>
 #include <utility>
@@ -983,6 +984,28 @@ void BlockAssembler::resetBlock()
     blockFinished = false;
 }
 
+// A failed TestBlockValidity names the failing transaction in its message
+// ("input N of <txid> ... spending <parent>:N", "... in transaction <txid>").
+// Return the template transaction named first, if any.
+static std::optional<Txid> FindRejectedTemplateTx(const CBlock& block, const BlockValidationState& state)
+{
+    const std::string message{state.GetRejectReason() + " " + state.GetDebugMessage()};
+    std::optional<Txid> rejected;
+    size_t first{std::string::npos};
+    for (size_t i = 1; i < block.vtx.size(); ++i) {
+        const size_t pos{message.find(block.vtx[i]->GetHash().ToString())};
+        if (pos < first) {
+            first = pos;
+            rejected = block.vtx[i]->GetHash();
+        }
+    }
+    return rejected;
+}
+
+// Bound on how many named transactions one template request leaves out before
+// falling back to an empty template.
+static constexpr size_t MAX_TEMPLATE_VALIDATION_EXCLUSIONS{8};
+
 std::shared_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
 {
     const auto time_start{SteadyClock::now()};
@@ -1294,6 +1317,17 @@ std::shared_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
                     fallback_template->m_mempool_validation_fallback = true;
                     return fallback_template;
                 }
+                if (const auto rejected{FindRejectedTemplateTx(*pblock, state)};
+                    rejected && !m_options.exclude_txids.count(*rejected) &&
+                    m_options.exclude_txids.size() < MAX_TEMPLATE_VALIDATION_EXCLUSIONS) {
+                    LogWarning("CreateNewBlock(): retrying without transaction %s after it failed block validation\n",
+                               rejected->ToString());
+                    Options retry_options = m_options;
+                    retry_options.exclude_txids.insert(*rejected);
+                    auto fallback_template = BlockAssembler{m_chainstate, m_mempool, retry_options, m_node}.CreateNewBlock();
+                    fallback_template->m_mempool_validation_fallback = true;
+                    return fallback_template;
+                }
                 LogWarning("CreateNewBlock(): retrying with an empty template after mempool-selected transactions failed block validation\n");
                 Options retry_options = m_options;
                 retry_options.use_mempool = false;
@@ -1409,6 +1443,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool& mempool,
     }
     for (CTxMemPool::txiter it : package) {
         if (it->GetTx().IsCoinBase()) {
+            return false;
+        }
+        if (m_options.exclude_txids.count(it->GetTx().GetHash())) {
             return false;
         }
         TxValidationState tx_state;
