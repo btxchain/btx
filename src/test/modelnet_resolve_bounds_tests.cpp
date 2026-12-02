@@ -16,6 +16,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -284,6 +285,68 @@ BOOST_AUTO_TEST_CASE(search_http_hides_models_a_peer_may_not_list)
     BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
     BOOST_CHECK(nresp.body.find(shared.model_id.Hex()) != std::string::npos);
     BOOST_CHECK(nresp.body.find(held.model_id.Hex()) == std::string::npos);
+}
+
+// createmodelrelease signs the campaign's search record and marks it
+// local_catalog, while the campaign holds the model back (not seeded, plaintext
+// not served). ext/search dropped that record for peers like a catalog row, so
+// a campaign never reached another node through search or the search sync.
+BOOST_AUTO_TEST_CASE(search_http_lists_a_held_back_release_record)
+{
+    const fs::path tmp = m_path_root / "search-release-record";
+    const fs::path model = tmp / "release-src";
+    fs::create_directories(model);
+    const std::string hdr = "{\"__metadata__\":{\"case\":\"held-back-release-record\"}}";
+    std::vector<unsigned char> st(8 + hdr.size());
+    WriteLE64(st.data(), hdr.size());
+    std::copy(hdr.begin(), hdr.end(), st.begin() + 8);
+    {
+        std::ofstream f(model / "release.safetensors", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    auto call = [&](const std::string& method, const UniValue& params) {
+        UniValue req(UniValue::VOBJ);
+        req.pushKV("method", method);
+        req.pushKV("params", params);
+        UniValue res;
+        std::string code, err;
+        BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, req, res, code, err), method + ": " + code + " " + err);
+        return res;
+    };
+    UniValue host_params(UniValue::VARR);
+    host_params.push_back(fs::PathToString(model));
+    const UniValue hosted = call("hostmodel", host_params);
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("uri", hosted["uri"].get_str());
+    body.pushKV("secret32_hex", std::string(64, 'c'));
+    body.pushKV("refund_height", 100000);
+    body.pushKV("target_atoms", 5'000'000);
+    body.pushKV("display_name", "held back release");
+    UniValue create_params(UniValue::VARR);
+    create_params.push_back(body);
+    const UniValue rel = call("createmodelrelease", create_params);
+    BOOST_REQUIRE_EQUAL(rel["publish_state"].get_str(), "published");
+    const std::string release_id = rel["release_id"].get_str();
+    const std::string model_id = rel["model_id"].get_str();
+
+    modelnet::NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/search";
+    nreq.body = "{}";
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK(nresp.body.find(release_id) != std::string::npos);
+    BOOST_CHECK(nresp.body.find(model_id) != std::string::npos);
+
+    // A safety advisory still hides the campaign's record from peers.
+    std::string err;
+    BOOST_REQUIRE(modelnet::GlobalSafety().LocalReport(
+        model_id, modelnet::SAFETY_TARGET_MODEL, modelnet::SAFETY_MALWARE, "operator", 1700000000, err));
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK(nresp.body.find(release_id) == std::string::npos);
+    BOOST_CHECK(nresp.body.find(model_id) == std::string::npos);
+    modelnet::GlobalSafety().ResetForTests();
 }
 
 // The feed records every local catalog row the feed RPCs ingest, and the
