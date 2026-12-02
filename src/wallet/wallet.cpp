@@ -3338,7 +3338,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     return false;
 }
 
-std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool adjust_timelocks, bilingual_str* error_detail, P2MRTimelockAdjustment* timelock_adjustment, const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare, bool htlc_presign) const
+std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool adjust_timelocks, bilingual_str* error_detail, P2MRTimelockAdjustment* timelock_adjustment, const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare, bool htlc_presign, std::optional<PQAlgorithm> preferred_pq_signing_algo) const
 {
     if (n_signed) {
         *n_signed = 0;
@@ -3435,7 +3435,7 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
     for (ScriptPubKeyMan* spk_man : spk_mans) {
         int n_signed_this_spkm = 0;
         LOCK(cs_wallet);
-        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign)};
+        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, preferred_pq_signing_algo)};
         if (error) {
             return error;
         }
