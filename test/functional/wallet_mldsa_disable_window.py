@@ -9,17 +9,25 @@ block H - 960 (the emergency relay window) and blocks refuse them from H.
 A default wallet coin commits to an ML-DSA leaf and an SLH-DSA backup leaf.
 
 Checks:
+- the node reports the window where this test expects it
+  (getblockchaininfo pq_signing);
 - before the window a default sendtoaddress signs the ML-DSA leaf;
-- inside the window and after H a default sendtoaddress, bumpfee,
-  signrawtransactionwithwallet and sweeptoself sign the SLH-DSA leaf, pay the
-  requested fee rate on the signed size, and are mined;
+- an ML-DSA spend signed before the window is refused inside it;
+- a default send signed with the ML-DSA leaf before the window and still
+  unconfirmed when it opens: the node drops it from its mempool when the
+  window opens, and the wallet keeps it unconfirmed. bumpfee re-signs it with
+  the SLH-DSA leaf, and abandontransaction plus a new send also work;
+- inside the window a default sendtoaddress, bumpfee and sweeptoself sign the
+  SLH-DSA leaf and pay the requested fee rate on the signed size, and
+  signrawtransactionwithwallet signs the SLH-DSA leaf; all are mined;
 - bumpfee to 5 sat/vB works only if the fee bumper's fee check also sizes the
   SLH-DSA leaf: sized for the ML-DSA leaf, 5 sat/vB is below the original
   SLH-DSA fee plus the incremental relay fee ("Insufficient total fee");
-- an ML-DSA spend signed before the window is refused inside it;
 - an explicit ml_dsa_44 preference is kept, and the mempool refuses it;
 - a coin whose only leaf is an ML-DSA multisig (the leaf shape
-  addpqmultisigaddress builds) cannot be spent once the window opens.
+  addpqmultisigaddress builds) cannot be spent once the window opens;
+- after H a default sendtoaddress signs the SLH-DSA leaf, pays the requested
+  fee rate and is mined.
 """
 from decimal import Decimal
 import os
@@ -31,7 +39,7 @@ from test_framework.util import (
 )
 
 MLDSA_DISABLE_HEIGHT = 1100
-# MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS in validation.cpp.
+# MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS in validation.h.
 RELAY_WINDOW = 960
 # First next-block height at which the mempool refuses ML-DSA spends.
 WINDOW_START = MLDSA_DISABLE_HEIGHT - RELAY_WINDOW
@@ -130,12 +138,15 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        for name in ("funder", "alice", "carol", "bob"):
+        for name in ("funder", "alice", "carol", "bob", "dave", "erin"):
             node.createwallet(wallet_name=name)
         funder = node.get_wallet_rpc("funder")
         alice = node.get_wallet_rpc("alice")
         carol = node.get_wallet_rpc("carol")
         bob = node.get_wallet_rpc("bob")
+        # One coin each, for a send that is still unconfirmed when the window opens.
+        dave = node.get_wallet_rpc("dave")
+        erin = node.get_wallet_rpc("erin")
 
         # Blocks after setup go to an address no wallet owns.
         burn_desc = f"mr({os.urandom(1312).hex()},pk_slh({os.urandom(32).hex()}))"
@@ -158,6 +169,7 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
         outputs = [{alice.getnewaddress(): 1} for _ in range(4)]
         outputs += [{carol.getnewaddress(): 1} for _ in range(2)]
         outputs += [{ml_multi.getnewaddress(): 1} for _ in range(2)]
+        outputs += [{dave.getnewaddress(): 1}, {erin.getnewaddress(): 1}]
         funder.send(outputs=outputs, options={"fee_rate": 5})
         self.mine()
 
@@ -179,18 +191,52 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
 
         self.log.info("Last block before the window: a default sendtoaddress signs the ML-DSA leaf")
         self.mine_to(WINDOW_START - 2)
+        pq = node.getblockchaininfo()["pq_signing"]
+        assert_equal((pq["mldsa_mempool_cutoff_height"], pq["mldsa_mempool_allowed"]), (WINDOW_START, True))
         txid = alice.sendtoaddress(address=bob.getnewaddress(), amount=Decimal("0.1"), fee_rate=FEE_RATE)
         self.assert_in_mempool(alice, txid, "default sendtoaddress before the window")
         assert_equal(set(self.leaf_algos(alice.gettransaction(txid)["hex"])), {"ml_dsa_44"})
         self.check_rate(txid, FEE_RATE)
         self.assert_allowed(mldsa_hex)
-        self.mine()
+        # Two more default sends that the last block before the window leaves out.
+        stale_bump = dave.sendtoaddress(address=bob.getnewaddress(), amount=Decimal("0.1"), fee_rate=FEE_RATE)
+        stale_abandon = erin.sendtoaddress(address=bob.getnewaddress(), amount=Decimal("0.1"), fee_rate=FEE_RATE)
+        stale = ((dave, stale_bump), (erin, stale_abandon))
+        for wallet, stale_txid in stale:
+            self.assert_in_mempool(wallet, stale_txid, "default sendtoaddress before the window")
+            assert_equal(self.leaf_algos(wallet.gettransaction(stale_txid)["hex"]), ["ml_dsa_44"])
+        self.generateblock(node, output=self.burn_addr, transactions=[txid], sync_fun=self.no_op)
         assert_equal(alice.gettransaction(txid)["confirmations"], 1)
 
         self.log.info(f"Window open (next block {WINDOW_START}): ML-DSA spends are refused")
         assert_equal(node.getblockcount(), WINDOW_START - 1)
+        assert_equal(node.getblockchaininfo()["pq_signing"]["mldsa_mempool_allowed"], False)
         self.assert_refused(mldsa_hex)
         self.assert_refused(multi_hex)
+
+        self.log.info("A default send signed with the ML-DSA leaf before the window and still unconfirmed")
+        # The node re-checks its mempool against the next block's script flags
+        # when the window opens, and drops it; the wallet keeps it unconfirmed.
+        self.log.info("  the mempool dropped it; the wallet keeps it unconfirmed")
+        mempool = node.getrawmempool()
+        for wallet, stale_txid in stale:
+            assert stale_txid not in mempool
+            wtx = wallet.gettransaction(stale_txid)
+            assert_equal((wtx["confirmations"], wtx["in_mempool"], wtx["trusted"], wtx["wallet_tx_state"]),
+                         (0, False, False, "inactive"))
+            self.assert_refused(wtx["hex"])
+        self.log.info("  bumpfee re-signs it with the SLH-DSA leaf")
+        bumped_stale = dave.bumpfee(stale_bump, fee_rate=5)["txid"]
+        self.assert_in_mempool(dave, bumped_stale, "bumpfee of an ML-DSA send signed before the window")
+        assert_equal(self.leaf_algos(dave.gettransaction(bumped_stale)["hex"]), ["slh_dsa_128s"])
+        self.check_rate(bumped_stale, 5)
+        assert stale_bump not in node.getrawmempool()
+        self.log.info("  after abandontransaction a new default send signs the SLH-DSA leaf")
+        erin.abandontransaction(stale_abandon)
+        resent = erin.sendtoaddress(address=bob.getnewaddress(), amount=Decimal("0.1"), fee_rate=FEE_RATE)
+        self.assert_in_mempool(erin, resent, "default sendtoaddress after abandoning an ML-DSA send")
+        assert_equal(self.leaf_algos(erin.gettransaction(resent)["hex"]), ["slh_dsa_128s"])
+        self.check_rate(resent, FEE_RATE)
 
         self.log.info("A default sendtoaddress signs the SLH-DSA leaf and pays its fee rate")
         txid = alice.sendtoaddress(address=bob.getnewaddress(), amount=Decimal("0.1"), fee_rate=FEE_RATE, replaceable=True)
@@ -234,8 +280,10 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
         self.assert_refused(multi["hex"])
 
         self.mine()
-        for wallet, spend in ((alice, bumped), (alice, raw_txid), (carol, sweep)):
+        for wallet, spend in ((alice, bumped), (alice, raw_txid), (carol, sweep), (dave, bumped_stale), (erin, resent)):
             assert_equal(wallet.gettransaction(spend)["confirmations"], 1)
+        # The replaced ML-DSA send no longer holds its input.
+        assert_equal(dave.gettransaction(stale_bump)["confirmations"], -1)
 
         self.log.info(f"After the disable height {MLDSA_DISABLE_HEIGHT}: default sendtoaddress still spends via SLH-DSA")
         self.mine_to(MLDSA_DISABLE_HEIGHT)
