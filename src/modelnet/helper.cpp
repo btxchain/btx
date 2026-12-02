@@ -3356,6 +3356,21 @@ bool PeerMayListModel(ModelCatalog& cat, const UniValue& m)
     }
     return true;
 }
+
+// createmodelrelease signs the campaign's search record and marks it
+// local_catalog, while the campaign holds its model back: the model is not
+// seeded and its plaintext is not served, so PeerMayListModel refuses it. The
+// record announces the campaign and carries no model bytes, so it stays
+// visible to peers unless a safety advisory blocks the model or the live path
+// does not admit it.
+bool PeerMaySeeReleaseRecord(const ModelSearchRecord& rec)
+{
+    if (rec.release_id.empty() || !rec.signed_ok) return false;
+    if (GlobalSafety().SubjectBlocked(rec.model_id.Hex())) return false;
+    if (!rec.artifact_id.IsNull() && GlobalSafety().SubjectBlocked(rec.artifact_id.Hex())) return false;
+    std::string admission_code;
+    return LivePathAllowed(rec.model_id.Hex(), false, admission_code);
+}
 } // namespace
 
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp)
@@ -4115,7 +4130,9 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         // IngestCatalogIntoSearch adds every local catalog row to the index
         // with no peer filter. A peer may only see the rows PeerMayListModel
         // allows, as the availability and ext/resolve routes already enforce.
-        // Published signed records (not local_catalog) are unaffected.
+        // Records signed by other publishers are not local_catalog and are
+        // unaffected. This node's own signed records are local_catalog; a
+        // release campaign's record passes PeerMaySeeReleaseRecord.
         {
             UniValue listed;
             cat.List(listed);
@@ -4131,7 +4148,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             hits.erase(std::remove_if(hits.begin(), hits.end(),
                            [&](const SearchHit& h) {
                                return h.rec.local_catalog &&
-                                      !listable.count(h.rec.model_id.Hex());
+                                      !listable.count(h.rec.model_id.Hex()) &&
+                                      !PeerMaySeeReleaseRecord(h.rec);
                            }),
                        hits.end());
         }
