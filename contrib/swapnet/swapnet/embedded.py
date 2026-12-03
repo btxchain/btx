@@ -123,12 +123,14 @@ class Host:
                 raise SwapError('CHAIN_RPC','Native object is absent') from e
             raise SwapError('NATIVE_RPC','Native chain/wallet operation failed; inspect the node status') from e
         except Exception as e:raise SwapError('NATIVE_RPC','Native chain/wallet operation failed; inspect the node status') from e
-    def _bitcoin(self,rpc,policy=None):
+    def _bitcoin(self,rpc,policy=None,family='btc'):
         policy=policy or {};info=rpc('getblockchaininfo')
         native_chain=self.config.get('chain','main')
-        expected='main' if native_chain=='main' else 'regtest' if native_chain=='regtest' else native_chain
+        # Litecoin Core names its only test network "test".
+        other=native_chain if family=='btc' else 'test'
+        expected='main' if native_chain=='main' else 'regtest' if native_chain=='regtest' else other
         require(info['chain']==expected,'GENESIS_MISMATCH','Automatic Bitcoin discovery must match the native network class')
-        asset=Asset('btc',rpc('getblockhash',0)).id
+        asset=Asset(family,rpc('getblockhash',0)).id
         if policy:require(policy['asset']==asset,'GENESIS_MISMATCH','Configured Bitcoin genesis differs')
         wallets=rpc('listwallets');selected=policy.get('wallet','')
         if selected:require(selected in wallets,'WALLET_UNLOADED','Configured Bitcoin wallet is not loaded')
@@ -142,11 +144,15 @@ class Host:
             watch=LocalRPC(rpc.url.rstrip('/')+'/wallet/'+quote(observer,safe=''),
                            cookie_path=rpc.cookie_path,timeout=rpc.timeout)
             watch_info=watch('getwalletinfo')
-            require(watch_info.get('descriptors') is True and watch_info.get('private_keys_enabled') is False,
+            # Litecoin Core 0.21 has no descriptor wallets; its watch wallet is a legacy
+            # wallet without private keys, and HTLCs are imported with importmulti.
+            require((watch_info.get('descriptors') is True or family=='ltc') and watch_info.get('private_keys_enabled') is False,
                     'WATCH_WALLET','Bitcoin watch wallet must use descriptors and disable private keys')
-        hrp={'main':'bc','regtest':'bcrt'}.get(info['chain'],'tb')
+        if family=='ltc':hrp={'main':'ltc','regtest':'rltc'}.get(info['chain'],'tltc')
+        else:hrp={'main':'bc','regtest':'bcrt'}.get(info['chain'],'tb')
         return UTXODriver(asset,rpc,wrpc,watch,self.journal,self.vault,network=self.network,hrp=hrp,
-                          fee_rate=policy.get('fee_rate',2),confirmations=policy.get('confirmations',6))
+                          fee_rate=policy.get('fee_rate',2),
+                          confirmations=policy.get('confirmations',12 if family=='ltc' else 6))
     def auto_bitcoin(self):
         chain=self.config.get('chain','main')
         if chain not in {'main','regtest','signet','testnet4'}:return
@@ -158,9 +164,9 @@ class Host:
         require(type(policy) is dict,'ASSET_POLICY','Asset policy must be an object')
         allowed={'asset','rpc_url','cookie_path','wallet','watch_wallet','fee_rate','confirmations','contract','runtime_hash','deployment'}
         require(set(policy)<=allowed and {'asset','rpc_url'}<=set(policy),'ASSET_POLICY','Unsupported or missing asset policy fields')
-        asset=Asset.parse(policy['asset']);require(asset.family in {'btc','evm'},'ASSET_POLICY','Native BTX binding is immutable')
+        asset=Asset.parse(policy['asset']);require(asset.family in {'btc','ltc','evm'},'ASSET_POLICY','Native BTX binding is immutable')
         rpc=LocalRPC(policy['rpc_url'],cookie_path=policy.get('cookie_path'))
-        if asset.family=='btc':return self._bitcoin(rpc,policy)
+        if asset.family in {'btc','ltc'}:return self._bitcoin(rpc,policy,asset.family)
         require('watch_wallet' not in policy,'ASSET_POLICY','Watch wallet is Bitcoin-only')
         require({'contract','runtime_hash'}<=set(policy),'ASSET_POLICY','EVM requires the deployed address and exact runtime code hash')
         contract=policy['contract'];manifest=policy.get('deployment')

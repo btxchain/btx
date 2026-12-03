@@ -16,6 +16,8 @@ A maker can cancel an unfunded quote. After the taker has funded the long leg, c
 
 For Bitcoin swaps, set `wallet` to the loaded funding wallet and `watch_wallet` to a separate loaded descriptor wallet with private keys disabled. Both use the same verified Bitcoin RPC endpoint. Public HTLC descriptors are imported into the watch wallet. Funding, change and signing stay with the funding wallet.
 
+Litecoin uses the same P2WSH HTLC and BIP143 signing as Bitcoin, with the asset family `ltc`, 150-second planning spacing and 12 confirmations by default. Litecoin Core 0.21 has no descriptor wallets, so its `watch_wallet` is a legacy wallet created with private keys disabled; the node imports each HTLC address there with `importmulti`. Its `walletcreatefundedpsbt` does not accept `include_unsafe` or `minconf`, so the node passes the confirmed inputs itself. Litecoin has no automatic discovery: set the asset policy with `setswapassetpolicy`. On regtest, MWEB activates at height 432 and the first MWEB block needs a peg-in transaction before it can be mined.
+
 The host attempts to discover an already-running same-network Bitcoin node using standard local cookie locations. It requires an appropriate loaded wallet and chain verification. Automatic discovery does not download a blockchain, install a daemon, or create funded liquidity. A configured Bitcoin policy can specify its loopback URL, local cookie path, wallet, fee rate and confirmations with `setswapassetpolicy`.
 
 EVM requires a deliberately configured loopback full-node endpoint and a locally approved contract: exact genesis, chain ID, deployed address and runtime hash. The address is where the funds sit, so the node still pins it. The runtime hash lets the node reject any other code at that address.

@@ -6,4 +6,4 @@ Executed validation is documented in the package's `evidence/VALIDATION_REPORT.j
 
 **Not executed here:** full merged BTX checkout compilation; actual native wallet/P2P functional suite; actual BTX/BTC settlement/refund/restart; Solidity compilation/Foundry; actual BTX/ETH settlement and withdrawal; packaged macOS/Windows builds; independent audit. The package includes commands, test source and acceptance materials for those gates. No receipt or deployed address is invented.
 
-Implemented scope is bilateral native BTX/BTC and BTX/ETH. ERC-20 runtime routing, AMM pools, wrapped balances, partial fills, economic multihop, a new graphical trading panel and public proof-of-reserves certification are not advertised as implemented. Existing Qt behavior is preserved and the RPC console shares the native API.
+Implemented scope is bilateral native BTX/BTC, BTX/LTC and BTX/ETH. ERC-20 runtime routing, AMM pools, wrapped balances, partial fills, economic multihop, a new graphical trading panel and public proof-of-reserves certification are not advertised as implemented. Existing Qt behavior is preserved and the RPC console shares the native API.

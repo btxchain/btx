@@ -341,7 +341,7 @@ def _scan_utxo_history(driver, terms):
 
 
 def _utxo_history(driver, terms):
-    require(driver.family in ('btc', 'btx'), 'FUNDING_LOOKUP', 'Unsupported historical recovery')
+    require(driver.family in ('btc', 'ltc', 'btx'), 'FUNDING_LOOKUP', 'Unsupported historical recovery')
     tip = driver.rpc('getbestblockhash')
     candidates = {}
     live = _scan_utxo(driver, terms)
