@@ -88,6 +88,9 @@ class QualificationTest(unittest.TestCase):
                     return {"automatic_spend_atoms": "0"}
                 if method == "eth_chainId":
                     return "0x1" if invalid == name else "0x7a69"
+                if method == "web3_clientVersion":
+                    # Asked only for a chain other than 31337; a public client is refused.
+                    return "Geth/v1.16.7-stable/linux-amd64/go1.24"
                 if method == "setswapmode":
                     self.assertEqual(params, [{"mode": "maker"}])
                     return {"mode": "maker"}
