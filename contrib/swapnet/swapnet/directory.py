@@ -17,6 +17,8 @@ REFERENCE_DOMAIN = 'BTX/SWAPNET/REFERENCE/1'
 MAX_TTL = 600
 MAX_DIRECTORY = 2048
 MAX_REFERENCES = 2048
+MAX_REFERENCES_PER_IDENTITY = 8
+MAX_CURSOR = 580
 
 def directory_message(body):
     return DIRECTORY_DOMAIN + ':' + digest(DIRECTORY_DOMAIN, body)
@@ -24,20 +26,31 @@ def directory_message(body):
 def reference_message(body):
     return REFERENCE_DOMAIN + ':' + digest(REFERENCE_DOMAIN, body)
 
+def _public_unicast(address):
+    mapped = getattr(address, 'ipv4_mapped', None)
+    if mapped is not None:
+        address = mapped
+    if (address.is_multicast or address.is_loopback or address.is_link_local or address.is_private
+            or address.is_reserved or address.is_unspecified):
+        return False
+    return address.is_global is True
+
 def _host_ok(host):
-    require(type(host) is str and 1 <= len(host) <= 253 and host == host.lower(),
+    require(type(host) is str and 1 <= len(host) <= 253 and host.isascii() and host == host.lower(),
             'DIRECTORY_CONTACT', 'Invalid contact host')
-    if host in {'localhost', 'localhost.localdomain'} or host.endswith('.local') or host.endswith('.localhost'):
+    if host in {'localhost', 'localhost.localdomain'} or host.endswith(('.local', '.localhost', '.internal', '.arpa')):
         raise SwapError('DIRECTORY_CONTACT', 'Local contact names are not published')
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         labels = host.split('.')
-        require(len(labels) >= 2 and all(label and len(label) <= 63 and label.replace('-', '').isalnum()
-                                         and not label.startswith('-') and not label.endswith('-') for label in labels),
+        require(len(labels) >= 2 and not all(label.isdigit() for label in labels),
+                'DIRECTORY_CONTACT', 'Invalid contact host')
+        require(all(label and len(label) <= 63 and label.replace('-', '').isalnum()
+                    and not label.startswith('-') and not label.endswith('-') for label in labels),
                 'DIRECTORY_CONTACT', 'Invalid contact host')
         return
-    require(address.is_global, 'DIRECTORY_CONTACT', 'Contact address is not a public unicast address')
+    require(_public_unicast(address), 'DIRECTORY_CONTACT', 'Contact address is not a public unicast address')
 
 def https_contact(url):
     require(type(url) is str and 12 <= len(url) <= 200 and url.startswith('https://'),
@@ -65,13 +78,47 @@ def dial_endpoint(value):
     _host_ok(host)
     return value
 
+def dialable_endpoint(value):
+    """A public unicast literal may be dialed. A hostname is stored and is not dialed."""
+    if type(value) is not str:
+        return False
+    try:
+        dial_endpoint(value)
+    except SwapError:
+        return False
+    try:
+        address = ipaddress.ip_address(value.rpartition(':')[0])
+    except ValueError:
+        return False
+    return _public_unicast(address)
+
+def mark_sequence(mark):
+    if type(mark) is int and mark > 0:
+        return mark
+    if type(mark) is dict and type(mark.get('sequence')) is int and mark['sequence'] > 0:
+        return mark['sequence']
+    return 0
+
+def _prune_marks(watermarks, now):
+    for key, mark in list(watermarks.items()):
+        if type(mark) is int:
+            watermarks[key] = {'sequence': mark, 'expires_at': now + MAX_TTL}
+            continue
+        expires = mark.get('expires_at') if type(mark) is dict else None
+        if type(expires) is not int or expires <= now:
+            del watermarks[key]
+
+def reference_cursor(body):
+    return body['identity'] + '\n' + body['sell_asset'] + '\n' + body['buy_asset']
+
 def _signed_body(envelope, network, now, domain, fields, verify):
     exact_fields(envelope, {'body', 'signature'})
     body = envelope['body']
     exact_fields(body, fields)
     require(type(body['version']) is int and body['version'] == 1, 'VERSION', 'Unsupported directory version')
     require(body['network'] == network, 'NETWORK', 'Directory belongs to a different network')
-    require(type(body['identity']) is str and 1 <= len(body['identity']) <= 256, 'IDENTITY', 'Invalid directory identity')
+    require(type(body['identity']) is str and 1 <= len(body['identity']) <= 256 and '\n' not in body['identity'],
+            'IDENTITY', 'Invalid directory identity')
     integer(body['sequence'], lo=1)
     integer(body['issued_at'])
     integer(body['expires_at'])
@@ -88,31 +135,47 @@ def rate_for_unit(sell_atoms, buy_atoms):
     buy = atoms(buy_atoms, positive=True)
     return buy * int(UNIT) // sell
 
-def agreeing_median(values):
-    """Lower median of values that agree within a factor of two. Fewer than three do not yield a rate."""
-    if type(values) is not list or len(values) < 3:
-        return None
+def agreeing_cluster(values):
+    """Rates within a factor of two of their lower median. Empty when fewer than three remain."""
+    if type(values) is not list:
+        return []
     ordered = sorted(value for value in values if type(value) is int and value > 0)
     if len(ordered) < 3:
-        return None
+        return []
     middle = ordered[(len(ordered) - 1) // 2]
     kept = [value for value in ordered if value * 2 >= middle and middle * 2 >= value]
     if len(kept) < 3:
+        return []
+    return kept
+
+def agreeing_median(values):
+    """Lower median of values that agree within a factor of two. Fewer than three do not yield a rate."""
+    kept = agreeing_cluster(values)
+    if not kept:
         return None
     return kept[(len(kept) - 1) // 2]
 
 def representative_rate(tiers):
-    """One rate per offer, from the tier closest to one coin. A dust tier does not set it."""
-    require(type(tiers) is list and tiers, 'OFFER_TIERS', 'Offer has no tier')
+    """Rate of the tier closest to one coin, when that tier is within a factor of two of one coin."""
+    if type(tiers) is not list or not tiers:
+        return None
     unit = int(UNIT)
     chosen = None
     distance = None
     for tier in tiers:
-        sell = atoms(tier['sell_atoms'], positive=True)
+        if type(tier) is not dict:
+            continue
+        try:
+            sell = atoms(tier.get('sell_atoms'), positive=True)
+            rate = rate_for_unit(tier.get('sell_atoms'), tier.get('buy_atoms'))
+        except SwapError:
+            continue
+        if sell * 2 < unit or unit * 2 < sell:
+            continue
         gap = abs(sell - unit)
         if distance is None or gap < distance:
             distance = gap
-            chosen = rate_for_unit(tier['sell_atoms'], tier['buy_atoms'])
+            chosen = rate
     return chosen
 
 class DirectoryBook:
@@ -124,6 +187,7 @@ class DirectoryBook:
         stale = [identity for identity, row in self.records.items() if row['expires_at'] <= now]
         for identity in stale:
             del self.records[identity]
+        _prune_marks(self.watermarks, now)
 
     def ingest(self, envelope, network, now, verify):
         body = _signed_body(envelope, network, now, DIRECTORY_DOMAIN,
@@ -137,17 +201,17 @@ class DirectoryBook:
         self._prune(now)
         identity = body['identity']
         previous = self.records.get(identity)
-        if body['sequence'] <= self.watermarks.get(identity, 0) or (previous and body['sequence'] <= previous['sequence']):
+        if body['sequence'] <= mark_sequence(self.watermarks.get(identity, 0)) or (previous and body['sequence'] <= previous['sequence']):
             return None
         require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
         require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
         self.records[identity] = {**body, 'envelope': envelope}
-        self.watermarks[identity] = body['sequence']
+        self.watermarks[identity] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
         return body
 
     def live(self, now, after='', limit=8):
         integer(limit, lo=1, hi=8)
-        require(type(after) is str and len(after) <= 256, 'CURSOR', 'Invalid directory cursor')
+        require(type(after) is str and len(after) <= MAX_CURSOR, 'CURSOR', 'Invalid directory cursor')
         self._prune(now)
         rows = [row['envelope'] for row in sorted(self.records.values(), key=lambda row: row['identity'])
                 if row['identity'] > after]
@@ -165,6 +229,7 @@ class ReferenceBook:
         stale = [key for key, row in self.records.items() if row['expires_at'] <= now]
         for key in stale:
             del self.records[key]
+        _prune_marks(self.watermarks, now)
 
     def ingest(self, envelope, network, now, verify):
         body = _signed_body(envelope, network, now, REFERENCE_DOMAIN,
@@ -176,24 +241,28 @@ class ReferenceBook:
         require(body['sell_atoms'] == UNIT, 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
         atoms(body['buy_atoms'], positive=True)
         key = (body['identity'], sell.id, buy.id)
+        mark_key = body['identity'] + '\n' + sell.id + '\n' + buy.id
         self._prune(now)
         previous = self.records.get(key)
-        mark = self.watermarks.get(body['identity'] + '\n' + sell.id + '\n' + buy.id, 0)
-        if body['sequence'] <= mark or (previous and body['sequence'] <= previous['sequence']):
+        if body['sequence'] <= mark_sequence(self.watermarks.get(mark_key, 0)) or (previous and body['sequence'] <= previous['sequence']):
             return None
         require(previous or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
-        require(key in self.records or len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
+        if mark_key not in self.watermarks:
+            prefix = body['identity'] + '\n'
+            own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
+            require(own < MAX_REFERENCES_PER_IDENTITY, 'REFERENCE_FULL', 'Reference cache is full for this identity')
+            require(len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
         self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms']), 'envelope': envelope}
-        self.watermarks[body['identity'] + '\n' + sell.id + '\n' + buy.id] = body['sequence']
+        self.watermarks[mark_key] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
         return body
 
     def live(self, now, after='', limit=8):
         integer(limit, lo=1, hi=8)
-        require(type(after) is str and len(after) <= 256, 'CURSOR', 'Invalid directory cursor')
+        require(type(after) is str and len(after) <= MAX_CURSOR, 'CURSOR', 'Invalid directory cursor')
         self._prune(now)
-        rows = [row['envelope'] for row in sorted(self.records.values(), key=lambda row: row['identity'])
-                if row['identity'] > after]
-        return rows[:limit]
+        rows = [(reference_cursor(row), row['envelope']) for row in self.records.values() if reference_cursor(row) > after]
+        rows.sort(key=lambda item: item[0])
+        return [envelope for _, envelope in rows[:limit]]
 
     def votes(self, now):
         grouped = {}

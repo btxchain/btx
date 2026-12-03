@@ -1,9 +1,9 @@
 """Directory contacts and pair references. No daemon and no executable quote."""
 import unittest
 from swapnet.canonical import digest
-from swapnet.directory import (DIRECTORY_DOMAIN, UNIT, DirectoryBook, ReferenceBook,
-                               agreeing_median, dial_endpoint, https_contact, rate_for_unit,
-                               representative_rate)
+from swapnet.directory import (DIRECTORY_DOMAIN, MAX_REFERENCES, UNIT, DirectoryBook, ReferenceBook,
+                               agreeing_median, dial_endpoint, dialable_endpoint, https_contact,
+                               rate_for_unit, reference_cursor, representative_rate)
 from swapnet.errors import SwapError
 
 NETWORK = 'ab' * 32
@@ -27,9 +27,14 @@ class DirectoryReferenceTests(unittest.TestCase):
         for value in ('http://node.example', 'https://127.0.0.1', 'https://10.1.1.1', 'https://localhost/x'):
             with self.assertRaises(SwapError):
                 https_contact(value)
-        for value in ('127.0.0.1:8333', '10.0.0.8:8333', '192.168.0.2:8333', 'localhost:8333'):
+        for value in ('127.0.0.1:8333', '10.0.0.8:8333', '192.168.0.2:8333', 'localhost:8333',
+                      '224.0.0.1:8333', '127.1:8333', 'metadata.google.internal:80',
+                      '\u0435xample.com:8333'):
             with self.assertRaises(SwapError):
                 dial_endpoint(value)
+        self.assertTrue(dialable_endpoint('8.8.8.8:8333'))
+        self.assertFalse(dialable_endpoint('node.example:8333'))
+        self.assertFalse(dialable_endpoint('224.0.0.1:8333'))
 
     def test_directory_rejects_a_signature_for_another_identity(self):
         book = DirectoryBook()
@@ -57,9 +62,10 @@ class DirectoryReferenceTests(unittest.TestCase):
         book = ReferenceBook()
         sell = 'btx:' + NETWORK + ':0:native'
         buy = 'btc:' + 'cd' * 32 + ':0:native'
-        def record(identity, buy_atoms, sequence=1):
+        def record(identity, buy_atoms, sequence=1, genesis=None):
+            other = buy if genesis is None else 'btc:' + genesis + ':0:native'
             body = {'version': 1, 'network': NETWORK, 'identity': identity, 'sequence': sequence,
-                    'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': sell, 'buy_asset': buy,
+                    'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': sell, 'buy_asset': other,
                     'sell_atoms': UNIT, 'buy_atoms': buy_atoms}
             return envelope(body, identity)
         book.ingest(record('a', '100'), NETWORK, NOW, verify)
@@ -73,6 +79,23 @@ class DirectoryReferenceTests(unittest.TestCase):
         self.assertEqual(representative_rate([
             {'sell_atoms': '1', 'buy_atoms': '999999'},
             {'sell_atoms': UNIT, 'buy_atoms': '50'}]), 50)
+        self.assertIsNone(representative_rate([{'sell_atoms': '1', 'buy_atoms': '5'}]))
+        self.assertEqual(reference_cursor(record('a', '100')['body']),
+                         'a\n' + sell + '\n' + buy)
+        second = book.live(NOW, after=reference_cursor(record('a', '100')['body']))
+        self.assertNotIn('a', [row['body']['identity'] for row in second])
+        capped = ReferenceBook()
+        for i in range(8):
+            capped.ingest(record('solo', '100', sequence=1, genesis=format(i, '064x')), NETWORK, NOW, verify)
+        with self.assertRaises(SwapError):
+            capped.ingest(record('solo', '100', sequence=1, genesis=format(8, '064x')), NETWORK, NOW, verify)
+        wedged = ReferenceBook()
+        for i in range(MAX_REFERENCES):
+            genesis = format(i, '064x')
+            other = 'btc:' + genesis + ':0:native'
+            wedged.watermarks['old' + str(i) + '\n' + sell + '\n' + other] = {'sequence': 1, 'expires_at': NOW - 1}
+        wedged.ingest(record('fresh', '100'), NETWORK, NOW, verify)
+        self.assertIn('fresh', {identity for identity, _, _ in wedged.records})
         self.assertEqual(digest(DIRECTORY_DOMAIN, {'version': 1}), digest(DIRECTORY_DOMAIN, {'version': 1}))
 
 if __name__ == '__main__':
