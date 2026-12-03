@@ -351,6 +351,23 @@ class UTXODriver:
     def broadcast(self,raw):
         # sendrawtransaction has its own fee-rate sanity check. Never bypass it.
         return self.rpc('sendrawtransaction',raw)
+    def _wallet_spend(self,ref,funding_height):
+        try:since=self.rpc('getblockhash',funding_height)
+        except SwapError:return None
+        for caller in (getattr(self,'watch',None),self.wallet):
+            if not caller:continue
+            try:page=caller('listsinceblock',since,1,True)
+            except SwapError:continue
+            rows=page.get('transactions') if isinstance(page,dict) else None
+            if not isinstance(rows,list):continue
+            for row in rows:
+                txid=row.get('txid') if isinstance(row,dict) else None
+                if not isinstance(txid,str):continue
+                try:tx=self._read_tx(txid)
+                except SwapError:continue
+                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
+                    return tx
+        return None
     def _spending(self,ref,terms,funding_height):
         key='spend:'+self.asset.id+':'+ref['txid']+':'+str(ref['vout'])
         cached=self.journal.setting(key,{})
@@ -369,6 +386,9 @@ class UTXODriver:
                 tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
+        # Wallet history from the funding block, before a bounded block walk.
+        seen=self._wallet_spend(ref,funding_height)
+        if seen:self.journal.set_setting(key,{'txid':seen['txid']});return seen
         tip=self.rpc('getblockcount')
         start=max(0,funding_height,cached.get('height',funding_height)-20)
         stop=min(tip,start+63)
