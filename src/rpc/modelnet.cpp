@@ -162,7 +162,9 @@ wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const
     UniValue params(UniValue::VARR);
     if (!release_id.empty()) params.push_back(release_id);
     if (HelperCall("getmodelrelease", params, helper, helper_err)) {
-        wallet::MergeHelperCampaign(helper, release_id, q);
+        if (!wallet::MergeHelperCampaign(helper, release_id, q)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "refund_height does not match the signed release campaign");
+        }
     }
     return q;
 }
@@ -170,7 +172,8 @@ wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const
 /** Refuse to fund a campaign whose secret this node already knows to be out:
  *  the funding would buy nothing and could only be refunded after
  *  refund_height. The helper's view may only refuse a funding here; it never
- *  sets the funding terms (GAP-12). Without a helper answer nothing is refused. */
+ *  sets the amount, claimant, or refund key. A verified campaign may supply
+ *  only its signed refund_height. Without a helper answer nothing is refused. */
 void RefuseDisclosedCampaign(const std::string& release_id, const UniValue& options)
 {
     if (release_id.empty()) return;
@@ -1870,8 +1873,8 @@ static RPCHelpMan exportmodelrecovery()
                 options = request.params[1];
             }
             wallet::FrozenFundingQuote q = QuoteFromRequest(release_id, options);
-            // The helper (MergeHelperCampaign) carries no refund terms, so when
-            // neither the options nor a helper card supplied them, recover the
+            // MergeHelperCampaign may fill a signed refund_height. It never carries
+            // the claimant or the refund key, so when those are still absent, recover the
             // terms submitmodelfunding persisted on the funding transaction. This
             // lets a funder who kept only release_id/txid still reclaim a failed
             // campaign, instead of needing the preparemodelfunding JSON.

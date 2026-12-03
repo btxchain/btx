@@ -116,7 +116,7 @@ class BTXAdapter(UtxoAdapter):
         hex32(hash_hex);integer(refund_height,lo=1,hi=499999999)
         # Initial profile is raw ML-DSA-44 public keys; other PQ schemes need an explicit profile.
         for key in (claim_pubkey,refund_pubkey):
-            require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected ML-DSA-44 public key, not secp256k1 or a seed')
+            require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected an ML-DSA-44 public key. This leg cannot use secp256k1 or SLH-DSA')
         require(claim_pubkey!=refund_pubkey,'KEY_REUSE','Claim/refund keys must differ')
         raw=f'mr(htlc_sha256({hash_hex},{claim_pubkey}),refund({refund_height},{refund_pubkey}))'
         info=self.rpc('getdescriptorinfo',raw)
