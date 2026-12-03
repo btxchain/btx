@@ -105,6 +105,11 @@ class EVMDriver:
         return {'txid':txid,'lock_id':lock_id(self.asset.chain_id,self.contract,t.refund_key,salt),'salt':salt}
     def verify_reference(self,sid,t,ref):
         require(ref==self.reference(sid,t,ref['txid']),'CONTRACT_ID','Counterparty changed sender-scoped contract identifier')
+    def check_funding_budget(self,max_fee_atoms,refund_fee_atoms):
+        # prepare_funding holds the refund allowance back and funds with the rest, so a
+        # budget equal to the allowance can never fund. Refuse it before anything commits.
+        require(atoms(max_fee_atoms)>atoms(refund_fee_atoms),'FEE_CAP',
+                'EVM funding needs max_local_fee_atoms above refund_fee_atoms, which is held back for the refund')
     def prepare_funding(self,sid,t,key,reservation_id,max_fee_atoms):
         self.watch_terms(t,key)
         require(key['public']==t.refund_key,'SIGNER_SCOPE','Wrong ETH funder')
