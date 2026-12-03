@@ -355,6 +355,7 @@ class Application:
         if enabled:
             self.coordinator._driver(m.sell_asset).ready()
             self.coordinator._driver(m.buy_asset).ready()
+            self.coordinator.check_funding_budget(m.buy_asset,max_local_fee_atoms,refund_fee_atoms)
         items=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])!=(m.sell_asset,m.buy_asset)]
         if enabled:items.append({'market':asdict(m),'mandate_id':mandate_id,'principal':ctx.name,'wallet':ctx.wallet,
                                 'max_local_fee_atoms':max_local_fee_atoms,'refund_fee_atoms':refund_fee_atoms,'claim_fee_atoms':claim_fee_atoms})

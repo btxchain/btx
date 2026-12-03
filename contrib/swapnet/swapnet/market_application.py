@@ -700,6 +700,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             require(r and not r[1] and loads(r[0])['principal']==ctx.name and loads(r[0])['asset']==m.buy_asset,'MANDATE_SCOPE','Maker mandate scope mismatch')
             for fee in ('max_local_fee_atoms','refund_fee_atoms','claim_fee_atoms'):atoms(entry[fee],positive=True)
             require(atoms(entry['refund_fee_atoms'])<=atoms(entry['max_local_fee_atoms']),'FEE_CAP','Refund exceeds cap')
+            self.coordinator.check_funding_budget(m.buy_asset,entry['max_local_fee_atoms'],entry['refund_fee_atoms'])
             updates.append({**entry,'market':asdict(m),'principal':ctx.name,'wallet':ctx.wallet})
         pairs=[(x['market']['sell_asset'],x['market']['buy_asset']) for x in updates]
         require(len(set(pairs))==len(pairs),'MARKETS','Duplicate pair')
@@ -723,6 +724,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         refund=atoms(refund_fee_atoms if refund_fee_atoms is not None else str(outgoing//2),positive=True)
         claim=atoms(claim_fee_atoms if claim_fee_atoms is not None else q.max_receive_network_fee_atoms)
         require(refund<=outgoing and claim<=atoms(q.max_receive_network_fee_atoms),'FEE_CAP','Preview fee exceeds quote or local cap')
+        self.coordinator.check_funding_budget(q.sell_asset,str(outgoing),str(refund))
         minimum=atoms(min_receive_atoms if min_receive_atoms is not None else str(q.net_buy),positive=True)
         require(q.net_buy>=minimum,'PRICE_PROTECTION','Quote does not meet minimum consideration')
         now=self.now();token=secrets.token_hex(32)
