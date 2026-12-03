@@ -670,7 +670,7 @@ class Coordinator:
         refund=action=='refunded'
         name,leg,role=(own_name,own,'refund') if refund else (in_name,incoming,'claim')
         driver=self._driver(leg.asset)
-        require(driver.family=='evm','WITHDRAW_SCOPE','Only native ETH withdrawals can be retried')
+        require(driver.family=='evm','WITHDRAW_SCOPE','Only native EVM coin withdrawals can be retried')
         txid=driver.retry_withdrawal(sid,leg,s['refs'].get(name),s['keys'][role],failed_txid,
                                     refund=refund,allow_new=s['stage']=='withdrawing')
         return {**self._safe_view(sid,s),'withdrawal_retry_txid':txid}
