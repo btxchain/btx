@@ -277,7 +277,7 @@ class Coordinator:
         require(body['leg']==expected,'LEG_SCOPE','Peer cannot supply local funding reference')
         ref=body['reference'];require(type(ref) is dict,'REFERENCE','Invalid transaction reference')
         agr=Agreement.parse(s['agreement']);leg=agr.short_leg if expected=='b' else agr.long_leg
-        if Asset.parse(leg.asset).family in {'btx','btc'}:
+        if Asset.parse(leg.asset).family in {'btx','btc','ltc'}:
             exact_fields(ref,{'txid','vout'});hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff)
         else:
             exact_fields(ref,{'txid','lock_id','salt'});hex32(ref['txid'].removeprefix('0x'));hex32(ref['lock_id']);hex32(ref['salt'])
@@ -339,7 +339,7 @@ class Coordinator:
             # instead of building a second one. A restored BTX or Bitcoin session
             # also adopts a lock that is no longer unspent. A failed lookup raises.
             adopted=find_funding_output(driver,own,sid, recover_history=(
-                driver.family in ('btc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
+                driver.family in ('btc', 'ltc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
             if adopted:
                 if 'lock_id' in adopted:
                     ref={'txid':adopted['txid'],'lock_id':adopted['lock_id'],'salt':adopted['salt']}
@@ -422,7 +422,7 @@ class Coordinator:
         if (not self.journal.setting('restored_session:'+sid,False)
                 or s.get('stage')!='committed' or not s.get('agreement')):return False
         agr=Agreement.parse(s['agreement']);name,own,_,_=self._own(s,agr)
-        if Asset.parse(own.asset).family!='btc':return False
+        if Asset.parse(own.asset).family not in {'btc','ltc'}:return False
         if (s.get('funding_prepared') or s.get('funding_broadcast') or s.get('recovery_ready')
                 or s['refs'].get(name)):return False
         return not any(o['asset']==own.asset and o['kind'] in {'fund','refund'}

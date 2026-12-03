@@ -62,7 +62,7 @@ class ForeignKeyVault:
         ciphertext=AESGCM(self._derive(salt)).encrypt(nonce,json.dumps(self.entries,sort_keys=True,separators=(',',':')).encode(),AAD)
         atomic_private_write(self.path,json.dumps({'version':1,'salt':salt.hex(),'nonce':nonce.hex(),'ciphertext':ciphertext.hex()},sort_keys=True).encode())
     def create_key(self,family,genesis,role):
-        require(family in {'btc','evm'},'KEY_FAMILY','BTX keys never enter foreign vault')
+        require(family in {'btc','ltc','evm'},'KEY_FAMILY','BTX keys never enter foreign vault')
         hex32(genesis);require(role in {'claim','refund','funding'},'KEY_ROLE','Unknown role')
         key=ec.generate_private_key(ec.SECP256K1())
         kid=digest('BTX/SWAPNET/FOREIGN-KEY/1',{'family':family,'genesis':genesis,'role':role,'nonce':os.urandom(32).hex()})
