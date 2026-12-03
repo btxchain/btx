@@ -867,6 +867,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_lab_peer_auth.py',
     'wallet_modelnet_funding.py --descriptors',
     'feature_modelnet_funding_refund_recovery.py --descriptors',
+    'feature_modelnet_fund_disclosed_release.py --descriptors',
     'wallet_bounty_funding_fee_bound.py --descriptors',
     'wallet_bounty_funding_refund_terms.py --descriptors',
     'mining_basic.py',
