@@ -9820,9 +9820,30 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         if (cat.Find(r.digest, local)) c.artifact_id = local.artifact_id;
         c.ciphertext_artifact_id = c.artifact_id;
         if (cat.Find(r.digest, local) && !local.core.files.empty()) {
+            // The campaign must name a ciphertext. The wrap covers one file,
+            // and the wrapped object must still be readable at unlock, which
+            // reads at most RELEASE_WRAP_MAX_BYTES. Anything else used to leave
+            // the plaintext object named as the ciphertext, with no error.
+            if (local.core.files.size() != 1) {
+                err_code = "INVALID_PARAMETER";
+                err = "a release can encrypt a single-file model only; this model has " +
+                      std::to_string(local.core.files.size()) + " files";
+                return false;
+            }
+            if (!ReleasePlaintextAllowed(local.core.files[0].size)) {
+                err_code = "INVALID_PARAMETER";
+                err = "a release can encrypt at most " + std::to_string(RELEASE_PLAINTEXT_MAX_BYTES) +
+                      " bytes; this model has " + std::to_string(local.core.files[0].size);
+                return false;
+            }
             std::vector<unsigned char> plain;
             std::string rerr;
-            if (ReadCatalogBytes(cat, local, plain, rerr) && !LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
+            if (!ReadCatalogBytes(cat, local, plain, rerr)) {
+                err_code = "IO";
+                err = "could not read the model to encrypt it" + (rerr.empty() ? std::string{} : ": " + rerr);
+                return false;
+            }
+            if (!LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
                 std::vector<unsigned char> wrapped;
                 if (WrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
                                  Span<const unsigned char>{plain.data(), plain.size()}, wrapped, rerr)) {
@@ -9850,8 +9871,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                         return false;
                     }
                     c.ciphertext_artifact_id = enc.artifact_id.IsNull() ? enc.model_id : enc.artifact_id;
+                } else {
+                    err_code = "CRYPTO";
+                    err = "could not encrypt the release" + (rerr.empty() ? std::string{} : ": " + rerr);
+                    return false;
                 }
-            } else if (LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
+            } else {
                 c.ciphertext_artifact_id = local.artifact_id;
             }
         }
@@ -10186,13 +10211,24 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             CatalogEntry local;
             Digest48 cid = camp.ciphertext_artifact_id.IsNull() ? camp.artifact_id : camp.ciphertext_artifact_id;
             bool unlocked = false;
-            if (!cid.IsNull() && (cat.Find(cid, local) || cat.Find(camp.model_id, local))) {
+            // The secret is disclosed either way; these say why nothing was
+            // unlocked here, which used to be silent.
+            std::string unlock_error_code;
+            std::string unlock_error;
+            const auto with_detail = [](std::string msg, const std::string& detail) {
+                return detail.empty() ? msg : msg + ": " + detail;
+            };
+            if (cid.IsNull()) {
+                unlock_error_code = "NO_CIPHERTEXT";
+                unlock_error = "the campaign names no ciphertext";
+            } else if (cat.Find(cid, local) || cat.Find(camp.model_id, local)) {
                 std::vector<unsigned char> wrapped;
-                if (ReadCatalogBytes(cat, local, wrapped, err) &&
-                    LooksLikeBtxEnc2(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
+                std::string uerr;
+                const bool read{ReadCatalogBytes(cat, local, wrapped, uerr)};
+                if (read && LooksLikeBtxEnc2(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
                     std::vector<unsigned char> plain;
                     if (UnwrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
-                                       Span<const unsigned char>{wrapped.data(), wrapped.size()}, plain, err)) {
+                                       Span<const unsigned char>{wrapped.data(), wrapped.size()}, plain, uerr)) {
                         const fs::path tmp_dir = NewHelperTempDir(cat, "tmp-unlock-");
                         const fs::path tmp = tmp_dir / "tmp-unlock.safetensors";
                         bool wrote{false};
@@ -10203,27 +10239,45 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                             wrote = !out.fail();
                         }
                         CatalogEntry pub;
-                        if (wrote && cat.ImportPath(fs::PathToString(tmp), /*pin=*/true, pub, err)) {
+                        if (wrote && cat.ImportPath(fs::PathToString(tmp), /*pin=*/true, pub, uerr)) {
                             unlocked = true;
                             commit_unlock(true);
                             DemandSeedIfDownloadable(cat, pub.model_id, err);
                             result.pushKV("plaintext_model_id", pub.model_id.Hex());
                             result.pushKV("plaintext_artifact_id", pub.artifact_id.Hex());
+                        } else {
+                            unlock_error_code = "IMPORT_FAILED";
+                            unlock_error = with_detail("could not store the decrypted model", uerr);
                         }
                         std::error_code remove_ec;
                         if (!tmp_dir.empty()) fs::remove_all(tmp_dir, remove_ec);
+                    } else {
+                        unlock_error_code = "DECRYPT_FAILED";
+                        unlock_error = with_detail("the secret does not decrypt the release ciphertext", uerr);
                     }
-                } else {
+                } else if (read || local.model_id == camp.model_id) {
+                    // A plaintext object: the model itself, or a campaign made
+                    // before a ciphertext was required.
                     unlocked = true;
                     commit_unlock(false);
                     DemandSeedIfDownloadable(cat, local.model_id, err);
+                } else {
+                    unlock_error_code = "READ_FAILED";
+                    unlock_error = with_detail("could not read the release ciphertext", uerr);
                 }
+            } else {
+                unlock_error_code = "CIPHERTEXT_NOT_LOCAL";
+                unlock_error = "the release ciphertext is not held here; fetch it and call claimmodelrelease again";
             }
             if (!camp.secret_disclosed) commit_unlock(false);
             PersistEconomy(cat);
             result.pushKV("secret_disclosed", true);
             result.pushKV("secret_retained", false);
             result.pushKV("unlocked_locally", unlocked);
+            if (!unlock_error_code.empty()) {
+                result.pushKV("unlock_error_code", unlock_error_code);
+                result.pushKV("unlock_error", unlock_error);
+            }
             result.pushKV("plaintext_verified", camp.plaintext_verified);
             result.pushKV("lifecycle_state", camp.plaintext_verified ? "PUBLIC_RELEASED" : "SECRET_DISCLOSED");
             return true;

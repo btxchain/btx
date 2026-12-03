@@ -842,6 +842,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_packages.py',
     'feature_modelnet_search_lock.py',
     'feature_modelnet_release_cards.py --descriptors',
+    'feature_modelnet_release_fail_closed.py',
     'rpc_modelnet_restricted_campaign_funding.py --descriptors',
     'rpc_bounty_secret_ref_wallet_restriction.py --descriptors',
     'rpc_wallet_file_rpc_restriction.py --descriptors',
