@@ -2,7 +2,8 @@
 import unittest
 from swapnet.canonical import digest
 from swapnet.directory import (DIRECTORY_DOMAIN, UNIT, DirectoryBook, ReferenceBook,
-                               agreeing_median, dial_endpoint, https_contact, rate_for_unit)
+                               agreeing_median, dial_endpoint, https_contact, rate_for_unit,
+                               representative_rate)
 from swapnet.errors import SwapError
 
 NETWORK = 'ab' * 32
@@ -41,11 +42,12 @@ class DirectoryReferenceTests(unittest.TestCase):
     def test_directory_keeps_a_newer_signed_contact(self):
         book = DirectoryBook()
         book.ingest(directory(sequence=1), NETWORK, NOW, verify)
-        with self.assertRaises(SwapError):
-            book.ingest(directory(sequence=1, url='https://node.example/a'), NETWORK, NOW, verify)
+        self.assertIsNone(book.ingest(directory(sequence=1, url='https://node.example/a'), NETWORK, NOW, verify))
         body = book.ingest(directory(sequence=2, url='https://node.example/a', endpoint=''), NETWORK, NOW, verify)
         self.assertEqual(body['url'], 'https://node.example/a')
         self.assertEqual(book.live(NOW)[0]['body']['sequence'], 2)
+        again = DirectoryBook(book.watermarks)
+        self.assertIsNone(again.ingest(directory(sequence=2, url='https://node.example/a', endpoint=''), NETWORK, NOW, verify))
 
     def test_one_outlier_does_not_set_the_rate(self):
         self.assertIsNone(agreeing_median([100, 100, 100000]))
@@ -68,6 +70,9 @@ class DirectoryReferenceTests(unittest.TestCase):
         self.assertEqual(len(votes), 4)
         self.assertEqual(agreeing_median(list(votes.values())), 100)
         self.assertEqual(rate_for_unit(UNIT, '100'), 100)
+        self.assertEqual(representative_rate([
+            {'sell_atoms': '1', 'buy_atoms': '999999'},
+            {'sell_atoms': UNIT, 'buy_atoms': '50'}]), 50)
         self.assertEqual(digest(DIRECTORY_DOMAIN, {'version': 1}), digest(DIRECTORY_DOMAIN, {'version': 1}))
 
 if __name__ == '__main__':

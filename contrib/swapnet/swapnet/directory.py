@@ -89,21 +89,41 @@ def rate_for_unit(sell_atoms, buy_atoms):
     return buy * int(UNIT) // sell
 
 def agreeing_median(values):
-    """Median of values that agree within a factor of two. Fewer than three do not yield a rate."""
+    """Lower median of values that agree within a factor of two. Fewer than three do not yield a rate."""
     if type(values) is not list or len(values) < 3:
         return None
-    ordered = sorted(values)
-    middle = ordered[len(ordered) // 2]
-    if type(middle) is not int or middle <= 0:
+    ordered = sorted(value for value in values if type(value) is int and value > 0)
+    if len(ordered) < 3:
         return None
-    kept = [value for value in ordered if type(value) is int and value > 0 and value * 2 >= middle and middle * 2 >= value]
+    middle = ordered[(len(ordered) - 1) // 2]
+    kept = [value for value in ordered if value * 2 >= middle and middle * 2 >= value]
     if len(kept) < 3:
         return None
-    return kept[len(kept) // 2]
+    return kept[(len(kept) - 1) // 2]
+
+def representative_rate(tiers):
+    """One rate per offer, from the tier closest to one coin. A dust tier does not set it."""
+    require(type(tiers) is list and tiers, 'OFFER_TIERS', 'Offer has no tier')
+    unit = int(UNIT)
+    chosen = None
+    distance = None
+    for tier in tiers:
+        sell = atoms(tier['sell_atoms'], positive=True)
+        gap = abs(sell - unit)
+        if distance is None or gap < distance:
+            distance = gap
+            chosen = rate_for_unit(tier['sell_atoms'], tier['buy_atoms'])
+    return chosen
 
 class DirectoryBook:
-    def __init__(self):
+    def __init__(self, watermarks=None):
         self.records = {}
+        self.watermarks = watermarks if watermarks is not None else {}
+
+    def _prune(self, now):
+        stale = [identity for identity, row in self.records.items() if row['expires_at'] <= now]
+        for identity in stale:
+            del self.records[identity]
 
     def ingest(self, envelope, network, now, verify):
         body = _signed_body(envelope, network, now, DIRECTORY_DOMAIN,
@@ -114,24 +134,37 @@ class DirectoryBook:
         require(body['url'] == '' or https_contact(body['url']) == body['url'],
                 'DIRECTORY_URL', 'Invalid published URL')
         require(body['endpoint'] or body['url'], 'DIRECTORY_CONTACT', 'A directory record names an endpoint or a URL')
-        previous = self.records.get(body['identity'])
-        require(previous is None or body['sequence'] > previous['sequence'], 'REPLAY', 'Directory sequence did not increase')
+        self._prune(now)
+        identity = body['identity']
+        previous = self.records.get(identity)
+        if body['sequence'] <= self.watermarks.get(identity, 0) or (previous and body['sequence'] <= previous['sequence']):
+            return None
         require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
-        self.records[body['identity']] = {**body, 'envelope': envelope}
+        require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
+        self.records[identity] = {**body, 'envelope': envelope}
+        self.watermarks[identity] = body['sequence']
         return body
 
-    def live(self, now, limit=8):
+    def live(self, now, after='', limit=8):
         integer(limit, lo=1, hi=8)
+        require(type(after) is str and len(after) <= 256, 'CURSOR', 'Invalid directory cursor')
+        self._prune(now)
         rows = [row['envelope'] for row in sorted(self.records.values(), key=lambda row: row['identity'])
-                if row['expires_at'] > now]
+                if row['identity'] > after]
         return rows[:limit]
 
     def count(self, now):
         return sum(1 for row in self.records.values() if row['expires_at'] > now)
 
 class ReferenceBook:
-    def __init__(self):
+    def __init__(self, watermarks=None):
         self.records = {}
+        self.watermarks = watermarks if watermarks is not None else {}
+
+    def _prune(self, now):
+        stale = [key for key, row in self.records.items() if row['expires_at'] <= now]
+        for key in stale:
+            del self.records[key]
 
     def ingest(self, envelope, network, now, verify):
         body = _signed_body(envelope, network, now, REFERENCE_DOMAIN,
@@ -143,16 +176,23 @@ class ReferenceBook:
         require(body['sell_atoms'] == UNIT, 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
         atoms(body['buy_atoms'], positive=True)
         key = (body['identity'], sell.id, buy.id)
+        self._prune(now)
         previous = self.records.get(key)
-        require(previous is None or body['sequence'] > previous['sequence'], 'REPLAY', 'Reference sequence did not increase')
+        mark = self.watermarks.get(body['identity'] + '\n' + sell.id + '\n' + buy.id, 0)
+        if body['sequence'] <= mark or (previous and body['sequence'] <= previous['sequence']):
+            return None
         require(previous or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
+        require(key in self.records or len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
         self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms']), 'envelope': envelope}
+        self.watermarks[body['identity'] + '\n' + sell.id + '\n' + buy.id] = body['sequence']
         return body
 
-    def live(self, now, limit=8):
+    def live(self, now, after='', limit=8):
         integer(limit, lo=1, hi=8)
-        rows = [row['envelope'] for row in sorted(self.records.values(), key=lambda row: (row['sell_asset'], row['buy_asset'], row['identity']))
-                if row['expires_at'] > now]
+        require(type(after) is str and len(after) <= 256, 'CURSOR', 'Invalid directory cursor')
+        self._prune(now)
+        rows = [row['envelope'] for row in sorted(self.records.values(), key=lambda row: row['identity'])
+                if row['identity'] > after]
         return rows[:limit]
 
     def votes(self, now):

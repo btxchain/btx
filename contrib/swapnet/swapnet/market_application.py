@@ -20,7 +20,7 @@ from .public_market import PublicMarket,MAX_RECORD
 from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, UNIT, agreeing_median, dial_endpoint,
-                        directory_message, https_contact, rate_for_unit, reference_message)
+                        directory_message, https_contact, reference_message, representative_rate)
 
 MARKET_METHODS={
  'getswapmode':'read','setswapmode':'owner','getswapreadiness':'read','getswapauthinfo':'read',
@@ -46,8 +46,9 @@ class Application(BaseApplication):
         self.directory_bootstrap=directory_bootstrap is True or directory_bootstrap is None
         self.directory_url=https_contact(directory_url) if directory_url else ''
         self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
-        self.directory_book=DirectoryBook();self.reference_book=ReferenceBook()
-        self._directory_dials=[];self._directory_dialed=set();self._directory_sequence=0;self._reference_sequence=0
+        self.directory_book=DirectoryBook(self._watermark('directory_watermarks'))
+        self.reference_book=ReferenceBook(self._watermark('reference_watermarks'))
+        self._directory_dials=[];self._directory_dialed=set();self._directory_follow={}
         self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
         self.public=PublicMarket(self.store,self.journal,self.network,self.identity)
@@ -136,9 +137,8 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                 for envelope in page['offers']:
                     body=envelope['body']
                     if body.get('withdrawn'):continue
-                    tier=body['tiers'][0]
                     pair=(body['sell_asset'],body['buy_asset'])
-                    votes.setdefault(pair,{}).setdefault(body['provider'],rate_for_unit(tier['sell_atoms'],tier['buy_atoms']))
+                    votes.setdefault(pair,{}).setdefault(body['provider'],representative_rate(body['tiers']))
                 if not page['next_cursor']:break
                 after=page['next_cursor']
         for pair,identities in self.reference_book.votes(self.now()).items():
@@ -160,24 +160,42 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             if len(rows)==32:break
         return {'pairs':rows,'minimum_signatures':3,'executable_quote':False,'spend_authority':False}
 
+    def _watermark(self,key):
+        stored=self.journal.setting(key,{})
+        return stored if type(stored) is dict else {}
+
+    def _refresh_own_directory(self):
+        if not self.directory_bootstrap or self.participation.mode=='recovery':return
+        if not (self.directory_url or self.directory_endpoint):return
+        own=self._own_directory
+        if own and own['body']['expires_at']>self.now()+120:return
+        try:envelope=self._sign_directory()
+        except SwapError:return
+        self._send_signed_batch('swdir',[envelope],exclude=None)
+
     def _sign_directory(self):
         require(self.directory_url or self.directory_endpoint,'DIRECTORY_CONTACT','Set -swapneturl or -swapnetendpoint before publishing')
-        now=self.now();self._directory_sequence+=1
-        body={'version':1,'network':self.network,'identity':self.identity.address(),'sequence':self._directory_sequence,
+        now=self.now();ident=self.identity.address()
+        sequence=self.directory_book.watermarks.get(ident,0)+1
+        body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
               'issued_at':now,'expires_at':now+600,'endpoint':self.directory_endpoint,'url':self.directory_url}
         envelope={'body':body,'signature':self.identity.sign(directory_message(body))}
         self.directory_book.ingest(envelope,self.network,now,self.identity.verify)
+        self.journal.set_setting('directory_watermarks',self.directory_book.watermarks)
         self._own_directory=envelope
         return envelope
 
     def _sign_reference(self,sell_asset,buy_asset,buy_atoms):
-        now=self.now();self._reference_sequence+=1
-        body={'version':1,'network':self.network,'identity':self.identity.address(),'sequence':self._reference_sequence,
+        now=self.now();ident=self.identity.address()
+        sell_asset,buy_asset=Asset.parse(sell_asset).id,Asset.parse(buy_asset).id
+        sequence=self.reference_book.watermarks.get(ident+'\n'+sell_asset+'\n'+buy_asset,0)+1
+        body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
               'issued_at':now,'expires_at':now+600,'sell_asset':sell_asset,'buy_asset':buy_asset,
               'sell_atoms':UNIT,'buy_atoms':buy_atoms}
         atoms(buy_atoms,positive=True)
         envelope={'body':body,'signature':self.identity.sign(reference_message(body))}
         self.reference_book.ingest(envelope,self.network,now,self.identity.verify)
+        self.journal.set_setting('reference_watermarks',self.reference_book.watermarks)
         return envelope
 
     def rpc_publishswapdirectory(self,ctx):
@@ -207,8 +225,8 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         now=self.now()
         self._directory_dials=[stamp for stamp in self._directory_dials if now-stamp<600]
         if len(self._directory_dials)>=4 or endpoint in self._directory_dialed:return
+        if len(self._directory_dialed)>=256:return
         self._directory_dialed.add(endpoint)
-        if len(self._directory_dialed)>256:self._directory_dialed.pop()
         self._directory_dials.append(now)
         try:self.connect_peer(endpoint)
         except SwapError:pass
@@ -216,28 +234,40 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
     def _on_directory(self,peer,command,raw):
         payload=loads(raw)
         if command in {'swdget','swrget'}:
-            exact_fields(payload,{'version'})
+            exact_fields(payload,{'version'},{'after'})
             require(payload['version']==1,'VERSION','Unsupported directory request')
+            after=payload.get('after','')
+            require(type(after) is str and len(after)<=256,'CURSOR','Invalid directory cursor')
             book=self.directory_book if command=='swdget' else self.reference_book
             reply='swdir' if command=='swdget' else 'swref'
-            envelopes=book.live(self.now())
+            envelopes=book.live(self.now(),after=after)
             if envelopes:self.send(peer,reply,dumps({'version':1,'envelopes':envelopes}).decode())
             return
         exact_fields(payload,{'version','envelopes'})
         require(payload['version']==1 and type(payload['envelopes']) is list and 1<=len(payload['envelopes'])<=8,
                 'DIRECTORY_PAGE','Invalid directory page')
-        fresh=[]
+        book=self.directory_book if command=='swdir' else self.reference_book
+        fresh=[];last=None
         for envelope in payload['envelopes']:
-            if command=='swdir':
-                body=self.directory_book.ingest(envelope,self.network,self.now(),self.identity.verify)
-                self._learn_route(body['identity'],peer,body['expires_at'])
-                if body['endpoint']:self._maybe_dial(body['endpoint'])
-            else:
-                body=self.reference_book.ingest(envelope,self.network,self.now(),self.identity.verify)
-                self._learn_route(body['identity'],peer,body['expires_at'])
-            fresh.append(envelope)
+            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify)
+            except SwapError as error:
+                last=error;continue
+            if body is None:continue
+            self._learn_route(body['identity'],peer,body['expires_at'])
+            if command=='swdir' and body['endpoint']:self._maybe_dial(body['endpoint'])
+            marker=digest('BTX/SWAPNET/DIR-RELAY/1',envelope)
+            if self._remember(marker,body['expires_at']):fresh.append(envelope)
         if fresh:
+            self.journal.set_setting('directory_watermarks' if command=='swdir' else 'reference_watermarks',book.watermarks)
             self._send_signed_batch(command,fresh,exclude=peer)
+        elif last:raise last
+        if command=='swdir' and len(payload['envelopes'])==8:
+            seen=self._directory_follow.get(peer,0)
+            if seen<4:
+                self._directory_follow[peer]=seen+1
+                tail=payload['envelopes'][-1].get('body',{}).get('identity','')
+                if type(tail) is str and tail:
+                    self.send(peer,'swdget',dumps({'version':1,'after':tail}).decode())
 
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
@@ -586,6 +616,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                 self._next_offer_refresh=self.now()+60
         for peer,pending in list(self.offer_pages.items()):
             if pending['expires']<self.now():self.offer_pages.pop(peer,None)
+        self._refresh_own_directory()
 
     def rpc_acceptswapquote(self,ctx,quote_id,mandate_id,max_local_fee_atoms,refund_fee_atoms=None,claim_fee_atoms=None):
         self.participation.require_trade()
