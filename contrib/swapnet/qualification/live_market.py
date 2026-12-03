@@ -65,6 +65,16 @@ def wait(fn,timeout=120,step=None):
   time.sleep(.5)
  raise TimeoutError('Bounded native condition not reached; last='+repr(last))
 
+def local_evm_chain(miner):
+ """Accept anvil's default chain, or anvil started with another chain's ID.
+
+ A BNB Smart Chain profile (chain 56) is qualified on anvil with --chain-id 56, because
+ the chain ID is part of every signed transaction and of the asset ID. A public node
+ reports its own client (for example reth-bsc or geth), never anvil.
+ """
+ if int(miner.call('eth_chainId'),16)==31337:return True
+ return str(miner.call('web3_clientVersion')).startswith('anvil/')
+
 UNTESTED_GATES = ('refund_matrix', 'reorg_before_after_secret', 'exact_four_wallet_balance_reconciliation', 'cross_platform')
 
 class Lab:
@@ -127,7 +137,7 @@ class Lab:
    if node.market('getswapnetworkinfo')['automatic_spend_atoms']!='0':raise RuntimeError('Unexpected implicit-spend status')
   for family,miner in self.miners.items():
    if family=='evm':
-    if int(miner.call('eth_chainId'),16)!=31337:raise RuntimeError('Refusing non-local EVM chain')
+    if not local_evm_chain(miner):raise RuntimeError('Refusing non-local EVM chain')
    elif miner.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest mining client')
   for name, node in participants:
    node.market('setswapmode',{'mode':'maker'})
