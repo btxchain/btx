@@ -133,13 +133,24 @@ class Lab:
    node.market('setswapmode',{'mode':'maker'})
    self.record('native_identity',node=name,network=node.market('getswapnetworkinfo'),build_sha256=sha(binary))
   self.record('preflight_passed')
+ # SwapNet plans a UTXO chain with its target spacing (UTXODriver.clock in
+ # swapnet/drivers.py: 600 s for BTC, 90 s for BTX). Mining both chains at the
+ # same rate runs the BTC long leg out about 6.7 times faster than planned, so the
+ # responder correctly refuses to fund (UNSAFE_TIMEOUT) and the trade ends in a
+ # refund. Each step stands for one BTX block; a BTC block is mined each time that
+ # simulated time crosses its spacing.
+ SPACING={'btx':90,'btc':600}
  def step(self):
+  self.elapsed=getattr(self,'elapsed',0)+self.SPACING['btx']
   for family,miner in self.miners.items():
    if family=='evm':
     miner.call('evm_increaseTime',[12]);miner.call('evm_mine',[])
    else:
+    spacing=self.SPACING[family]
+    due=self.elapsed//spacing-(self.elapsed-self.SPACING['btx'])//spacing
+    if not due:continue
     cfg=self.cfg['miners'][family]
-    miner.call('generatetoaddress',[1,cfg['address']],cfg.get('wallet'))
+    miner.call('generatetoaddress',[due,cfg['address']],cfg.get('wallet'))
  def maker(self,node,case):
   auth=node.market('getswapauthinfo')
   mandate={'principal':auth['principal'],'asset':case['buy_asset'],'max_total_atoms':case['maker_budget_atoms'],
