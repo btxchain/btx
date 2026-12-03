@@ -46,9 +46,16 @@ def verify_deployment(rpc,contract,manifest):
         factory=manifest['factory'];address_bytes(factory);salt=bytes.fromhex(hex32(manifest['salt']))
         require(str(tx.get('to','')).lower()==factory.lower() and len(data)>32 and data[:32]==salt,
                 'DEPLOYMENT_BINDING','CREATE2 factory call differs from the selected profile')
-        code=_hex(rpc('eth_getCode',factory,receipt['blockNumber']))
+        # Read the factory at the finalized block, not at the creation block: a full node
+        # keeps state only for recent blocks (on BSC well under an hour), so a historical
+        # read fails every new trade once the deployment is older. The CREATE2 address
+        # below already binds the contract to this factory address, salt and init code;
+        # this read shows that the address holds the selected factory runtime.
+        code=_hex(rpc('eth_getCode',factory,final['number']))
         require(code and keccak256(code).hex()==hex32(manifest['factory_runtime_hash']),
                 'DEPLOYMENT_FACTORY','Factory runtime differs from owner-selected code hash')
+        require(rpc('eth_getBlockByNumber',final['number'],False)['hash']==final['hash'],
+                'DEPLOYMENT_REORG','Finalized block changed during verification')
         init=data[32:]
         predicted='0x'+keccak256(b'\xff'+address_bytes(factory)+salt+keccak256(init))[-20:].hex()
         require(predicted.lower()==contract.lower(),'DEPLOYMENT_BINDING','CREATE2 address does not match exact init code')
