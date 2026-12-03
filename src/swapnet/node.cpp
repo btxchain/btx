@@ -180,6 +180,9 @@ void SetupArgs(ArgsManager& args) {
     args.AddArg("-swapnetmode=<observe|taker|maker|recovery>", "Participation override (default: taker when unset, and a saved owner choice is kept). taker can request quotes. maker publishes markets. observe is read-only. recovery keeps existing obligations and starts no new trades. Maker and taker still require an owner mandate.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     args.AddArg("-swapnetwallet=<name>", "Bind SwapNet to this already-loaded native wallet; otherwise require exactly one loaded wallet.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     args.AddArg("-swapnetowner=<rpcuser>", "Grant this authenticated RPC username owner-level SwapNet policy authority; repeatable. Cookie and local Qt console are owners.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetdirectory", "Exchange a signed SwapNet directory and signed pair references with connected peers (default: 1). Set -swapnetdirectory=0 to keep only peers already connected.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapneturl=<https>", "HTTPS contact published in this node's signed SwapNet directory. Empty publishes no URL.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetendpoint=<host:port>", "Public host:port published in this node's signed SwapNet directory. Peers may dial it. Empty does not publish an endpoint.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 }
 bool StartNode(node::NodeContext& node, std::string& error) {
     if (!node.args) {
@@ -208,6 +211,9 @@ bool StartNode(node::NodeContext& node, std::string& error) {
         config.pushKV("chain",ChainTypeToString(args.GetChainType()));
         // getswapvalidationinfo reports the build, since the SwapNet source version alone does not change per release.
         config.pushKV("client_version",FormatFullVersion());
+        config.pushKV("directory_bootstrap", args.GetBoolArg("-swapnetdirectory", true));
+        config.pushKV("directory_url", args.GetArg("-swapneturl", ""));
+        config.pushKV("directory_endpoint", args.GetArg("-swapnetendpoint", ""));
         config.pushKV("datadir",fs::PathToString(args.GetDataDirNet()));config.pushKV("wallet",args.GetArg("-swapnetwallet",""));
         try {
             btx::p2p::StartRuntime(genesis, args.GetDataDirNet() / "shared-p2p", GetRandHash().GetHex());

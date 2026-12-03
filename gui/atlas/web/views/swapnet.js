@@ -3,7 +3,7 @@ import {presentObservation} from '../core/observe.js';
 import {operationDialog} from './operations.js';
 import {swapnetWorkspace} from './swapnet-workspace.js';
 
-const STATUS=['getswapnetworkinfo','getswapbootstrapinfo','getswapvalidationinfo','getswaphealth','listswapassets','getswapcapabilities','getswapmode','getswapreadiness','getsharedp2pinfo'];
+const STATUS=['getswapnetworkinfo','getswapbootstrapinfo','getswapdirectory','getswappairreference','getswapvalidationinfo','getswaphealth','listswapassets','getswapcapabilities','getswapmode','getswapreadiness','getsharedp2pinfo'];
 const LOOKUP=['listswaps','listswapproviders','searchswaps','listswapmarkets','getswaprouteinfo','getswapevents','listswapmandates','getswaprecoveryinfo','listswappublicoffers','getswapauthinfo','inspectswapinvite'];
 const REVIEW=['requestswapquote','acceptswapquote','cancelswap','refundswap','resumeswap','bumpswapfee','createswapmandate','revokeswapmandate','publishswapprovider','withdrawswapprovider','setswapmarket','setswapassetpolicy','getswapwalletinfo','exportswaprecovery','setswapmode','publishswapoffer','withdrawswapoffer','requestpublicswapquote','previewswap','confirmswap','createswapinvite','connectswapinvite','exportswapreceipt','verifyswapreceipt','setswapexecutionpolicy','getswapexecutionpolicy','setupswapbitcoin','setswapmarkets','getswapmakercapacity'];
 

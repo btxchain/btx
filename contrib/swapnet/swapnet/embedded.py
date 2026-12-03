@@ -27,6 +27,7 @@ from .drivers import UTXODriver
 from .evm_driver import EVMDriver
 from .rpcclient import LocalRPC,discover_bitcoin
 from .recovery import export_bundle
+from .directory import dial_endpoint, https_contact
 
 NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','getbestblockhash','getblockheader','getblock',
  'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
@@ -67,12 +68,25 @@ class Host:
         if not any(asset.startswith('btc:') for asset in policies):
             try:self.auto_bitcoin()
             except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
+        directory_url=self.config.get('directory_url') or ''
+        directory_endpoint=self.config.get('directory_endpoint') or ''
+        try:
+            if directory_url:https_contact(directory_url)
+        except SwapError as e:
+            self.startup_errors['directory_url']=e.code;directory_url=''
+        try:
+            if directory_endpoint:dial_endpoint(directory_endpoint)
+        except SwapError as e:
+            self.startup_errors['directory_endpoint']=e.code;directory_endpoint=''
         self.app=MarketApplication(self.store,self.network,self.identity,self.vault,self.drivers,self.send,
                              configure_asset=self.configure_asset,wallet_info=self.wallet_info,
                              clear_startup_error=self.clear_startup_error,
                              export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
                              client_version=self.config.get('client_version'),
                              startup_mode=self.config.get('market_startup_mode') or None,
+                             directory_bootstrap=self.config.get('directory_bootstrap', True),
+                             directory_url=directory_url,
+                             directory_endpoint=directory_endpoint,
                              connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
                              setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
                              shared_core=lambda op,body:self.native('_shared_p2p',op,body))

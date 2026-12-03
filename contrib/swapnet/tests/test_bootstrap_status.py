@@ -26,7 +26,7 @@ def test_live_and_persisted_pause_report_discovery_disabled(tmp_path):
             check(host)
             host.on_peer(1, True)
             check(host)
-            assert [call.args[1] for call in send.call_args_list] == ['swget', 'swcap']
+            assert [call.args[1] for call in send.call_args_list] == ['swget', 'swcap', 'swdget', 'swrget']
             rpc(host, 'setswapmode', mode='recovery')
             send.reset_mock()
             host.on_peer(2, True)
@@ -42,7 +42,8 @@ def test_live_and_persisted_pause_report_discovery_disabled(tmp_path):
             rpc(host, 'setswapmode', mode='taker')
             host.on_peer(2, True)
             check(host)
-            assert [call.args[1] for call in send.call_args_list] == ['swget', 'swcap']
+            assert [call.args[1] for call in send.call_args_list] == [
+                'swcap', 'swdget', 'swrget', 'swget', 'swcap', 'swdget', 'swrget']
         finally:
             host.close()
     print('bootstrap status, connected peers, discovery enabled:', states)

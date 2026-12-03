@@ -19,6 +19,8 @@ from .market_lifecycle import Participation
 from .public_market import PublicMarket,MAX_RECORD
 from .store import apply_script
 from . import node_invites,market_receipts
+from .directory import (DirectoryBook, ReferenceBook, UNIT, agreeing_median, dial_endpoint,
+                        directory_message, https_contact, rate_for_unit, reference_message)
 
 MARKET_METHODS={
  'getswapmode':'read','setswapmode':'owner','getswapreadiness':'read','getswapauthinfo':'read',
@@ -29,7 +31,9 @@ MARKET_METHODS={
  'exportswapreceipt':'owner','verifyswapreceipt':'owner',
  'listswaprefusals':'audit','setswapexecutionpolicy':'owner',
  'getswapexecutionpolicy':'owner','setupswapbitcoin':'owner',
- 'setswapmarkets':'owner','getsharedp2pinfo':'read'
+ 'setswapmarkets':'owner','getsharedp2pinfo':'read',
+ 'getswapdirectory':'read','getswappairreference':'read',
+ 'publishswapdirectory':'owner','setswappairreference':'owner'
 }
 MARKET_COMMANDS=frozenset({'swcap','swoget','swopage','swoffer','sworeq'})
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
@@ -37,8 +41,14 @@ READINESS_PAIR_LIMIT = 100
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,setup_bitcoin=None,
-                 shared_core=None,**kwargs):
+                 shared_core=None,directory_bootstrap=True,directory_url='',directory_endpoint='',**kwargs):
         super().__init__(*args,**kwargs)
+        self.directory_bootstrap=directory_bootstrap is True or directory_bootstrap is None
+        self.directory_url=https_contact(directory_url) if directory_url else ''
+        self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
+        self.directory_book=DirectoryBook();self.reference_book=ReferenceBook()
+        self._directory_dials=[];self._directory_dialed=set();self._directory_sequence=0;self._reference_sequence=0
+        self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
         self.public=PublicMarket(self.store,self.journal,self.network,self.identity)
         self.connect_peer=connect_peer;self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
@@ -78,6 +88,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if was_recovering and self.participation.mode!='recovery':
             for peer in sorted(self.peers):
                 self._announce_market_capability(peer)
+                if self.directory_bootstrap:
+                    self.send(peer,'swdget',dumps({'version':1}).decode())
+                    self.send(peer,'swrget',dumps({'version':1}).decode())
         return {**result,'pending_authorized_swaps_continue':True}
 
     def rpc_getswaphealth(self,ctx):
@@ -97,7 +110,134 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         info = super().rpc_getswapbootstrapinfo(ctx)
         if not self.participation.info()['discovery_enabled']:
             info['discovery'] = 'paused'
+        info['directory_default']=True
+        info['directory_enabled']=bool(self.directory_bootstrap)
+        info['directory_contacts']=self.directory_book.count(self.now()) if self.directory_bootstrap else 0
+        info['pair_reference']='median of at least three signatures within a factor of two; not an executable quote'
         return info
+
+    def rpc_getswapdirectory(self,ctx):
+        now=self.now()
+        contacts=[]
+        if self.directory_bootstrap:
+            for envelope in self.directory_book.live(now,limit=8):
+                body=envelope['body']
+                contacts.append({'identity':body['identity'],'endpoint':body['endpoint'],'url':body['url'],
+                                 'expires_at':body['expires_at'],'signed':True})
+        return {'enabled':bool(self.directory_bootstrap),'default_on':True,
+                'separate_transport':False,'contacts':contacts,'spend_authority':False}
+
+    def _pair_votes(self):
+        votes={}
+        if hasattr(self,'public'):
+            after=''
+            for _ in range(4):
+                page=self.public.page(self.now(),after=after,limit=32)
+                for envelope in page['offers']:
+                    body=envelope['body']
+                    if body.get('withdrawn'):continue
+                    tier=body['tiers'][0]
+                    pair=(body['sell_asset'],body['buy_asset'])
+                    votes.setdefault(pair,{}).setdefault(body['provider'],rate_for_unit(tier['sell_atoms'],tier['buy_atoms']))
+                if not page['next_cursor']:break
+                after=page['next_cursor']
+        for pair,identities in self.reference_book.votes(self.now()).items():
+            bucket=votes.setdefault(pair,{})
+            bucket.update(identities)
+        return votes
+
+    def rpc_getswappairreference(self,ctx,sell_asset=None,buy_asset=None):
+        if sell_asset is not None:Asset.parse(sell_asset)
+        if buy_asset is not None:Asset.parse(buy_asset)
+        rows=[]
+        for (sell,buy),identities in sorted(self._pair_votes().items()):
+            if sell_asset is not None and sell!=sell_asset:continue
+            if buy_asset is not None and buy!=buy_asset:continue
+            rate=agreeing_median(list(identities.values()))
+            rows.append({'sell_asset':sell,'buy_asset':buy,'signatures':len(identities),
+                         'buy_atoms_per_coin':str(rate) if rate is not None else None,
+                         'sufficient':rate is not None})
+            if len(rows)==32:break
+        return {'pairs':rows,'minimum_signatures':3,'executable_quote':False,'spend_authority':False}
+
+    def _sign_directory(self):
+        require(self.directory_url or self.directory_endpoint,'DIRECTORY_CONTACT','Set -swapneturl or -swapnetendpoint before publishing')
+        now=self.now();self._directory_sequence+=1
+        body={'version':1,'network':self.network,'identity':self.identity.address(),'sequence':self._directory_sequence,
+              'issued_at':now,'expires_at':now+600,'endpoint':self.directory_endpoint,'url':self.directory_url}
+        envelope={'body':body,'signature':self.identity.sign(directory_message(body))}
+        self.directory_book.ingest(envelope,self.network,now,self.identity.verify)
+        self._own_directory=envelope
+        return envelope
+
+    def _sign_reference(self,sell_asset,buy_asset,buy_atoms):
+        now=self.now();self._reference_sequence+=1
+        body={'version':1,'network':self.network,'identity':self.identity.address(),'sequence':self._reference_sequence,
+              'issued_at':now,'expires_at':now+600,'sell_asset':sell_asset,'buy_asset':buy_asset,
+              'sell_atoms':UNIT,'buy_atoms':buy_atoms}
+        atoms(buy_atoms,positive=True)
+        envelope={'body':body,'signature':self.identity.sign(reference_message(body))}
+        self.reference_book.ingest(envelope,self.network,now,self.identity.verify)
+        return envelope
+
+    def rpc_publishswapdirectory(self,ctx):
+        self.authority.owner(ctx)
+        require(self.directory_bootstrap,'DIRECTORY_DISABLED','-swapnetdirectory=0 leaves the directory unpublished')
+        envelope=self._sign_directory()
+        self._send_signed_batch('swdir',self.directory_book.live(self.now()),exclude=None)
+        return {'published':True,'endpoint':envelope['body']['endpoint'],'url':envelope['body']['url'],'spend_authority':False}
+
+    def rpc_setswappairreference(self,ctx,sell_asset,buy_asset,buy_atoms):
+        self.authority.owner(ctx)
+        require(self.directory_bootstrap,'DIRECTORY_DISABLED','-swapnetdirectory=0 does not broadcast pair references')
+        envelope=self._sign_reference(sell_asset,buy_asset,buy_atoms)
+        self._send_signed_batch('swref',self.reference_book.live(self.now()),exclude=None)
+        return {'published':True,'sell_asset':envelope['body']['sell_asset'],'buy_asset':envelope['body']['buy_asset'],
+                'buy_atoms_per_coin':envelope['body']['buy_atoms'],'executable_quote':False}
+
+    def _send_signed_batch(self,command,envelopes,exclude):
+        envelopes=envelopes[:8]
+        if not envelopes:return
+        raw=dumps({'version':1,'envelopes':envelopes}).decode()
+        for peer in sorted(self.peers):
+            if peer!=exclude:self.send(peer,command,raw)
+
+    def _maybe_dial(self,endpoint):
+        if not endpoint or not self.connect_peer or len(self.peers)>=8:return
+        now=self.now()
+        self._directory_dials=[stamp for stamp in self._directory_dials if now-stamp<600]
+        if len(self._directory_dials)>=4 or endpoint in self._directory_dialed:return
+        self._directory_dialed.add(endpoint)
+        if len(self._directory_dialed)>256:self._directory_dialed.pop()
+        self._directory_dials.append(now)
+        try:self.connect_peer(endpoint)
+        except SwapError:pass
+
+    def _on_directory(self,peer,command,raw):
+        payload=loads(raw)
+        if command in {'swdget','swrget'}:
+            exact_fields(payload,{'version'})
+            require(payload['version']==1,'VERSION','Unsupported directory request')
+            book=self.directory_book if command=='swdget' else self.reference_book
+            reply='swdir' if command=='swdget' else 'swref'
+            envelopes=book.live(self.now())
+            if envelopes:self.send(peer,reply,dumps({'version':1,'envelopes':envelopes}).decode())
+            return
+        exact_fields(payload,{'version','envelopes'})
+        require(payload['version']==1 and type(payload['envelopes']) is list and 1<=len(payload['envelopes'])<=8,
+                'DIRECTORY_PAGE','Invalid directory page')
+        fresh=[]
+        for envelope in payload['envelopes']:
+            if command=='swdir':
+                body=self.directory_book.ingest(envelope,self.network,self.now(),self.identity.verify)
+                self._learn_route(body['identity'],peer,body['expires_at'])
+                if body['endpoint']:self._maybe_dial(body['endpoint'])
+            else:
+                body=self.reference_book.ingest(envelope,self.network,self.now(),self.identity.verify)
+                self._learn_route(body['identity'],peer,body['expires_at'])
+            fresh.append(envelope)
+        if fresh:
+            self._send_signed_batch(command,fresh,exclude=peer)
 
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
@@ -195,6 +335,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if self.participation.mode!='recovery':
             self.send(peer,'swget',dumps({'after':'','limit':32}).decode())
             self._announce_market_capability(peer)
+            if self.directory_bootstrap:
+                self.send(peer,'swdget',dumps({'version':1}).decode())
+                self.send(peer,'swrget',dumps({'version':1}).decode())
         if self.participation.may_make():
             ad=self.journal.setting('own_advertisement')
             if ad and ad['body']['expires_at']>self.now():self.send(peer,'swprov',dumps(ad).decode())
@@ -246,6 +389,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
 
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
+        if command in {'swdget','swdir','swrget','swref'}:
+            if not self.directory_bootstrap:return
+            self._on_directory(peer,command,raw);return
         if command=='swcap':
             p=loads(raw);exact_fields(p,{'version','network','public_offers'})
             require(p['version']==1 and p['network']==self.network and p['public_offers']==1,

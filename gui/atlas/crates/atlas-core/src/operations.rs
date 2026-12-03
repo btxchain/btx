@@ -120,6 +120,8 @@ const READ_METHODS: &[&str] = &[
     "listswapoperations",
     "getswaphealth",
     "getswapbootstrapinfo",
+    "getswapdirectory",
+    "getswappairreference",
     "getswaprecoveryinfo",
     "listswapmarkets",
     "listswapassetpolicies",
