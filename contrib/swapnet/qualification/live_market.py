@@ -138,13 +138,15 @@ class Lab:
  # same rate runs the BTC long leg out about 6.7 times faster than planned, so the
  # responder correctly refuses to fund (UNSAFE_TIMEOUT) and the trade ends in a
  # refund. Each step stands for one BTX block; a BTC block is mined each time that
- # simulated time crosses its spacing.
+ # simulated time crosses its spacing. An EVM leg is planned by block timestamp, so
+ # its clock moves by the same 90 s per step (12 s per step ran it 7.5 times slower
+ # than the BTX leg, and a BTX/EVM responder refused to fund).
  SPACING={'btx':90,'btc':600}
  def step(self):
   self.elapsed=getattr(self,'elapsed',0)+self.SPACING['btx']
   for family,miner in self.miners.items():
    if family=='evm':
-    miner.call('evm_increaseTime',[12]);miner.call('evm_mine',[])
+    miner.call('evm_increaseTime',[self.SPACING['btx']]);miner.call('evm_mine',[])
    else:
     spacing=self.SPACING[family]
     due=self.elapsed//spacing-(self.elapsed-self.SPACING['btx'])//spacing
