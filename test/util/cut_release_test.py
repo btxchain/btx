@@ -279,7 +279,7 @@ class CutReleaseTest(unittest.TestCase):
             self.assertTrue(summary["smoke_install_dir"].endswith("bundle-smoke-linux-x86_64"))
 
 
-    def test_relative_bundle_dir_is_shared_by_release_steps(self):
+    def test_relative_bundle_and_inputs_are_shared_by_release_steps(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir).resolve()
             repo_root = root / "checkout"
@@ -296,6 +296,13 @@ class CutReleaseTest(unittest.TestCase):
                         "--repo-root", str(repo_root),
                         "--tag", "v29.2",
                         "--bundle-dir", bundle.name,
+                        "--snapshot", "inputs/snapshot.dat",
+                        "--snapshot-manifest", "inputs/snapshot.json",
+                        "--checksum-signature", "inputs/SHA256SUMS.asc",
+                        "--body-file", "inputs/release notes.md",
+                        "--token-file", "inputs/token.txt",
+                        "--source", "inputs/extra.txt",
+                        "--attestations-dir", "inputs/attestations",
                         "--smoke-platform", "linux-x86_64",
                     ])
             finally:
@@ -308,9 +315,18 @@ class CutReleaseTest(unittest.TestCase):
                 ("collect_release_assets.py", "--output-dir", bundle),
                 ("publish_github_release.py", "--bundle-dir", bundle),
                 ("btx-agent-setup.py", "--release-manifest", bundle / "btx-release-manifest.json"),
+                ("collect_release_assets.py", "--snapshot", caller / "inputs/snapshot.dat"),
+                ("collect_release_assets.py", "--snapshot-manifest", caller / "inputs/snapshot.json"),
+                ("collect_release_assets.py", "--checksum-signature", caller / "inputs/SHA256SUMS.asc"),
+                ("publish_github_release.py", "--body-file", caller / "inputs/release notes.md"),
+                ("publish_github_release.py", "--token-file", caller / "inputs/token.txt"),
+                ("collect_release_assets.py", "--source", caller / "inputs/extra.txt"),
+                ("collect_release_assets.py", "--attestations-dir", caller / "inputs/attestations"),
             ):
                 command = commands[name]
-                self.assertEqual(command[command.index(flag) + 1], str(expected), name)
+                values = [command[index + 1] for index, value in enumerate(command) if value == flag]
+                with self.subTest(script=name, flag=flag):
+                    self.assertIn(str(expected), values)
 
 
 if __name__ == "__main__":
