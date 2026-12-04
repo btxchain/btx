@@ -130,12 +130,13 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         return {'enabled':bool(self.directory_bootstrap),'default_on':True,
                 'separate_transport':False,'contacts':contacts,'spend_authority':False}
 
-    def _pair_votes(self):
+    def _pair_votes(self, *, sell_asset=None, buy_asset=None):
         votes={}
         if hasattr(self,'public'):
             after=''
             for _ in range(4):
-                page=self.public.page(self.now(),after=after,limit=32)
+                # Spend the page budget on offers for the requested assets.
+                page=self.public.page(self.now(),after=after,limit=32,sell_asset=sell_asset,buy_asset=buy_asset)
                 for envelope in page['offers']:
                     body=envelope['body']
                     if body.get('withdrawn'):continue
@@ -154,7 +155,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if sell_asset is not None:Asset.parse(sell_asset)
         if buy_asset is not None:Asset.parse(buy_asset)
         ranked=[]
-        for (sell,buy),identities in self._pair_votes().items():
+        for (sell,buy),identities in self._pair_votes(sell_asset=sell_asset,buy_asset=buy_asset).items():
             if sell_asset is not None and sell!=sell_asset:continue
             if buy_asset is not None and buy!=buy_asset:continue
             kept=agreeing_cluster(list(identities.values()))
