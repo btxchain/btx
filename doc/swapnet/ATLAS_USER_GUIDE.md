@@ -17,6 +17,8 @@ Atlas is a native client of the node. A browser preview cannot connect to RPC or
 
 For BTC, run and synchronize a Bitcoin Core instance you control. In **Verifier setup**, select its loopback RPC URL, cookie path and loaded funding wallet. The reviewed setup action creates or loads a separate descriptor watch-only wallet for contract observations. It does not import BTX keys into Bitcoin or export the native BTX signing keys.
 
+For Litecoin on a node that supports it, open **Verifier setup → Litecoin**. Use `ltc:<genesis>:0:native` with the genesis from `litecoin-cli getblockhash 0` on the network you intend to use. Enter your loopback RPC URL, local cookie path if required, loaded funding wallet and separate loaded legacy watch-only wallet with private keys disabled. Choose **Review Litecoin verifier policy** and verify the exact asset and wallets in native confirmation. Litecoin setup is manual. See [external-chain prerequisites](OPERATIONS.md#external-chain-prerequisites).
+
 For ETH, run an independently validated execution/consensus setup and expose only the local RPC endpoint needed by SwapNet. Supply the exact genesis, chain ID, HTLC contract address, runtime hash and owner-selected deployment manifest. New trades verify deployment creation provenance against the configured chain. A link or a public maker advertisement cannot change these settings.
 
 Setup actions can create an external watch wallet even if a later local policy write fails. A retry reuses that wallet; the UI does not claim that a multi-process setup transaction can be rolled back atomically. Existing funded sessions prevent unsafe asset-driver reconfiguration.
