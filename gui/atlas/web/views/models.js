@@ -24,8 +24,21 @@ export function modelsView(app){
   };
   return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:showTransfer}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
  }
- let viewPaint=0;
+ let viewPaint=0,sharedPanel=null;
  const current=ticket=>nodeAlive&&ticket===viewPaint;
+ function paintShared(envelope){
+  const {inventory,status}=sharedPanel;
+  const failed=envelope?.ok===false;
+  const message=failed?(envelope.message||'The local catalogue is unavailable.'):envelope==null?'Waiting for the local catalogue…':'';
+  const rows=message?[]:sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING');
+  const renderedRows=JSON.stringify(rows);
+  if(renderedRows!==sharedPanel.renderedRows){
+   inventory.setRows(rows);
+   sharedPanel.renderedRows=renderedRows;
+  }
+  status.replaceChildren(...(message?[note(message,failed?'danger':'')]:[]));
+  inventory.hidden=message!=='';
+ }
  const renderRows=data=>{const rows=Array.isArray(data?.results)?data.results:sourceRows(data);results.replaceChildren(note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.'),table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m)}));};
  const search=button('Search',async()=>{
   const ticket=++viewPaint;
@@ -48,7 +61,7 @@ export function modelsView(app){
  },'primary');
  const bar=el('div',{class:'row'},query,scope,search,button('Import / host',()=>operationDialog(app,'hostmodel')),button('Open model link',()=>app.openResource()));
  const discovery=el('div',{class:'row'},button('Directory',()=>operationDialog(app,'getmodeldirectory')),button('Browse',()=>operationDialog(app,'browsemodels')),button('Trending',()=>operationDialog(app,'gettrendingmodels')),button('New',()=>operationDialog(app,'getnewmodels')),button('Similar',()=>operationDialog(app,'getsimilarmodels')),button('Search index',()=>operationDialog(app,'listmodelsearchrecords')),button('LAN discovery',()=>operationDialog(app,'getmodellandiscovery')));
- async function show(){const viewTicket=++viewPaint;[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
+ async function show(){const viewTicket=++viewPaint;sharedPanel=null;[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
   switch(selected){
    case 'Catalogue':{
     const reply=app.state.state.sources.listmodels||await app.bridge.read('listmodels');
@@ -56,7 +69,21 @@ export function modelsView(app){
     break;
    }
    case 'Downloads':{const ticket=++transferPaint;const r=await app.bridge.read('getmodeltransfers');if(nodeAlive&&ticket===transferPaint&&selected==='Downloads')results.replaceChildren(...transferView(r));break;}
-   case 'Shared':{const rows=sourceRows(app.state.state.sources.listmodels).filter(m=>m.seeded===true||m.pinned===true||m.state==='SEEDING');results.append(table(rows,['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)}),operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));break;}
+   case 'Shared':{
+    const inventory=table([],['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)});
+    const status=el('div');
+    sharedPanel={inventory,status};
+    results.append(status,inventory,operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));
+    const cached=app.state.state.sources.listmodels;
+    paintShared(cached);
+    if(cached==null){
+     let envelope;
+     try{envelope=await app.bridge.read('listmodels');}
+     catch(e){envelope={ok:false,message:e.message};}
+     if(current(viewTicket))paintShared(envelope);
+    }
+    break;
+   }
    case 'Collections':{const workbench=operationWorkbench(app,{groups:['Models'],title:'Collections and directory operations'});results.append(operationButtons(app,['subscribemodelcollection','subscribemodelpolicy','joinmodelcircle','leavemodelcircle']),el('details',{},el('summary',{},'Collection operations'),workbench));break;}
    case 'Preservation':{const result=(await app.bridge.read('getmodelpolicy')).result;if(!current(viewTicket))break;const shown=presentObservation('getmodelpolicy',result),parts=[];if(shown.metrics.length)parts.push(el('div',{class:'metrics'},...shown.metrics.map(item=>metric(item.label,item.value))));if(shown.columns.length)parts.push(table(shown.rows,shown.columns));results.append(...parts,jsonView(result,{open:false,title:'Native record'}),operationButtons(app,['setmodelpolicy','seedmodel','unseedmodel','removemodel']),note('Automatic spend remains zero. A larger storage or propagation grant is an independent native policy change.'));break;}
    case 'Peers':{const r=await app.bridge.read('getmodelpeers');if(!current(viewTicket))break;results.append(...recordObservation(modelRecordRows(r&&r.result),['address','endpoint','id','peer','direction','state','version','name'],r,'Native model peer observations'),operationButtons(app,['addmodelnode','importmodelcontacts','exportmodelcontacts','importmodeltrust']));break;}
@@ -87,7 +114,15 @@ export function modelsView(app){
    results.replaceChildren(note(e.message,'danger'));
   }
  }
- const stopStatus=app.state.subscribe((_state,change)=>{if(!nodeAlive)return;paintNode();if(refreshDownloadsOnObservation(selected,change))paintDownloads();});
+ const stopStatus=app.state.subscribe((state,change)=>{
+  if(!nodeAlive)return;
+  paintNode();
+  if(refreshDownloadsOnObservation(selected,change))paintDownloads();
+  if(sharedPanel&&change&&Object.prototype.hasOwnProperty.call(change,'sources')){
+   ++viewPaint;
+   paintShared(state.sources?.listmodels);
+  }
+ });
  const earlierCleanup=app.cleanup;
  app.cleanup=()=>{nodeAlive=false;stopStatus();if(typeof earlierCleanup==='function')earlierCleanup();};
  const bridge=app.bridge;
