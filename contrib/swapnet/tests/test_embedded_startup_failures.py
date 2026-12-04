@@ -1,9 +1,13 @@
 """Exercise the embedded Python startup policy with disposable state."""
+import errno
 import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from swapnet import embedded
+from swapnet import embedded, rpcclient
 from swapnet.errors import RPCConnectionRefused, RPCTransportTimeout, SwapError
 from swapnet.journal import Journal
 from swapnet.store import Store
@@ -107,6 +111,57 @@ def test_discovery_timeout_is_reported_and_clears_on_restart(tmp_path, monkeypat
     try:
         assert host.startup_errors == {}
         assert host.drivers[BTC].wallet.url == RPC_URL + '/wallet/funding%20wallet'
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize('platform', ['linux', 'win32'])
+def test_unreadable_default_cookie_is_absent_not_a_startup_failure(tmp_path, monkeypatch, platform):
+    # A service account that cannot search its home (systemd ProtectHome=) gets
+    # EACCES from the default cookie probe. No Bitcoin policy is saved.
+    home = tmp_path / 'home'
+    roaming = tmp_path / 'roaming' / 'Bitcoin'
+    local = tmp_path / 'local' / 'Bitcoin'
+    monkeypatch.setenv('APPDATA', str(roaming.parent))
+    monkeypatch.setenv('LOCALAPPDATA', str(local.parent))
+    denied = []
+    is_file, exists = Path.is_file, Path.exists
+
+    def deny(path):
+        denied.append(path)
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('An unreadable cookie must not open a Bitcoin RPC client')
+
+    monkeypatch.setattr(Path, 'is_file', lambda self, *a, **k: deny(self) if self.name == '.cookie' else is_file(self, *a, **k))
+    monkeypatch.setattr(Path, 'exists', lambda self, *a, **k: deny(self) if self == roaming else exists(self, *a, **k))
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.setattr(rpcclient, 'LocalRPC', unexpected)
+    monkeypatch.setattr(embedded, 'LocalRPC', unexpected)
+    monkeypatch.setattr(embedded, 'sys', SimpleNamespace(platform=platform))
+    host = open_host(tmp_path)
+    try:
+        assert host.startup_errors == {}
+        assert len(host.drivers) == 1
+        if platform == 'win32':
+            assert denied == [roaming, local / 'regtest' / '.cookie']
+        else:
+            assert denied == [home / '.bitcoin' / 'regtest' / '.cookie']
+    finally:
+        host.close()
+
+
+def test_unresolvable_home_skips_discovery(tmp_path, monkeypatch):
+    def no_home(cls):
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', classmethod(no_home))
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: pytest.fail('Discovery needs a home directory'))
+    host = open_host(tmp_path)
+    try:
+        assert host.startup_errors == {}
+        assert len(host.drivers) == 1
     finally:
         host.close()
 
