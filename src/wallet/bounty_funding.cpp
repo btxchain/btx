@@ -58,7 +58,15 @@ bool NormalizeKey(const std::string& in, std::string& out, std::string& err)
         return false;
     }
     if (s.rfind("pk_slh(", 0) == 0) {
-        out = s;
+        // One entry is one key: the council size, threshold and duplicate
+        // checks count entries.
+        const std::string inner = s.size() > 8 && s.back() == ')' ? s.substr(7, s.size() - 8) : std::string{};
+        const auto key = IsHex(inner) ? ParseHex(inner) : std::vector<unsigned char>{};
+        if (key.size() != SLHDSA128S_PUBKEY_SIZE) {
+            err = "pk_slh() key must be SLH-DSA-128s hex";
+            return false;
+        }
+        out = strprintf("pk_slh(%s)", HexStr(key));
         return true;
     }
     if (IsHex(s)) {
