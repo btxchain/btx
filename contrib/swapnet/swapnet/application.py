@@ -397,6 +397,7 @@ class Application:
             if ctx.owner or body.get('swap_id',body.get('id')) in allowed:events.append({'sequence':seq,'event':body,'hash':h})
         return {'events':events,'next_sequence':rows[-1][0] if rows else after}
     def rpc_getswapvalidationinfo(self,ctx):
-        return {'source_version':VERSION,'client_version':self.client_version,'qualification_source':'package evidence/VALIDATION_REPORT.json',
+        return {'source_version':VERSION,'client_version':self.client_version,
+                'qualification_source':'matching source tree: doc/swapnet/TESTING_AND_RELEASE.md',
                 'runtime_observations_are_not_release_certification':True,'protocol_profile':'native-btx-btc-eth-htlc-v2'}
     def close(self):self.journal.checkpoint();self.store.close()

@@ -1,5 +1,6 @@
 """getswapvalidationinfo names the host build, not only the SwapNet source version."""
 import os
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +24,19 @@ def test_reports_the_client_version_it_is_given(tmp_path):
     assert info["client_version"] == "v0.34.17"
     assert info["source_version"] == VERSION
     app.close()
+
+
+def test_points_to_qualification_guidance_in_the_matching_source_tree(tmp_path):
+    app = _app(tmp_path)
+    try:
+        info = app.rpc(Principal("reader"), "getswapvalidationinfo", {})
+    finally:
+        app.close()
+
+    guide = "doc/swapnet/TESTING_AND_RELEASE.md"
+    assert info["qualification_source"] == f"matching source tree: {guide}"
+    assert info["runtime_observations_are_not_release_certification"] is True
+    assert (Path(__file__).resolve().parents[3] / guide).is_file()
 
 
 def test_client_version_is_null_without_a_host(tmp_path):
