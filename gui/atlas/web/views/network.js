@@ -22,6 +22,7 @@ export function networkView(app) {
   const mempoolHost = el('div');
   let blockGeneration = 0;
   let shownTip = null;
+  let shownTipHash = null;
   root.append(
     el('div', {class:'row'},
       button('Open a BTX link', () => app.openResource()),
@@ -116,8 +117,10 @@ export function networkView(app) {
     const peak = Math.max(1, ...samples.map(sample => sample.size));
     mempoolHost.replaceChildren(samples.length ? el('div', {class:'mempool-bars', role:'img', 'aria-label':`${samples.length} mempool samples this session`}, ...samples.map(sample => el('span', {style:`height:${Math.max(4, Math.round(sample.size / peak * 48))}px`, title:`${sample.size} transactions`}))) : note('No mempool sample yet.'));
     const tip = chain.blocks;
-    if (tip !== shownTip) {
+    const tipHash = chain.bestblockhash;
+    if (tip !== shownTip || tipHash !== shownTipHash) {
       shownTip = tip;
+      shownTipHash = tipHash;
       loadBlocks(tip);
     }
   }
