@@ -11,6 +11,68 @@ export BTX_MINING_HOST_OS_FOR_TEST=Linux
 export BTX_MINING_HOST_ARCH_FOR_TEST=x86_64
 export BTX_MINING_USE_DEFAULT_BOOTSTRAP_PEERS=0
 
+test_launcher_provisioning() {
+  local fresh="${TMPDIR}/results-launcher-fresh"
+  local repeat="${TMPDIR}/results-launcher-repeat"
+  local fake_cli="${TMPDIR}/fake-cli-launcher-provisioning"
+  mkdir -p "${repeat}"
+  cat > "${fake_cli}" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  case "${arg}" in
+    getwalletinfo|getnewaddress|getmininginfo|generatetoaddress)
+      printf '%s\n' "${arg}" >> "${CALL_LOG:?}"
+      case "${arg}" in
+        getwalletinfo) printf '{}\n' ;;
+        getnewaddress) printf 'fixture-new-address\n' ;;
+        getmininginfo) printf '{"chain_guard":{"healthy":true,"should_pause_mining":false,"reason":"ok"}}\n' ;;
+        generatetoaddress)
+          [[ "${!#}" == fixture-new-address ]]
+          printf '["fixture-block"]\n'
+          ;;
+      esac
+      exit 0
+      ;;
+  esac
+done
+exit 1
+STUB
+  chmod +x "${fake_cli}"
+
+  CALL_LOG="${TMPDIR}/launcher-fresh.rpc" BTX_MINING_MAX_LOOPS=2 \
+    /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" --foreground \
+      --cli="${fake_cli}" --results-dir="${fresh}" --sleep=0 > "${TMPDIR}/launcher-fresh.out"
+  [[ "$(cat "${fresh}/miner-mining-address.txt")" == fixture-new-address ]]
+  [[ "$(grep -Fxc getwalletinfo "${TMPDIR}/launcher-fresh.rpc")" -eq 1 ]]
+  [[ "$(grep -Fxc getnewaddress "${TMPDIR}/launcher-fresh.rpc")" -eq 1 ]]
+  grep -Fxq generatetoaddress "${TMPDIR}/launcher-fresh.rpc"
+  grep -Fxq '["fixture-block"]' "${fresh}/live-mining-loop.log"
+  printf 'fresh launch: provisioned once, supervisor used the provisioned address\n'
+
+  printf '%s\n' "$$" > "${repeat}/live-mining-loop.pid"
+  printf 'fixture-existing-address\n' > "${repeat}/miner-mining-address.txt"
+  CALL_LOG="${TMPDIR}/launcher-repeat.rpc" \
+    /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
+      --cli="${fake_cli}" --results-dir="${repeat}" > "${TMPDIR}/launcher-repeat.out"
+  grep -q "Live mining loop already running with PID" "${TMPDIR}/launcher-repeat.out"
+  [[ "$(cat "${repeat}/live-mining-loop.pid")" == "$$" ]]
+  local repeat_rpc_count=0
+  if [[ -s "${TMPDIR}/launcher-repeat.rpc" ]]; then
+    repeat_rpc_count="$(grep -c . "${TMPDIR}/launcher-repeat.rpc")"
+  fi
+  printf 'repeat launch: RPC count=%s; address=%s\n' \
+    "${repeat_rpc_count}" \
+    "$(cat "${repeat}/miner-mining-address.txt")"
+  [[ ! -s "${TMPDIR}/launcher-repeat.rpc" ]]
+  [[ "$(cat "${repeat}/miner-mining-address.txt")" == fixture-existing-address ]]
+}
+
+test_launcher_provisioning
+if [[ "${1:-}" == "--launcher-provisioning-only" ]]; then
+  exit 0
+fi
+
 cleanup_pidfile() {
   local pidfile="$1"
   if [[ ! -f "${pidfile}" ]]; then
