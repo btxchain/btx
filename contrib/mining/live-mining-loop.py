@@ -464,7 +464,7 @@ def main(argv: list[str]) -> int:
             try:
                 rpc = resolve_rpc_config(args)
                 auth = rpc.auth_header()
-            except RpcAuthError as ce:
+            except (RpcAuthError, FileNotFoundError) as ce:
                 log(err_stream, f"rpc auth reload failed: {ce}")
 
         time.sleep(args.sleep)
