@@ -28,6 +28,10 @@ from typing import Any
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 SNAPSHOT_VERSION_COMMENT_RE = re.compile(r"\(snapshot\s+v(?P<version>[0-9]+)\)")
+ASSIGNMENT_RE = re.compile(
+    r"(?ms)^(?P<indent>[ \t]*)m_assumeutxo_data[ \t]*=[ \t]*\{"
+    r"(?:(?P<compact>[ \t]*)|(?P<entries>[ \t]*\n.*?)^(?P=indent))\};"
+)
 SHIELDED_SNAPSHOT_UNSHIELD_VELOCITY_VERSION = 9
 MAX_SNAPSHOT_FILE_VERSION = 0xffff
 ENTRY_RE = re.compile(
@@ -48,7 +52,9 @@ ENTRY_RE = re.compile(
         \.blockhash \s* = \s* consteval_ctor\(uint256\{"(?P<blockhash>[0-9a-f]{64})"\}\) \s* ,
         \s*
         (?:
-            \.shielded_state_commitment \s* = \s* uint256\{"(?P<shielded_state_pin>[0-9a-f]{64})"\} \s* ,
+            \.shielded_state_commitment \s* = \s* (?P<pin_wrapper>consteval_ctor\(\s*)?
+            uint256\{"(?P<shielded_state_pin>[0-9a-f]{64})"\}
+            (?(pin_wrapper)\s*\)) \s* ,
             \s*
         )?
     \}
@@ -248,77 +254,62 @@ def parse_snapshot_file_version_comment(comments: str) -> int | None:
     )
 
 
+def read_existing_entries(body: str, chain: str) -> list[tuple[re.Match[str], AssumeutxoSnapshot]]:
+    entries = []
+    seen = set()
+    offset = 0
+    for match in ENTRY_RE.finditer(body):
+        separator = re.sub(r"//[^\n]*", "", body[offset:match.start()]).strip()
+        if separator != ("," if entries else ""):
+            raise AssumeutxoApplyError("unable to parse all existing m_assumeutxo_data entries")
+        height = parse_int_with_ticks(match.group("height"), "existing height")
+        if height in seen:
+            raise AssumeutxoApplyError(f"duplicate existing assumeutxo height {height}")
+        if entries and height < entries[-1][1].height:
+            raise AssumeutxoApplyError("existing assumeutxo entries are not sorted by height")
+        seen.add(height)
+        entries.append((match, AssumeutxoSnapshot(
+            chain=chain,
+            height=height,
+            txoutset_hash=match.group("txoutset_hash"),
+            nchaintx=parse_int_with_ticks(match.group("nchaintx"), "existing m_chain_tx_count"),
+            blockhash=match.group("blockhash"),
+            shielded_state_pin=match.group("shielded_state_pin"),
+            snapshot_file_version=parse_snapshot_file_version_comment(match.group("comments")),
+        )))
+        offset = match.end()
+    tail = re.sub(r"//[^\n]*", "", body[offset:]).strip()
+    if tail and (tail != "," or not entries):
+        raise AssumeutxoApplyError("unable to parse all existing m_assumeutxo_data entries")
+    return entries
+
+
 def parse_existing_assumeutxo_entries(assignment: str, chain: str) -> list[AssumeutxoSnapshot]:
-    if re.fullmatch(r"(?ms)\s*m_assumeutxo_data\s*=\s*\{\s*\};\s*", assignment):
-        return []
-
-    entries: list[AssumeutxoSnapshot] = []
-    for match in ENTRY_RE.finditer(assignment):
-        entries.append(
-            AssumeutxoSnapshot(
-                chain=chain,
-                height=parse_int_with_ticks(match.group("height"), "existing height"),
-                txoutset_hash=match.group("txoutset_hash"),
-                nchaintx=parse_int_with_ticks(match.group("nchaintx"), "existing m_chain_tx_count"),
-                blockhash=match.group("blockhash"),
-                shielded_state_pin=match.group("shielded_state_pin"),
-                snapshot_file_version=parse_snapshot_file_version_comment(
-                    match.group("comments")
-                ),
-            )
-        )
-
-    if not entries:
-        raise AssumeutxoApplyError("unable to parse existing m_assumeutxo_data entries")
-    return sorted(entries, key=lambda entry: entry.height)
+    match = ASSIGNMENT_RE.search(assignment)
+    if not match:
+        raise AssumeutxoApplyError("unable to locate m_assumeutxo_data assignment")
+    return sorted((entry for _, entry in read_existing_entries(match.group("entries") or "", chain)),
+                  key=lambda entry: entry.height)
 
 
-def build_chainparams_assignment(chain: str, entries: list[AssumeutxoSnapshot]) -> str:
-    if not entries:
-        return "m_assumeutxo_data = {};"
-
-    lines = ["m_assumeutxo_data = {"]
-    for entry in sorted(entries, key=lambda item: item.height):
-        version_suffix = (
-            f" (snapshot v{entry.snapshot_file_version})"
-            if entry.snapshot_file_version is not None
-            else ""
-        )
-        lines.extend([
-            "    {",
-            f"        // {chain} assumeutxo snapshot at height {format_int_with_ticks(entry.height)}{version_suffix}",
-            f"        .height = {format_int_with_ticks(entry.height)},",
-            f"        .hash_serialized = AssumeutxoHash{{uint256{{\"{entry.txoutset_hash}\"}}}},",
-            f"        .m_chain_tx_count = {format_int_with_ticks(entry.nchaintx)},",
-            f"        .blockhash = consteval_ctor(uint256{{\"{entry.blockhash}\"}}),",
-        ])
-        if entry.shielded_state_pin:
-            lines.append(f"        .shielded_state_commitment = uint256{{\"{entry.shielded_state_pin}\"}},")
-        lines.extend([
-            "    },",
-        ])
-    lines.append("};")
+def build_chainparams_entry(chain: str, entry: AssumeutxoSnapshot) -> str:
+    version_suffix = (
+        f" (snapshot v{entry.snapshot_file_version})"
+        if entry.snapshot_file_version is not None
+        else ""
+    )
+    lines = [
+        "{",
+        f"    // {chain} assumeutxo snapshot at height {format_int_with_ticks(entry.height)}{version_suffix}",
+        f"    .height = {format_int_with_ticks(entry.height)},",
+        f"    .hash_serialized = AssumeutxoHash{{uint256{{\"{entry.txoutset_hash}\"}}}},",
+        f"    .m_chain_tx_count = {format_int_with_ticks(entry.nchaintx)},",
+        f"    .blockhash = consteval_ctor(uint256{{\"{entry.blockhash}\"}}),",
+    ]
+    if entry.shielded_state_pin:
+        lines.append(f"    .shielded_state_commitment = uint256{{\"{entry.shielded_state_pin}\"}},")
+    lines.append("}")
     return "\n".join(lines)
-
-
-def merge_assumeutxo_entries(
-    chain: str,
-    existing_entries: list[AssumeutxoSnapshot],
-    snapshot: AssumeutxoSnapshot,
-    replace_existing: bool,
-) -> list[AssumeutxoSnapshot]:
-    merged = {entry.height: entry for entry in existing_entries}
-    current = merged.get(snapshot.height)
-    if current is None:
-        merged[snapshot.height] = snapshot
-    elif current != snapshot:
-        if not replace_existing:
-            raise AssumeutxoApplyError(
-                f"{chain} already has assumeutxo metadata at height {snapshot.height}; "
-                "pass --replace-existing to overwrite that entry"
-            )
-        merged[snapshot.height] = snapshot
-    return [merged[height] for height in sorted(merged)]
 
 
 def replace_assumeutxo_block(
@@ -336,19 +327,41 @@ def replace_assumeutxo_block(
         raise AssumeutxoApplyError(f"unable to locate class block for {class_name}")
 
     original_block = class_match.group(0)
-    assignment_re = re.compile(r"(?ms)^(?P<indent>\s*)m_assumeutxo_data\s*=\s*\{.*?\};")
-    assignment_match = assignment_re.search(original_block)
-    if not assignment_match:
+    assignment = ASSIGNMENT_RE.search(original_block)
+    if not assignment:
         raise AssumeutxoApplyError(f"unable to locate m_assumeutxo_data assignment in {class_name}")
 
-    existing_assignment = assignment_match.group(0)
-    existing_entries = parse_existing_assumeutxo_entries(existing_assignment, chain)
-    merged_entries = merge_assumeutxo_entries(chain, existing_entries, snapshot, replace_existing)
+    group = "compact" if assignment.group("compact") is not None else "entries"
+    body = assignment.group(group)
+    entries = read_existing_entries(body, chain)
+    current = next(((match, entry) for match, entry in entries if entry.height == snapshot.height), None)
+    if current and current[1] == snapshot:
+        return source
+    if current and not replace_existing:
+        raise AssumeutxoApplyError(
+            f"{chain} already has assumeutxo metadata at height {snapshot.height}; "
+            "pass --replace-existing to overwrite that entry"
+        )
 
-    indent = assignment_match.group("indent")
-    replacement = textwrap.indent(build_chainparams_assignment(chain, merged_entries), indent)
-    updated_block = original_block[:assignment_match.start()] + replacement + original_block[assignment_match.end():]
-    return source.replace(original_block, updated_block, 1)
+    indent = assignment.group("indent")
+    rendered = textwrap.indent(build_chainparams_entry(chain, snapshot), indent + "    ")
+    if current:
+        match, _ = current
+        replacement = body[:match.start()] + rendered.lstrip() + body[match.end():]
+    else:
+        previous = next((match for match, entry in reversed(entries) if entry.height < snapshot.height), None)
+        if previous:
+            # Reuse the existing separator after the new entry. Inter-entry
+            # comments remain next to the entry they originally preceded.
+            offset = previous.end()
+            replacement = body[:offset] + ",\n" + rendered + body[offset:]
+        else:
+            remainder = ("\n" + indent) if group == "compact" else body
+            replacement = "\n" + rendered + "," + remainder
+
+    start = class_match.start() + assignment.start(group)
+    end = class_match.start() + assignment.end(group)
+    return source[:start] + replacement + source[end:]
 
 
 def main() -> int:
