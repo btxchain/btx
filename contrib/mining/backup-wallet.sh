@@ -41,6 +41,11 @@ if [[ -z "${BACKUP_DIR}" ]]; then
   fi
 fi
 
+# The daemon and the local receipt writer must use the same destination.
+case "${BACKUP_DIR}" in
+  /*) ;;
+  *) BACKUP_DIR="${PWD}/${BACKUP_DIR}" ;;
+esac
 mkdir -p "${BACKUP_DIR}"
 
 timestamp="$(date +%Y%m%d-%H%M%S)"

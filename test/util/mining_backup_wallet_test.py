@@ -104,6 +104,35 @@ class BackupWalletTest(unittest.TestCase):
             self.assertEqual(len(set(paths)), 4)
             self.assertEqual(old.read_text(), '{"historical":true}')
 
+    def test_relative_backup_dir_is_resolved_before_wallet_rpc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            daemon_cwd = work / "daemon"
+            daemon_cwd.mkdir()
+            fake = work / "fake-cli"
+            fake.write_text(CLI)
+            fake.chmod(0o755)
+            cli = work / "cli"
+            cli.write_text('#!/bin/sh\ncd "$DAEMON_CWD" || exit 1\nexec "$BACKUP_FAKE" "$@"\n')
+            cli.chmod(0o755)
+            env = dict(os.environ, DAEMON_CWD=str(daemon_cwd), BACKUP_FAKE=str(fake), RECORD="fixture")
+            for fmt in ("bundle", "legacy"):
+                with self.subTest(format=fmt):
+                    caller = work / fmt
+                    caller.mkdir()
+                    proc = subprocess.run(
+                        ["bash", str(SCRIPT), f"--cli={cli}", "--backup-dir=save here", f"--format={fmt}"],
+                        cwd=caller, env=env, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    fields = dict(line.split("=", 1) for line in proc.stdout.splitlines())
+                    output = caller / "save here"
+                    artifact = (Path(fields["bundle_dir"]) / "fixture" if fmt == "bundle"
+                                else Path(fields["wallet_backup"]))
+                    self.assertTrue(artifact.is_relative_to(output))
+                    self.assertEqual(artifact.read_text(), "fixture")
+                    self.assertFalse((daemon_cwd / "save here").exists())
+
     def test_repeated_backups(self):
         for fmt in ("bundle", "legacy"):
             for advance in (True, False):
