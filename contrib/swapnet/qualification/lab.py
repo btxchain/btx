@@ -194,6 +194,10 @@ def start_evm(args,d,p,pair):
 def up(args):
     d=Path(args.dir).resolve()
     if d.exists() and any(d.iterdir()):raise SystemExit('%s is not empty; use a new directory or run down first'%d)
+    if args.pair == 'btc':
+        bitcoin = shutil.which(args.bitcoind)
+        if bitcoin and Path(args.btxd).is_file() and Path(bitcoin).samefile(args.btxd):
+            raise SystemExit('The selected bitcoind is btxd. Pass --bitcoind /path/to/Bitcoin-Core/bitcoind.')
     d.mkdir(parents=True,exist_ok=True);p=ports(args.port_base);family=PAIRS[args.pair]['family']
     (d/'pair.json').write_text(json.dumps({'pair':args.pair,'port_base':args.port_base}))
     try:
