@@ -271,7 +271,8 @@ export function swapnetWorkspace(app){
     if(ticket!==activitySequence)return;
     const rows=(r.swaps||[]).map(swap=>{
      const actions=el('div',{class:'actions'});
-     for(const method of ['resumeswap','refundswap','cancelswap','exportswapreceipt'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id})));
+     for(const method of ['resumeswap','refundswap','cancelswap'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id},loadActivity,c)));
+     actions.append(action('exportswapreceipt',()=>reviewed('exportswapreceipt',{swap_id:swap.swap_id},null,c)));
      return box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions);
     });
     activity.replaceChildren(...(rows.length?rows:[note('No local swaps.')]));
