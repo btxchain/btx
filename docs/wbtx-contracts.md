@@ -98,8 +98,8 @@ the bridge, the lock format, or the statement*. See [architecture §8](wbtx-brid
 
 ### 2.4 The atomic swap — `WBTXAtomicSwapHTLC` (Model B)
 `open(recipient, token, amount, hashlock, timeout, salt)` locks an ERC-20 under a 32-byte SHA-256 hashlock with
-**balance-delta accounting** (fee-on-transfer/USDT-safe) and an **in-contract, sender-bound swap id**
-(`computeId`, so it can't be squatted/front-run). `claim(id, preimage)` checks
+**balance-delta accounting** (fee-on-transfer opens revert; rebasing tokens are not supported) and an
+**in-contract, sender-bound swap id** (`computeId`, so it can't be squatted/front-run). `claim(id, preimage)` checks
 `SHA256(preimage) == hashlock` and pays the recipient, **revealing the preimage on-chain**
 for the BTX leg. `refund(id)` returns to the sender after `timeout`. The hashlock is byte-identical to
 BTX's `OP_SHA256` (verified: `0x42×32 → 425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c`).
