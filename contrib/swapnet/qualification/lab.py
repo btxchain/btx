@@ -236,10 +236,16 @@ def down(args):
         try:os.kill(int(pid.read_text()),signal.SIGTERM)
         except ProcessLookupError:pass
         pid.unlink()
-    for n in ('a','b','x'):  # a stopped daemon removes its cookie
+    cookies = {n: d/n/'regtest'/'.cookie' for n in ('a','b','x')}
+    for cookie in cookies.values():  # a stopped daemon removes its cookie
         end=time.monotonic()+60
-        while (d/n/'regtest'/'.cookie').exists() and time.monotonic()<end:time.sleep(1)
+        while cookie.exists() and time.monotonic()<end:time.sleep(1)
+    pending = [n for n, cookie in cookies.items() if cookie.exists()]
+    if pending:
+        print('Shutdown not confirmed for lab node(s): %s in %s' % (', '.join(pending), d), file=sys.stderr)
+        return 1
     if not getattr(args,'quiet',False):print('Lab stopped: %s'%d)
+    return 0
 
 # ------------------------------------------------------------------ extra gates
 

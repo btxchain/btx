@@ -4,6 +4,7 @@ import runpy
 import sys
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -29,6 +30,102 @@ def config(pair, tmp_path, base=30000):
         miners[family] = {'address': 'fx', 'wallet': 'miner'}
     return LAB['lab_config'](pair, tmp_path, sys.executable, GENESIS, 'cd' * 32, miners, BUILD, base)
 
+
+@pytest.fixture
+def stop_fixture(tmp_path, monkeypatch):
+    elapsed = 0
+    stop_requests = []
+    globals_ = LAB['main'].__globals__
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    class FakeRPC:
+        def __init__(self, config):
+            self.cookie = Path(config['cookie'])
+
+        def call(self, method):
+            assert method == 'stop'
+            node = self.cookie.parent.parent.name
+            stop_requests.append(node)
+            if node == 'b':
+                raise RuntimeError('stop not acknowledged')
+            self.cookie.unlink()
+
+    monkeypatch.setitem(globals_, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep))
+    monkeypatch.setattr(globals_['live_market'], 'RPC', FakeRPC)
+    (tmp_path / 'pair.json').write_text('{"port_base": 30000}')
+
+    def cookie_for(node):
+        cookie = tmp_path / node / 'regtest' / '.cookie'
+        cookie.parent.mkdir(parents=True)
+        cookie.touch()
+        return cookie
+
+    return cookie_for, stop_requests
+
+
+def test_down_reports_an_unconfirmed_node(tmp_path, stop_fixture, capsys):
+    cookie_for, requests = stop_fixture
+    completed = cookie_for('a')
+    pending = cookie_for('b')
+    exit_code = LAB['main'](['down', '--dir', str(tmp_path)])
+    output = capsys.readouterr()
+
+    assert requests == ['a', 'b']
+    assert not completed.exists()
+    assert pending.exists()
+    assert (tmp_path / 'pair.json').is_file()
+    assert exit_code == 1, output.out.strip()
+    assert 'Lab stopped:' not in output.out
+    assert 'Shutdown not confirmed for lab node(s): b' in output.err
+
+
+def test_down_reports_completed_shutdown(tmp_path, stop_fixture, capsys):
+    cookie_for, requests = stop_fixture
+    cookie = cookie_for('a')
+    assert not LAB['main'](['down', '--dir', str(tmp_path)])
+    output = capsys.readouterr()
+
+    assert requests == ['a']
+    assert not cookie.exists()
+    assert (tmp_path / 'pair.json').is_file()
+    assert 'Lab stopped:' in output.out
+    assert not output.err
+
+
+@pytest.mark.parametrize('completes', [True, False])
+def test_quiet_cleanup_preserves_setup_error(tmp_path, stop_fixture, monkeypatch, capsys, completes):
+    globals_ = LAB['main'].__globals__
+    lab = tmp_path / 'lab'
+    cookie = lab / 'a' / 'regtest' / '.cookie'
+
+    class FakeRPC:
+        def __init__(self, config):
+            assert Path(config['cookie']) == cookie
+
+        def call(self, method):
+            assert method == 'stop'
+            if completes:
+                cookie.unlink()
+
+    def fail_after_start(args, directory, ports):
+        cookie.parent.mkdir(parents=True)
+        cookie.touch()
+        raise RuntimeError('fixture startup failed')
+
+    monkeypatch.setitem(globals_, 'start_btx', fail_after_start)
+    monkeypatch.setattr(globals_['live_market'], 'RPC', FakeRPC)
+    with pytest.raises(RuntimeError, match='fixture startup failed'):
+        LAB['main'](['up', '--pair', 'btc', '--dir', str(lab)])
+    output = capsys.readouterr()
+    assert not output.out
+    assert cookie.exists() != completes
+    if completes:
+        assert not output.err
+    else:
+        assert 'Shutdown not confirmed for lab node(s): a' in output.err
 
 @pytest.mark.parametrize('pair', ['btc', 'ltc', 'bsc', 'eth'])
 def test_runner_accepts_the_lab_for_every_pair(pair, tmp_path):
