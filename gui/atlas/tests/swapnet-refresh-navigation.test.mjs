@@ -9,7 +9,7 @@ function deferred() {
   return {promise, resolve};
 }
 
-function mount(t, overrides = {}) {
+function mount(t, overrides = {}, operations = {}) {
   installDom();
   const reads = [];
   const replies = {
@@ -33,6 +33,7 @@ function mount(t, overrides = {}) {
     },
     prepare: () => assert.fail('Status refresh must not prepare an operation'),
     execute: () => assert.fail('Status refresh must not execute an operation'),
+    ...operations,
   };
   const root = swapnetWorkspace({bridge});
   t.after(() => root.dispose());
@@ -64,6 +65,71 @@ test('Refresh updates activity in place and preserves the current form', async t
   assert.equal(ui.field('Confirm recovery passphrase'), input);
   assert.equal(input.value, 'disposable test input');
   assert.equal(ui.reads.filter(method => method === 'listswaps').length, 2);
+});
+
+async function openActivityReview(t, method, execute) {
+  const ui = mount(t, {}, {
+    prepare(actual, params) {
+      assert.equal(actual, method);
+      assert.deepEqual(params, [{swap_id: 'sample-swap'}]);
+      return {id: 'activity-review'};
+    },
+    execute(id) {
+      assert.equal(id, 'activity-review');
+      return execute();
+    },
+  });
+  await settle();
+  await ui.click('Swaps & recovery');
+  await ui.click(method);
+  assert.equal(ui.reads.filter(name => name === 'listswaps').length, 1);
+  return ui;
+}
+
+for (const [method, stage] of [['cancelswap', 'cancelled'], ['refundswap', 'refunded'], ['resumeswap', 'complete']]) {
+  test(`${method} reloads the Activity list after successful execution`, async t => {
+    const ui = await openActivityReview(t, method, () => {
+      ui.replies.listswaps = {swaps: [{swap_id: 'sample-swap', stage}]};
+      return {result: {swap_id: 'sample-swap', stage}};
+    });
+    const pass = ui.field('Recovery export passphrase');
+    pass.value = 'unsaved test input';
+    await ui.click('Continue to native confirmation');
+    assert.match(ui.root.textContent, /Native result/);
+    assert.ok(ui.root.textContent.includes(`${stage} · sample-swap`));
+    assert.doesNotMatch(ui.root.textContent, /committed · sample-swap/);
+    assert.equal(ui.reads.filter(name => name === 'listswaps').length, 2);
+    assert.equal(ui.field('Recovery export passphrase'), pass);
+    assert.equal(pass.value, 'unsaved test input');
+  });
+}
+
+test('receipt export and a rejected operation leave Activity untouched', async t => {
+  for (const method of ['exportswapreceipt', 'cancelswap']) {
+    const ui = await openActivityReview(t, method, () => {
+      if (method === 'cancelswap') throw Error('Native confirmation cancelled');
+      return {result: {receipt: 'exported'}};
+    });
+    await ui.click('Continue to native confirmation');
+    assert.match(ui.root.textContent, method === 'cancelswap' ? /Native confirmation cancelled/ : /exported/);
+    assert.equal(ui.reads.filter(name => name === 'listswaps').length, 1);
+    assert.match(ui.root.textContent, /committed · sample-swap/);
+  }
+});
+
+test('a late operation result cannot reload Activity after a wallet change', async t => {
+  const pending = deferred();
+  const ui = await openActivityReview(t, 'cancelswap', () => pending.promise);
+  await ui.click('Continue to native confirmation');
+  const wallet = ui.field('Native BTX wallet');
+  wallet.value = 'other-wallet';
+  fire(wallet, 'change');
+  await settle();
+  pending.resolve({result: {swap_id: 'sample-swap', stage: 'cancelled'}});
+  await settle();
+  assert.equal(ui.reads.filter(name => name === 'listswaps').length, 1);
+  assert.match(ui.root.textContent, /Public maker offers/);
+  assert.doesNotMatch(ui.root.textContent, /Native result/);
 });
 
 test('Refresh updates readiness without replacing the open verifier form', async t => {
