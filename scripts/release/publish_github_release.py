@@ -474,7 +474,7 @@ def curl_binary(method: str, url: str, source: Path, token: str | None = None, c
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"curl upload failed for {source.name}")
 
 
-def ensure_bundle(bundle_dir: Path) -> tuple[list[Path], dict[str, Any]]:
+def ensure_bundle(bundle_dir: Path) -> tuple[list[Path], dict[str, Any], dict[str, str]]:
     if not bundle_dir.is_dir():
         raise FileNotFoundError(f"Bundle directory does not exist: {bundle_dir}")
     manifest = load_release_manifest(bundle_dir)
@@ -513,7 +513,7 @@ def ensure_bundle(bundle_dir: Path) -> tuple[list[Path], dict[str, Any]]:
                 f"SHA256SUMS mismatch for {asset_name}: expected {expected_sha256}, got {actual_sha256}"
             )
     verify_bundle_btxd_archives(bundle_dir, manifest)
-    return assets, manifest
+    return assets, manifest, checksums
 
 
 def get_release(repo: str, tag: str, token: str) -> dict[str, Any] | None:
@@ -587,28 +587,34 @@ def resolve_repository_commit(repo: str, ref: str, token: str) -> str | None:
     return commit
 
 
-def validate_uploaded_assets(release: dict[str, Any], assets: list[Path]) -> None:
-    expected = {asset.name: asset.stat().st_size for asset in assets}
+def validate_uploaded_assets(
+    release: dict[str, Any], expected: dict[str, tuple[int, str]]
+) -> None:
     remote_assets = release.get("assets", [])
     if not isinstance(remote_assets, list):
         raise RuntimeError("GitHub release response did not include an asset list")
-    actual: dict[str, int] = {}
+    actual: dict[str, tuple[int, str | None]] = {}
     for entry in remote_assets:
         if not isinstance(entry, dict):
             continue
         name = entry.get("name")
         size = entry.get("size")
+        digest = entry.get("digest")
         if isinstance(name, str) and isinstance(size, int):
-            actual[name] = size
+            actual[name] = (size, digest if isinstance(digest, str) else None)
     if actual != expected:
         missing = sorted(set(expected) - set(actual))
         extra = sorted(set(actual) - set(expected))
-        wrong_size = sorted(
-            name for name in set(expected) & set(actual) if expected[name] != actual[name]
+        common = expected.keys() & actual.keys()
+        wrong_size = sorted(name for name in common if expected[name][0] != actual[name][0])
+        wrong_digest = sorted(
+            name for name in common if actual[name][1] and expected[name][1] != actual[name][1]
         )
+        missing_digest = sorted(name for name in common if not actual[name][1])
         raise RuntimeError(
             "Uploaded release asset verification failed "
-            f"(missing={missing}, extra={extra}, wrong_size={wrong_size})"
+            f"(missing={missing}, extra={extra}, wrong_size={wrong_size}, "
+            f"wrong_digest={wrong_digest}, missing_digest={missing_digest})"
         )
 
 
@@ -660,7 +666,7 @@ def read_body(body_file: str | None) -> str | None:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     bundle_dir = Path(args.bundle_dir)
-    assets, manifest = ensure_bundle(bundle_dir)
+    assets, manifest, verified_checksums = ensure_bundle(bundle_dir)
     token = read_token(args)
 
     if args.publish and args.draft:
@@ -720,7 +726,11 @@ def main(argv: list[str]) -> int:
             "No GitHub token found. Set BTX_GITHUB_TOKEN, GITHUB_TOKEN, or GH_TOKEN."
         )
 
+    expected_uploads: dict[str, tuple[int, str]] = {}
     if strict_public_release:
+        for asset in assets:
+            sha256 = verified_checksums.get(asset.name) or sha256_file(asset)
+            expected_uploads[asset.name] = (asset.stat().st_size, f"sha256:{sha256.lower()}")
         assert target_commit is not None
         require_repository_commit(args.repo, target_commit, token)
 
@@ -760,7 +770,7 @@ def main(argv: list[str]) -> int:
         refreshed = get_release(args.repo, args.tag, token)
         if refreshed is None:
             raise RuntimeError("GitHub release disappeared while verifying staged assets")
-        validate_uploaded_assets(refreshed, assets)
+        validate_uploaded_assets(refreshed, expected_uploads)
         release = refreshed
         if args.publish:
             final_payload = dict(release_payload)
