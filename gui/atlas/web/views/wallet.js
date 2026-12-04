@@ -34,7 +34,7 @@ export function walletView(app,{tab}={}){
     content.append(el('div',{class:'panel'},el('h2',{},target),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,wallet.value));
    else if(current==='Receive')content.append(receiveForm());
-   else if(current==='History')await historyTab();
+   else if(current==='History')await historyTab(target,isCurrent);
    else if(current==='Coins'){const pane=el('div');content.append(pane);await coinsTab(pane,target);}
    else if(current==='Address book')await addressBookTab();
    else if(current==='Addresses'){
@@ -71,7 +71,7 @@ export function walletView(app,{tab}={}){
   paintRequests();
   return el('section',{class:'panel'},el('h2',{},'Request payment'),field('Amount (optional)',amount),field('Label (optional)',label),field('Address type',addressType),field('Message (optional)',message),create,out,el('h3',{},'Request history'),note('This history is local to Atlas. It is not a wallet transaction and it does not prove a payment.'),history);
  }
- async function historyTab(){
+ async function historyTab(target,isCurrent){
   let offset=0,displayedOffset=0,pageRequest=0,raw=[];const area=el('div');
   const category=el('select',{'aria-label':'Transaction category'},...[['','all'],['send','send'],['receive','receive'],['generate','generate'],['immature','immature'],['orphan','orphan']].map(([value,label])=>el('option',{value},label)));
   const query=el('input',{type:'search',placeholder:'Filter transactions','aria-label':'Filter transactions',autocomplete:'off'});
@@ -89,7 +89,9 @@ export function walletView(app,{tab}={}){
   const exportStatus=el('div');
   let loadingHistory=false;
   const exportLoadedHistory=async()=>{
-   if(loadingHistory)return;
+   const epoch=app.bridge.epoch;
+   const exportIsCurrent=()=>isCurrent()&&root.isConnected&&app.bridge.epoch===epoch;
+   if(loadingHistory||!exportIsCurrent())return;
    loadingHistory=true;
    exportStatus.replaceChildren();
    try{
@@ -98,7 +100,9 @@ export function walletView(app,{tab}={}){
     let skip=0;
     let shortPage=false;
     while(loaded.length<cap){
-     const listed=await read('listtransactions',['*',pageSize,skip,true]);
+     const reply=await app.bridge.read('listtransactions',['*',pageSize,skip,true],target);
+     if(!exportIsCurrent()||reply.epoch!==epoch)return;
+     const listed=reply.result;
      const rows=Array.isArray(listed)?listed:[];
      const next=nextHistorySkip(skip,rows.length,pageSize);
      const room=cap-loaded.length;
@@ -110,7 +114,7 @@ export function walletView(app,{tab}={}){
     }
     const exportRows=loaded.map(row=>({time:formatObservedTime(row.time),category:row.category,amount:app.state.state.privacy?'hidden':row.amount,address:addressShown(row.address),confirmations:row.confirmations,txid:row.txid}));
     await app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv');
-    exportStatus.replaceChildren(note(shortPage||loaded.length<cap?`Exported ${loaded.length} transactions.`:'Exported 2000 transactions. Older history was not loaded.'));
+    if(exportIsCurrent())exportStatus.replaceChildren(note(shortPage||loaded.length<cap?`Exported ${loaded.length} transactions.`:'Exported 2000 transactions. Older history was not loaded.'));
    }finally{loadingHistory=false;}
   };
   const paint=()=>{
