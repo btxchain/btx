@@ -54,11 +54,13 @@ def main(argv=None):
  saved = False
  if args.output:
   fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-  output = os.fdopen(fd, 'w')
+  output = os.fdopen(fd, 'w', encoding='utf-8')
   reserved = os.fstat(fd)
  try:
+  # A saved JSON receipt uses UTF-8 irrespective of the console's text encoding.
   completed = subprocess.run(command, input=json.dumps(request, separators=(',', ':')) + '\n',
-                             text=True, capture_output=True, timeout=180, check=False)
+                             text=True, encoding='utf-8' if output is not None else None,
+                             capture_output=True, timeout=180, check=False)
   if completed.returncode:
    print(completed.stderr.strip() or 'Native operation failed', file=sys.stderr)
    return completed.returncode
