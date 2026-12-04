@@ -3,11 +3,13 @@ identity, not native P2MR. These tests do not claim funded-chain qualification.
 """
 from __future__ import annotations
 import base64
+import json
 from dataclasses import asdict
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from jsonschema import Draft202012Validator
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from swapnet.store import Store
 from swapnet.journal import Journal
@@ -142,8 +144,16 @@ class MarketTest(unittest.TestCase):
     def test_pagination_does_not_stop_at_32(self):
         for i in range(40):self.publish('indicative')
         page1=self.book.page(NOW,limit=32);self.assertEqual(len(page1['offers']),32)
-        page2=self.book.page(NOW,after=page1['next_cursor'],limit=32);self.assertEqual(len(page2['offers']),8)
+        schema_path = Path(__file__).resolve().parents[1] / 'schemas' / 'rpc-listswappublicoffers.schema.json'
+        schema = json.loads(schema_path.read_text(encoding='utf-8'))
+        validator = Draft202012Validator(schema)
+        request = {'after': page1['next_cursor'], 'limit': 32}
+        validator.validate(request)
+        page2 = self.book.page(NOW, **request)
+        self.assertEqual(len(page2['offers']), 8)
         self.assertIsNone(page2['next_cursor'])
+        validator.validate({'after': schema['properties']['after']['default']})
+        self.assertFalse(validator.is_valid({'after': 0}))
     def test_default_mode_has_no_spending_authority(self):
         p=Participation(self.journal);self.assertEqual(p.info()['mode'],'taker');self.assertEqual(p.info()['automatic_spend_atoms'],'0')
         self.assertFalse(p.may_make());p.require_trade()
