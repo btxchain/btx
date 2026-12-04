@@ -297,6 +297,13 @@ def _resolve_path(path: str) -> str:
     return os.path.abspath(expanded)
 
 
+def _caller_path(path: str) -> str:
+    """Anchor a local operand without resolving symlinks or normalizing '..'."""
+    if not path or os.path.isabs(path):
+        return path
+    return os.path.join(os.getcwd(), path)
+
+
 def _is_forbidden_helper_socket(path: str) -> bool:
     resolved = _resolve_path(path).replace("\\", "/")
     return any(marker in resolved for marker in _FORBIDDEN_SOCKET_MARKERS)
@@ -925,11 +932,11 @@ def cmd_host(sock: str, args: list[str]) -> None:
                 "(no hash of the card, no import-as-weights)",
                 file=sys.stderr,
             )
-        target = path if os.path.isfile(_resolve_path(path)) else token
+        target = _caller_path(os.path.expanduser(path)) if os.path.isfile(_resolve_path(path)) else token
         _print(rpc(sock, "getmodel", [target, "FREE_ONLY"], timeout=GET_TIMEOUT_S), "getmodel")
         return
     _refuse_unsafe_path(path)
-    params: list[Any] = [path]
+    params: list[Any] = [_caller_path(path)]
     if len(args) > 1:
         opts = _loads_maybe(args[1])
         if not isinstance(opts, dict):
@@ -993,7 +1000,7 @@ def cmd_preview(sock: str, args: list[str]) -> None:
         _die("preview requires a filesystem path", 2)
     path = args[0]
     _refuse_unsafe_path(path)
-    _print(rpc(sock, "previewmodelimport", [path]), "previewmodelimport")
+    _print(rpc(sock, "previewmodelimport", [_caller_path(path)]), "previewmodelimport")
 
 
 # LM Studio / Hugging Face catalog filters, named on the CLI. The RPC already
