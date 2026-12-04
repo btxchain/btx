@@ -36,6 +36,25 @@ class DirectoryReferenceTests(unittest.TestCase):
         self.assertFalse(dialable_endpoint('node.example:8333'))
         self.assertFalse(dialable_endpoint('224.0.0.1:8333'))
 
+    def test_bracketed_ipv6_contacts_are_accepted(self):
+        self.assertEqual(dial_endpoint('[2606:4700:4700::1111]:8333'), '[2606:4700:4700::1111]:8333')
+        self.assertTrue(dialable_endpoint('[2606:4700:4700::1111]:8333'))
+        for value in ('https://[2606:4700:4700::1111]/swap', 'https://[2606:4700:4700::1111]:8443/swap'):
+            self.assertEqual(https_contact(value), value)
+
+    def test_unbracketed_or_zoned_ipv6_is_refused(self):
+        # btxd's host:port reader takes an unbracketed 2606:4700:4700::1111:8333
+        # as one address on its default port, so only [address]:port names IPv6.
+        for value in ('2606:4700:4700::1111:8333', '[2606:4700:4700::1111]', '[::1]:8333', '[fe80::1]:8333',
+                      '[fc00::1]:8333', '[::ffff:127.0.0.1]:8333', '[node.example]:8333', '[8.8.8.8]:8333'):
+            with self.assertRaises(SwapError):
+                dial_endpoint(value)
+            self.assertFalse(dialable_endpoint(value))
+        for value in ('https://2606:4700:4700::1111:8443/swap', 'https://[::1]/swap', 'https://[node.example]/swap',
+                      'https://[2606:4700:4700::1111%25eth0]/swap', 'https://[2606:4700:4700::1111%eth0]:8443/swap'):
+            with self.assertRaises(SwapError):
+                https_contact(value)
+
     def test_directory_rejects_a_signature_for_another_identity(self):
         book = DirectoryBook()
         stolen = directory('node-b')
