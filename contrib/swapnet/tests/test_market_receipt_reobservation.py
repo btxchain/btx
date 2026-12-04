@@ -1,4 +1,8 @@
+import json
 from dataclasses import replace
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 from swapnet.authorization import Principal
 from swapnet.canonical import dumps
@@ -18,9 +22,14 @@ def test_reobserve_same_receipt_across_verifier_outage(pair, monkeypatch):
     owner = Principal('alice', True)
     receipt = app.rpc(owner, 'exportswapreceipt', {'swap_id': pair.sid})
     original = dumps(receipt)
+    request = {'receipt': receipt}
+    schema = Path(__file__).resolve().parents[1] / 'schemas' / 'rpc-verifyswapreceipt.schema.json'
+    validator = Draft202012Validator(json.loads(schema.read_text(encoding='utf-8')))
+    assert validator.is_valid(request), 'The signed receipt exported by the application must pass the request schema'
+    assert not validator.is_valid({'receipt': original.decode('utf-8')})
 
     def verify():
-        result = app.rpc(owner, 'verifyswapreceipt', {'receipt': receipt})
+        result = app.rpc(owner, 'verifyswapreceipt', request)
         assert dumps(receipt) == original
         assert result['receipt_signature_verified'] and result['bilateral_terms_verified']
         # The drivers observe the contract spends. They do not reconcile a wallet credit.
