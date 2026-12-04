@@ -29,9 +29,11 @@ def main(argv=None):
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('command',choices=COMMANDS);p.add_argument('--cli',default='btx-cli')
  p.add_argument('--datadir',type=Path);p.add_argument('--wallet');p.add_argument('--regtest',action='store_true')
+ p.add_argument('--rpcport',type=int,help='RPC port of the selected local node (default: native CLI configuration)')
  p.add_argument('--request',type=Path,help='JSON file containing exactly one request object')
  p.add_argument('--output',type=Path,help='Write the result to a new owner-private file')
  args=p.parse_args(argv)
+ if args.rpcport is not None and not 1<=args.rpcport<=65535:p.error('--rpcport must be between 1 and 65535')
  request={}
  if args.request:
   if args.request.stat().st_size>65536:p.error('request exceeds 64 KiB')
@@ -46,6 +48,7 @@ def main(argv=None):
  if args.datadir:command.append('-datadir='+str(args.datadir.resolve()))
  if args.wallet:command.append('-rpcwallet='+args.wallet)
  if args.regtest:command.append('-regtest=1')
+ if args.rpcport is not None:command.append(f'-rpcport={args.rpcport}')
  command.extend(['-stdin',COMMANDS[args.command]])
  output = None
  saved = False

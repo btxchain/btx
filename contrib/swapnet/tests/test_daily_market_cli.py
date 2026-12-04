@@ -65,5 +65,35 @@ class MarketCLICompletionTest(unittest.TestCase):
         self.assertTrue(out.strip().endswith("response"))
 
 
+    def test_status_uses_explicit_native_rpc_port(self):
+        for port in ("1", "18477", "65535"):
+            with self.subTest(port=port):
+                argv = [str(WRAPPER), "--cli", "test-cli", "--regtest", "--rpcport", port, "status"]
+                result = subprocess.CompletedProcess([], 0, '{"wallet_loaded":false}\n', "")
+                out, err = StringIO(), StringIO()
+                with patch.object(sys, "argv", argv), patch.object(subprocess, "run", return_value=result) as call:
+                    with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as exit_status:
+                        runpy.run_path(str(WRAPPER), run_name="__main__")
+                self.assertEqual((exit_status.exception.code, err.getvalue()), (0, ""))
+                self.assertEqual(json.loads(out.getvalue()), {"wallet_loaded": False})
+                command, = call.call_args.args
+                self.assertIn("-regtest=1", command)
+                self.assertIn("-rpcport=" + port, command)
+                self.assertEqual(command[-2:], ["-stdin", "getswapreadiness"])
+                self.assertEqual(call.call_args.kwargs["input"], "{}\n")
+
+    def test_invalid_rpc_port_is_refused_before_any_cli_launch(self):
+        for port in ("0", "-1", "65536", "not-a-port"):
+            with self.subTest(port=port):
+                argv = [str(WRAPPER), "--cli", "test-cli", "--rpcport", port, "status"]
+                err = StringIO()
+                with patch.object(sys, "argv", argv), patch.object(subprocess, "run") as call:
+                    with redirect_stderr(err), self.assertRaises(SystemExit) as exit_status:
+                        runpy.run_path(str(WRAPPER), run_name="__main__")
+                self.assertEqual(exit_status.exception.code, 2)
+                self.assertIn("rpcport", err.getvalue())
+                call.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
