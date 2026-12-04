@@ -86,7 +86,9 @@ upgrade/init bug, (5) access-control/message-auth, (6) infinite-approval/fronten
 ### HTLC (`WBTXAtomicSwapHTLC`)
 - **SafeERC20 + exact-amount custody enforcement** (`received == requested amount`) rejects
   fee-on-transfer/underfunded opens, so the swap id's requested amount and custodied amount cannot diverge.
-  *Class 5 (Qubit/Meter).*
+  *Class 5 (Qubit/Meter).* Rebasing tokens are not supported: all swaps in a token share one balance, so a
+  negative rebase while swaps are open leaves the contract short and the last swaps to settle in that token
+  revert. The contract accepts any ERC-20; swap parties must use fixed-balance tokens only.
 - **In-contract, sender-bound swap id** (`computeId`) → no `id`-squatting front-run. *(HTLC griefing.)*
 - **Disjoint claim/refund windows:** `claim` is valid only before `timeout`, `refund` at/after `timeout`,
   eliminating post-timeout dual-spend races.
