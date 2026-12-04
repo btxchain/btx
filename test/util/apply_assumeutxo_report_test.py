@@ -166,6 +166,22 @@ class ApplyAssumeutxoReportTest(unittest.TestCase):
                 source, "main", self.snapshot(156000, "11" * 32, "22" * 32, 214000), replace_existing=False
             )
 
+    def test_applies_report_with_opening_brace_on_next_line(self):
+        for chain, class_name in (
+            ("regtest", "CRegTestParams"),
+            ("shieldedv2dev", "CShieldedV2DevParams"),
+        ):
+            with self.subTest(chain=chain):
+                source = BASE_SOURCE.replace("class CMainParams : public CChainParams {",
+                                             f"class {class_name} : public CChainParams\n{{", 1)
+                snapshot = self.module.AssumeutxoSnapshot(
+                    chain=chain, height=55001, txoutset_hash="11" * 32, nchaintx=56458, blockhash="22" * 32,
+                )
+                updated = self.module.replace_assumeutxo_block(source, chain, snapshot, replace_existing=False)
+                entries = self.module.parse_existing_assumeutxo_entries(updated, chain)
+                self.assertEqual([entry.height for entry in entries], [55000, 55001])
+                self.assertEqual(entries[1], snapshot)
+
     def test_versioned_existing_entry_round_trips_exactly(self):
         snapshot = self.snapshot(
             155700,

@@ -321,8 +321,8 @@ def replace_assumeutxo_block(
     validate_snapshot_file_version(snapshot)
 
     class_name = class_name_for_chain(chain)
-    class_pattern = rf"class {class_name} : public CChainParams \{{.*?\n\}};\n"
-    class_match = re.search(class_pattern, source, flags=re.S)
+    class_pattern = rf"^class {class_name} : public CChainParams\s*\{{.*?^\}};"
+    class_match = re.search(class_pattern, source, flags=re.S | re.M)
     if not class_match:
         raise AssumeutxoApplyError(f"unable to locate class block for {class_name}")
 
