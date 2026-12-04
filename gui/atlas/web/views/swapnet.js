@@ -17,8 +17,8 @@ export function swapnetView(app){
   const epoch=app.bridge.epoch;
   const current=()=>active&&app.bridge.epoch===epoch;
   refresh.disabled=true;
-  host.replaceChildren(note('Reading this node…'));
-  const blocks=[];
+  const pending=note('Reading this node…');
+  host.replaceChildren(pending);
   try{
    for(const method of STATUS){
     const box=el('section',{class:'panel'});
@@ -34,9 +34,10 @@ export function swapnetView(app){
      if(!current())return;
      box.append(el('h2',{},method),note(e.message,'warning'));
     }
-    blocks.push(box);
+    host.append(box);
    }
-   host.replaceChildren(...blocks,note('automatic_spend_atoms stays 0. source_version and client_version are not release qualification. Awaiting a compatible peer is a reported state. No hub is compiled in.'));
+   pending.remove();
+   host.append(note('automatic_spend_atoms stays 0. source_version and client_version are not release qualification. Awaiting a compatible peer is a reported state. No hub is compiled in.'));
   }finally{if(active)refresh.disabled=false;}
  }
  root.append(el('div',{class:'row'},refresh),host,el('h2',{},'Look up'),el('div',{class:'actions'},...LOOKUP.map(method=>button(method,()=>operationDialog(app,method)))),el('h2',{},'Native review'),note('These change a route, a mandate, or funds. The form is prepared for review. It is not sent from this page.'),el('div',{class:'actions'},...REVIEW.map(method=>button(method,()=>operationDialog(app,method)))));
