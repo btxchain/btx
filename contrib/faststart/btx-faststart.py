@@ -823,7 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
-    datadir = Path(args.datadir).expanduser()
+    datadir = Path(args.datadir).expanduser().absolute()
     workdir = datadir / "faststart"
     workdir.mkdir(parents=True, exist_ok=True)
 
