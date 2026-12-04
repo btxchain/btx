@@ -44,7 +44,7 @@ class SwapNetClient:
         raise SwapError('POLL_TIMEOUT','Swap remains durable; query its ID rather than accepting a fresh quote')
 
 PUBLIC_METHODS=frozenset({
- 'getswapreadiness','listswappublicoffers',
+ 'getswapreadiness','listswappublicoffers','getswapdirectory','getswappairreference',
  'getswapnetworkinfo','listswapassets','listswapproviders','searchswaps','requestswapquote','getswapquotes','acceptswapquote',
  'listswaps','getswap','cancelswap','getswaptranscript','listswapmandates','createswapmandate','revokeswapmandate',
  'getswapcapabilities','resumeswap','refundswap','listswapoperations','getswaphealth','publishswapprovider','withdrawswapprovider',
