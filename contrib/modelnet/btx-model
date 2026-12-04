@@ -1670,15 +1670,16 @@ def cmd_link(sock: str, args: list[str]) -> None:
             out_path = a.split("=", 1)[1]
             i += 1
             continue
-        if a.startswith("-"):
+        if a.startswith("-") and a != "-":
             _die(f"link: unknown argument {a!r}", 2)
         # Documented form: `link NAME ./name.btx`
         if out_path:
             _die(f"link: unexpected extra path {a!r}", 2)
         out_path = a
         i += 1
+    to_stdout = to_stdout or out_path == "-"
     variants: list[list[Any]] = []
-    if out_path:
+    if out_path and not to_stdout:
         # `exportmodellink ID PATH`: the path is a plain string parameter.
         variants.append([ref, out_path])
     variants.append([ref])
@@ -1700,9 +1701,6 @@ def cmd_link(sock: str, args: list[str]) -> None:
         return
     if not out_path:
         out_path = _safe_filename(str(doc.get("name") or doc.get("model_id") or "model")) + ".btx"
-    if out_path == "-":
-        _print(doc, "exportmodellink")
-        return
     resolved_path = _resolve_path(out_path)
     if os.path.exists(resolved_path) and not force:
         _die(f"link: {out_path} exists; pass --force to overwrite (or --stdout)")
