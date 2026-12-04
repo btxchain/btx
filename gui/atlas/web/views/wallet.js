@@ -13,6 +13,7 @@ export function walletView(app,{tab}={}){
  const wallet=el('select',{'aria-label':'Select wallet'}),summary=el('div',{class:'metrics'}),content=el('div'),selected=app.state.state.wallet||'';
  root.append(el('div',{class:'row'},field('Loaded wallet',wallet),button('Create',()=>{current='Manage';show();}),button('Open',()=>operationDialog(app,'loadwallet')),button('Restore',()=>operationDialog(app,'restorewallet'))),summary);
  const tabs=['Overview','Send','Receive','History','Coins','Address book','Addresses','Sign / Verify','PSBT','Manage'];let current=tabs.includes(tab)?tab:'Overview';
+ let viewRevision=0,summaryWallet='';
  const tabBar=el('nav',{class:'tabs','aria-label':'Wallet sections'});for(const name of tabs)tabBar.append(button(name,()=>{current=name;show();},'',{dataset:{walletTab:name}}));root.append(tabBar,content);
  async function read(method,params=[]){return(await app.bridge.read(method,params,wallet.value||null)).result;}
  function denomination(v){if(v===undefined||v===null)return '—';try{return formatUnit(parseBTX(String(v),{signed:true}),app.preferences.unit);}catch{return 'Invalid native amount';}}
@@ -21,11 +22,14 @@ export function walletView(app,{tab}={}){
  function copyButton(label,text){return button(label,()=>app.bridge.copy(text).catch(e=>toast(e.message,'danger')));}
  function showTransaction(row){const summary=txSummary(row)||{};const template=txExplorerTemplate(app.preferences.txExplorer||'');const txid=/^[a-fA-F0-9]{64}$/.test(summary.txid||'')?summary.txid:'';const link=template&&txid&&app.state.state.privacy!==true?el('a',{href:template.replace('%s',txid),target:'_blank',rel:'noreferrer'},'Open the configured transaction link'):null;dialog('Transaction',el('div',{class:'surface-stack'},el('p',{},`${summary.category||'transaction'} · ${mask(denomination(summary.amount))}`),el('p',{},`Confirmations: ${summary.confirmations??'—'}`),el('p',{},`Fee: ${summary.fee==null?'—':mask(denomination(summary.fee))}`),el('code',{class:'address'},summary.txid||''),link,note('This is the wallet’s record of the transaction. Chain confirmation remains a separate observation. A transaction link leaves this node only when values are visible and a template was saved.'),button('Read the full wallet record',()=>operationDialog(app,'gettransaction',[row.txid]))));}
  async function show(){
+  const revision=++viewRevision,target=wallet.value;
+  const isCurrent=()=>revision===viewRevision&&wallet.value===target;
+  if(summaryWallet!==target){summary.replaceChildren();summaryWallet=target;}
   [...tabBar.children].forEach(b=>b.classList.toggle('active',b.dataset.walletTab===current));content.replaceChildren();
-  if(!wallet.value){content.append(note('No loaded wallet selected. Models, node observation, and Atlas do not require a wallet.'));if(current==='Manage')content.append(createWalletPanel());return;}
-  app.state.update({wallet:wallet.value});const target=wallet.value;
+  if(!target){content.append(note('No loaded wallet selected. Models, node observation, and Atlas do not require a wallet.'));if(current==='Manage')content.append(createWalletPanel());return;}
+  app.state.update({wallet:target});
   try{
-   if(current==='Overview'){const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);if(wallet.value!==target)return;summary.replaceChildren(metric('Available',mask(denomination(balances.mine?.trusted)),'Spendable on this node'),metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+   if(current==='Overview'){const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);if(!isCurrent())return;summary.replaceChildren(metric('Available',mask(denomination(balances.mine?.trusted)),'Spendable on this node'),metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,wallet.value));
@@ -38,7 +42,7 @@ export function walletView(app,{tab}={}){
    }else if(current==='Sign / Verify')content.append(signVerifyForm());
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));
-  }catch(e){content.append(note(e.message,'danger'));}
+  }catch(e){if(isCurrent())content.append(note(e.message,'danger'));}
  }
  function receiveForm(){
   const amount=el('input',{placeholder:'Optional',inputmode:'decimal',autocomplete:'off',spellcheck:false}),label=el('input',{placeholder:'Optional receiving label',autocomplete:'off'}),message=el('input',{placeholder:'Optional message',autocomplete:'off'}),addressType=el('select',{'aria-label':'Address type'},...[['', 'Node default'],['p2mr','p2mr']].map(([value,text])=>el('option',{value},text))),out=el('div');
