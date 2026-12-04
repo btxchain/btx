@@ -19,7 +19,9 @@ export function observationView(app,view){
  let loadSeq=0;
  root.append(button('Refresh these observations',load),area,el('details',{},el('summary',{},'Native operations'),workbench));
  async function load(){const seq=++loadSeq;area.replaceChildren();let chain=app.state.state.sources.getblockchaininfo?.result;for(const m of methods){if(seq!==loadSeq||!area.isConnected)return;try{const envelope=await app.bridge.read(m);if(seq!==loadSeq||!area.isConnected)return;if(!envelope||typeof envelope!=='object'||!('result' in envelope))throw Error(`${m} returned no result.`);if(m==='getblockchaininfo')chain=envelope.result;const shown=presentObservation(m,envelope.result);const box=el('section',{class:'panel'},el('div',{class:'row'},el('h2',{},shown.title),el('small',{class:'mono'},m),badge('Native source')));if(shown.metrics.length)box.append(el('div',{class:'metrics'},...shown.metrics.map(item=>metric(item.label,item.value))));if(shown.rows.length&&shown.columns.length)box.append(table(shown.rows,shown.columns));else if(m==='listmodels')box.append(table(sourceRows(envelope),['name','model_id','bytes_verified','incomplete']));box.append(jsonView(envelope.result,{open:false,title:'Native record'}));area.append(box);}catch(err){if(seq!==loadSeq||!area.isConnected)return;area.append(el('section',{class:'panel'},el('div',{class:'row'},el('h2',{},presentObservation(m,null).title),el('small',{class:'mono'},m),badge('Native source')),note(err?.message||String(err),'danger')));}}if(seq!==loadSeq||!area.isConnected)return;if(view==='mining'){const sync=syncBanner(chain)||{};if(sync.visible===true)area.append(el('p',{class:'sync-line'},el('strong',{},sync.title==null?'':String(sync.title)),sync.detail==null?'':String(sync.detail)));}}
- load();return root;
+ // The caller attaches the view after construction. Skip this load if a refresh already started.
+ queueMicrotask(()=>{if(loadSeq===0&&area.isConnected)load();});
+ return root;
 }
 export function activityView(app){
  let refreshSeq=0;

@@ -3,9 +3,18 @@ import {test} from 'node:test';
 import {buttonNamed, fieldInput, findAll, fire, installDom as rawInstallDom, settle} from './dom-stub.mjs';
 import {activityView, observationView, toolsView} from '../web/views/observations.js';
 
-function installDom() {
+function installDom({trackAttachment = false} = {}) {
   const doc = rawInstallDom();
   const proto = Object.getPrototypeOf(doc.body);
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      if (!trackAttachment) return true;
+      let root = this;
+      while (root.parentNode) root = root.parentNode;
+      return root === doc.body;
+    },
+  });
   proto.querySelectorAll = function (sel) {
     return findAll(this, n => n.tagName === String(sel).toUpperCase());
   };
@@ -23,6 +32,65 @@ function deferred() {
 
 async function flush(ticks = 8) {
   for (let i = 0; i < ticks; i++) await settle();
+}
+
+for (const [name, methods] of [
+  ['mining', ['getmininginfo', 'getblockchaininfo', 'getmempoolinfo', 'getnettotals']],
+  ['compute', ['getmodelhostprofile', 'getsetupstatus', 'getmodelnetworkinfo', 'getmemoryinfo']],
+  ['economy', ['getmodelfeed', 'getfundablemodels', 'getrecentreleases', 'searchbounties']],
+  ['swarms', ['getmodelnetworkinfo', 'getmodelpeers', 'listmodels', 'getnetworkmodelstats',
+    'getmodellandiscovery', 'getmodelfeedstatus', 'getsearchpeers', 'listmodelsearchrecords']],
+]) {
+  test(`${name} automatically loads observations after mounting`, async () => {
+    const doc = installDom({trackAttachment: true});
+    const calls = [];
+    const app = observationApp(calls);
+    const view = observationView(app, name);
+    assert.deepEqual(calls, []);
+
+    doc.body.append(view);
+    await flush();
+
+    assert.deepEqual(calls, methods);
+    const area = view.children.find(n => n.className === 'surface-stack');
+    const panels = findAll(area, n => n.tagName === 'SECTION' && n.className === 'panel');
+    assert.equal(panels.length, methods.length);
+    methods.forEach((method, i) => assert.ok(panels[i].textContent.includes(method), method));
+  });
+}
+
+test('observationView does not read after the page has already been removed', async () => {
+  const doc = installDom({trackAttachment: true});
+  const calls = [];
+  const view = observationView(observationApp(calls), 'mining');
+  doc.body.append(view);
+  doc.body.replaceChildren();
+  await flush();
+  assert.deepEqual(calls, []);
+});
+
+test('a same-turn refresh supplies the first render without a duplicate read', async () => {
+  const doc = installDom({trackAttachment: true});
+  const calls = [];
+  const view = observationView(observationApp(calls), 'mining');
+  doc.body.append(view);
+  fire(buttonNamed(view, 'Refresh these observations'), 'click');
+  await flush();
+  assert.deepEqual(calls, ['getmininginfo', 'getblockchaininfo', 'getmempoolinfo', 'getnettotals']);
+});
+
+function observationApp(calls) {
+  return {
+    preferences: {},
+    state: {state: {wallet: '', sources: {}}},
+    bridge: {
+      supported: () => true,
+      async read(method) {
+        calls.push(method);
+        return {result: {}};
+      },
+    },
+  };
 }
 
 test('observationView discards superseded refreshes without duplicating panels or sync banners', async () => {
