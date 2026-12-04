@@ -2,7 +2,7 @@
 
 ## What is and is not automatic
 
-On an integrated node, SwapNet starts with the node in **taker** mode on a new journal. It discovers signed provider advertisements and public offers through existing BTX peer connections and can request a quote. It does not install a spending mandate, create a funded position, download a foreign-chain binary, select a remotely advertised RPC server, or create market liquidity. Publishing a market is `-swapnetmode=maker` or `setswapmode`. An empty market is reported as empty. Existing explicitly authorized obligations continue to be monitored and recovered.
+On an integrated node, SwapNet starts with the node in **taker** mode on a new journal. It discovers signed provider advertisements and public offers through existing BTX peer connections and can request a quote. It does not install a spending mandate, create a funded position, download a foreign-chain binary, select a remotely advertised RPC server, or create market liquidity. Enable maker activity with `-swapnetmode=maker` or set `mode` to `maker` with `setswapmode`. An empty market is reported as empty. Existing explicitly authorized obligations continue to be monitored and recovered.
 
 Atlas is a native client of the node. A browser preview cannot connect to RPC or execute a trade. Native actions use Atlas's prepare/review/execute path. A valid signature establishes who authored terms, not that the price is attractive or that the provider's entire business is solvent.
 
@@ -35,7 +35,7 @@ The native confirmation is a separate deliberate step. A web page, invitation, p
 
 Enable **maker** mode only after configuring both independent chain drivers and choosing explicit funding limits. Create a maker mandate for the asset you will pay to the taker. Market orientation is always from the taker's view: `sell_asset` is what the taker supplies, and `buy_asset` is what the taker receives. Therefore a provider offering BTC for incoming BTX requires a BTC mandate.
 
-Set minimum/maximum practical trade sizes, the integer price ratio and fee limits. Publish optional standard-size offers. To provide both directions, configure the inverse asset pair under a separate mandate covering the other output asset; the atomic two-policy RPC is available to automation. There is no requirement to split inventory equally or maintain an official price.
+Set minimum/maximum practical trade sizes, the integer price ratio and fee limits. Publish optional standard-size offers explicitly after configuring the policy. See [maker activation and public offers](OPERATIONS.md#maker-activation-and-public-offers) for inventory and top-up checks. To provide both directions, configure the inverse asset pair under a separate mandate covering the other output asset; the atomic two-policy RPC is available to automation. There is no requirement to split inventory equally or maintain an official price.
 
 Firm offer slots reserve local capacity across public offers, private quotes and monetary reservations. They are not on-chain collateral. External spending by the wallet owner, a changed chain balance, a malicious modified maker, fees or outages can still prevent completion. A taker does not fund merely because an advertisement says “firm.”
 
@@ -53,7 +53,7 @@ A native connection request returns “requested,” not “established.” Insp
 
 ## Pause, recover and back up
 
-A new journal starts as `taker` so quote requests are available without a separate enable step. `observe` permits discovery but no new local taker or maker commitments. `maker` publishes markets. `recovery` pauses new market activity while maintaining already authorized settlement recovery. `-swapnet=0` does not start the engine. `-swapnetmode=recovery` cannot be overridden by a remote RPC; restart deliberately to change it. Taker mode does not spend.
+A new journal starts as `taker` so quote requests are available without a separate enable step. `observe` permits discovery but no new local taker or maker commitments. `maker` allows the node to serve configured markets. `recovery` pauses new market activity while maintaining already authorized settlement recovery. `-swapnet=0` does not start the engine. `-swapnetmode=recovery` cannot be overridden by a remote RPC; restart deliberately to change it. Taker mode does not spend.
 
 The worker preserves fixed-beneficiary claim/refund authority and continues watching completed records for deep reorgs. A pause does not erase existing signatures or invalidate on-chain contracts. A wallet may need to be loaded/unlocked normally; recovery cannot bypass consensus timelocks or invent missing keys.
 
