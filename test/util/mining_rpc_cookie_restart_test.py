@@ -3,6 +3,7 @@
 import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -15,12 +16,15 @@ SCRIPT = Path(__file__).resolve().parents[2] / "contrib/mining/live-mining-loop.
 
 
 class MiningRpcCookieRestartTest(unittest.TestCase):
-    def run_restart(self, missing_cookie):
+    def run_restart(self, missing_cookie, config_fallback=False):
         with tempfile.TemporaryDirectory() as work:
             cookie = Path(work) / "custom.cookie"
             old = "__cookie__:fixture-old"
             new = "__cookie__:fixture-new"
             cookie.write_text(old)
+            config = Path(work) / "btx.conf"
+            if config_fallback:
+                config.write_text("rpcuser=fixture-config\nrpcpassword=fixture-config-pass\n")
             requests = []
 
             def credential_header(value):
@@ -65,7 +69,7 @@ class MiningRpcCookieRestartTest(unittest.TestCase):
                 try:
                     proc = subprocess.run(
                         [sys.executable, "-B", str(SCRIPT), "--rpcconnect=127.0.0.1",
-                         f"--rpcport={server.server_port}", f"--rpccookiefile={cookie}",
+                         f"--rpcport={server.server_port}", f"--rpccookiefile={cookie}", f"--conf={config}",
                          "--require-backend=", "--address=fixture-only", "--max-loops=4", "--sleep=0"],
                         env={**os.environ, "HOME": work}, capture_output=True, text=True, timeout=15,
                     )
@@ -75,7 +79,7 @@ class MiningRpcCookieRestartTest(unittest.TestCase):
 
             output = proc.stdout.splitlines()
             actual = [request["result"] for request in requests]
-            print(json.dumps({"cookie_temporarily_absent": missing_cookie, "exit": proc.returncode,
+            print(json.dumps({"cookie_temporarily_absent": missing_cookie, "config_fallback": config_fallback, "exit": proc.returncode,
                               "responses": actual, "stdout": output}), flush=True)
             self.assertEqual(proc.returncode, 0, proc.stderr.replace(work, "<temporary>"))
             self.assertEqual({request["method"] for request in requests}, {"generatetoaddress"})
@@ -91,6 +95,30 @@ class MiningRpcCookieRestartTest(unittest.TestCase):
 
     def test_recovers_from_immediate_cookie_rotation(self):
         self.run_restart(missing_cookie=False)
+
+    def test_explicit_cookie_restarts_with_config_credentials_present(self):
+        self.run_restart(missing_cookie=True, config_fallback=True)
+
+    def test_preserves_explicit_password_pair_and_config_only(self):
+        spec = importlib.util.spec_from_file_location("mining_loop_fixture", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as work:
+            config = Path(work) / "btx.conf"
+            config.write_text("rpcuser=fixture-config\nrpcpassword=fixture-config-pass\n")
+            cookie = Path(work) / "custom.cookie"
+            cookie.write_text("__cookie__:fixture-cookie")
+            choices = (
+                ([f"--rpccookiefile={cookie}", "--rpcuser=fixture-flag", "--rpcpassword=fixture-flag-pass"],
+                 "fixture-flag:fixture-flag-pass"),
+                ([], "fixture-config:fixture-config-pass"),
+            )
+            for flags, expected in choices:
+                with self.subTest(explicit=bool(flags)):
+                    args = module.parse_args([f"--conf={config}", *flags])
+                    config_result = module.resolve_rpc_config(args)
+                    self.assertEqual(config_result.auth_header(),
+                                     "Basic " + base64.b64encode(expected.encode()).decode())
 
 
 if __name__ == "__main__":
