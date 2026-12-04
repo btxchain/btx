@@ -12,7 +12,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///         one leg exposes it on-chain for the counterparty to claim the other.
 ///
 /// Trust model: NONE beyond the two chains' consensus. Hardened per contrib/wbtx/SECURITY.md:
-///   - SafeERC20 + balance-delta accounting (tolerates non-standard / fee-on-transfer / rebasing tokens).
+///   - SafeERC20 (tolerates tokens that return no bool) + balance-delta accounting: `open` custodies
+///     only the exact amount and reverts on fee-on-transfer tokens. Rebasing tokens are NOT supported:
+///     all swaps in a token share one balance, so a negative rebase leaves the contract short and the
+///     last swaps to settle in that token revert.
 ///   - Swap id derived IN-CONTRACT from (sender, recipient, token, amount, hashlock, timeout, salt) so
 ///     it cannot be front-run / squatted by a third party (an attacker's different msg.sender yields a
 ///     different id).
