@@ -11,6 +11,7 @@ exercised without a container.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import os
@@ -361,6 +362,32 @@ class RootfsTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.root / "tmp").iterdir()), [archive.name])
         archive_arg = next(a for a in run.call_args[0][0] if a.startswith("BTX_GATE_ARCHIVE="))
         self.assertNotEqual(archive_arg, f"BTX_GATE_ARCHIVE=/tmp/{archive.name}")
+
+    def test_failed_archive_copy_leaves_the_root_ready_for_retry(self) -> None:
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        archive = make_archive(tmp)
+        before = archive.read_bytes()
+        done = subprocess.CompletedProcess([], 0, stdout="gate-ok\n", stderr="")
+
+        def partial_copy(source, target):
+            pathlib.Path(target).write_bytes(b"partial archive")
+            raise OSError(errno.ENOSPC, "no space for release archive")
+
+        with mock.patch.object(gate, "rootfs_problem", return_value=None), \
+                mock.patch.object(gate.subprocess, "run", return_value=done) as run:
+            with mock.patch.object(gate.shutil, "copyfile", side_effect=partial_copy):
+                passed, reason = gate.run_image("proot", str(self.root), archive, 18943, [], 30)
+            self.assertFalse(passed)
+            self.assertIn("no space for release archive", reason)
+            run.assert_not_called()
+            self.assertEqual(list(tmp.iterdir()), [archive])
+            self.assertEqual(archive.read_bytes(), before)
+
+            passed, _ = gate.run_image("proot", str(self.root), archive, 18943, [], 30)
+            self.assertTrue(passed)
+        self.assertEqual(list(tmp.iterdir()), [archive])
+        self.assertEqual(archive.read_bytes(), before)
 
     def test_a_probe_that_hangs_is_a_refusal(self) -> None:
         (self.root / "tmp").mkdir()

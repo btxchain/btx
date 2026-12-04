@@ -47,6 +47,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 DEFAULT_RPC_PORT = 18943
@@ -213,14 +214,14 @@ def run_image(engine: str, image: str, archive: Path, rpc_port: int, btxd_args: 
     problem = rootfs_problem(engine, image)
     if problem:
         return False, problem
-    # A name of our own, set as copied only once the copy exists, so cleanup never
-    # removes a file that was already in the root (or the archive itself).
-    target = Path(image) / "tmp" / f"btx-gate-{os.getpid()}-{archive.name}"
-    copied: Path | None = None
-    env = script_env(f"/tmp/{target.name}", rpc_port, btxd_args)
+    staged_archive = None
+    env = None
     try:
-        shutil.copyfile(archive, target)
-        copied = target
+        fd, name = tempfile.mkstemp(prefix="btx-gate-", suffix=".tar.gz", dir=Path(image) / "tmp")
+        staged_archive = Path(name)
+        os.close(fd)
+        shutil.copyfile(archive, staged_archive)
+        env = script_env(f"/tmp/{staged_archive.name}", rpc_port, btxd_args)
         result = subprocess.run(rootfs_command(engine, image, env), capture_output=True, text=True, timeout=timeout, check=False)
         output = (result.stdout or "") + (result.stderr or "")
         return result.returncode == 0 and "gate-ok" in result.stdout, tail(output)
@@ -235,8 +236,9 @@ def run_image(engine: str, image: str, archive: Path, rpc_port: int, btxd_args: 
     except OSError as error:
         return False, f"could not run: {error}"
     finally:
-        if copied is not None:
-            copied.unlink(missing_ok=True)
+        if staged_archive is not None:
+            staged_archive.unlink(missing_ok=True)
+        if env is not None:
             shutil.rmtree(Path(image) / env["BTX_GATE_PREFIX"].lstrip("/"), ignore_errors=True)
             shutil.rmtree(Path(image) / env["BTX_GATE_DATADIR"].lstrip("/"), ignore_errors=True)
 
