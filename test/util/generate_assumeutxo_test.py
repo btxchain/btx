@@ -58,6 +58,20 @@ class GenerateAssumeutxoTest(unittest.TestCase):
             finally:
                 os.chdir(previous_directory)
 
+    def test_dump_sends_path_as_a_named_argument(self):
+        output = pathlib.Path("stage=regtest") / "snapshot.dat"
+        for snapshot_type, rollback, mode in (
+            ("latest", None, "type=latest"),
+            ("rollback", "1", "rollback=1"),
+        ):
+            with self.subTest(snapshot_type=snapshot_type):
+                with patch.object(self.module.subprocess, "check_output", return_value="{}") as run:
+                    self.module.run_dumptxoutset("btx-cli", [], output, snapshot_type, rollback)
+                run.assert_called_once_with(
+                    ["btx-cli", "-rpcclienttimeout=0", "-named", "dumptxoutset", f"path={output}", mode],
+                    text=True,
+                )
+
     def test_build_chainparams_entry_formats_cpp_snippet(self):
         shielded_state_pin = "44" * 32
         metadata = self.module.AssumeutxoSnapshot(

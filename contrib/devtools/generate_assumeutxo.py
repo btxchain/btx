@@ -199,7 +199,7 @@ def run_dumptxoutset(
     snapshot_type: str,
     rollback: str | None,
 ) -> dict[str, Any]:
-    command = [cli_path, "-rpcclienttimeout=0", *rpc_args, "-named", "dumptxoutset", str(snapshot_path)]
+    command = [cli_path, "-rpcclienttimeout=0", *rpc_args, "-named", "dumptxoutset", f"path={snapshot_path}"]
     if snapshot_type == "latest":
         command.append("type=latest")
     else:
