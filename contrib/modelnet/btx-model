@@ -323,7 +323,7 @@ def _parse_argv(argv: list[str]) -> tuple[str, str, list[str], bool]:
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("-h", "--help", "help"):
+        if a in ("-h", "--help"):
             JSON_MODE = json_mode
             return "", "help", [], False
         if a in ("--json",):
@@ -366,6 +366,8 @@ def _parse_argv(argv: list[str]) -> tuple[str, str, list[str], bool]:
     if not rest:
         _die("missing verb" if JSON_MODE else "missing verb\n" + USAGE, 2)
     verb = rest[0]
+    if verb == "help":
+        return "", "help", [], False
     if verb not in VERBS:
         _die(f"unknown verb {verb!r}" if JSON_MODE else f"unknown verb {verb!r}\n" + USAGE, 2)
     return socket_path, verb, rest[1:], used_default
