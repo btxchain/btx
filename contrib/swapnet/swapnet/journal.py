@@ -310,11 +310,25 @@ class Journal:
         with self.store.lock:
             rows=self.store.db.execute('SELECT id FROM sn_negotiations WHERE principal=? AND id IN ('+','.join('?' for _ in ids)+')',(principal,*ids)).fetchall()
         return {r[0] for r in rows}
-    def all(self,principal=None,limit=512):
+    def all(self,principal=None,limit=512,*,active_first=False):
         integer(limit,lo=1,hi=4096)
+        principal_filter = ['principal=?'] if principal is not None else []
+        params = (principal,) if principal is not None else ()
+        terminal = "stage IN ('complete','refunded','cancelled','rejected')"
+
+        def select(stage_filter, count):
+            filters = principal_filter + ([stage_filter] if stage_filter else [])
+            where = ' WHERE ' + ' AND '.join(filters) if filters else ''
+            query = 'SELECT id,revision,body FROM sn_negotiations' + where + ' ORDER BY id LIMIT ?'
+            return self.store.db.execute(query, (*params, count)).fetchall()
+
         with self.store.lock:
-            if principal is None:rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations ORDER BY id LIMIT ?',(limit,)).fetchall()
-            else:rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE principal=? ORDER BY id LIMIT ?',(principal,limit)).fetchall()
+            if active_first:
+                rows = select('NOT (' + terminal + ')', limit)
+                if len(rows) < limit:
+                    rows.extend(select(terminal, limit - len(rows)))
+            else:
+                rows = select(None, limit)
         return [(r[0],r[1],local_load(r[2])) for r in rows]
     def claim_quote(self,qid,sid,*,db=None):
         with (self.store.transaction() if db is None else nullcontext(db)) as db:
