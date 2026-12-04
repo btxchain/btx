@@ -69,7 +69,7 @@ class Coordinator:
     def get(self,ctx,sid):return self._safe_view(sid,self._owned(ctx,sid)[1])
     def list(self,ctx,limit=100):
         require(type(ctx) is Principal,'AUTH','Authenticated principal required')
-        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit)]
+        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit,active_first=True)]
     def _deadlines(self,a,b):
         ca,cb=a.clock(),b.clock();now=self.now();self.policy.check_clocks(now,ca,cb)
         target=max(21600,self.policy.reveal_margin_seconds*4)
