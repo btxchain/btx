@@ -3198,6 +3198,17 @@ bool DemandSeedIfDownloadable(ModelCatalog& cat, const Digest48& id, std::string
     return cat.ApplyDemandSeed(id, err);
 }
 
+bool UnseedIfHeldBack(ModelCatalog& cat, CatalogEntry& entry)
+{
+    if (PlaintextServeAllowed(cat, entry)) return false;
+    if (entry.seeded) {
+        std::string uerr;
+        (void)cat.Seed(entry.model_id, false, uerr);
+        entry.seeded = false;
+    }
+    return true;
+}
+
 bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req, const CatalogEntry& entry,
                                uint32_t file_index, uint32_t piece_index, bool whole_file, uint32_t n_pieces,
                                UniValue& gbody, NativeResponse& resp)
@@ -5685,6 +5696,7 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
         }
         return false;
     }
+    const bool held_back = UnseedIfHeldBack(cat, e);
     std::string uri;
     EncodeResource(ResourceKind::MODEL, e.model_id, uri, err);
     err.clear();
@@ -5696,7 +5708,8 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     result.pushKV("qualification", "structure only; not usefulness, safety, or alignment");
     result.pushKV("seeded", e.seeded);
     result.pushKV("pinned", e.pinned);
-    result.pushKV("propagation", ShouldDemandSeed(cat.Policy(), e.admission) || e.seeded ? "demand" : "local_only");
+    const bool demand = !held_back && ShouldDemandSeed(cat.Policy(), e.admission);
+    result.pushKV("propagation", demand || e.seeded ? "demand" : "local_only");
     {
         std::string admission_code;
         if (!LivePathAllowed(e.model_id.Hex(), false, admission_code)) {

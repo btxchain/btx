@@ -517,6 +517,7 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
                 return false;
             }
         }
+        (void)UnseedIfHeldBack(cat, imported);
         UniValue man;
         if (!cat.GetManifest(imported.model_id, man, err)) {
             err_code = "INTERNAL_ERROR";

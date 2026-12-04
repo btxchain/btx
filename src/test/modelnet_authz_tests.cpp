@@ -70,6 +70,56 @@ modelnet::CatalogEntry ImportSized(modelnet::ModelCatalog& cat, const std::strin
     return imported;
 }
 
+UniValue CallHelper(modelnet::ModelCatalog& cat, const std::string& method, const UniValue& params)
+{
+    UniValue rpc(UniValue::VOBJ);
+    rpc.pushKV("method", method);
+    rpc.pushKV("params", params);
+    UniValue result;
+    std::string code;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, rpc, result, code, err), method << ": " << err);
+    return result;
+}
+
+int ManifestStatus(modelnet::ModelCatalog& cat, const modelnet::Digest48& model_id)
+{
+    modelnet::NativeRequest nreq;
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/manifests/" + model_id.Hex();
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    return nresp.status;
+}
+
+/** Import a model, hold its plaintext back with createmodelrelease, then drop
+ *  the catalog entry with removemodel. The release stays. */
+modelnet::CatalogEntry ImportReleaseRemove(modelnet::ModelCatalog& cat)
+{
+    const auto imported = ImportTiny(cat);
+    BOOST_REQUIRE(imported.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 200);
+
+    std::string uri;
+    std::string err;
+    BOOST_REQUIRE(modelnet::EncodeResource(modelnet::ResourceKind::MODEL, imported.model_id, uri, err));
+    unsigned char secret[32];
+    for (int i = 0; i < 32; ++i) secret[i] = static_cast<unsigned char>(i + 41);
+    UniValue params(UniValue::VARR);
+    params.push_back(uri);
+    params.push_back(HexStr(Span{secret, 32}));
+    params.push_back(100000);
+    (void)CallHelper(cat, "createmodelrelease", params);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
+
+    UniValue id_params(UniValue::VARR);
+    id_params.push_back(imported.model_id.Hex());
+    (void)CallHelper(cat, "removemodel", id_params);
+    modelnet::CatalogEntry gone;
+    BOOST_REQUIRE(!cat.Find(imported.model_id, gone));
+    return imported;
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(hosted_grant_rejects_foreign_key)
@@ -475,6 +525,61 @@ BOOST_AUTO_TEST_CASE(encrypted_release_plaintext_not_served_while_not_downloadab
     BOOST_CHECK_EQUAL(nresp.status, 404);
     BOOST_CHECK(!nresp.binary);
     BOOST_CHECK(nresp.body.find("NOT_FOUND") != std::string::npos);
+}
+
+// removemodel drops the catalog entry and keeps the release. hostmodel of the
+// same files imported a new entry that ImportPath demand-seeds, so the
+// held-back plaintext was seeded again and its manifest was served.
+BOOST_AUTO_TEST_CASE(hostmodel_does_not_reseed_a_held_back_release)
+{
+    modelnet::ModelCatalog cat{m_path_root / "authz-release-rehost", 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+
+    UniValue params(UniValue::VARR);
+    params.push_back(imported.source_path);
+    const UniValue hosted = CallHelper(cat, "hostmodel", params);
+    BOOST_REQUIRE_EQUAL(hosted["model_id"].get_str(), imported.model_id.Hex());
+    BOOST_CHECK(!hosted["seeded"].get_bool());
+    BOOST_CHECK_EQUAL(hosted["propagation"].get_str(), "local_only");
+
+    modelnet::CatalogEntry after;
+    BOOST_REQUIRE(cat.Find(imported.model_id, after));
+    BOOST_CHECK(after.pinned);
+    BOOST_CHECK(!after.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
+}
+
+// The same with executemodelimport and a LOCAL source, which imports through
+// ImportPath without pinning.
+BOOST_AUTO_TEST_CASE(executemodelimport_does_not_reseed_a_held_back_release)
+{
+    modelnet::ModelCatalog cat{m_path_root / "authz-release-reimport", 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+
+    UniValue plan(UniValue::VOBJ);
+    plan.pushKV("plan_id", std::string(96, '9'));
+    plan.pushKV("idempotency_key", "authz-release-reimport");
+    UniValue src(UniValue::VOBJ);
+    src.pushKV("kind", "LOCAL");
+    src.pushKV("locator", imported.source_path);
+    src.pushKV("snapshot_token", "rev-local");
+    plan.pushKV("source", src);
+    UniValue files(UniValue::VARR);
+    UniValue f(UniValue::VOBJ);
+    f.pushKV("source_path", "model.safetensors");
+    f.pushKV("destination_path", "model.safetensors");
+    f.pushKV("size_bytes", 10);
+    files.push_back(f);
+    plan.pushKV("files", files);
+    UniValue params(UniValue::VARR);
+    params.push_back(plan);
+    const UniValue result = CallHelper(cat, "executemodelimport", params);
+    BOOST_REQUIRE_EQUAL(result["phase"].get_str(), "PUBLISH_READY");
+
+    modelnet::CatalogEntry after;
+    BOOST_REQUIRE(cat.Find(imported.model_id, after));
+    BOOST_CHECK(!after.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
 }
 
 BOOST_AUTO_TEST_CASE(ext_feed_malformed_fields_do_not_throw)
