@@ -4,8 +4,10 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import runpy
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -54,6 +56,23 @@ class MarketOutputTest(unittest.TestCase):
         if os.name == 'posix':
             self.assertEqual(stat.S_IMODE(self.path.stat().st_mode) & 0o077, 0)
         self.assertEqual(self.stdout.getvalue(), str(self.path.resolve()) + '\n')
+
+    def test_saved_result_succeeds_when_console_cannot_encode_path(self):
+        folder = self.path.with_name('operator-₿')
+        folder.mkdir()
+        path = folder / 'receipt'
+        argv = [str(MODULE), 'status', '--output', str(path)]
+        capture = io.BytesIO()
+        with io.TextIOWrapper(capture, encoding='cp1252') as stdout:
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(stdout), \
+                 contextlib.redirect_stderr(self.stderr), self.assertRaises(SystemExit) as error:
+                runpy.run_path(str(MODULE), run_name='__main__')
+            stdout.flush()
+            self.assertEqual(capture.getvalue(), b'')
+        self.run.assert_called_once()
+        self.assertEqual(path.read_text(), self.reply.stdout)
+        self.assertEqual(error.exception.code, 0)
+        self.assertIn('Result saved to the requested --output file', self.stderr.getvalue())
 
     @unittest.skipUnless(os.name == 'posix', 'renaming open files requires POSIX semantics')
     def test_moved_receipt_during_request(self):
