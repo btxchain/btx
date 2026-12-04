@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import http.client
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -574,6 +576,44 @@ class BTXFaststartTest(unittest.TestCase):
             args.snapshot_manifest = str(manifest_path)
             with self.assertRaisesRegex(ValueError, "parent-directory|absolute"):
                 self.module.snapshot_from_args(args)
+
+    def test_main_anchors_a_relative_datadir_for_daemon_and_rpc(self):
+        with contextlib.ExitStack() as resources:
+            root = pathlib.Path(resources.enter_context(tempfile.TemporaryDirectory())).resolve()
+            resources.callback(os.chdir, pathlib.Path.cwd())
+            os.chdir(root)
+            datadir = root / "node"
+            source = root / "snapshot.dat"
+            source.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            }))
+            probe = resources.enter_context(
+                mock.patch.object(self.module.subprocess, "run", return_value=mock.Mock(returncode=1))
+            )
+            launch = resources.enter_context(mock.patch.object(self.module, "run_quiet"))
+            readiness = resources.enter_context(mock.patch.object(self.module, "wait_for_rpc_ready"))
+            rpc = resources.enter_context(mock.patch.object(self.module, "rpc_json", return_value={}))
+            resources.enter_context(mock.patch.object(self.module, "monitor_chainstates"))
+            resources.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertEqual(self.module.main([
+                "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                f"--datadir={datadir.name}", f"--snapshot-manifest={manifest}",
+            ]), 0)
+
+            config = datadir / "faststart" / "faststart.conf"
+            snapshot = config.with_name(source.name)
+            options = [f"-datadir={datadir}", f"-conf={config}", "-chain=regtest"]
+            cli = ["btx-cli", *options, "-rpcclienttimeout=0"]
+            self.assertEqual(probe.call_args.args[0], [*cli, "getblockcount"])
+            launch.assert_called_once_with(["btxd", "-daemon", *options])
+            self.assertEqual(readiness.call_args.args[0], cli)
+            rpc.assert_any_call(cli, "loadtxoutset", str(snapshot))
+            self.assertTrue(config.is_file())
+            self.assertEqual(snapshot.read_bytes(), source.read_bytes())
 
     def test_main_skips_loadtxoutset_when_snapshot_is_already_superseded(self):
         original_run = self.module.subprocess.run
