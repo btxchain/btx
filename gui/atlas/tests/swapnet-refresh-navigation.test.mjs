@@ -9,7 +9,7 @@ function deferred() {
   return {promise, resolve};
 }
 
-function mount(t) {
+function mount(t, overrides = {}) {
   installDom();
   const reads = [];
   const replies = {
@@ -20,13 +20,16 @@ function mount(t) {
     getswapauthinfo: {},
     listswappublicoffers: {offers: []},
     listswaps: {swaps: [{swap_id: 'sample-swap', stage: 'committed'}]},
+    ...overrides,
   };
   const bridge = {
     epoch: 1,
     async read(method) {
       reads.push(method);
       assert.ok(Object.hasOwn(replies, method), method);
-      return {result: await replies[method]};
+      const reply = replies[method];
+      if (reply instanceof Error) throw reply;
+      return {result: await reply};
     },
     prepare: () => assert.fail('Status refresh must not prepare an operation'),
     execute: () => assert.fail('Status refresh must not execute an operation'),
@@ -114,4 +117,43 @@ test('Refresh on Markets still reads the current offers', async t => {
   await ui.click('Refresh');
   assert.match(ui.root.textContent, /Public maker offers/);
   assert.equal(ui.reads.filter(method => method === 'listswappublicoffers').length, 2);
+});
+
+const busy = () => Object.assign(new Error('Native readiness is temporarily busy.'), {code: 'BUSY'});
+
+test('Refresh still fetches the active swap list when readiness is busy', async t => {
+  const ui = mount(t);
+  await settle();
+  await ui.click('Swaps & recovery');
+  assert.match(ui.root.textContent, /committed · sample-swap/);
+
+  const mode = deferred();
+  ui.replies.getswapreadiness = busy();
+  ui.replies.getswapmode = mode.promise;
+  ui.replies.listswaps = {swaps: [{swap_id: 'sample-swap', stage: 'complete'}]};
+  await ui.click('Refresh');
+  assert.equal(ui.reads.filter(method => method === 'listswaps').length, 1);
+  mode.resolve({mode: 'observe', discovery_enabled: true});
+  await settle();
+
+  assert.match(ui.root.textContent, /Native readiness is temporarily busy/);
+  assert.match(ui.root.textContent, /complete · sample-swap/);
+  assert.doesNotMatch(ui.root.textContent, /committed · sample-swap/);
+  assert.equal(ui.reads.filter(method => method === 'listswaps').length, 2);
+});
+
+test('Markets still loads a known signed offer when a startup diagnostic is busy', async t => {
+  const ui = mount(t, {
+    getswapreadiness: busy(),
+    listswappublicoffers: {offers: [{body: {
+      kind: 'firm', provider: 'test-maker', offer_id: 'a'.repeat(64), sequence: 1, expires_at: 4102444800,
+      sell_asset: 'input', buy_asset: 'output',
+      tiers: [{sell_atoms: '10', buy_atoms: '20', maker_fee_atoms: '1', max_receive_network_fee_atoms: '2', slots: 1}],
+    }}]},
+  });
+  await settle();
+
+  assert.match(ui.root.textContent, /Native readiness is temporarily busy/);
+  assert.match(ui.root.textContent, /Provider: test-maker/);
+  assert.equal(ui.reads.filter(method => method === 'listswappublicoffers').length, 1);
 });

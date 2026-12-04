@@ -60,10 +60,17 @@ export function swapnetWorkspace(app){
   if(!alive)return;const c=context();
   const generation=++epoch;status.replaceChildren(note('Reading native discovery and verifier readiness…'));
   try{
-   const [network,readiness,mode,who]=await Promise.all([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
-   if(generation!==epoch||!current(c))return;auth=who;
-   status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode.mode}. Discovery: ${mode.discovery_enabled?'on':'off'}. Existing authorized swaps continue recovery.`),
-    note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
+   // Let outstanding status reads finish before the panel uses a native read slot.
+   const observations=await Promise.allSettled([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
+   if(generation!==epoch||!current(c))return;
+   const failed=observations.find(result=>result.status==='rejected');
+   if(failed){
+    status.replaceChildren(note(failed.reason?.message||String(failed.reason),'warning'));
+   }else{
+    const [network,readiness,mode,who]=observations.map(result=>result.value);auth=who;
+    status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode.mode}. Discovery: ${mode.discovery_enabled?'on':'off'}. Existing authorized swaps continue recovery.`),
+     note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
+   }
    if(refreshPanel)await refreshPanel();
   }catch(e){if(generation===epoch&&current(c))status.replaceChildren(note(e.message,'warning'));}
  }
