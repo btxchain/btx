@@ -35,7 +35,7 @@ def main(argv=None):
  request={}
  if args.request:
   if args.request.stat().st_size>65536:p.error('request exceeds 64 KiB')
-  request=json.loads(args.request.read_text())
+  request=json.loads(args.request.read_text(encoding='utf-8'))
   if not isinstance(request,dict):p.error('request must contain one JSON object')
  if args.command=='recovery-export':
   if request:p.error('recovery passphrases are entered interactively, never read from a JSON file')
