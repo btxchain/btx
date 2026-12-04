@@ -184,19 +184,13 @@ export function walletView(app,{tab}={}){
     try{
      const map=await read('getaddressesbylabel',[label]);
      if(!map||typeof map!=='object'||Array.isArray(map))continue;
-     for(const [address,meta] of Object.entries(map))rows.push({address,label:String(label),purpose:meta&&meta.purpose?String(meta.purpose):'send'});
+     for(const [address,meta] of Object.entries(map)){
+      if(meta?.purpose==='send')rows.push({address,label:String(label),purpose:meta.purpose});
+     }
     }catch(e){errors.append(note(e.message,'danger'));}
    }
    sendingHost.append(table(rows,[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'purpose',label:'Purpose'},{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-  }catch(e){
-   errors.append(note(e.message,'danger'));
-   try{
-    const groups=await read('listaddressgroupings');
-    const rows=[];
-    if(Array.isArray(groups))for(const group of groups){if(!Array.isArray(group))continue;for(const entry of group){if(!Array.isArray(entry)||!entry[0])continue;rows.push({address:String(entry[0]),label:entry[2]?String(entry[2]):'',amount:entry[1]});}}
-    sendingHost.append(table(rows,[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'amount',label:'Amount',render:v=>v===undefined?'—':mask(denomination(v))},{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-   }catch(e2){sendingHost.append(note(e2.message,'danger'));}
-  }
+  }catch(e){sendingHost.append(note(e.message,'danger'));}
  }
  function signVerifyForm(){
   const signAddress=el('input',{autocomplete:'off',spellcheck:false}),signMessage=el('textarea',{rows:4,spellcheck:false}),signOut=el('div');
