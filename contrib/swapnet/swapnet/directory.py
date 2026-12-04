@@ -52,6 +52,20 @@ def _host_ok(host):
         return
     require(_public_unicast(address), 'DIRECTORY_CONTACT', 'Contact address is not a public unicast address')
 
+def _literal_host(host, code):
+    """Unbracket an IPv6 literal. btxd's host:port reader takes an unbracketed
+    2606:4700:4700::1111:8333 as one address on its default port, so only
+    [address]:port names an IPv6 endpoint."""
+    if host.startswith('[') and host.endswith(']'):
+        require('%' not in host, code, 'A published IPv6 address carries no zone')
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise SwapError(code, 'Brackets must hold an IPv6 address') from None
+        return host[1:-1]
+    require(':' not in host, code, 'A host with a colon must be a bracketed IPv6 address')
+    return host
+
 def https_contact(url):
     require(type(url) is str and 12 <= len(url) <= 200 and url.startswith('https://'),
             'DIRECTORY_URL', 'Contact URL must be https')
@@ -66,7 +80,7 @@ def https_contact(url):
         require(1 <= int(port) <= 65535, 'DIRECTORY_URL', 'Contact URL port is out of range')
     else:
         host = hostport
-    _host_ok(host)
+    _host_ok(_literal_host(host, 'DIRECTORY_URL'))
     return url
 
 def dial_endpoint(value):
@@ -75,7 +89,7 @@ def dial_endpoint(value):
     require(not any(c in value for c in ' /?#@%\\'), 'DIRECTORY_ENDPOINT', 'Dial endpoint has forbidden characters')
     host, sep, port = value.rpartition(':')
     require(sep and port.isdigit() and 1 <= int(port) <= 65535, 'DIRECTORY_ENDPOINT', 'Dial endpoint port is out of range')
-    _host_ok(host)
+    _host_ok(_literal_host(host, 'DIRECTORY_ENDPOINT'))
     return value
 
 def dialable_endpoint(value):
@@ -87,7 +101,7 @@ def dialable_endpoint(value):
     except SwapError:
         return False
     try:
-        address = ipaddress.ip_address(value.rpartition(':')[0])
+        address = ipaddress.ip_address(_literal_host(value.rpartition(':')[0], 'DIRECTORY_ENDPOINT'))
     except ValueError:
         return False
     return _public_unicast(address)
