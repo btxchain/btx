@@ -116,7 +116,7 @@ monetary-consensus work is expected from forks, not from a continuing
 operator release schedule. 0.34.9 is an isolated model plane on the
 **0.34.6 monetary baseline**. It does not change ExactReplay, issuance, or
 fork choice. See
-[0.34.1 monetary handover](../README.md#0341-monetary-handover-community-forks).
+[0.34.1 monetary handover](btx-validation-and-handover.md#0341-monetary-handover-community-forks).
 
 - [Release notes](release-notes.md)
 - [0.34.5 convergence notes](release-notes/release-notes-0.34.5.md)
