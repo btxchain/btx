@@ -196,11 +196,26 @@ export function swapnetWorkspace(app){
  function showSetup(){
   const c=context(),action=controls(c);
   const rpc=text('Bitcoin loopback RPC URL','http://127.0.0.1:8332'),cookie=text('Local Bitcoin cookie path'),funding=text('Loaded Bitcoin funding wallet');
+  const litecoinAsset=text('Exact Litecoin asset ID'),litecoinRpc=text('Litecoin loopback RPC URL');
+  const litecoinCookie=text('Local Litecoin cookie path (if required)'),litecoinFunding=text('Loaded Litecoin funding wallet'),litecoinWatch=text('Loaded Litecoin watch-only wallet');
   const evmAsset=text('Exact EVM asset ID'),evmRpc=text('EVM loopback RPC URL','http://127.0.0.1:8545'),contract=text('Pinned HTLC contract address'),runtime=text('Expected runtime Keccak-256');
   const deployment=area('Owner-verified deployment manifest JSON');
   content.replaceChildren(box('Independent verification setup',note('SwapNet never obtains verifier endpoints or signing keys from a maker or invitation. Connect your own locally verified chain clients. Discovery remains available while setup is incomplete.'),
    el('h3',{},'Bitcoin'),rpc.node,cookie.node,funding.node,
    action('Review Bitcoin watch-wallet setup',()=>reviewed('setupswapbitcoin',{policy:{rpc_url:value(rpc.input),cookie_path:value(cookie.input),wallet:value(funding.input)}})),
+   el('h3',{},'Litecoin'),
+   note('Litecoin uses manual configuration on supported nodes. Load a funding wallet and a separate legacy watch-only wallet with private keys disabled.'),
+   litecoinAsset.node,litecoinRpc.node,litecoinCookie.node,litecoinFunding.node,litecoinWatch.node,
+   action('Review Litecoin verifier policy',()=>{
+    const asset=value(litecoinAsset.input),rpc_url=value(litecoinRpc.input),cookie_path=value(litecoinCookie.input);
+    const wallet=litecoinFunding.input.value,watch_wallet=litecoinWatch.input.value;
+    if(!/^ltc:[0-9a-f]{64}:0:native$/.test(asset)){failure(Error('Use an exact Litecoin asset ID: ltc:<genesis>:0:native.'));return;}
+    if(!rpc_url){failure(Error('Enter the local Litecoin RPC URL.'));return;}
+    if(!wallet||!watch_wallet||wallet===watch_wallet){failure(Error('Select separate loaded Litecoin funding and watch-only wallets.'));return;}
+    const policy={asset,rpc_url,wallet,watch_wallet};
+    if(cookie_path)policy.cookie_path=cookie_path;
+    reviewed('setswapassetpolicy',{policy});
+   }),
    el('h3',{},'Ethereum / native ETH'),evmAsset.node,evmRpc.node,contract.node,runtime.node,deployment.node,
    action('Review EVM verifier policy',()=>{try{reviewed('setswapassetpolicy',{policy:{asset:value(evmAsset.input),rpc_url:value(evmRpc.input),contract:value(contract.input),runtime_hash:value(runtime.input),deployment:JSON.parse(value(deployment.input))}});}catch(e){failure(e);}}),
    action('Enable taker mode (native review)',()=>reviewed('setswapmode',{mode:'taker'},refresh)),
