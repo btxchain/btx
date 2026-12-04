@@ -2,13 +2,12 @@
 # Copyright (c) 2026 The BTX developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://opensource.org/license/mit/.
-"""The block template leaves out a non-financial P2MR witness once content elimination is active.
+"""A non-financial P2MR witness leaves the mempool once the next block is the activation height.
 
-From the activation height ConnectBlock rejects a non-financial P2MR witness
-(bad-txns-nonfinancial-witness). Relay policy keeps such a spend out of the
-mempool by default, but not with -acceptnonstdtxn, and a spend admitted before
-the fork stays. If the template selected it, TestBlockValidity failed and the
-miner fell back to an empty block, leaving out every other transaction too.
+From that height ConnectBlock rejects the witness (bad-txns-nonfinancial-witness).
+The mempool applies the same check to the next block, so a spend admitted earlier
+is removed when the tip reaches one below the activation height, and a later
+spend is refused. An ordinary payment is still mined.
 """
 
 from decimal import Decimal
@@ -17,7 +16,7 @@ from test_framework.address import program_to_witness
 from test_framework.messages import CTransaction, CTxInWitness, from_hex, ser_compact_size, sha256
 from test_framework.script import CScript, OP_DROP, OP_TRUE
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ACTIVATION_HEIGHT = 130
 P2MR_LEAF_VERSION = 0xC2
@@ -59,13 +58,6 @@ class MiningContentEliminationWitnessTest(BitcoinTestFramework):
         tx.wit.vtxinwit[0].scriptWitness.stack = [bytes(funded["leaf"]), bytes([P2MR_LEAF_VERSION])]
         return node.sendrawtransaction(tx.serialize_with_witness().hex())
 
-    def assert_template_block_skips(self, node, wallet):
-        payment = wallet.sendtoaddress(wallet.getnewaddress(address_type="p2mr"), Decimal("0.1"))
-        with node.assert_debug_log([], unexpected_msgs=["TestBlockValidity failed", "retrying with an empty template"]):
-            block_hash = self.generatetoaddress(node, 1, wallet.getnewaddress(address_type="p2mr"))[0]
-        # The other transactions are mined; the non-financial spend stays behind in the mempool.
-        assert payment in node.getblock(block_hash, 1)["tx"]
-
     def run_test(self):
         node = self.nodes[0]
         node.createwallet(wallet_name="w", descriptors=True)
@@ -75,22 +67,25 @@ class MiningContentEliminationWitnessTest(BitcoinTestFramework):
         after = self.fund_leaf(wallet, 0x44)
         self.generate(node, 1)
 
-        self.log.info("A non-financial spend admitted before the fork and kept out of blocks until then")
+        self.log.info("A non-financial spend admitted before the fork is removed when the next block is the activation height")
         early = self.spend_leaf(node, wallet, before)
+        # Keep it out of earlier blocks. The removal is the height gate, not the fee.
         node.prioritisetransaction(early, 0, -COIN)
-        self.generate(node, (ACTIVATION_HEIGHT - 1) - node.getblockcount())
-        node.prioritisetransaction(early, 0, COIN)
-        assert early in node.getrawmempool()
-
-        self.log.info("The block at the activation height leaves it out and keeps the other transactions")
+        with node.assert_debug_log(expected_msgs=[f"removing mempool tx {early}: bad-txns-nonfinancial-witness at height {ACTIVATION_HEIGHT}"]):
+            self.generate(node, (ACTIVATION_HEIGHT - 1) - node.getblockcount())
         assert_equal(node.getblockcount(), ACTIVATION_HEIGHT - 1)
-        self.assert_template_block_skips(node, wallet)
+        assert early not in node.getrawmempool()
 
-        self.log.info("A non-financial spend sent after the fork is admitted with -acceptnonstdtxn and also left out")
-        node.prioritisetransaction(early, 0, -COIN)
-        late = self.spend_leaf(node, wallet, after)
-        assert late in node.getrawmempool()
-        self.assert_template_block_skips(node, wallet)
+        self.log.info("The activation block still mines an ordinary payment")
+        payment = wallet.sendtoaddress(wallet.getnewaddress(address_type="p2mr"), Decimal("0.1"))
+        with node.assert_debug_log([], unexpected_msgs=["TestBlockValidity failed", "retrying with an empty template"]):
+            block_hash = self.generatetoaddress(node, 1, wallet.getnewaddress(address_type="p2mr"))[0]
+        assert payment in node.getblock(block_hash, 1)["tx"]
+        assert early not in node.getblock(block_hash, 1)["tx"]
+
+        self.log.info("A non-financial spend sent after the fork is refused")
+        assert_raises_rpc_error(-26, "bad-txns-nonfinancial-witness", self.spend_leaf, node, wallet, after)
+        assert_equal(node.getrawmempool(), [])
 
 
 if __name__ == "__main__":

@@ -1465,9 +1465,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool& mempool,
                 }
             }
             // Pillars 2 & 3: the same goes for a non-financial P2MR witness, which
-            // ConnectBlock rejects (bad-txns-nonfinancial-witness). Relay policy
-            // usually keeps such a spend out, but not with -acceptnonstdtxn, and
-            // one admitted before the fork stays.
+            // ConnectBlock rejects (bad-txns-nonfinancial-witness). The mempool
+            // drops one once the next block is at this height. This remains the
+            // backstop when a spend is still in the pool.
             if (it->GetTx().HasWitness()) {
                 CCoinsViewCache witness_view{&view_mempool};
                 std::string witness_reject;
