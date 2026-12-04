@@ -106,7 +106,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         required=True,
-        help="Fresh output directory where the final release bundle will be staged.",
+        help="Fresh output directory where the final release bundle will be staged. Relative to the caller.",
     )
     parser.add_argument(
         "--body-file",
@@ -503,6 +503,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
     bundle_dir = Path(args.bundle_dir).resolve()
+    args.bundle_dir = str(bundle_dir)
     hosts = resolve_guix_hosts(args)
     guix_outputs = resolve_guix_outputs(args)
 
