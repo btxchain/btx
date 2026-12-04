@@ -45,6 +45,42 @@ def test_sdk_reads_market_readiness(market):
     assert client.status() == app.rpc(reader, 'getswapnetworkinfo', {})
 
 
+def test_sdk_reads_market_directory(market):
+    app, _ = market
+    reader = Principal('observer', False, '')
+    rpc = Mock(side_effect=lambda method, params: app.rpc(reader, method, params))
+    expected = app.rpc(reader, 'getswapdirectory', {})
+    assert expected['enabled'] is True
+    assert expected['spend_authority'] is False
+
+    assert SwapNetClient(rpc).call('getswapdirectory') == expected
+    rpc.assert_called_once_with('getswapdirectory', {})
+
+
+def test_sdk_reads_filtered_pair_reference(market):
+    app, _ = market
+    reader = Principal('observer', False, '')
+    # Seed local observations for both directions, without sending to any peer.
+    for index, rate in enumerate((98, 100, 102)):
+        app.reference_book.records[(f'test-reader-{index}', BTX, BTC)] = {
+            'rate': rate, 'expires_at': NOW + 60,
+        }
+    app.reference_book.records[('test-other-direction', BTC, BTX)] = {
+        'rate': 50, 'expires_at': NOW + 60,
+    }
+    rpc = Mock(side_effect=lambda method, params: app.rpc(reader, method, params))
+    params = {'sell_asset': BTX, 'buy_asset': BTC}
+    expected = app.rpc(reader, 'getswappairreference', params)
+    assert expected['executable_quote'] is False
+    assert expected['pairs'] == [{
+        **params, 'signatures': 3, 'buy_atoms_per_coin': '100', 'sufficient': True,
+    }]
+    assert len(app.rpc(reader, 'getswappairreference', {})['pairs']) == 2
+
+    assert SwapNetClient(rpc).call('getswappairreference', params) == expected
+    rpc.assert_called_once_with('getswappairreference', params)
+
+
 def test_sdk_still_refuses_unrelated_node_rpc():
     rpc = Mock()
     with pytest.raises(SwapError, match='METHOD_NOT_FOUND'):
