@@ -195,6 +195,11 @@ class PublicMarket:
                        (*key,body['sequence'],fingerprint,body['expires_at']))
             db.execute('INSERT INTO sn_public_offers VALUES(?,?,?,?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET sequence=excluded.sequence,expires=excluded.expires,body=excluded.body,local=MAX(local,excluded.local)',
                        (*key,body['sequence'],body['expires_at'],raw,int(local)))
+            if local and body['withdrawn']:
+                # Commit the tombstone and release in one transaction. Quotes
+                # already bound to a requester keep their original commitments.
+                db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",
+                           (body['offer_id'],))
         return True
 
     def publish(self, policy: dict, sizes: list[str], kind: str, slots: int, ttl: int,
@@ -354,10 +359,6 @@ class PublicMarket:
                     issued_at=now,expires_at=now+MAX_TTL,withdrawn=True)
         envelope={'body':body,'signature':self.identity.sign(signing_message(body))}
         self.ingest(envelope,now,local=True)
-        with self.store.transaction() as db:
-            # Requester-bound quotes and already signed agreements retain their
-            # original commitments; withdrawal releases only unallocated slots.
-            db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",(offer_id,))
         return envelope
 
     def close_expired(self, now: int) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import asdict
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -83,7 +84,47 @@ class MarketTest(unittest.TestCase):
         q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
         withdrawn=self.book.withdraw(b['offer_id'],NOW+1)
         self.assertTrue(withdrawn['body']['withdrawn']);self.assertIsNotNone(self.book.policy_for_quote(q.id))
+        self.assertEqual(reserved_inventory(self.store.db, BTC, NOW + 1), 0)
+        self.assertEqual(
+            {row['state']: row['count'] for row in self.book.local_capacity(NOW + 1)['slots']},
+            {'quoted': 1, 'withdrawn': 1},
+        )
+        self.assertEqual(
+            self.store.db.execute('SELECT held,used FROM mandates WHERE id=?', (self.mandate.id,)).fetchone(),
+            ('0', '0'),
+        )
         with self.assertRaisesRegex(SwapError,'OFFER_REPLAY'):self.book.ingest(env,NOW+1)
+    def test_failed_withdrawal_keeps_offer_and_capacity_together(self):
+        offer = self.book.publish(self.policy, ['100'], 'firm', 1, 120, '200', NOW)
+        offer_id = offer['body']['offer_id']
+        # Simulate a local write failure after the withdrawal record is saved.
+        self.store.db.execute(
+            "CREATE TEMP TRIGGER fail_slot_update BEFORE UPDATE OF state ON sn_public_slots "
+            "WHEN NEW.state='withdrawn' BEGIN SELECT RAISE(ABORT, 'injected local slot write failure'); END"
+        )
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'injected local slot write failure'):
+            self.book.withdraw(offer_id, NOW + 1)
+        self.store.close()
+        self.store = Store(Path(self.tmp.name) / 'state.sqlite')
+        self.journal = Journal(self.store)
+        self.book = PublicMarket(self.store, self.journal, NETWORK, self.identity)
+        self.assertEqual(reserved_inventory(self.store.db, BTC, NOW + 2), 200)
+        self.assertEqual(self.book.page(NOW + 2)['offers'], [offer])
+        with self.assertRaisesRegex(SwapError, 'INSUFFICIENT_LIQUIDITY'):
+            self.book.publish(self.policy, ['100'], 'firm', 1, 120, '200', NOW + 2)
+
+        withdrawal = self.book.withdraw(offer_id, NOW + 2)
+        self.assertTrue(withdrawal['body']['withdrawn'])
+        self.assertEqual(self.book.page(NOW + 2)['offers'], [])
+        self.assertEqual(reserved_inventory(self.store.db, BTC, NOW + 2), 0)
+        replacement = self.book.publish(self.policy, ['100'], 'firm', 1, 120, '200', NOW + 2)
+        self.assertEqual(self.book.page(NOW + 2)['offers'], [replacement])
+        self.assertEqual(reserved_inventory(self.store.db, BTC, NOW + 2), 200)
+        self.assertEqual(
+            self.store.db.execute('SELECT held,used FROM mandates WHERE id=?', (self.mandate.id,)).fetchone(),
+            ('0', '0'),
+        )
+
     def test_expiry_releases_only_uncommitted_capacity(self):
         env=self.publish();self.book.close_expired(NOW+121)
         self.assertEqual(reserved_inventory(self.store.db,BTC,NOW+121),0)
