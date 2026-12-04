@@ -355,9 +355,11 @@ def run_quiet(cmd: list[str], *, stdout=None, stderr=None) -> None:
     subprocess.run(cmd, check=True, stdout=stdout, stderr=stderr, text=True)
 
 
-def rpc_json(cmd: list[str], method: str, *params: str) -> dict[str, Any]:
+def rpc_json(cmd: list[str], method: str, *params: str, timeout: float | None = None) -> dict[str, Any]:
     try:
-        output = subprocess.check_output([*cmd, method, *params], stderr=subprocess.STDOUT, text=True)
+        output = subprocess.check_output(
+            [*cmd, method, *params], stderr=subprocess.STDOUT, text=True, timeout=timeout,
+        )
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"{method} failed:\n{exc.output}") from exc
     return json.loads(output)
@@ -616,24 +618,32 @@ def wait_for_snapshot_header(
     if expected_blockhash is None and expected_height is None:
         return
 
-    deadline = time.time() + timeout_secs
+    deadline = time.monotonic() + timeout_secs
     last_progress: str | None = None
-    while time.time() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         headers = None
         try:
-            blockchaininfo = rpc_json(cli_cmd, "getblockchaininfo")
+            blockchaininfo = rpc_json(cli_cmd, "getblockchaininfo", timeout=remaining)
             headers = blockchaininfo.get("headers")
         except RuntimeError:
             pass
+        except subprocess.TimeoutExpired:
+            break
 
+        if (remaining := deadline - time.monotonic()) <= 0:
+            break
         if expected_blockhash is not None:
-            proc = subprocess.run(
-                [*cli_cmd, "getblockheader", str(expected_blockhash)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            if proc.returncode == 0:
+            try:
+                proc = subprocess.run(
+                    [*cli_cmd, "getblockheader", str(expected_blockhash)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=remaining,
+                )
+            except subprocess.TimeoutExpired:
+                break
+            if proc.returncode == 0 and time.monotonic() < deadline:
                 return
         elif headers is not None and int(headers) >= int(expected_height):
             return
@@ -644,7 +654,7 @@ def wait_for_snapshot_header(
                 print(f"waiting for snapshot anchor header: {progress}")
                 last_progress = progress
 
-        time.sleep(1)
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
 
     details = []
     if expected_height is not None:

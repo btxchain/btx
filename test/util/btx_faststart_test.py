@@ -176,6 +176,25 @@ class BTXFaststartTest(unittest.TestCase):
                 {"blockhash": "11" * 32},
             )
 
+    def test_manifest_header_probes_share_the_wait_deadline(self):
+        # Every child eventually returns a successful reply. A late reply cannot
+        # satisfy the operator's wait budget, including across both RPC probes.
+        cli = [
+            sys.executable, "-c",
+            "import json, sys, time; time.sleep(float(sys.argv[1] if "
+            "sys.argv[3] == 'getblockchaininfo' else sys.argv[2])); "
+            "print(json.dumps(dict(headers=299)))",
+        ]
+        for delays, entry in (
+            (("1.5", "0"), {"height": 299}),
+            (("0.65", "0.65"), {"height": 299, "blockhash": "11" * 32}),
+        ):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(TimeoutError, "snapshot anchor header"):
+                    self.module.wait_for_snapshot_header([*cli, *delays], entry, 1)
+            with self.subTest(entry=entry, reply="timely"):
+                self.module.wait_for_snapshot_header([*cli, "0", "0"], entry, 1)
+
     def test_wait_for_snapshot_header_returns_when_anchor_blockhash_arrives(self):
         attempts: list[str] = []
 
@@ -183,7 +202,7 @@ class BTXFaststartTest(unittest.TestCase):
         original_rpc_json = self.module.rpc_json
         original_sleep = self.module.time.sleep
         try:
-            def fake_run(cmd, stdout=None, stderr=None, text=None):
+            def fake_run(cmd, stdout=None, stderr=None, text=None, timeout=None):
                 attempts.append(cmd[-1])
 
                 class Result:
@@ -191,7 +210,7 @@ class BTXFaststartTest(unittest.TestCase):
 
                 return Result()
 
-            def fake_rpc_json(cmd, method, *params):
+            def fake_rpc_json(cmd, method, *params, timeout=None):
                 self.assertEqual(method, "getblockchaininfo")
                 return {"headers": 299}
 
@@ -214,21 +233,25 @@ class BTXFaststartTest(unittest.TestCase):
     def test_wait_for_snapshot_header_times_out_when_height_never_arrives(self):
         original_rpc_json = self.module.rpc_json
         original_time = self.module.time.time
+        original_monotonic = self.module.time.monotonic
         original_sleep = self.module.time.sleep
         try:
             now = {"value": 0}
 
-            def fake_rpc_json(cmd, method, *params):
+            def fake_rpc_json(cmd, method, *params, timeout=None):
                 self.assertEqual(method, "getblockchaininfo")
                 return {"headers": 42}
 
             def fake_time():
-                now["value"] += 1
                 return now["value"]
+
+            def fake_sleep(seconds):
+                now["value"] += seconds
 
             self.module.rpc_json = fake_rpc_json
             self.module.time.time = fake_time
-            self.module.time.sleep = lambda _: None
+            self.module.time.monotonic = fake_time
+            self.module.time.sleep = fake_sleep
 
             with self.assertRaisesRegex(TimeoutError, "snapshot anchor header"):
                 self.module.wait_for_snapshot_header(
@@ -239,6 +262,7 @@ class BTXFaststartTest(unittest.TestCase):
         finally:
             self.module.rpc_json = original_rpc_json
             self.module.time.time = original_time
+            self.module.time.monotonic = original_monotonic
             self.module.time.sleep = original_sleep
 
     def test_mirrored_cli_rpc_args_copies_rpc_connection_overrides(self):
