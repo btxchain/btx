@@ -309,7 +309,7 @@ def main(argv=None):
     for name in ('down','refund','balances'):sub.add_parser(name).add_argument('--dir',required=True)
     args=p.parse_args(argv)
     if args.command=='up':
-        args.btxd=str(Path(args.btxd).resolve())
+        args.btxd=str(Path(shutil.which(args.btxd) or args.btxd).resolve())
         for tool in ('bitcoind','litecoind'):setattr(args,tool,shutil.which(getattr(args,tool)) or getattr(args,tool))
         return up(args)
     return {'down':down,'refund':refund,'balances':balances}[args.command](args)
