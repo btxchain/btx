@@ -130,7 +130,9 @@ def make_macho(defined=(), undefined=(), stabs=(), extra=b""):
     return header + symtab + entries + bytes(strtab) + extra
 
 
-def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links=(), hardlinks=()):
+def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links=(), hardlinks=(),
+              file_modes=None):
+    file_modes = {} if file_modes is None else file_modes
     with tarfile.open(archive, "w:gz") as handle:
         for name in dirs:
             info = tarfile.TarInfo(name)
@@ -145,7 +147,7 @@ def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links
         for name, payload in files.items():
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.uid, info.gid, info.uname, info.gname = (
-                len(payload), mode, uid, uid, uname, uname)
+                len(payload), file_modes.get(name, mode), uid, uid, uname, uname)
             handle.addfile(info, io.BytesIO(payload))
 
 
@@ -521,7 +523,8 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def _gate(self, files, **kwargs):
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
-        tar_kwargs = {k: kwargs.pop(k) for k in ("uid", "uname", "mode", "dirs", "links") if k in kwargs}
+        tar_kwargs = {k: kwargs.pop(k) for k in ("uid", "uname", "mode", "dirs", "links", "file_modes")
+                      if k in kwargs}
         write_tar(archive, files, **tar_kwargs)
         return self.mod.verify_archive(archive, launch=False, **kwargs)
 
@@ -547,6 +550,19 @@ class ArchiveContentGateTest(unittest.TestCase):
         self._gate({"btx-0.35.0/bin/btxd": wrapper,
                     "btx-0.35.0/libexec/btxd.real": self._btxd(),
                     "btx-0.35.0/lib/libssl.so.3": self._libssl()})
+
+    def test_packaged_tar_launchers_must_be_executable(self) -> None:
+        root = "btx-0.35.0"
+        files = {f"{root}/lib/libssl.so.3": self._libssl()}
+        for tool in ("btxd", "btx-cli"):
+            files[f"{root}/bin/{tool}"] = f'#!/bin/sh\nexec "$SELF_DIR/../libexec/{tool}.real" "$@"\n'.encode()
+            files[f"{root}/libexec/{tool}.real"] = self._btxd()
+        self.assertIn("+contents", self._gate(files))
+        for tool in ("btxd", "btx-cli"):
+            with self.subTest(tool=tool):
+                name = f"{root}/bin/{tool}"
+                text = self._problems(files, file_modes={name: 0o644})
+                self.assertIn(f"{name}: launcher is not executable by its owner", text)
 
     def test_openssl_from_host_above_floor_fails_without_a_bundled_copy(self) -> None:
         text = self._problems({"btx-0.35.0/bin/btxd": self._btxd()})

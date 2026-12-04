@@ -77,6 +77,7 @@ import posixpath
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1152,6 +1153,7 @@ def archive_member_problems(archive: Path) -> list[str]:
     extracted. Python < 3.12 has no extraction filter.
     """
     entries: list[tuple[str, str, int, int | None, int | None, str]] = []  # name, kind, mode, uid, gid, owner
+    problems = []
     if archive.name.lower().endswith(".zip"):
         try:
             with zipfile.ZipFile(archive) as handle:
@@ -1178,6 +1180,11 @@ def archive_member_problems(archive: Path) -> list[str]:
             seen.add(name)
             if member.isfile():
                 regular.add(name)
+                directory, filename = posixpath.split(name)
+                if (posixpath.basename(directory) == "bin"
+                        and filename in {"btxd", "btx-cli"}
+                        and not member.mode & stat.S_IXUSR):
+                    problems.append(f"{name}: launcher is not executable by its owner")
             if member.issym() or member.islnk():
                 # A symlink target is relative to its directory; a hard link names a member.
                 base = posixpath.dirname(name) if member.issym() else ""
@@ -1219,7 +1226,6 @@ def archive_member_problems(archive: Path) -> list[str]:
         if name.startswith("/") or ".." in name.split("/"):
             raise VerifyError(f"{archive}: unsafe member name {name}")
 
-    problems = []
     owners = sorted({owner for _, _, _, uid, gid, owner in entries if (uid, gid) not in ((0, 0), (None, None))})
     if owners:
         count = sum(1 for e in entries if (e[3], e[4]) not in ((0, 0), (None, None)))
