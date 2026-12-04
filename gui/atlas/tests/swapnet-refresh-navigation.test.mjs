@@ -37,7 +37,7 @@ function mount(t, overrides = {}) {
   const root = swapnetWorkspace({bridge});
   t.after(() => root.dispose());
   return {
-    root, reads, replies,
+    root, reads, replies, bridge,
     async click(name) {
       const target = buttonNamed(root, name);
       assert.ok(target, name);
@@ -157,3 +157,60 @@ test('Markets still loads a known signed offer when a startup diagnostic is busy
   assert.match(ui.root.textContent, /Provider: test-maker/);
   assert.equal(ui.reads.filter(method => method === 'listswappublicoffers').length, 1);
 });
+
+test('wallet choices remain available after navigating while startup reads the wallet list', async t => {
+  const pending = deferred();
+  const ui = mount(t, {listwallets: pending.promise});
+  await ui.click('Quotes');
+  const request = ui.field('Request identifier');
+  request.value = 'unfinished input';
+  pending.resolve(['first', 'second']);
+  await settle();
+
+  const selector = ui.field('Native BTX wallet');
+  assert.deepEqual(selector.children.map(option => option.value), ['', 'first', 'second']);
+  assert.equal(selector.value, '');
+  assert.equal(ui.field('Request identifier'), request);
+  assert.equal(request.value, 'unfinished input');
+
+  const wallets = [];
+  const read = ui.bridge.read.bind(ui.bridge);
+  ui.bridge.read = (method, params, wallet) => {
+    if (method === 'listswappublicoffers') wallets.push(wallet);
+    return read(method, params, wallet);
+  };
+  selector.value = 'second';
+  fire(selector, 'change');
+  await settle();
+  assert.deepEqual(wallets, ['second']);
+  assert.equal(ui.reads.filter(method => method === 'listwallets').length, 1);
+});
+
+test('a single wallet is selected only while the original startup context is current', async t => {
+  const initial = mount(t, {listwallets: ['only']});
+  await settle();
+  assert.equal(initial.field('Native BTX wallet').value, 'only');
+
+  const pending = deferred();
+  const ui = mount(t, {listwallets: pending.promise});
+  await ui.click('Quotes');
+  pending.resolve(['only']);
+  await settle();
+  const selector = ui.field('Native BTX wallet');
+  assert.deepEqual(selector.children.map(option => option.value), ['', 'only']);
+  assert.equal(selector.value, '');
+  assert.ok(ui.field('Request identifier'));
+});
+
+for (const stale of ['disposal', 'connection change']) {
+  test(`a wallet list received after ${stale} cannot update the old workspace`, async t => {
+    const pending = deferred();
+    const ui = mount(t, {listwallets: pending.promise});
+    if (stale === 'disposal') ui.root.dispose();
+    else ui.bridge.epoch++;
+    pending.resolve(['old wallet']);
+    await settle();
+    assert.deepEqual(ui.field('Native BTX wallet').children.map(option => option.value), ['']);
+    assert.deepEqual(ui.reads, ['listwallets']);
+  });
+}
