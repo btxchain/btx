@@ -331,8 +331,13 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
 
 ChainTestingSetup::~ChainTestingSetup()
 {
+    // Same order as node::Shutdown: join the MatMul verify and recovery
+    // workers while the scheduler still runs, and free peerman before
+    // connman. A verify worker that outlives connman reads it in ForNode.
+    if (m_node.peerman) m_node.peerman->StopBackgroundWorkers();
     if (m_node.scheduler) m_node.scheduler->stop();
     if (m_node.validation_signals) m_node.validation_signals->FlushBackgroundCallbacks();
+    m_node.peerman.reset();
     m_node.connman.reset();
     m_node.banman.reset();
     m_node.addrman.reset();
