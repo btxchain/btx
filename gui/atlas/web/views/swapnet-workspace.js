@@ -134,9 +134,19 @@ export function swapnetWorkspace(app){
   const c=context(),action=controls(c);
   const rid=text('Request identifier',selectedRequest||'');const panel=box('Requester-bound quotes',rid.node);
   const results=el('div',{class:'surface-stack'});let quoteSequence=0;
+  let observedInput=value(rid.input);
+  rid.input.addEventListener('input',()=>{
+   const requestId=value(rid.input);
+   if(requestId===observedInput)return;
+   observedInput=requestId;
+   quoteSequence++;
+   results.replaceChildren(note('Refresh quotes to read this request.'));
+  });
   const load=async()=>{
-   const generation=++quoteSequence;
-   try{selectedRequest=value(rid.input);const data=await read('getswapquotes',{request_id:selectedRequest},c);if(generation!==quoteSequence)return;results.replaceChildren();
+   const generation=++quoteSequence,requestId=value(rid.input);
+   observedInput=requestId;selectedRequest=requestId;
+   const currentRequest=()=>generation===quoteSequence&&requestId===value(rid.input)&&current(c);
+   try{const data=await read('getswapquotes',{request_id:requestId},c);if(!currentRequest())return;results.replaceChildren();
     if(!data.declined && !(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
     for(const q of data.quotes||[]){
      const fee=text('Maximum outgoing network fees (input-asset atoms)');
@@ -152,7 +162,7 @@ export function swapnetWorkspace(app){
      results.append(box(`Net floor: ${q.minimum_receive_atoms} output atoms`,note(`Provider: ${q.provider}`),jsonView(q,{open:false}),fee.node,minimum.node,prepare));
     }
     if(data.declined)results.append(jsonView(data.declined,{open:true,title:'Signed provider refusal (native observation)'}));
-   }catch(e){if(generation===quoteSequence&&e?.code!=='STALE_CONTEXT'&&alive)results.replaceChildren(note(e.message,'warning'));}
+   }catch(e){if(currentRequest()&&e?.code!=='STALE_CONTEXT')results.replaceChildren(note(e.message,'warning'));}
   };
   panel.append(action('Refresh quotes',load),results);content.replaceChildren(panel);if(selectedRequest)await load();
  }
