@@ -157,12 +157,16 @@ wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const
         throw JSONRPCError(RPC_INVALID_PARAMETER, err);
     }
     if (!release_id.empty()) q.release_id = release_id;
+    // Ask for the campaign the quote names. The first argument is empty for an
+    // options object and for sign, submit and settlement, whose release_id is
+    // in the frozen quote. A quote without a release_id has no campaign.
+    if (q.release_id.empty()) return q;
     UniValue helper;
     std::string helper_err;
     UniValue params(UniValue::VARR);
-    if (!release_id.empty()) params.push_back(release_id);
+    params.push_back(q.release_id);
     if (HelperCall("getmodelrelease", params, helper, helper_err)) {
-        if (!wallet::MergeHelperCampaign(helper, release_id, q)) {
+        if (!wallet::MergeHelperCampaign(helper, q.release_id, q)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "refund_height does not match the signed release campaign");
         }
     }
@@ -1879,7 +1883,7 @@ static RPCHelpMan exportmodelrecovery()
             // lets a funder who kept only release_id/txid still reclaim a failed
             // campaign, instead of needing the preparemodelfunding JSON.
             bool ambiguous = false;
-            if (q.descriptor.empty() && !release_id.empty()) {
+            if (q.descriptor.empty() && !q.release_id.empty()) {
                 std::string found_descriptor;
                 wallet::mapValue_t terms;
                 for (const auto& w : WalletsForObservation(request)) {
@@ -1888,7 +1892,7 @@ static RPCHelpMan exportmodelrecovery()
                     for (const auto& [id, wtx] : w->mapWallet) {
                         (void)id;
                         const auto rit = wtx.mapValue.find("model_release_id");
-                        if (rit == wtx.mapValue.end() || rit->second != release_id) continue;
+                        if (rit == wtx.mapValue.end() || rit->second != q.release_id) continue;
                         const auto dit = wtx.mapValue.find("model_descriptor");
                         if (dit == wtx.mapValue.end() || dit->second.empty()) continue;
                         if (found_descriptor.empty()) {
