@@ -260,7 +260,7 @@ def main():
  try:
   lab=Lab(cfg,a.output);lab.preflight()
   previous_scenario = None
-  for case in cfg['cases']:
+  for index, case in enumerate(cfg['cases']):
    try:
     if previous_scenario == 'pause':
      for node in (lab.a, lab.b):
@@ -268,7 +268,14 @@ def main():
      lab.record('lab_maker_mode_restored', case=case['name'])
     report['tests'][case['name']] = lab.run_case(case)
     previous_scenario = case.get('scenario', 'settle')
-   except Exception as e:report['tests'][case['name']]={'status':'FAIL','error':str(e)};break
+   except Exception as e:
+    report['tests'][case['name']] = {'status': 'FAIL', 'error': str(e)}
+    for remaining in cfg['cases'][index + 1:]:
+     report['tests'][remaining['name']] = {
+      'status': 'NOT_RUN',
+      'reason': f"Qualification stopped after case {case['name']} failed.",
+     }
+    break
  except Exception as e:report['preflight']={'status':'FAIL','error':str(e)}
  for name in UNTESTED_GATES:
   report['tests'][name]={'status':'NOT_RUN','reason':'This script does not establish this gate; no success is inferred from settlement.'}
