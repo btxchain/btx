@@ -622,5 +622,35 @@ class ReleaseBundleManifestTest(unittest.TestCase):
                 )
 
 
+    def test_retry_collection_after_archive_gate_failure(self):
+        from verify_release_btxd_test import ZMQ_HELP, make_elf, write_tar
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-29.2-x86_64-linux-gnu.tar.gz"
+            bundle = root / "bundle"
+            args = [
+                "--output-dir", str(bundle), "--source", str(archive),
+                "--required-platform", "linux-x86_64",
+            ]
+            archive.write_bytes(b"not a tarball")
+            with self.assertRaisesRegex(Exception, "not a readable shippable archive|not a recognized archive"):
+                self.module.main(args)
+            self.assertFalse(bundle.exists() and any(bundle.iterdir()))
+
+            write_tar(archive, {
+                "btx-29.2/bin/btxd": make_elf(
+                    ["libzmq.so.5", "libc.so.6"],
+                    verneed={"libc.so.6": ["GLIBC_2.38"]},
+                    extra=ZMQ_HELP,
+                ),
+            })
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main(args), 0)
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertTrue((bundle / "btx-release-manifest.json").is_file())
+            self.assertTrue((bundle / "SHA256SUMS").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

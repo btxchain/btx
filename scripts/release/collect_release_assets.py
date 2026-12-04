@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Iterable
 
 
@@ -612,29 +613,38 @@ def main(argv: list[str]) -> int:
     ensure_empty_dir(bundle_dir)
 
     source_assets = find_source_assets(args.source, args.required_platform)
-    # Reject a mismatched snapshot before copying any platform archives.
-    snapshot_assets = stage_snapshot_artifacts(args, bundle_dir)
-    staged_assets = [(source, stage_file(path, bundle_dir)) for source, path in source_assets]
-    staged_assets.extend(snapshot_assets)
-    attestation_staged, attestation_assets = stage_attestation_artifacts(
-        list(args.attestations_dir),
-        bundle_dir,
-    )
-    staged_assets.extend(attestation_staged)
+    # Keep rejected inputs out of the output directory so the caller can retry.
+    with tempfile.TemporaryDirectory(prefix=".btx-release-stage-", dir=bundle_dir) as staging:
+        staging_dir = Path(staging)
+        # Reject a mismatched snapshot before copying any platform archives.
+        snapshot_assets = stage_snapshot_artifacts(args, staging_dir)
+        staged_assets = [(source, stage_file(path, staging_dir)) for source, path in source_assets]
+        staged_assets.extend(snapshot_assets)
+        attestation_staged, attestation_assets = stage_attestation_artifacts(
+            list(args.attestations_dir),
+            staging_dir,
+        )
+        staged_assets.extend(attestation_staged)
+
+        manifest = build_manifest(
+            args,
+            staged_assets,
+            staging_dir / args.release_manifest_name,
+            args.checksum_name,
+            attestation_assets=attestation_assets,
+        )
+        validate_required_platforms(
+            manifest["platform_assets"],
+            args.required_platform,
+        )
+        verify_staged_primary_archives(staged_assets)
+        for _, asset in staged_assets:
+            destination = bundle_dir / asset.name
+            if destination.exists():
+                raise FileExistsError(f"Duplicate bundle asset name: {destination.name}")
+            asset.rename(destination)
 
     release_manifest_path = bundle_dir / args.release_manifest_name
-    manifest = build_manifest(
-        args,
-        staged_assets,
-        release_manifest_path,
-        args.checksum_name,
-        attestation_assets=attestation_assets,
-    )
-    validate_required_platforms(
-        manifest["platform_assets"],
-        args.required_platform,
-    )
-    verify_staged_primary_archives(staged_assets)
     release_manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     checksum_path = bundle_dir / args.checksum_name
