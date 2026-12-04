@@ -377,8 +377,6 @@ provision_address_if_needed() {
   printf 'Provisioned mining wallet/address; wallet: %s address_file: %s\n' "${WALLET}" "${ADDRESS_FILE}"
 }
 
-provision_address_if_needed
-
 PIDFILE="${RESULTS_DIR}/live-mining-loop.pid"
 OUT="${RESULTS_DIR}/live-mining-agent.out"
 ERR="${RESULTS_DIR}/live-mining-agent.err"
@@ -391,6 +389,8 @@ if [[ -f "${PIDFILE}" ]]; then
   fi
   rm -f "${PIDFILE}"
 fi
+
+provision_address_if_needed
 
 cmd=("${SCRIPT_DIR}/live-mining-loop.sh")
 if [[ -n "${DATADIR}" ]]; then
