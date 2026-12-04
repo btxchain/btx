@@ -75,6 +75,9 @@ def local_evm_chain(miner):
  if int(miner.call('eth_chainId'),16)==31337:return True
  return str(miner.call('web3_clientVersion')).startswith('anvil/')
 
+REPORT_FILE = 'NATIVE_LIFECYCLE_REPORT.json'
+EVENTS_FILE = 'events.json'
+
 UNTESTED_GATES = ('refund_matrix', 'reorg_before_after_secret', 'exact_four_wallet_balance_reconciliation', 'cross_platform')
 
 class Lab:
@@ -82,7 +85,7 @@ class Lab:
   self.cfg=cfg;self.out=out;self.a=RPC(cfg['a']);self.b=RPC(cfg['b']);self.miners={k:RPC(v) for k,v in cfg['miners'].items()};self.events=[]
  def record(self,event,**values):
   self.events.append({'time':time.time(),'event':event,**values})
-  (self.out/'events.json').write_text(json.dumps(self.events,indent=2,default=str))
+  (self.out/EVENTS_FILE).write_text(json.dumps(self.events,indent=2,default=str))
  def validate_case_plan(self):
   cases = self.cfg.get('cases')
   if not isinstance(cases, list) or not cases:
@@ -253,12 +256,10 @@ class Lab:
   self.record('settled',case=case['name'],initiator=left,responder=right,receipt=exported)
   return {'status':'PASS','swap_id':sid,'evidence':'Actual node settlement states and original funding operation records; balance/reorg qualification remains separately required.'}
 
-def main():
- p=argparse.ArgumentParser();p.add_argument('--lab',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
- cfg=json.loads(a.lab.read_text());a.output.mkdir(parents=True,exist_ok=True)
+def qualify(cfg, output):
  report={'schema_version':1,'tests':{},'complete':False,'production_authorized':False,'test_driver':'real local RPC; no mocked chain substitution'}
  try:
-  lab=Lab(cfg,a.output);lab.preflight()
+  lab=Lab(cfg,output);lab.preflight()
   previous_scenario = None
   for index, case in enumerate(cfg['cases']):
    try:
@@ -279,6 +280,27 @@ def main():
  except Exception as e:report['preflight']={'status':'FAIL','error':str(e)}
  for name in UNTESTED_GATES:
   report['tests'][name]={'status':'NOT_RUN','reason':'This script does not establish this gate; no success is inferred from settlement.'}
- (a.output/'NATIVE_LIFECYCLE_REPORT.json').write_text(json.dumps(report,indent=2,default=str))
+ (output/REPORT_FILE).write_text(json.dumps(report,indent=2,default=str))
  print(json.dumps(report,indent=2,default=str));return 2
+def main():
+ p = argparse.ArgumentParser()
+ p.add_argument('--lab', type=Path, required=True)
+ p.add_argument('--output', type=Path, required=True, help='Fresh results directory for this attempt')
+ a = p.parse_args()
+ cfg = json.loads(a.lab.read_text())
+ a.output.mkdir(parents=True, exist_ok=True)
+ marker = a.output / '.qualification-in-progress'
+ try:
+  marker.touch(exist_ok=False)
+ except FileExistsError:
+  p.error('Qualification output is already reserved. Choose a fresh --output directory.')
+ try:
+  for name in (REPORT_FILE, EVENTS_FILE):
+   result = a.output / name
+   if result.exists() or result.is_symlink():
+    p.error(f'Qualification output already contains {name}. Choose a fresh --output directory.')
+  return qualify(cfg, a.output)
+ finally:
+  marker.unlink()
+
 if __name__=='__main__':raise SystemExit(main())

@@ -1,5 +1,6 @@
 """Check the qualification runner's restart verdict with controlled participants."""
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -125,8 +126,6 @@ if __name__ == '__main__':
 
 
 def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypatch):
-    import json
-
     from swapnet.market_lifecycle import Participation
 
     main = Lab.run_case.__globals__['main']
@@ -179,12 +178,12 @@ def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypa
     monkeypatch.setitem(main.__globals__, 'RPC', FixtureNode)
     monkeypatch.setattr(Lab, 'start', start)
     observed = []
-    for names in (
+    for index, names in enumerate((
         ['pause', 'settle'],
         ['settle', 'pause'],
         ['settle'],
         ['settle', 'forced-failure', 'later-restart', 'later-offer'],
-    ):
+    )):
         cfg = {'a': {}, 'b': {}, 'miners': {}, 'cases': [
             {'name': name, 'scenario': 'pause' if name == 'pause' else 'settle'} for name in names],
             'candidate_build': {'btxd': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -192,7 +191,7 @@ def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypa
         config.write_text(json.dumps(cfg))
         trace.clear()
         nodes.clear()
-        output = tmp_path / 'output'
+        output = tmp_path / f'output-{index}'
         monkeypatch.setattr(sys, 'argv', ['live_market.py', '--lab', str(config), '--output', str(output)])
         assert main() == 2
         report = json.loads((output / 'NATIVE_LIFECYCLE_REPORT.json').read_text())
@@ -214,3 +213,64 @@ def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypa
     for gate in ('refund_matrix', 'reorg_before_after_secret',
                  'exact_four_wallet_balance_reconciliation', 'cross_platform'):
         assert report['tests'][gate]['status'] == 'NOT_RUN'
+
+
+def test_main_preserves_qualification_result_directories(tmp_path, monkeypatch, capsys):
+    main = Lab.run_case.__globals__['main']
+    config = tmp_path / 'lab.json'
+    config.write_text(json.dumps({'a': {}, 'b': {}, 'miners': {}, 'cases': []}))
+    calls = Mock()
+
+    def fake_rpc(cfg):
+        calls('create RPC')
+        return Mock()
+
+    def preflight(lab):
+        calls('preflight')
+        raise RuntimeError('fixture preflight failure')
+
+    monkeypatch.setitem(main.__globals__, 'RPC', fake_rpc)
+    monkeypatch.setattr(Lab, 'preflight', preflight)
+
+    def run(output):
+        monkeypatch.setattr(sys, 'argv', ['live_market.py', '--lab', str(config), '--output', str(output)])
+        try:
+            return main()
+        except SystemExit as error:
+            return error.code
+
+    files = {
+        'NATIVE_LIFECYCLE_REPORT.json': b'{"tests":{"original":{"status":"PASS"}}}\n',
+        'events.json': b'[{"event":"original_settled"}]\n',
+    }
+    for index, names in enumerate((tuple(files), ('events.json',), ('NATIVE_LIFECYCLE_REPORT.json',),
+                                   ('.qualification-in-progress',))):
+        output = tmp_path / f'used-{index}'
+        output.mkdir()
+        original = {name: files.get(name, b'') for name in names}
+        for name, contents in original.items():
+            (output / name).write_bytes(contents)
+
+        assert run(output) == 2
+        captured = capsys.readouterr()
+        actual = {path.name: path.read_bytes() for path in output.iterdir()}
+        with capsys.disabled():
+            print('existing files:', sorted(original), 'files after:', sorted(actual),
+                  'original bytes retained:', actual == original, 'lab activity:', calls.call_count)
+        assert actual == original
+        calls.assert_not_called()
+        assert 'fresh --output directory' in captured.err
+
+    fresh = tmp_path / 'fresh'
+    fresh.mkdir()
+    notes = fresh / 'notes.txt'
+    notes.write_text('keep this note')
+    assert run(fresh) == 2
+    report = json.loads((fresh / 'NATIVE_LIFECYCLE_REPORT.json').read_text())
+    print('fresh result:', report['preflight'], 'lab activity:', calls.call_count)
+    assert report['preflight'] == {'status': 'FAIL', 'error': 'fixture preflight failure'}
+    assert report['complete'] is False
+    assert report['production_authorized'] is False
+    assert calls.call_count == 3
+    assert sorted(path.name for path in fresh.iterdir()) == ['NATIVE_LIFECYCLE_REPORT.json', 'notes.txt']
+    assert notes.read_text() == 'keep this note'
