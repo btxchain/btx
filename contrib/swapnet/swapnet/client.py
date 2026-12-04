@@ -7,6 +7,11 @@ from .rpcclient import LocalRPC
 from .errors import SwapError,require
 from .canonical import atoms,hex32
 
+def _sleep_until_next_poll(deadline: float, interval: float) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        time.sleep(min(interval, remaining))
+
 @dataclass
 class SwapNetClient:
     rpc: LocalRPC
@@ -24,7 +29,7 @@ class SwapNetClient:
         while time.monotonic()<end:
             result=self.call('getswapquotes',{'request_id':request['request_id']})['quotes']
             if result:return sorted(result,key=lambda q:int(q['minimum_receive_atoms']),reverse=True)
-            time.sleep(1)
+            _sleep_until_next_poll(end, 1)
         return []
     def accept(self,quote:dict,mandate_id:str,max_local_fee_atoms:str,*,minimum_receive_atoms:str,
                refund_fee_atoms:str,claim_fee_atoms:str|None=None)->dict:
@@ -40,7 +45,7 @@ class SwapNetClient:
         while time.monotonic()<end:
             state=self.call('getswap',{'swap_id':swap_id})
             if state['stage'] in {'complete','refunded','cancelled','rejected'}:return state
-            time.sleep(poll_seconds)
+            _sleep_until_next_poll(end, poll_seconds)
         raise SwapError('POLL_TIMEOUT','Swap remains durable; query its ID rather than accepting a fresh quote')
 
 PUBLIC_METHODS=frozenset({
