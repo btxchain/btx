@@ -14,7 +14,7 @@ library fails here first.
 
 Per root filesystem it unpacks the archive, requires `btxd -version` to exit 0,
 starts a regtest node, requires `getblockchaininfo` to report chain "regtest",
-sends `stop` and waits until the RPC no longer answers. A node that is still
+sends `stop` and waits for the daemon to exit and remove its PID file. A node that is still
 running after a failed step is stopped before the script leaves; when --timeout
 ends a run, a second command in the same root stops it. Pass the exact file that
 will be published; an archive that relies on host libraries is expected to fail.
@@ -35,7 +35,7 @@ The start runs with an empty environment apart from PATH and a HOME inside its
 datadir, so nothing is left in the image afterwards.
 
 Arguments for btxd beyond the regtest defaults go after --btxd-arg (repeatable;
-an argument cannot contain spaces).
+an argument cannot contain spaces). The gate uses its own PID file.
 Run it once with --btxd-arg=-swapnet=0 and once with --btxd-arg=-swapnet=1: a
 -swapnet=1 node that cannot start SwapNet stops during init and fails the start.
 """
@@ -62,6 +62,7 @@ datadir=${BTX_GATE_DATADIR:-/tmp/btx-gate-datadir}
 port=${BTX_GATE_RPCPORT:-18943}
 btxd="$prefix/bin/btxd"
 cli="$prefix/bin/btx-cli"
+pidfile="$datadir/regtest/btxd.pid"
 started=0
 stop_node() { "$cli" -regtest -rpcport="$port" -datadir="$datadir" stop > /dev/null 2>&1; }
 cleanup() {
@@ -72,7 +73,7 @@ cleanup() {
     while [ "$n" -lt 20 ] && "$cli" -regtest -rpcport="$port" -datadir="$datadir" getblockcount > /dev/null 2>&1; do
       n=$((n + 1)); sleep 1
     done
-    pid=$(cat "$datadir"/regtest/btxd.pid 2> /dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && kill "$pid" 2> /dev/null
+    pid=$(cat "$pidfile" 2> /dev/null) && [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && kill "$pid" 2> /dev/null
   fi
   exit "$rc"
 }
@@ -84,7 +85,7 @@ if [ "$rc" -ne 0 ]; then
   echo "step=-version exit=$rc"; echo "$out" | tail -n 6; exit 22
 fi
 "$btxd" -regtest=1 -autoupdate=0 -listen=0 -dnsseed=0 -rpcport="$port" -port=$((port + 1)) \
-  -datadir="$datadir" ${BTX_GATE_ARGS:-} -daemon > "$datadir/start.out" 2>&1; rc=$?
+  -datadir="$datadir" ${BTX_GATE_ARGS:-} -pid="$pidfile" -daemon > "$datadir/start.out" 2>&1; rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "step=start exit=$rc"; tail -n 6 "$datadir/start.out"; exit 23
 fi
@@ -102,12 +103,16 @@ case "$info" in
      grep -E "SwapNet: startup failed|Error: |error: " "$datadir/regtest/debug.log" 2> /dev/null | tail -n 3
      tail -n 6 "$datadir/regtest/debug.log" 2> /dev/null; exit 24 ;;
 esac
+pid=$(cat "$pidfile" 2> /dev/null)
+if ! [ "$pid" -gt 1 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then
+  echo "step=stop no running daemon recorded in the gate PID file"
+  exit 25
+fi
 stop_node
 n=0
-while "$cli" -regtest -rpcport="$port" -datadir="$datadir" getblockcount > /dev/null 2>&1; do
-  n=$((n + 1))
-  if [ "$n" -ge "${BTX_GATE_STOP_WAIT:-60}" ]; then echo "step=stop btxd still answering after ${n}s"; exit 25; fi
-  sleep 1
+while [ -e "$pidfile" ] || kill -0 "$pid" 2>/dev/null; do
+  if [ "$n" -ge "${BTX_GATE_STOP_WAIT:-60}" ]; then echo "step=stop btxd did not finish shutdown after ${n}s"; exit 25; fi
+  n=$((n + 1)); sleep 1
 done
 started=0
 echo "gate-ok"
