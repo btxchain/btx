@@ -747,6 +747,90 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(summary["mining_results_dir"], str(results_dir))
             self.assertEqual(errors.getvalue(), "command output\ncommand output\n")
 
+    def test_standalone_miner_uses_installed_supervisor_pair(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(
+                root,
+                extra_files={
+                    "contrib/faststart/btx-faststart.py": "# installed faststart\n",
+                    "contrib/mining/start-live-mining.sh": "#!/bin/sh\n",
+                    "contrib/mining/stop-live-mining.sh": "#!/bin/sh\n",
+                },
+            )
+            manifest_path = self._write_manifest(root, archive_path)
+            standalone = root / "standalone"
+            standalone.mkdir()
+            install_dir = root / "install"
+            installed = install_dir / "btx-29.2"
+            calls = []
+            output = io.StringIO()
+
+            def launch(command, *, json_mode):
+                script = pathlib.Path(command[1] if command[0] == sys.executable else command[0])
+                self.assertTrue(script.is_file(), f"missing handoff script: {script.name}")
+                calls.append(script)
+
+            def wait_for_sync(command):
+                self.assertEqual(pathlib.Path(command[0]), installed / "bin/btx-cli")
+                calls.append("sync")
+
+            with mock.patch.object(self.module, "SCRIPT_DIR", standalone), \
+                    mock.patch.object(self.module, "run_logged_subprocess", side_effect=launch), \
+                    mock.patch.object(self.module, "wait_for_mining_sync", side_effect=wait_for_sync), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(self.module.main([
+                    "--release-manifest", str(manifest_path),
+                    "--platform", "linux-x86_64",
+                    "--install-dir", str(install_dir),
+                    "--datadir", str(root / "node"),
+                    "--chain", "regtest",
+                    "--preset", "miner",
+                    "--start-mining",
+                    "--json",
+                ]), 0)
+            mining_dir = installed / "contrib/mining"
+            self.assertEqual(calls, [installed / "contrib/faststart/btx-faststart.py",
+                                     "sync", mining_dir / "start-live-mining.sh"])
+            summary = json.loads(output.getvalue())
+            self.assertEqual(pathlib.Path(summary["stop_live_mining_command"][0]),
+                             mining_dir / "stop-live-mining.sh")
+
+    def test_standalone_incomplete_mining_pair_preserves_bootstrap_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(
+                root,
+                extra_files={
+                    "contrib/faststart/btx-faststart.py": "# installed faststart\n",
+                    "contrib/mining/start-live-mining.sh": "#!/bin/sh\n",
+                },
+            )
+            manifest_path = self._write_manifest(root, archive_path)
+            args = [
+                "--release-manifest", str(manifest_path),
+                "--platform", "linux-x86_64",
+                "--datadir", str(root / "node"),
+                "--chain", "regtest",
+                "--preset", "miner",
+                "--json",
+            ]
+            output = io.StringIO()
+            with mock.patch.object(self.module, "SCRIPT_DIR", root / "standalone"), \
+                    mock.patch.object(self.module, "run_logged_subprocess") as launch, \
+                    mock.patch.object(self.module, "wait_for_mining_sync") as sync, \
+                    contextlib.redirect_stdout(output):
+                with self.assertRaisesRegex(FileNotFoundError, "Could not find a matching"):
+                    self.module.main([*args, "--install-dir", str(root / "requested"), "--start-mining"])
+                launch.assert_not_called()
+                sync.assert_not_called()
+                self.assertEqual(self.module.main([*args, "--install-dir", str(root / "bootstrap")]), 0)
+                launch.assert_called_once()
+                sync.assert_not_called()
+            summary = json.loads(output.getvalue())
+            self.assertNotIn("start_live_mining_command", summary)
+            self.assertNotIn("stop_live_mining_command", summary)
+
     def test_start_mining_rejects_incompatible_modes(self):
         cases = (
             ["--start-mining"],

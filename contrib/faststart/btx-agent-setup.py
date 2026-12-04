@@ -565,6 +565,18 @@ def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
     )
 
 
+def find_mining_helper_dir(install_dir: Path, btxd_path: Path) -> Path | None:
+    """Prefer a start/stop pair bundled with the selected daemon."""
+    for directory in (
+        btxd_path.parent.parent / "contrib" / "mining",
+        install_dir / "contrib" / "mining",
+        SCRIPT_DIR.parent / "mining",
+    ):
+        if (directory / "start-live-mining.sh").is_file() and (directory / "stop-live-mining.sh").is_file():
+            return directory
+    return None
+
+
 def run_logged_subprocess(cmd: list[str], *, json_mode: bool) -> None:
     if not json_mode:
         subprocess.run(cmd, check=True)
@@ -916,27 +928,34 @@ def main(argv: list[str]) -> int:
         summary["faststart_conf"] = str(faststart_conf)
         summary["faststart_command"] = faststart_cmd
         if args.preset == "miner":
+            mining_helper_dir = find_mining_helper_dir(install_dir, btxd_path)
+            if args.start_mining and mining_helper_dir is None:
+                raise FileNotFoundError(
+                    "Could not find a matching start-live-mining.sh and stop-live-mining.sh pair "
+                    "in the installation or the installer checkout"
+                )
             results_dir = absolute_path(
                 Path(args.mining_results_dir).expanduser()
                 if args.mining_results_dir
                 else datadir / "mining-ops"
             )
             summary["mining_results_dir"] = str(results_dir)
-            summary["start_live_mining_command"] = [
-                str(SCRIPT_DIR.parent / "mining" / "start-live-mining.sh"),
-                f"--datadir={datadir}",
-                f"--conf={faststart_conf}",
-                f"--chain={args.chain}",
-                f"--cli={btx_cli_path}",
-                f"--daemon={btxd_path}",
-                f"--wallet={args.mining_wallet}",
-                f"--results-dir={results_dir}",
-                *validated_mining_args,
-            ]
-            summary["stop_live_mining_command"] = [
-                str(SCRIPT_DIR.parent / "mining" / "stop-live-mining.sh"),
-                f"--results-dir={results_dir}",
-            ]
+            if mining_helper_dir is not None:
+                summary["start_live_mining_command"] = [
+                    str(mining_helper_dir / "start-live-mining.sh"),
+                    f"--datadir={datadir}",
+                    f"--conf={faststart_conf}",
+                    f"--chain={args.chain}",
+                    f"--cli={btx_cli_path}",
+                    f"--daemon={btxd_path}",
+                    f"--wallet={args.mining_wallet}",
+                    f"--results-dir={results_dir}",
+                    *validated_mining_args,
+                ]
+                summary["stop_live_mining_command"] = [
+                    str(mining_helper_dir / "stop-live-mining.sh"),
+                    f"--results-dir={results_dir}",
+                ]
         run_logged_subprocess(faststart_cmd, json_mode=args.json)
         if args.start_mining:
             mining_sync_cmd = [
