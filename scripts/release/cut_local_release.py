@@ -64,7 +64,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         required=True,
-        help="Fresh output directory where the final release bundle will be staged.",
+        help="Fresh output directory where the final release bundle will be staged. Relative to the caller.",
     )
     parser.add_argument(
         "--platform-spec",
@@ -336,6 +336,7 @@ def main(argv: list[str]) -> int:
     repo_root = Path(args.repo_root).resolve()
     source_root = Path(args.source_root).resolve() if args.source_root else repo_root
     bundle_dir = Path(args.bundle_dir).resolve()
+    args.bundle_dir = str(bundle_dir)
     platform_specs = resolve_platform_specs(list(args.platform_spec))
     platform_ids = [str(spec["platform_id"]) for spec in platform_specs]
 

@@ -8,10 +8,12 @@ import fnmatch
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -275,6 +277,40 @@ class CutReleaseTest(unittest.TestCase):
             summary = json.loads(output.getvalue())
             self.assertEqual(summary["smoke_platform"], "linux-x86_64")
             self.assertTrue(summary["smoke_install_dir"].endswith("bundle-smoke-linux-x86_64"))
+
+
+    def test_relative_bundle_dir_is_shared_by_release_steps(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            repo_root = root / "checkout"
+            self._create_primary_guix_outputs(repo_root, "v29.2")
+            caller = root / "operator"
+            caller.mkdir()
+            bundle = caller / "staged bundle"
+            output = io.StringIO()
+            previous = pathlib.Path.cwd()
+            try:
+                os.chdir(caller)
+                with mock.patch.object(self.module, "run_checked") as run, contextlib.redirect_stdout(output):
+                    result = self.module.main([
+                        "--repo-root", str(repo_root),
+                        "--tag", "v29.2",
+                        "--bundle-dir", bundle.name,
+                        "--smoke-platform", "linux-x86_64",
+                    ])
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(result, 0)
+            self.assertEqual(json.loads(output.getvalue())["bundle_dir"], str(bundle))
+            commands = {pathlib.Path(call.args[0][1]).name: call.args[0] for call in run.call_args_list}
+            for name, flag, expected in (
+                ("collect_release_assets.py", "--output-dir", bundle),
+                ("publish_github_release.py", "--bundle-dir", bundle),
+                ("btx-agent-setup.py", "--release-manifest", bundle / "btx-release-manifest.json"),
+            ):
+                command = commands[name]
+                self.assertEqual(command[command.index(flag) + 1], str(expected), name)
 
 
 if __name__ == "__main__":
