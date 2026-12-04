@@ -244,7 +244,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    snapshot_path = pathlib.Path(args.snapshot)
+    # dumptxoutset otherwise resolves relative paths in the node data directory.
+    snapshot_path = pathlib.Path(args.snapshot).absolute()
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
 
     dump_result = run_dumptxoutset(
