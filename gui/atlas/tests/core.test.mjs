@@ -64,3 +64,21 @@ test('capture requires provenance and actual finite readings',()=>{const c=captu
 test('capture creates measured units not invented connections',()=>{const g=captureGraph(capture());assert.equal(g.nodes.length,2);assert.equal(g.edges.length,1);assert.equal(g.nodes[1].detail.value,.5);});
 test('camera math finite through bounds',()=>{const c=new Camera();for(let i=0;i<100;i++){c.orbit(500,-500);c.zoom(-1000);}assert.ok(c.matrix(1.5).every(Number.isFinite));assert.deepEqual([...multiply(identity(),identity())],[...identity()]);});
 test('camera target projects to centre',()=>{const c=new Camera();const p=project(c.matrix(1.5),[0,0,0],900,600);assert.ok(Math.abs(p[0]-450)<.01);assert.ok(Math.abs(p[1]-300)<.01);});
+
+test('payment URIs use percent encoding for label and message spaces', () => {
+  const uri = makePaymentUri({
+    address,
+    amount: '0.00000001',
+    label: 'Rent July',
+    message: 'Coffee and pastry',
+  });
+  assert.equal(uri, `btx:${address}?amount=0.00000001&label=Rent%20July&message=Coffee%20and%20pastry`);
+});
+
+test('payment URI literal plus escaping and legacy Atlas reads still work', () => {
+  const uri = makePaymentUri({address, label: 'Fees+tax & duty'});
+  assert.match(uri, /Fees%2Btax/);
+  assert.equal(parseBTXUri(uri).label, 'Fees+tax & duty');
+  assert.equal(parseBTXUri(`btx:${address}?label=Earlier+request&message=Fees%2Btax`).label, 'Earlier request');
+  assert.equal(parseBTXUri(`btx:${address}?label=Earlier+request&message=Fees%2Btax`).message, 'Fees+tax');
+});
