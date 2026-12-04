@@ -179,7 +179,12 @@ def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypa
     monkeypatch.setitem(main.__globals__, 'RPC', FixtureNode)
     monkeypatch.setattr(Lab, 'start', start)
     observed = []
-    for names in (['pause', 'settle'], ['settle', 'pause'], ['settle'], ['forced-failure', 'settle']):
+    for names in (
+        ['pause', 'settle'],
+        ['settle', 'pause'],
+        ['settle'],
+        ['settle', 'forced-failure', 'later-restart', 'later-offer'],
+    ):
         cfg = {'a': {}, 'b': {}, 'miners': {}, 'cases': [
             {'name': name, 'scenario': 'pause' if name == 'pause' else 'settle'} for name in names],
             'candidate_build': {'btxd': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -200,5 +205,12 @@ def test_pause_does_not_leak_into_the_next_qualification_case(tmp_path, monkeypa
         ([('pause', 'maker', 'maker'), ('settle', 'maker', 'maker')], ['PASS', 'PASS'], ['maker', 'maker']),
         ([('settle', 'maker', 'maker'), ('pause', 'maker', 'maker')], ['PASS', 'PASS'], ['recovery', 'recovery']),
         ([('settle', 'maker', 'maker')], ['PASS'], ['maker', 'maker']),
-        ([('forced-failure', 'maker', 'maker')], ['FAIL', None], ['maker', 'maker']),
+        ([('settle', 'maker', 'maker'), ('forced-failure', 'maker', 'maker')],
+         ['PASS', 'FAIL', 'NOT_RUN', 'NOT_RUN'], ['maker', 'maker']),
     ]
+    assert report['tests']['forced-failure']['error'] == 'fixture failure before trade'
+    for name in ('later-restart', 'later-offer'):
+        assert 'forced-failure' in report['tests'][name]['reason']
+    for gate in ('refund_matrix', 'reorg_before_after_secret',
+                 'exact_four_wallet_balance_reconciliation', 'cross_platform'):
+        assert report['tests'][gate]['status'] == 'NOT_RUN'
