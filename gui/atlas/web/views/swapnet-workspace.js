@@ -180,9 +180,10 @@ export function swapnetWorkspace(app){
   const localFee=text('Maximum maker outgoing fees (output atoms)'),refundFee=text('Maker refund budget (output atoms)'),claimFee=text('Maker claim budget (input atoms)');
   const mandate=text('Existing maker mandate ID'),hours=text('Market lifetime in hours','24'),sizes=text('Public standard sizes, comma-separated input atoms');
   const kind=el('select',{'aria-label':'Public offer kind'},el('option',{value:'indicative'},'Indicative'),el('option',{value:'firm'},'Reserved firm'));
+  const expiresAt=()=>Math.floor(Date.now()/1000)+Math.floor(Number(value(hours.input))*3600);
   const market=()=>({sell_asset:value(sell.input),buy_asset:value(buy.input),numerator:atomString(value(numerator.input),{positive:true}),
    denominator:atomString(value(denominator.input),{positive:true}),max_input_atoms:atomString(value(maximum.input),{positive:true}),maker_fee_atoms:atomString(value(makerFee.input)),
-   max_receive_network_fee_atoms:atomString(value(receiveFee.input)),expires_at:Math.floor(Date.now()/1000)+Math.floor(Number(value(hours.input))*3600)});
+   max_receive_network_fee_atoms:atomString(value(receiveFee.input)),expires_at:expiresAt()});
   const configure=action('Review maker policy',()=>{try{reviewed('setswapmarket',{market:market(),mandate_id:value(mandate.input),
    max_local_fee_atoms:atomString(value(localFee.input),{positive:true}),refund_fee_atoms:atomString(value(refundFee.input),{positive:true}),
    claim_fee_atoms:atomString(value(claimFee.input),{positive:true}),enabled:true});}catch(e){failure(e);}});
@@ -194,7 +195,7 @@ export function swapnetWorkspace(app){
     const bytes=crypto.getRandomValues(new Uint8Array(32));const nonce=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
     reviewed('createswapmandate',{mandate:{principal:auth.principal,asset:value(buy.input),max_total_atoms:atomString(value(cap.input),{positive:true}),
      max_trade_atoms:atomString(value(tradeCap.input),{positive:true}),max_fee_atoms:atomString(value(localFee.input),{positive:true}),
-     expires_at:market().expires_at,nonce}},r=>{mandate.input.value=r.mandate_id;});
+     expires_at:expiresAt(),nonce}},r=>{mandate.input.value=r.mandate_id;});
    }catch(e){failure(e);}
   });
   const withdrawal=text('Offer identifier to withdraw');
