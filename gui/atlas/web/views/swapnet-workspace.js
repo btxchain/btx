@@ -284,7 +284,18 @@ export function swapnetWorkspace(app){
  root.append(walletRow,nav,status,content,review);
  wallet.addEventListener('change',()=>{selectedRequest=null;auth=null;invalidate();refreshPanel=showMarkets;content.replaceChildren(note('Reading the selected wallet context…'));review.replaceChildren(note(executePending?'Wallet changed. An earlier operation may still be in progress; inspect Activity before retrying.':'Wallet changed. Previously prepared operations must be re-reviewed.'));refresh();});
  root.dispose=()=>{if(!alive)return;invalidate();alive=false;};
- (async()=>{try{const names=await read('listwallets');for(const name of names||[])wallet.append(el('option',{value:name},name));if(names?.length===1)wallet.value=names[0];}catch{}await refresh();})();
+ (async()=>{
+  const startup={...context(),review:reviewSequence};
+  let names;
+  try{names=unwrap(await app.bridge.read('listwallets',[],null));}catch{}
+  // Loaded wallets belong to the connection; switching panels only invalidates auto-selection.
+  if(!alive||app.bridge.epoch!==startup.epoch)return;
+  if(Array.isArray(names)){
+   for(const name of names)wallet.append(el('option',{value:name},name));
+   if(names.length===1&&current(startup))wallet.value=names[0];
+  }
+  await refresh();
+ })();
  // A router can pass a startup link here; it opens only the inert preview form.
  root.openSwapInvitation=uri=>{parseInvitation(uri);invalidate();review.replaceChildren();showPeers(uri);};
  return root;
