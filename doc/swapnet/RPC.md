@@ -92,6 +92,8 @@ Scope: `read`.
 
 - `limit` — optional; integer.
 
+Ongoing swaps are listed before completed, refunded, cancelled, and rejected swaps. The limit applies to the whole result, with swap IDs sorted within each group.
+
 ## getswap
 
 Scope: `read`.
