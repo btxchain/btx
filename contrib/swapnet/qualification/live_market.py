@@ -131,9 +131,16 @@ class Lab:
  def preflight(self):
   self.validate_case_plan()
   build=self.cfg['candidate_build'];binary=Path(build['btxd'])
-  if sha(binary)!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
+  binary_sha = sha(binary)
+  if binary_sha!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
   if not build.get('source_manifest_sha256') or not build.get('build_receipt'):raise RuntimeError('Exact candidate source/build receipt required')
-  if not Path(build['build_receipt']).is_file():raise RuntimeError('Build receipt not present')
+  receipt = Path(build['build_receipt'])
+  if not receipt.is_file():raise RuntimeError('Build receipt not present')
+  identity = {
+   'binary_sha256': binary_sha,
+   'build_receipt_sha256': sha(receipt),
+   'harness_script_sha256': sha(Path(__file__)),
+  }
   participants = [('a', self.a), ('b', self.b)]
   for _, node in participants:
    if node.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest BTX')
@@ -146,6 +153,7 @@ class Lab:
    node.market('setswapmode',{'mode':'maker'})
    self.record('native_identity',node=name,network=node.market('getswapnetworkinfo'),build_sha256=sha(binary))
   self.record('preflight_passed')
+  return identity
  # SwapNet plans a UTXO chain with its target spacing (UTXODriver.clock in
  # swapnet/drivers.py: 600 s for BTC, 150 s for LTC, 90 s for BTX). Mining the chains
  # at the same rate runs a BTC long leg out about 6.7 times faster than planned, so the
@@ -259,7 +267,8 @@ class Lab:
 def qualify(cfg, output):
  report={'schema_version':1,'tests':{},'complete':False,'production_authorized':False,'test_driver':'real local RPC; no mocked chain substitution'}
  try:
-  lab=Lab(cfg,output);lab.preflight()
+  lab=Lab(cfg,output)
+  report['candidate_build'] = lab.preflight()
   previous_scenario = None
   for index, case in enumerate(cfg['cases']):
    try:
