@@ -297,7 +297,13 @@ def balances(args):
             for n,a in accounts.items():
                 if tx['from'].lower()==a:
                     r=x.call('eth_getTransactionReceipt',[tx['hash']])
-                    gas[n]+=int(r['gasUsed'],16)*int(r['effectiveGasPrice'],16);sent[n]+=int(tx['value'],16)
+                    status=r.get('status') if r is not None else None
+                    if status not in ('0x0','0x1'):
+                        raise RuntimeError('Missing or invalid receipt status for '+tx['hash'])
+                    # A revert charges gas but does not transfer transaction value.
+                    gas[n]+=int(r['gasUsed'],16)*int(r['effectiveGasPrice'],16)
+                    if status=='0x1':
+                        sent[n]+=int(tx['value'],16)
     report={'contract_balance':int(x.call('eth_getBalance',[CONTRACT,'latest']),16)}
     for n,a in accounts.items():
         final=int(x.call('eth_getBalance',[a,'latest']),16)

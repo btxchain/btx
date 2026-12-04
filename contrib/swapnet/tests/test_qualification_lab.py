@@ -1,5 +1,6 @@
 """The lab builder writes a lab.json the live market runner accepts, for every pair it offers.
 No node is started here; qualification/lab.py up does that."""
+import json
 import os
 import runpy
 import sys
@@ -203,7 +204,6 @@ def test_ports_are_distinct_and_follow_the_base(tmp_path):
     assert cfg['a']['url'].endswith(':40010') and cfg['miners']['btc']['url'].endswith(':40030')
     assert '-rpcport=40020' in cfg['restart']['b'] and '-wallet=w' in cfg['restart']['b']
 
-
 @pytest.mark.skipif(sys.platform == 'win32', reason='a shell script is not an executable there')
 def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
     def executable(path):
@@ -220,3 +220,64 @@ def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
     for name in ('btxd', './own/btxd'):
         assert LAB['main'](['up', '--pair', 'btc', '--dir', str(tmp_path / 'lab'), '--btxd', name]) == 0
     assert seen == [str(on_path.resolve()), str(explicit.resolve())]
+
+
+@pytest.mark.parametrize('pair', ['eth', 'bsc'])
+@pytest.mark.parametrize('outcome', ['success', 'reverted', 'missing-status'])
+def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, capsys):
+    cfg = config(pair, tmp_path)
+    (tmp_path / 'lab.json').write_text(json.dumps(cfg))
+    a, b = '0x' + '11' * 20, '0x' + '22' * 20
+    initial = 100 * LAB['PAIRS'][pair]['coin']
+    amount = 50_000
+    locked = {'hash': 'lock', 'from': a, 'value': hex(amount)}
+    withdrawal = {'hash': 'withdrawal', 'from': b, 'value': '0x0'}
+    receipts = {
+        'lock': {'status': '0x1', 'gasUsed': '0x1', 'effectiveGasPrice': '0x2'},
+        'withdrawal': {'status': '0x1', 'gasUsed': '0x1', 'effectiveGasPrice': '0x3'},
+    }
+    transactions = [locked, withdrawal]
+    gas_a = 2
+    if outcome != 'success':
+        transactions.append({'hash': 'reverted-lock', 'from': a, 'value': hex(70_000)})
+        receipts['reverted-lock'] = {'gasUsed': '0x1', 'effectiveGasPrice': '0x5'}
+        if outcome == 'reverted':
+            receipts['reverted-lock']['status'] = '0x0'
+        gas_a += 5
+    balances = {a: initial - amount - gas_a, b: initial + amount - 3,
+                LAB['CONTRACT']: 0}
+
+    class ReceiptRPC:
+        def __init__(self, node):
+            self.node = node
+
+        def call(self, method, params=None, wallet=None):
+            if method == 'getswapwalletinfo':
+                assert wallet == 'w'
+                assert self.node in (cfg['a'], cfg['b'])
+                address = a if self.node == cfg['a'] else b
+                return {'foreign_accounts': [{'address': address, 'asset': cfg['cases'][0]['sell_asset']}]}
+            assert self.node == cfg['miners']['evm']
+            if method == 'eth_blockNumber':
+                return '0x1'
+            if method == 'eth_getBlockByNumber':
+                return {'transactions': transactions if params[0] == '0x1' else []}
+            if method == 'eth_getTransactionReceipt':
+                return receipts[params[0]]
+            if method == 'eth_getBalance':
+                return hex(balances[params[0]])
+            pytest.fail(f'Unexpected lab RPC {method}')
+
+    with patch.object(LAB['live_market'], 'RPC', ReceiptRPC):
+        if outcome == 'missing-status':
+            with pytest.raises(RuntimeError, match='receipt status'):
+                LAB['main'](['balances', '--dir', str(tmp_path)])
+            assert capsys.readouterr().out == ''
+            return
+        assert LAB['main'](['balances', '--dir', str(tmp_path)]) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report['value_conserved'] is True
+    assert report['contract_balance'] == 0
+    assert report['a'] == {'locked': amount, 'gas': gas_a, 'received': 0}
+    assert report['b'] == {'locked': 0, 'gas': 3, 'received': amount}
