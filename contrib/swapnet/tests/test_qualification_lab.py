@@ -63,3 +63,21 @@ def test_ports_are_distinct_and_follow_the_base(tmp_path):
     cfg = config('btc', tmp_path, 40000)
     assert cfg['a']['url'].endswith(':40010') and cfg['miners']['btc']['url'].endswith(':40030')
     assert '-rpcport=40020' in cfg['restart']['b'] and '-wallet=w' in cfg['restart']['b']
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='a shell script is not an executable there')
+def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
+    def executable(path):
+        path.parent.mkdir(parents=True)
+        path.write_text('#!/bin/sh\n')
+        path.chmod(0o755)
+        return path
+    on_path = executable(tmp_path / 'bin' / 'btxd')
+    explicit = executable(tmp_path / 'own' / 'btxd')
+    monkeypatch.setenv('PATH', str(on_path.parent) + ':' + str(Path('/usr/bin')))
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    monkeypatch.setitem(LAB['main'].__globals__, 'up', lambda args: seen.append(args.btxd) or 0)
+    for name in ('btxd', './own/btxd'):
+        assert LAB['main'](['up', '--pair', 'btc', '--dir', str(tmp_path / 'lab'), '--btxd', name]) == 0
+    assert seen == [str(on_path.resolve()), str(explicit.resolve())]
