@@ -584,9 +584,12 @@ class Coordinator:
             s['stage']='reconciling';self._save(sid,s,rev)
     def _refund_without_bitcoin(self,sid,s,rev,agr,driver,report):
         # Limit offline recovery to the original, authorized BTX refund before
-        # the counterparty leg was recorded or the secret was exposed.
+        # the counterparty leg was recorded or the secret was exposed. Nothing
+        # below reads the counterparty chain, so a Bitcoin, Litecoin or EVM
+        # counterparty leg whose local client is down qualifies alike.
         own=agr.long_leg
-        if (s['role']!='initiator' or driver.family!='btx' or not agr.short_leg.asset.startswith('btc:')
+        if (s['role']!='initiator' or driver.family!='btx'
+                or Asset.parse(agr.short_leg.asset).family not in {'btc','ltc','evm'}
                 or own.lock_domain!='height' or s['secret_exposed'] or s['refs'].get('b')
                 or s.get('observations',{}).get('b',{}).get('conflicting')
                 or not (s['funding_prepared'] and s['funding_broadcast'] and s['recovery_ready'] and s.get('refund_op'))):
