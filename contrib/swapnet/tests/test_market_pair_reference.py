@@ -12,6 +12,9 @@ from test_public_market import BTC, BTX, NETWORK, NOW, Identity
 
 
 READER = Principal('operator', False)
+OWNER = Principal('operator', True)
+ETH = 'evm:' + 'e' * 64 + ':1:native'
+ETH_COIN = str(10 ** 18)
 
 
 @pytest.fixture
@@ -24,7 +27,7 @@ def market(tmp_path):
         app.close()
 
 
-def add_offers(app, sell_asset, buy_asset, providers):
+def add_offers(app, sell_asset, buy_asset, providers, sell_atoms=UNIT):
     rows = []
     for provider, count, rate in providers:
         for index in range(count):
@@ -32,7 +35,7 @@ def add_offers(app, sell_asset, buy_asset, providers):
             body = {
                 'provider': provider, 'offer_id': offer_id, 'sell_asset': sell_asset,
                 'buy_asset': buy_asset, 'withdrawn': False,
-                'tiers': [{'sell_atoms': UNIT, 'buy_atoms': str(rate)}],
+                'tiers': [{'sell_atoms': sell_atoms, 'buy_atoms': str(rate)}],
             }
             rows.append((provider, offer_id, 1, NOW + 90, dumps({'body': body})))
     # Seed the same stored catalog fields the read API consumes.
@@ -78,3 +81,25 @@ def test_filtered_pair_reference_keeps_distinct_provider_and_directory_rules(mar
     assert reference(market, **query) == [expected_pair(BTX, BTC, 3, '101')]
     assert reference(market) == [expected_pair(BTX, BTC, 3, '101')]
     assert reference(market, sell_asset=BTC, buy_asset=BTX) == []
+
+
+def test_native_evm_sell_offers_vote_with_a_one_coin_tier(market):
+    # One ETH is 10**18 wei. A tier selling one ETH for about 100 BTX votes.
+    add_offers(market, ETH, BTX, [('eth-maker-1', 1, 98 * 10**8), ('eth-maker-2', 1, 100 * 10**8),
+                                  ('eth-maker-3', 1, 102 * 10**8)], sell_atoms=ETH_COIN)
+    assert reference(market, sell_asset=ETH) == [expected_pair(ETH, BTX, 3, str(100 * 10**8))]
+
+
+def test_native_evm_dust_tier_does_not_vote(market):
+    # 10**8 wei is 1e-10 ETH, not one coin.
+    add_offers(market, ETH, BTX, [(f'dust-maker-{i}', 1, 1) for i in range(3)])
+    assert reference(market, sell_asset=ETH) == []
+
+
+def test_evm_pair_reference_prices_one_whole_coin(market):
+    published = market.rpc(OWNER, 'setswappairreference',
+                           {'sell_asset': ETH, 'buy_asset': BTX, 'buy_atoms': str(100 * 10**8)})
+    assert published['buy_atoms_per_coin'] == str(100 * 10**8)
+    record = market.reference_book.records['observer', ETH, BTX]
+    assert record['sell_atoms'] == ETH_COIN
+    assert record['rate'] == 100 * 10**8

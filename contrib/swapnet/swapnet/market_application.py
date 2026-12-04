@@ -19,7 +19,7 @@ from .market_lifecycle import Participation
 from .public_market import PublicMarket,MAX_RECORD
 from .store import apply_script
 from . import node_invites,market_receipts
-from .directory import (DirectoryBook, ReferenceBook, UNIT, agreeing_cluster, dial_endpoint,
+from .directory import (DirectoryBook, ReferenceBook, agreeing_cluster, coin_atoms, dial_endpoint,
                         dialable_endpoint, directory_message, https_contact, mark_sequence,
                         reference_cursor, reference_message, representative_rate)
 
@@ -140,7 +140,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                 for envelope in page['offers']:
                     body=envelope['body']
                     if body.get('withdrawn'):continue
-                    rate=representative_rate(body['tiers'])
+                    try:coin=coin_atoms(body['sell_asset'])
+                    except SwapError:continue
+                    rate=representative_rate(body['tiers'],coin)
                     if rate is None:continue
                     pair=(body['sell_asset'],body['buy_asset'])
                     votes.setdefault(pair,{}).setdefault(body['provider'],rate)
@@ -200,7 +202,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         sequence=mark_sequence(self.reference_book.watermarks.get(ident+'\n'+sell_asset+'\n'+buy_asset,0))+1
         body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
               'issued_at':now,'expires_at':now+600,'sell_asset':sell_asset,'buy_asset':buy_asset,
-              'sell_atoms':UNIT,'buy_atoms':buy_atoms}
+              'sell_atoms':str(coin_atoms(sell_asset)),'buy_atoms':buy_atoms}
         atoms(buy_atoms,positive=True)
         envelope={'body':body,'signature':self.identity.sign(reference_message(body))}
         self.reference_book.ingest(envelope,self.network,now,self.identity.verify)
