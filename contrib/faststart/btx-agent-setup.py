@@ -283,13 +283,17 @@ def download_and_verify_asset(
     *,
     headers: dict[str, str] | None = None,
 ) -> Path:
-    download_to_path(source, destination, headers=headers)
-    if expected_sha256 is not None:
-        actual = sha256_file(destination)
-        if actual.lower() != expected_sha256.lower():
-            raise ValueError(
-                f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
-            )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".btx-download-", dir=destination.parent) as staging_dir:
+        staged = Path(staging_dir) / destination.name
+        download_to_path(source, staged, headers=headers)
+        if expected_sha256 is not None:
+            actual = sha256_file(staged)
+            if actual.lower() != expected_sha256.lower():
+                raise ValueError(
+                    f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
+                )
+        staged.replace(destination)
     return destination
 
 

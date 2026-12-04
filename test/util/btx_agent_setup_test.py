@@ -1238,6 +1238,39 @@ class BTXAgentSetupTest(unittest.TestCase):
                     "00" * 32,
                 )
 
+    def test_failed_asset_refresh_preserves_verified_cache(self):
+        module = self.module
+        for failure in ("interrupted read", "digest mismatch"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                source = root / "verified-release.tar.gz"
+                source.write_bytes(b"original verified archive")
+                original = source.read_bytes()
+                expected = module.sha256_file(source)
+                destination = root / "cache" / "verified-release.tar.gz"
+                module.download_and_verify_asset(str(source), destination, expected)
+
+                if failure == "interrupted read":
+                    response = mock.MagicMock()
+                    response.__enter__.return_value = response
+                    response.read.side_effect = [b"partial", OSError("connection interrupted")]
+                    with mock.patch.object(module, "open_url", return_value=response):
+                        with self.assertRaisesRegex(OSError, "connection interrupted"):
+                            module.download_and_verify_asset("https://example.invalid/archive", destination, expected)
+                else:
+                    source.write_bytes(b"unexpected archive")
+                    with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+                        module.download_and_verify_asset(str(source), destination, expected)
+
+                self.assertEqual(destination.read_bytes(), original)
+                self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+                source.write_bytes(b"replacement verified archive")
+                self.assertEqual(module.download_and_verify_asset(str(source), destination, module.sha256_file(source)),
+                                 destination)
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+                self.assertEqual(list(destination.parent.iterdir()), [destination])
+
     def test_github_asset_download_falls_back_to_curl_on_remote_disconnect(self):
         token = "ghp_argv_must_not_show_this"
         with tempfile.TemporaryDirectory() as tmpdir:
