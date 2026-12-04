@@ -30,7 +30,7 @@ class TradePreviewReviewTest(unittest.TestCase):
         methods=self.apps[1].rpc(self.owner,'getswapcapabilities',{})['methods']
         self.assertEqual([m for m in methods if m['name']=='getswaptradepreview'],
                          [{'name':'getswaptradepreview','scope':'owner'}])
-        self.assertEqual(len(methods),56)
+        self.assertEqual(len(methods),60)
 
     def preview(self):
         offer=self.offer()['body'];self.taker=self.apps[1]
