@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Unit coverage for scripts/release/cut_local_release.py."""
+"""Unit coverage for the local release cutter and its archive handoff."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
 import os
 import pathlib
+import stat
 import sys
+import tarfile
+import zipfile
 import tempfile
 import unittest
 from unittest import mock
@@ -27,6 +31,117 @@ def load_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+class PackageOutputRetryTest(unittest.TestCase):
+    platforms = ("linux-x86_64", "windows-x86_64")
+
+    def setUp(self):
+        path = ROOT / "scripts" / "release" / "package_release_archive.py"
+        spec = importlib.util.spec_from_file_location("package_release_archive", path)
+        assert spec is not None
+        assert spec.loader is not None
+        self.package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.package)
+
+    def package_to(self, output_dir, platform, payload, stdout):
+        archive_format = self.package.PLATFORM_CONFIGS[platform]["archive_format"]
+        suffix = ".exe" if archive_format == "zip" else ""
+        members = {f"bin/btx-cli{suffix}": b"cli fixture", f"bin/btxd{suffix}": payload}
+
+        def stage_fixture(**kwargs):
+            release_root = kwargs["temp_root"] / "btx-0.34.18"
+            (release_root / "bin").mkdir(parents=True)
+            for name, content in members.items():
+                binary = release_root / name
+                binary.write_bytes(content)
+                binary.chmod(0o755)
+            return release_root, list(members), []
+
+        archive_name = self.package.archive_filename("0.34.18", platform, None)
+        args = ["--output-dir", str(output_dir), "--version", "0.34.18",
+                "--platform-id", platform, "--btxd", f"btxd{suffix}", "--btx-cli", f"btx-cli{suffix}"]
+        with mock.patch.object(self.package, "stage_release_tree", side_effect=stage_fixture), \
+             mock.patch.object(self.package, "source_date_epoch", return_value=1700000000), \
+             contextlib.redirect_stdout(stdout):
+            self.assertEqual(self.package.main(args), 0)
+        path = output_dir / archive_name
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            "archive_path": str(path),
+            "archive_name": archive_name,
+            "platform_id": platform,
+            "archive_format": archive_format,
+            "included_paths": list(members),
+            "skipped_binaries": [],
+        })
+        if archive_format == "zip":
+            with zipfile.ZipFile(path) as archive:
+                for name, content in members.items():
+                    member = f"btx-0.34.18/{name}"
+                    self.assertEqual(archive.read(member), content)
+                    info = archive.getinfo(member)
+                    self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+                    self.assertEqual(info.external_attr >> 16, 0o755)
+        else:
+            with tarfile.open(path, "r:gz") as archive:
+                for name, content in members.items():
+                    info = archive.getmember(f"btx-0.34.18/{name}")
+                    self.assertEqual((info.uid, info.gid, info.mtime, info.mode), (0, 0, 1700000000, 0o755))
+                    with archive.extractfile(info) as handle:
+                        self.assertEqual(handle.read(), content)
+        return path
+
+    def test_failed_writer_leaves_final_archive_unchanged(self):
+        for platform in self.platforms:
+            for existing in (False, True):
+                with self.subTest(platform=platform, existing=existing), tempfile.TemporaryDirectory() as tmpdir:
+                    output_dir = pathlib.Path(tmpdir).resolve()
+                    filename = self.package.archive_filename("0.34.18", platform, None)
+                    path = output_dir / filename
+                    original_bytes = None
+                    if existing:
+                        self.package_to(output_dir, platform, b"original distribution", io.StringIO())
+                        original_bytes = path.read_bytes()
+
+                    archive_class, writer = (
+                        (zipfile.ZipFile, "writestr") if platform.startswith("windows")
+                        else (tarfile.TarFile, "addfile")
+                    )
+                    original_writer = getattr(archive_class, writer)
+
+                    def fail_after_payload(archive, *args, **kwargs):
+                        original_writer(archive, *args, **kwargs)
+                        if archive_class is zipfile.ZipFile or args[0].isfile():
+                            raise OSError(errno.ENOSPC, "injected local archive write failure")
+
+                    failed_output = io.StringIO()
+                    with mock.patch.object(archive_class, writer, fail_after_payload), \
+                         self.assertRaisesRegex(OSError, "injected local archive write failure"):
+                        self.package_to(output_dir, platform, b"replacement content", failed_output)
+                    self.assertEqual(failed_output.getvalue(), "")
+                    expected_names = [filename] if existing else []
+                    # Avoid hiding either failed-writer case behind archive parsing errors.
+                    self.assertEqual(sorted(item.name for item in output_dir.iterdir()), expected_names)
+                    if existing:
+                        self.assertEqual(path.read_bytes(), original_bytes)
+                    self.assertEqual(
+                        self.package_to(output_dir, platform, b"replacement content", io.StringIO()),
+                        path,
+                    )
+
+    def test_healthy_same_path_retry_writes_real_archive_and_report(self):
+        for platform in self.platforms:
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmpdir:
+                output_dir = pathlib.Path(tmpdir).resolve()
+                path = self.package_to(output_dir, platform, b"original distribution", io.StringIO())
+                original_bytes = path.read_bytes()
+                path.chmod(0o640)
+                previous_mode = stat.S_IMODE(path.stat().st_mode)
+                replacement = self.package_to(output_dir, platform, b"replacement content", io.StringIO())
+                self.assertEqual(path, replacement)
+                self.assertNotEqual(path.read_bytes(), original_bytes)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), previous_mode)
+                self.assertEqual(list(output_dir.iterdir()), [path])
 
 
 class CutLocalReleaseTest(unittest.TestCase):
