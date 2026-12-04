@@ -74,7 +74,10 @@ def main(argv=None):
           'Check the node state before retrying.', file=sys.stderr)
     return 1
    saved = True
-   print(str(args.output.resolve()))
+   try:
+    print(str(args.output.resolve()))
+   except UnicodeEncodeError:
+    print('Result saved to the requested --output file. This console cannot display its path.', file=sys.stderr)
  finally:
   request.clear()
   if output is not None and not saved:
