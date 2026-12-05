@@ -549,6 +549,11 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, boo
         if (m_active_artifacts.count(it.artifact_id)) continue;
         if (!m_store.RemoveArtifact(it.artifact_id, err)) return false;
         DropPieceTreeCache(it.artifact_id);
+        // removemodel deletes the checkout too. Nothing else does, so the
+        // checkout of an evicted model stayed on disk, outside the quota, with
+        // no catalog entry left to remove it by.
+        std::error_code ec;
+        fs::remove_all(CheckoutDir(it.artifact_id), ec);
         m_models.erase(std::remove_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {
             return m.model_id == it.model_id;
         }), m_models.end());
@@ -1712,6 +1717,11 @@ bool ModelCatalog::VerifyFileDigest(const Digest48& artifact, uint32_t file_inde
         return false;
     }
     return true;
+}
+
+fs::path ModelCatalog::CheckoutDir(const Digest48& artifact) const
+{
+    return m_store.Root().parent_path() / "checkout" / fs::PathFromString(artifact.Hex());
 }
 
 bool ModelCatalog::MaterializeCheckout(const Digest48& model_or_artifact, const fs::path& dest, std::string& err)

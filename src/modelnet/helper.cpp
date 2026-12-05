@@ -8052,7 +8052,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         std::error_code ec;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(artifact.Hex());
+        const fs::path checkout = cat.CheckoutDir(artifact);
         const uintmax_t removed = fs::remove_all(checkout, ec);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", id.Hex());
@@ -10390,7 +10390,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10458,7 +10458,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err = "incomplete replica cannot be loaded";
             return false;
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10644,7 +10644,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (max_new < 1) max_new = 1;
         if (max_new > 512) max_new = 512;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
