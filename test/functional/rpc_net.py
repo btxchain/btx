@@ -13,10 +13,12 @@ import platform
 import time
 
 import test_framework.messages
-from test_framework.p2p import (
-    P2PInterface,
-    P2P_SERVICES,
+from test_framework.messages import (
+    MAX_PROTOCOL_MESSAGE_LENGTH,
+    NODE_NETWORK,
+    NODE_WITNESS,
 )
+from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_approx,
@@ -26,6 +28,11 @@ from test_framework.util import (
     p2p_port,
 )
 from test_framework.wallet import MiniWallet
+
+
+# addpeeraddress stores NODE_NETWORK | NODE_WITNESS (src/rpc/net.cpp). The test
+# framework's own P2P_SERVICES also has NODE_MATMUL_CONSENSUS, so it is not that.
+ADDPEERADDRESS_SERVICES = NODE_NETWORK | NODE_WITNESS
 
 
 def assert_net_servicesnames(servicesflag, servicenames):
@@ -136,6 +143,12 @@ class NetTest(BitcoinTestFramework):
             no_version_peer = self.nodes[0].add_p2p_connection(P2PInterface(), send_version=False, wait_for_verack=False)
         if self.options.v2transport:
             self.wait_until(lambda: self.nodes[0].getpeerinfo()[no_version_peer_id]["transport_protocol_type"] == "v2")
+        # BTX sends its VERSION to inbound peers too, without waiting for
+        # theirs (SendMessages in src/net_processing.cpp), and the test peer
+        # answers it with wtxidrelay, verack and getaddr. Wait for those, so
+        # the fields below do not depend on timing.
+        peer_answers = ["getaddr", "verack", "wtxidrelay"]
+        self.wait_until(lambda: sorted(self.nodes[0].getpeerinfo()[no_version_peer_id]["bytesrecv_per_msg"]) == peer_answers)
         self.nodes[0].setmocktime(0)
         peer_info = self.nodes[0].getpeerinfo()[no_version_peer_id]
         peer_info.pop("addr")
@@ -144,6 +157,9 @@ class NetTest(BitcoinTestFramework):
         peer_info.pop("bytesrecv")
         peer_info.pop("bytessent")
         peer_info.pop("cpu_load", None)
+        # Message sizes differ between v1 and v2, so only the message types are checked
+        assert_equal(sorted(peer_info.pop("bytessent_per_msg")), ["version"])
+        assert_equal(sorted(peer_info.pop("bytesrecv_per_msg")), peer_answers)
         assert_equal(
             peer_info,
             {
@@ -152,18 +168,20 @@ class NetTest(BitcoinTestFramework):
                 "addr_relay_enabled": False,
                 "bip152_hb_from": False,
                 "bip152_hb_to": False,
-                "bytesrecv_per_msg": {},
-                "bytessent_per_msg": {},
                 "connection_type": "inbound",
                 "conntime": no_version_peer_conntime,
+                # BTX-only fields: duplicate-header counters and shielded relay rate limits
+                "duplicate_header_action": "none",
+                "duplicate_header_bytes": 0,
+                "duplicate_header_msgs": 0,
                 "id": no_version_peer_id,
                 "inbound": True,
                 "inflight": [],
                 "last_block": 0,
                 "last_block_announcement": 0,
                 "last_transaction": 0,
-                "lastrecv": 0 if not self.options.v2transport else no_version_peer_conntime,
-                "lastsend": 0 if not self.options.v2transport else no_version_peer_conntime,
+                "lastrecv": no_version_peer_conntime,
+                "lastsend": no_version_peer_conntime,
                 "minfeefilter": Decimal("0E-8"),
                 "network": "not_publicly_routable",
                 "permissions": ['bloomfilter'],
@@ -173,6 +191,8 @@ class NetTest(BitcoinTestFramework):
                 "services": "0000000000000000",
                 "servicesnames": [],
                 "session_id": "" if not self.options.v2transport else no_version_peer.v2_state.peer['session_id'].hex(),
+                "shieldeddata_rate_limited": 0,
+                "shieldedtx_rate_limited": 0,
                 "startingheight": -1,
                 "subver": "",
                 "synced_blocks": -1,
@@ -315,7 +335,7 @@ class NetTest(BitcoinTestFramework):
         assert_greater_than(10000, len(node_addresses))
         for a in node_addresses:
             assert_greater_than(a["time"], 1527811200)  # 1st June 2018
-            assert_equal(a["services"], P2P_SERVICES)
+            assert_equal(a["services"], ADDPEERADDRESS_SERVICES)
             assert a["address"] in imported_addrs
             assert_equal(a["port"], 8333)
             assert_equal(a["network"], "ipv4")
@@ -326,7 +346,7 @@ class NetTest(BitcoinTestFramework):
         assert_equal(res[0]["address"], ipv6_addr)
         assert_equal(res[0]["network"], "ipv6")
         assert_equal(res[0]["port"], 8333)
-        assert_equal(res[0]["services"], P2P_SERVICES)
+        assert_equal(res[0]["services"], ADDPEERADDRESS_SERVICES)
 
         # Test for the absence of onion, I2P and CJDNS addresses.
         for network in ["onion", "i2p", "cjdns"]:
@@ -416,29 +436,40 @@ class NetTest(BitcoinTestFramework):
         # to an increase of the peer id)
         self.connect_nodes(0, 1, peer_advertises_v2=False)
 
+        def reconnect():
+            """BTX treats a message it cannot parse as misbehaviour, so node1
+            drops node0 after each malformed addr below. Reconnect, and return
+            the new peer id."""
+            self.wait_until(lambda: len(node.getpeerinfo()) == 0)
+            self.connect_nodes(0, 1, peer_advertises_v2=False)
+            return node.getpeerinfo()[0]["id"]
+
         self.log.info("Test sendmsgtopeer")
         self.log.debug("Send a valid message")
-        with self.nodes[1].assert_debug_log(expected_msgs=["received: addr"]):
+        with self.nodes[1].assert_debug_log(expected_msgs=["received: addr", "deserialization error while parsing addr"]):
             node.sendmsgtopeer(peer_id=0, msg_type="addr", msg="FFFFFF")
+        peer_id = reconnect()
 
         self.log.debug("Test error for sending to non-existing peer")
         assert_raises_rpc_error(-1, "Error: Could not send message to peer", node.sendmsgtopeer, peer_id=100, msg_type="addr", msg="FF")
 
         self.log.debug("Test that zero-length msg_type is allowed")
-        node.sendmsgtopeer(peer_id=0, msg_type="addr", msg="")
+        node.sendmsgtopeer(peer_id=peer_id, msg_type="addr", msg="")
+        peer_id = reconnect()
 
         self.log.debug("Test error for msg_type that is too long")
-        assert_raises_rpc_error(-8, "Error: msg_type too long, max length is 12", node.sendmsgtopeer, peer_id=0, msg_type="long_msg_type", msg="FF")
+        assert_raises_rpc_error(-8, "Error: msg_type too long, max length is 12", node.sendmsgtopeer, peer_id=peer_id, msg_type="long_msg_type", msg="FF")
 
         self.log.debug("Test that unknown msg_type is allowed")
-        node.sendmsgtopeer(peer_id=0, msg_type="unknown", msg="FF")
+        node.sendmsgtopeer(peer_id=peer_id, msg_type="unknown", msg="FF")
 
         self.log.debug("Test that empty msg is allowed")
-        node.sendmsgtopeer(peer_id=0, msg_type="addr", msg="FF")
+        node.sendmsgtopeer(peer_id=peer_id, msg_type="addr", msg="FF")
+        peer_id = reconnect()
 
         self.log.debug("Test that oversized messages are allowed, but get us disconnected")
-        zero_byte_string = b'\x00' * 4000001
-        node.sendmsgtopeer(peer_id=0, msg_type="addr", msg=zero_byte_string.hex())
+        zero_byte_string = b'\x00' * (MAX_PROTOCOL_MESSAGE_LENGTH + 1)  # 16 MB on BTX
+        node.sendmsgtopeer(peer_id=peer_id, msg_type="addr", msg=zero_byte_string.hex())
         self.wait_until(lambda: len(self.nodes[0].getpeerinfo()) == 0, timeout=10)
 
     def test_getaddrmaninfo(self):
