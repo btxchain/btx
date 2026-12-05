@@ -3940,6 +3940,14 @@ bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
            IsMLDSADisallowedForMempool(consensusParams, current_next_block_height);
 }
 
+bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
+                                   int previous_next_block_height,
+                                   int current_next_block_height)
+{
+    return !IsMLDSADisallowedForMempool(consensusParams, previous_next_block_height) &&
+           IsMLDSADisallowedForMempool(consensusParams, current_next_block_height);
+}
+
 bool IsSLHDSAFips205RequiredForMempool(const Consensus::Params& consensusParams, int next_block_height)
 {
     return consensusParams.IsShieldedC002Active(next_block_height);
