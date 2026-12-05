@@ -1324,9 +1324,13 @@ std::shared_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
                                rejected->ToString());
                     Options retry_options = m_options;
                     retry_options.exclude_txids.insert(*rejected);
-                    auto fallback_template = BlockAssembler{m_chainstate, m_mempool, retry_options, m_node}.CreateNewBlock();
-                    fallback_template->m_mempool_validation_fallback = true;
-                    return fallback_template;
+                    // The retry keeps every other transaction, and getblocktemplate
+                    // caches it as normal work. A retry left with only the coinbase
+                    // (the excluded transaction was the only candidate) is still the
+                    // coinbase-only fallback.
+                    auto retry_template = BlockAssembler{m_chainstate, m_mempool, retry_options, m_node}.CreateNewBlock();
+                    if (retry_template->block.vtx.size() <= 1) retry_template->m_mempool_validation_fallback = true;
+                    return retry_template;
                 }
                 LogWarning("CreateNewBlock(): retrying with an empty template after mempool-selected transactions failed block validation\n");
                 Options retry_options = m_options;
