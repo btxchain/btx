@@ -30,7 +30,6 @@
 #include <protocol.h>
 #include <random.h>
 #include <scheduler.h>
-#include <support/cleanse.h>
 #include <util/fs.h>
 #include <util/overflow.h>
 #include <util/sock.h>
@@ -1131,14 +1130,11 @@ V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, Span<c
 {
     Assume(m_send_garbage.size() <= MAX_GARBAGE_LEN);
     if (m_pq_capable) {
-        // BTX post-quantum hybrid upgrade. Responders generate an ephemeral ML-KEM-768 key pair to
-        // offer in their version packet; initiators encapsulate to the responder's key. Until the
-        // negotiation resolves we hold back application packets (see m_pq_send_gated) so that no app
-        // packet is emitted under a cipher that is about to be replaced by the hybrid rekey.
-        if (!m_initiating) {
-            LOCK(m_recv_mutex);
-            m_pq_keypair = mlkem::KeyGen();
-        }
+        // BTX post-quantum hybrid upgrade. Responders offer an ephemeral ML-KEM-768 key pair in their
+        // version packet (generated once the peer's v2 key arrives, see ProcessReceivedKeyBytes());
+        // initiators encapsulate to the responder's key. Until the negotiation resolves we hold back
+        // application packets (see m_pq_send_gated) so that no app packet is emitted under a cipher
+        // that is about to be replaced by the hybrid rekey.
         LOCK(m_send_mutex);
         m_pq_send_gated = true;
     }
@@ -1281,6 +1277,11 @@ bool V2Transport::ProcessReceivedKeyBytes() noexcept
         // Other side's key has been fully received, and can now be Diffie-Hellman combined with
         // our key to initialize the encryption ciphers.
 
+        // BTX: a PQ-capable responder generates the ML-KEM-768 key pair it offers in its version
+        // packet only now, so a v1 peer or a peer that never sends a v2 key does not cost a key
+        // generation or a secure allocation.
+        if (m_pq_capable && !m_initiating) m_pq_keypair.emplace(mlkem::KeyGen());
+
         // Initialize the ciphers.
         EllSwiftPubKey ellswift(MakeByteSpan(m_recv_buffer));
         LOCK(m_send_mutex);
@@ -1331,7 +1332,7 @@ std::vector<std::byte> V2Transport::BuildVersionContents() const noexcept
         // Responder advertises PQ support and offers its ephemeral ML-KEM-768 public key.
         contents.reserve(1 + mlkem::PUBLICKEYBYTES);
         contents.push_back(std::byte{PQ_VERSION_FLAG});
-        for (uint8_t b : m_pq_keypair.pk) contents.push_back(std::byte{b});
+        for (uint8_t b : Assert(m_pq_keypair)->pk) contents.push_back(std::byte{b});
     }
     return contents;
 }
@@ -1458,12 +1459,14 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                     SetReceiveState(RecvState::PQ_CT);
                 } else if (m_pq_only) {
                     // -v2pqonly: refuse to fall back to an X25519-only session with a non-PQ peer.
+                    m_pq_keypair.reset();
                     LogDebug(BCLog::NET, "v2 transport: rejecting non-post-quantum peer under -v2pqonly, peer=%d\n", m_nodeid);
                     return false;
                 } else {
                     // No mutual PQ support (legacy peer, or shapes did not match): behave exactly
                     // like stock BIP324. Release held-back application packets; channel stays
-                    // X25519-only.
+                    // X25519-only. Our ML-KEM key pair (if we offered one) will not be used.
+                    m_pq_keypair.reset();
                     LOCK(m_send_mutex);
                     m_pq_send_gated = false;
                     SetReceiveState(RecvState::APP);
@@ -1478,17 +1481,19 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                              (unsigned)m_recv_decode_buffer.size(), m_nodeid);
                     return false;
                 }
+                if (!Assume(m_pq_keypair)) return false;
                 mlkem::Ciphertext ct;
                 std::copy(m_recv_decode_buffer.begin(), m_recv_decode_buffer.end(), ct.begin());
-                const auto ss = mlkem::Decaps(ct, m_pq_keypair.sk);
+                const auto ss = mlkem::Decaps(ct, m_pq_keypair->sk);
+                // The ML-KEM key pair is single-use and no longer needed. Release it: the secure
+                // allocator wipes the secret key before returning it to the pool.
+                m_pq_keypair.reset();
                 if (!ss) return false;
                 {
                     LOCK(m_send_mutex);
                     m_cipher.RekeyHybridPQ(MakeByteSpan(*ss));
                     m_pq_send_gated = false;
                 }
-                // The ML-KEM secret key is no longer needed; wipe it.
-                memory_cleanse(m_pq_keypair.sk.data(), m_pq_keypair.sk.size());
                 LogDebug(BCLog::NET, "v2 transport: post-quantum hybrid rekey complete, peer=%d\n", m_nodeid);
                 SetReceiveState(RecvState::APP);
                 break;
