@@ -62,12 +62,34 @@ See [dependencies.md](dependencies.md) for a complete overview.
 To install, run the following from your terminal:
 
 ```bash
-brew install cmake ninja pkgconf boost@1.85 libevent zeromq libomp openssl@3
+brew install cmake ninja pkgconf boost@1.85 libevent zeromq libomp openssl@3 python@3.13
 ```
 
 BTX currently uses Boost 1.85 for the macOS release build. Pass its include
 directory explicitly during CMake configuration because versioned Homebrew
 formulae are keg-only.
+
+#### Python for CMake configuration
+
+CMake requires Python 3.11 or newer with development headers and libraries.
+The interpreter selected by CMake must be able to import `sqlite3` and
+`cryptography`. This project-wide configure check also runs when you plan to
+build only `btx-modeld`.
+
+For example, create a virtual environment using the Homebrew Python installed
+above. Install `cryptography` into that environment and run the same isolated
+import check used by CMake:
+
+```bash
+"$(brew --prefix python@3.13)/bin/python3.13" -m venv "$HOME/.venvs/btx-build"
+export BTX_PYTHON="$HOME/.venvs/btx-build/bin/python"
+"$BTX_PYTHON" -m pip install cryptography
+"$BTX_PYTHON" -I -c 'import cryptography,sqlite3; from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+```
+
+Use `-DPython3_EXECUTABLE="$BTX_PYTHON"` when configuring a fresh build
+directory. For an existing build directory configured with a different
+interpreter, use a fresh directory to avoid cached Python paths.
 
 ### 4. Clone the BTX repository
 
@@ -158,7 +180,7 @@ Apple Silicon Homebrew is not on CMake's default search path. Configure with:
 
 ``` bash
 export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig"
-cmake -B build -DCMAKE_PREFIX_PATH=/opt/homebrew -DWITH_ZMQ=ON
+cmake -B build -DCMAKE_PREFIX_PATH=/opt/homebrew -DWITH_ZMQ=ON -DPython3_EXECUTABLE="$BTX_PYTHON"
 ```
 
 CMake prefers static `libzmq.a`, `libevent_*.a`, `libomp.a`, and (when
@@ -189,6 +211,7 @@ export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig"
 cmake -S . -B build-metal -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/opt/homebrew \
+  -DPython3_EXECUTABLE="$BTX_PYTHON" \
   -DBoost_INCLUDE_DIR="$(brew --prefix boost@1.85)/include" \
   -DWITH_ZMQ=ON \
   -DBTX_ENABLE_METAL=ON \
@@ -227,12 +250,8 @@ For more information on ZMQ, see: [zmq.md](zmq.md)
 
 #### Test Suite Dependencies
 
-There is an included test suite that is useful for testing code changes when developing.
-To run the test suite (recommended), you will need to have Python 3 installed:
-
-``` bash
-brew install python
-```
+Use the Python interpreter prepared in [Python for CMake configuration](#python-for-cmake-configuration)
+when configuring a build for the test suite.
 
 ---
 
@@ -262,7 +281,7 @@ There are many ways to configure BTX. Here are a few common examples:
 If `berkeley-db@4` or `sqlite` are not installed, this will throw an error.
 
 ``` bash
-cmake -B build -DWITH_BDB=ON
+cmake -B build -DWITH_BDB=ON -DPython3_EXECUTABLE="$BTX_PYTHON"
 ```
 
 ##### Wallet (only SQlite) and GUI Support:
@@ -271,13 +290,13 @@ This enables the GUI.
 If `sqlite` or `qt` are not installed, this will throw an error.
 
 ``` bash
-cmake -B build -DBUILD_GUI=ON
+cmake -B build -DBUILD_GUI=ON -DPython3_EXECUTABLE="$BTX_PYTHON"
 ```
 
 ##### No Wallet or GUI
 
 ``` bash
-cmake -B build -DENABLE_WALLET=OFF
+cmake -B build -DENABLE_WALLET=OFF -DPython3_EXECUTABLE="$BTX_PYTHON"
 ```
 
 ##### Further Configuration
@@ -286,7 +305,7 @@ You may want to dig deeper into the configuration options to achieve your desire
 Examine the output of the following command for a full list of configuration options:
 
 ``` bash
-cmake -B build -LH
+cmake -B build -LH -DPython3_EXECUTABLE="$BTX_PYTHON"
 ```
 
 ### 2. Compile
@@ -296,7 +315,7 @@ Run the following in your terminal to compile BTX:
 
 ``` bash
 cmake --build build     # Append "-j N" here for N parallel jobs.
-ctest --test-dir build  # Append "-j N" for N parallel tests. Some tests are disabled if Python 3 is not available.
+ctest --test-dir build  # Append "-j N" for N parallel tests.
 ```
 
 ### 3. Deploy (optional)

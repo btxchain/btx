@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1020,10 +1021,22 @@ def main(argv: list[str]) -> int:
             windows_python_runtime=args.windows_python_runtime,
             windows_openmp_runtime=args.windows_openmp_runtime,
         )
-        if PLATFORM_CONFIGS[args.platform_id]["archive_format"] == "zip":
-            write_zip(archive_path, release_root)
-        else:
-            write_tar_gz(archive_path, release_root)
+        # Keep the existing archive visible until the complete replacement has
+        # closed. Stage beside the destination so replacement stays on one filesystem.
+        destination = archive_path.resolve()
+        with tempfile.TemporaryDirectory(prefix=".btx-release-output-", dir=destination.parent) as output_tmp:
+            staged_archive = Path(output_tmp) / destination.name
+            if PLATFORM_CONFIGS[args.platform_id]["archive_format"] == "zip":
+                write_zip(staged_archive, release_root)
+            else:
+                write_tar_gz(staged_archive, release_root)
+            try:
+                previous_mode = stat.S_IMODE(destination.stat().st_mode)
+            except FileNotFoundError:
+                pass
+            else:
+                staged_archive.chmod(previous_mode)
+            staged_archive.replace(destination)
 
     json.dump(
         {

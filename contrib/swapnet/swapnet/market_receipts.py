@@ -71,11 +71,13 @@ def verify_receipt(app,receipt):
         except (SwapError,KeyError,ValueError,TypeError,AttributeError) as error:
             results[name]={'available':False,'asset':terms.asset,
                            'error':getattr(error,'code','VERIFICATION_UNAVAILABLE')}
-    independently_claimed=all(x.get('available') and x.get('settled') and all(x.get('observation',{}).get(k) for k in ('exists','exact','canonical','claimed')) for x in results.values())
+    independently_claimed = all(leg['available'] and leg['settled'] and leg['observation']['claimed']
+                                for leg in results.values())
     has_evm=any(str(x.get('asset','')).startswith('evm:') for x in results.values())
     return {'receipt_signature_verified':True,'bilateral_terms_verified':True,
             'independently_claimed_htlcs':independently_claimed,
-            'wallet_delivery_verified':independently_claimed and not has_evm,
+            # Chain observations establish the contract spends, not the receiving wallet's credit.
+            'wallet_delivery_verified':False,
             'evm_withdrawal_assurance':'contract credits are fungible; separate wallet reconciliation is required' if has_evm else None,
             'reported_outcome':b['reported_outcome'],
             'legs':results,'checked_at':app.now(),

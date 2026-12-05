@@ -2,7 +2,7 @@
 
 ## First launch
 
-Install the qualified binary with its matched Python runtime/standard library and `cryptography`. The Linux release archive carries them in `lib/`: the `libpython3.*.so.1.0` that btxd links, its `python3.*/` standard library and the build host's `cryptography`. Start it through `bin/btxd` or `bin/btx-qt`. Launch BTX normally. SwapNet starts with the node, in taker mode on a new journal, so discovery and quote requests are exercised by everyone running the build. A saved maker or observe choice is kept. `-swapnetmode=maker` publishes a market. `-swapnet=0` leaves the engine stopped. Existing peer connections discover compatible nodes; no new port, seed list, domain name, hosted service, or external identity registration is required. If that start fails, the node does not finish starting. Taker mode does not spend.
+Install the qualified binary with its matched Python runtime/standard library and `cryptography`. The Linux release archive carries them in `lib/`: the `libpython3.*.so.1.0` that btxd links, its `python3.*/` standard library and the build host's `cryptography`. Start it through `bin/btxd` or `bin/btx-qt`. Launch BTX normally. SwapNet starts with the node, in taker mode on a new journal, so discovery and quote requests are exercised by everyone running the build. A saved maker or observe choice is kept. `-swapnetmode=maker` enables [maker activity](#maker-activation-and-public-offers). `-swapnet=0` leaves the engine stopped. Existing peer connections discover compatible nodes; no new port, seed list, domain name, hosted service, or external identity registration is required. If that start fails, the node does not finish starting. Taker mode does not spend.
 
 Run `getswapnetworkinfo`, `getswapbootstrapinfo` and `listswapassets`. `getswapwalletinfo` is owner scope. An empty provider list or `awaiting_compatible_peer` is an accurate state, not an error to hide. Discovery alone never spends.
 
@@ -16,6 +16,8 @@ A maker can cancel an unfunded quote. After the taker has funded the long leg, c
 
 For Bitcoin swaps, set `wallet` to the loaded funding wallet and `watch_wallet` to a separate loaded descriptor wallet with private keys disabled. Both use the same verified Bitcoin RPC endpoint. Public HTLC descriptors are imported into the watch wallet. Funding, change and signing stay with the funding wallet.
 
+Litecoin uses the same P2WSH HTLC and BIP143 signing as Bitcoin, with the asset family `ltc`, 150-second planning spacing and 12 confirmations by default. Litecoin Core 0.21 has no descriptor wallets, so its `watch_wallet` is a legacy wallet created with private keys disabled; the node imports each HTLC address there with `importmulti`. Its `walletcreatefundedpsbt` does not accept `include_unsafe` or `minconf`, so the node passes the confirmed inputs itself. Litecoin has no automatic discovery: set the asset policy with `setswapassetpolicy`. On regtest, MWEB activates at height 432 and the first MWEB block needs a peg-in transaction before it can be mined.
+
 The host attempts to discover an already-running same-network Bitcoin node using standard local cookie locations. It requires an appropriate loaded wallet and chain verification. Automatic discovery does not download a blockchain, install a daemon, or create funded liquidity. A configured Bitcoin policy can specify its loopback URL, local cookie path, wallet, fee rate and confirmations with `setswapassetpolicy`.
 
 EVM requires a deliberately configured loopback full-node endpoint and a locally approved contract: exact genesis, chain ID, deployed address and runtime hash. The address is where the funds sit, so the node still pins it. The runtime hash lets the node reject any other code at that address.
@@ -26,6 +28,8 @@ A runtime match does not prove the lock was written by this contract. Other init
 
 Anyone can deploy that creation code through the permissionless deterministic-deployment proxy `0x4e59b44847b379578588920cA78FbF26c0B4956C`. The proxy has no owner and no admin key. The salt is keccak256 of the UTF-8 string `BTX/SWAPNET/HTLC/1`, which is `6c32ecc2f6028d26d3ac1321496eb9cff36cf20907d51a348ebc8113aa45139c`. The resulting address is `0x944C528F2e206a93CEb32B4723cd25DAa8f303EF`. A second deployment finds the same contract. The release does not send that transaction and does not appoint a deployer. The address is a recommendation: it is fixed by the proxy, the salt, and this creation code, so owners who pin it share one deployment without trusting a deployer. Pin it together with the runtime hash above. An owner who pins a different address has to check the creation transaction against the creation-code hash. A different compiler setting is a different contract. `getswapwalletinfo` exposes the separately generated public EVM account address. The owner must provision that account with test ETH/gas before test trading. No BTX key is converted into an Ethereum key. Unknown tokens are disabled.
 
+BNB Smart Chain uses the same EVM route as a second asset: `evm:<BSC genesis>:56:native`. BSC has the `finalized` tag the driver requires, accepts EIP-1559 type-2 transactions and has a base fee of zero, so the driver's maximum fee per gas equals the priority fee its node reports (0.05 gwei on mainnet in December 2026). The deterministic-deployment proxy exists on BSC, so the pinned creation code lands at the same `0x944C528F2e206a93CEb32B4723cd25DAa8f303EF`; as of 2026-12-03 that address has no code on BSC, as on Ethereum mainnet (issue #1064), and the asset stays unusable until someone sends the creation transaction and the owner pins its manifest. On the funding side, `max_local_fee_atoms` must exceed `refund_fee_atoms`, because the EVM driver keeps the refund allowance in reserve and funds only with the rest. To qualify the profile locally, start anvil with `--chain-id 56 --base-fee 0`, deploy the pinned creation code through the proxy, and run `qualification/live_market.py`; it accepts another chain ID only from a client that reports itself as anvil.
+
 Use independently operated chain clients with suitable historical transaction/block availability. `txindex=1` is recommended for qualification. Pruned or stale clients may lack evidence needed for a spend or recovery; the node must not guess.
 
 ## Agent access and budgets
@@ -33,6 +37,24 @@ Use independently operated chain clients with suitable historical transaction/bl
 Create ordinary authenticated BTX RPC users and restrict their allowed RPCs. Owner policy is separate from application input. A mandate's `principal` must equal the namespaced authenticated identity: `rpc:<username>` for a named RPC user, or `owner:cookie` for the local cookie and the local Qt console. A wallet-restricted RPC user is not a SwapNet owner and can act only on the wallet named by that restriction. Owner-only methods include mandate creation/revocation, market/policy changes and recovery export. Granting `-swapnetowner` gives broad policy authority, not merely permission to read prices.
 
 All amounts are strings in the specified asset's atomic units. Set cumulative, per-trade, fee and expiry limits before trading. The maker's market policy includes an exact asset pair, rational price, size cap, fee terms, expiry and its outgoing mandate. Market configuration is owner intent; it is not taken from advertisements or incoming RFQs.
+
+## Maker activation and public offers
+
+Maker mode allows the node to serve configured markets. For a new public offer,
+first configure a market and an owner mandate for the asset the maker pays.
+Then publish the offer explicitly with `publishswapoffer` or the
+[market CLI](CLI_MARKET.md).
+
+A firm offer requires eligible spendable inventory in its payout asset. BTX
+outputs need 20 confirmations by default, so an incoming payment can appear in
+the wallet before SwapNet can use it for an offer. A separately configured
+reverse pair can still quote when it has its own funded payout asset and valid
+mandate.
+
+Once a top-up qualifies, explicitly publish any missing firm offer. An existing
+market policy can be reused within its remaining mandate and available capacity.
+Check your [existing offers](PUBLIC_MARKET.md#publication-and-withdrawal-results)
+before retrying a publish request with an unknown outcome.
 
 ## Trading workflow
 

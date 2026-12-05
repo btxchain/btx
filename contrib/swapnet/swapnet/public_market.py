@@ -7,6 +7,7 @@ All database methods use the production Store transaction/lock contracts.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict
 import secrets
 from typing import Any, Callable
@@ -194,6 +195,11 @@ class PublicMarket:
                        (*key,body['sequence'],fingerprint,body['expires_at']))
             db.execute('INSERT INTO sn_public_offers VALUES(?,?,?,?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET sequence=excluded.sequence,expires=excluded.expires,body=excluded.body,local=MAX(local,excluded.local)',
                        (*key,body['sequence'],body['expires_at'],raw,int(local)))
+            if local and body['withdrawn']:
+                # Commit the tombstone and release in one transaction. Quotes
+                # already bound to a requester keep their original commitments.
+                db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",
+                           (body['offer_id'],))
         return True
 
     def publish(self, policy: dict, sizes: list[str], kind: str, slots: int, ttl: int,
@@ -269,19 +275,35 @@ class PublicMarket:
             require(now<b['expires_at'] and not b['withdrawn'],'OFFER_EXPIRED','Offer is expired or withdrawn')
         return env
 
+    def _catalog(self, now: int, *, after: str = '', include_withdrawn: bool = False):
+        with self.store.lock:
+            records = self.store.db.execute(
+                'SELECT provider,offer_id,body FROM sn_public_offers '
+                'WHERE expires>? ORDER BY provider,offer_id', (now,),
+            ).fetchall()
+        for provider, offer_id, data in records:
+            key = provider + '|' + offer_id
+            if key <= after:
+                continue
+            envelope = loads(data)
+            if include_withdrawn or not envelope['body']['withdrawn']:
+                yield key, envelope
+
+    def offer_counts_by_pair(self, now: int) -> Counter:
+        counts = Counter()
+        for _, envelope in self._catalog(now):
+            body = envelope['body']
+            counts[body['sell_asset'], body['buy_asset']] += 1
+        return counts
+
     def page(self, now: int, *, after: str = '', limit: int = 32,
              sell_asset: str | None = None, buy_asset: str | None = None,
              include_withdrawn: bool = False) -> dict:
         integer(limit,lo=1,hi=100)
         require(type(after) is str and len(after)<=600,'CURSOR','Invalid catalog cursor')
         rows=[]
-        with self.store.lock:
-            raw=self.store.db.execute('SELECT provider,offer_id,body FROM sn_public_offers WHERE expires>? ORDER BY provider,offer_id',(now,)).fetchall()
-        for provider,oid,data in raw:
-            key=provider+'|'+oid
-            if key<=after:continue
-            env=loads(data);b=env['body']
-            if not include_withdrawn and b['withdrawn']:continue
+        for key,env in self._catalog(now,after=after,include_withdrawn=include_withdrawn):
+            b=env['body']
             if sell_asset is not None and b['sell_asset']!=sell_asset:continue
             if buy_asset is not None and b['buy_asset']!=buy_asset:continue
             rows.append((key,env))
@@ -337,10 +359,6 @@ class PublicMarket:
                     issued_at=now,expires_at=now+MAX_TTL,withdrawn=True)
         envelope={'body':body,'signature':self.identity.sign(signing_message(body))}
         self.ingest(envelope,now,local=True)
-        with self.store.transaction() as db:
-            # Requester-bound quotes and already signed agreements retain their
-            # original commitments; withdrawal releases only unallocated slots.
-            db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",(offer_id,))
         return envelope
 
     def close_expired(self, now: int) -> None:

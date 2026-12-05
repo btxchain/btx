@@ -45,12 +45,12 @@
         },
         "sell_asset": {
           "type": "string",
-          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:[0-9]+:native$",
+          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:[0-9]+:native$",
           "maxLength": 160
         },
         "buy_asset": {
           "type": "string",
-          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:[0-9]+:native$",
+          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:[0-9]+:native$",
           "maxLength": 160
         },
         "tiers": {

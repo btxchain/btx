@@ -411,15 +411,15 @@ bool ModelCatalog::ApplyDemandSeed(const Digest48& model_id, std::string& err)
     return false;
 }
 
-bool ModelCatalog::EnforceQuota(uint64_t need_bytes, std::string& err)
+bool ModelCatalog::EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict)
 {
     std::lock_guard<std::mutex> lock(m_mu);
     m_store.EvictUnpinned();
-    return EnforceQuotaLocked(need_bytes, err);
+    return EnforceQuotaLocked(need_bytes, err, may_evict);
 }
 
 bool ModelCatalog::EnforceDownloadQuota(const VerifiedManifest& manifest, std::string& err,
-                                        const std::atomic<bool>* stop)
+                                        const std::atomic<bool>* stop, bool may_evict)
 {
     const auto cancelled = [&] {
         if (!stop || !stop->load()) return false;
@@ -481,10 +481,10 @@ bool ModelCatalog::EnforceDownloadQuota(const VerifiedManifest& manifest, std::s
             if (fs::file_size(path, ec) == credit.bytes && !ec) need_bytes -= credit.bytes;
         }
     }
-    return EnforceQuotaLocked(need_bytes, err);
+    return EnforceQuotaLocked(need_bytes, err, may_evict);
 }
 
-bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err)
+bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, bool may_evict)
 {
     const uint64_t cap = m_policy.storage_quota_bytes ? std::min(m_policy.storage_quota_bytes, m_store.QuotaBytes()) : m_store.QuotaBytes();
     if (!cap) {
@@ -492,6 +492,10 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err)
         return false;
     }
     if (m_store.UsedBytes() + need_bytes <= cap) return true;
+    if (!may_evict) {
+        err = "automatic download does not evict: the model needs more than the free quota";
+        return false;
+    }
     const int64_t now = GetTime();
     std::vector<EvictItem> items;
     items.reserve(m_models.size());
@@ -568,6 +572,23 @@ bool ModelCatalog::TransferActive(const Digest48& model_id) const
             return m_active_artifacts.count(m.artifact_id) > 0;
         }
     }
+    return false;
+}
+
+bool ModelCatalog::ForgetEmptyFetch(const Digest48& model_id, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    const auto it = std::find_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {
+        return m.model_id == model_id;
+    });
+    if (it == m_models.end() || it->admission != AdmissionLevel::FETCHING || it->pinned ||
+        m_active_artifacts.count(it->artifact_id) || m_store.ArtifactBytes(it->artifact_id) != 0) {
+        return false;
+    }
+    const CatalogEntry prior = *it;
+    const auto pos = m_models.erase(it);
+    if (PersistLocked(err)) return true;
+    m_models.insert(pos, prior);
     return false;
 }
 
@@ -1750,8 +1771,9 @@ bool ModelCatalog::MaterializeCheckout(const Digest48& model_or_artifact, const 
     return true;
 }
 
-bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& err, bool complete)
+bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& err, bool complete, bool* created)
 {
+    if (created) *created = false;
     VerifiedManifest vm;
     if (!VerifyManifestAgainstRequest(manifest, vm, err)) return false;
     for (const auto& f : vm.core.files) {
@@ -1834,6 +1856,7 @@ bool ModelCatalog::InstallFromManifest(const UniValue& manifest, std::string& er
     }
     e.imported_at = GetTime();
     m_models.push_back(e);
+    if (created) *created = true;
     return PersistLocked(err);
 }
 

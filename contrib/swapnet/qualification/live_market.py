@@ -7,12 +7,13 @@ regtest; EVM must be chain 31337. The runner refuses missing native build eviden
 It never turns a skipped/rejected case into PASS and never launches cloud jobs.
 """
 from __future__ import annotations
-import argparse,base64,datetime,hashlib,http.client,inspect,json,os,secrets,subprocess,sys,time
+import argparse,base64,datetime,hashlib,http.client,inspect,json,os,secrets,shutil,socket,subprocess,sys,time
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit,quote
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from swapnet.market_application import MarketApplication  # actual production class
+from swapnet.public_market import MAX_OFFERS
+from swapnet.market_application import Application as MarketApplication
 
 class RPC:
  def __init__(self,cfg):
@@ -64,34 +65,115 @@ def wait(fn,timeout=120,step=None):
   time.sleep(.5)
  raise TimeoutError('Bounded native condition not reached; last='+repr(last))
 
+def local_evm_chain(miner):
+ """Accept anvil's default chain, or anvil started with another chain's ID.
+
+ A BNB Smart Chain profile (chain 56) is qualified on anvil with --chain-id 56, because
+ the chain ID is part of every signed transaction and of the asset ID. A public node
+ reports its own client (for example reth-bsc or geth), never anvil.
+ """
+ if int(miner.call('eth_chainId'),16)==31337:return True
+ return str(miner.call('web3_clientVersion')).startswith('anvil/')
+
+REPORT_FILE = 'NATIVE_LIFECYCLE_REPORT.json'
+EVENTS_FILE = 'events.json'
+
+UNTESTED_GATES = ('refund_matrix', 'reorg_before_after_secret', 'exact_four_wallet_balance_reconciliation', 'cross_platform')
+
 class Lab:
  def __init__(self,cfg,out):
   self.cfg=cfg;self.out=out;self.a=RPC(cfg['a']);self.b=RPC(cfg['b']);self.miners={k:RPC(v) for k,v in cfg['miners'].items()};self.events=[]
  def record(self,event,**values):
   self.events.append({'time':time.time(),'event':event,**values})
-  (self.out/'events.json').write_text(json.dumps(self.events,indent=2,default=str))
+  (self.out/EVENTS_FILE).write_text(json.dumps(self.events,indent=2,default=str))
+ def validate_case_plan(self):
+  cases = self.cfg.get('cases')
+  if not isinstance(cases, list) or not cases:
+   raise ValueError('At least one qualification case is required')
+  names = set(UNTESTED_GATES)
+  for case in cases:
+   if not isinstance(case, dict) or case.get('scenario', 'settle') not in ('settle', 'pause', 'restart'):
+    raise ValueError('Unsupported qualification scenario')
+   name = case.get('name')
+   if not isinstance(name, str) or not name.strip() or name in names:
+    raise ValueError('Qualification case needs a unique nonempty name outside reserved report gates')
+   names.add(name)
+   if case.get('scenario') == 'restart':
+    commands = self.cfg.get('restart')
+    for key in ('a', 'b'):
+     argv = commands.get(key) if isinstance(commands, dict) else None
+     if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and '\x00' not in arg for arg in argv)
+         or not argv[0] or not shutil.which(argv[0])):
+      raise ValueError(f'Restart case needs an executable local argv for {key}')
+
+ def restart_node(self, node, key):
+  node.call('stop')
+  def stopped():
+   # The daemon may already have removed the cookie while its old RPC listener is still up.
+   try:
+    with socket.create_connection((node.url.hostname, node.url.port or 80), timeout=1):
+     return False
+   except ConnectionRefusedError:
+    return True
+  wait(stopped, 120)
+  launcher = subprocess.Popen(self.cfg['restart'][key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+  def ready():
+   code = launcher.poll()
+   if code not in (None, 0):
+    raise RuntimeError(f'Restart command for {key} exited with status {code}')
+   try:
+    return node.call('getblockchaininfo')['chain'] == 'regtest'
+   except (OSError, RuntimeError, http.client.HTTPException):
+    return False
+  wait(ready, 120)
+
  def preflight(self):
+  self.validate_case_plan()
   build=self.cfg['candidate_build'];binary=Path(build['btxd'])
-  if sha(binary)!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
+  binary_sha = sha(binary)
+  if binary_sha!=build['sha256']:raise RuntimeError('Candidate binary hash mismatch')
   if not build.get('source_manifest_sha256') or not build.get('build_receipt'):raise RuntimeError('Exact candidate source/build receipt required')
-  if not Path(build['build_receipt']).is_file():raise RuntimeError('Build receipt not present')
-  for name,node in [('a',self.a),('b',self.b)]:
+  receipt = Path(build['build_receipt'])
+  if not receipt.is_file():raise RuntimeError('Build receipt not present')
+  identity = {
+   'binary_sha256': binary_sha,
+   'build_receipt_sha256': sha(receipt),
+   'harness_script_sha256': sha(Path(__file__)),
+  }
+  participants = [('a', self.a), ('b', self.b)]
+  for _, node in participants:
    if node.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest BTX')
    if node.market('getswapnetworkinfo')['automatic_spend_atoms']!='0':raise RuntimeError('Unexpected implicit-spend status')
+  for family,miner in self.miners.items():
+   if family=='evm':
+    if not local_evm_chain(miner):raise RuntimeError('Refusing non-local EVM chain')
+   elif miner.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest mining client')
+  for name, node in participants:
    node.market('setswapmode',{'mode':'maker'})
    self.record('native_identity',node=name,network=node.market('getswapnetworkinfo'),build_sha256=sha(binary))
-  for family,miner in self.miners.items():
-   if family=='evm':
-    if int(miner.call('eth_chainId'),16)!=31337:raise RuntimeError('Refusing non-local EVM chain')
-   elif miner.call('getblockchaininfo')['chain']!='regtest':raise RuntimeError('Refusing non-regtest mining client')
   self.record('preflight_passed')
+  return identity
+ # SwapNet plans a UTXO chain with its target spacing (UTXODriver.clock in
+ # swapnet/drivers.py: 600 s for BTC, 150 s for LTC, 90 s for BTX). Mining the chains
+ # at the same rate runs a BTC long leg out about 6.7 times faster than planned, so the
+ # responder correctly refuses to fund (UNSAFE_TIMEOUT) and the trade ends in a
+ # refund. Each step stands for one BTX block; a BTC or LTC block is mined each time
+ # that simulated time crosses its spacing. An EVM leg is planned by block timestamp, so
+ # its clock moves by the same 90 s per step (12 s per step ran it 7.5 times slower
+ # than the BTX leg, and a BTX/EVM responder refused to fund).
+ SPACING={'btx':90,'btc':600,'ltc':150}
  def step(self):
+  self.elapsed=getattr(self,'elapsed',0)+self.SPACING['btx']
   for family,miner in self.miners.items():
    if family=='evm':
-    miner.call('evm_increaseTime',[12]);miner.call('evm_mine',[])
+    miner.call('evm_increaseTime',[self.SPACING['btx']]);miner.call('evm_mine',[])
    else:
+    spacing=self.SPACING[family]
+    due=self.elapsed//spacing-(self.elapsed-self.SPACING['btx'])//spacing
+    if not due:continue
     cfg=self.cfg['miners'][family]
-    miner.call('generatetoaddress',[1,cfg['address']],cfg.get('wallet'))
+    miner.call('generatetoaddress',[due,cfg['address']],cfg.get('wallet'))
  def maker(self,node,case):
   auth=node.market('getswapauthinfo')
   mandate={'principal':auth['principal'],'asset':case['buy_asset'],'max_total_atoms':case['maker_budget_atoms'],
@@ -112,12 +194,25 @@ class Lab:
    template={**case.get('public_publish',{}),'sell_asset':case['sell_asset'],'buy_asset':case['buy_asset'],
     'sizes':[case['sell_atoms']],'sell_sizes':[case['sell_atoms']],'kind':'firm','ttl':300,'ttl_seconds':300,'slots':1}
    published=b.market('publishswapoffer',request_for('publishswapoffer',template))
+   expected = published['offer']
+   deadline = time.monotonic() + 60
    def observed():
-    page=a.market('listswappublicoffers',{})
-    rows=page.get('offers',page.get('records',[]))
-    for row in rows:
-     body=row.get('body',row.get('envelope',{}).get('body',{}))
-     if body.get('sell_asset')==case['sell_asset'] and body.get('buy_asset')==case['buy_asset'] and not body.get('withdrawn'):return body
+    cursor = ''
+    page_size = 100
+    for _ in range((MAX_OFFERS + page_size - 1) // page_size):
+     if time.monotonic() >= deadline:
+      raise TimeoutError('Timed out reading the published offer')
+     page = a.market('listswappublicoffers', {'sell_asset': case['sell_asset'],
+                                             'buy_asset': case['buy_asset'], 'after': cursor, 'limit': page_size})
+     for offer in page['offers']:
+      if offer == expected:
+       return offer['body']
+     next_cursor = page['next_cursor']
+     if not next_cursor:
+      break
+     if next_cursor <= cursor:
+      raise RuntimeError('Public offer catalog cursor did not advance')
+     cursor = next_cursor
     return None
    body=wait(observed,60,self.step)
    values={'provider':body['provider'],'offer_id':body['offer_id'],'sequence':body['sequence'],'tier':0,'tier_index':0,'sell_atoms':case['sell_atoms']}
@@ -157,14 +252,7 @@ class Lab:
    a.market('setswapmode',{'mode':'recovery'});b.market('setswapmode',{'mode':'recovery'})
   elif scenario=='restart':
    for node,key in ((a,'a' if a is self.a else 'b'),(b,'a' if b is self.a else 'b')):
-    argv=self.cfg.get('restart',{}).get(key)
-    if not argv or not isinstance(argv,list):raise RuntimeError('Restart case requires an explicit local argv array')
-    node.call('stop');time.sleep(1)
-    subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    def ready():
-     try:return node.call('getblockchaininfo')['chain']=='regtest'
-     except (OSError,RuntimeError,http.client.HTTPException):return False
-    wait(ready,120)
+    self.restart_node(node, key)
   elif scenario!='settle':raise ValueError('Unsupported scenario; do not silently label refund/reorg as settled')
   left,right=wait(lambda:self.settled(a,b,sid),600,self.step)
   for label,node in [('initiator',a),('responder',b)]:
@@ -176,18 +264,52 @@ class Lab:
   self.record('settled',case=case['name'],initiator=left,responder=right,receipt=exported)
   return {'status':'PASS','swap_id':sid,'evidence':'Actual node settlement states and original funding operation records; balance/reorg qualification remains separately required.'}
 
-def main():
- p=argparse.ArgumentParser();p.add_argument('--lab',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
- cfg=json.loads(a.lab.read_text());a.output.mkdir(parents=True,exist_ok=True)
+def qualify(cfg, output):
  report={'schema_version':1,'tests':{},'complete':False,'production_authorized':False,'test_driver':'real local RPC; no mocked chain substitution'}
  try:
-  lab=Lab(cfg,a.output);lab.preflight()
-  for case in cfg['cases']:
-   try:report['tests'][case['name']]=lab.run_case(case)
-   except Exception as e:report['tests'][case['name']]={'status':'FAIL','error':str(e)};break
+  lab=Lab(cfg,output)
+  report['candidate_build'] = lab.preflight()
+  previous_scenario = None
+  for index, case in enumerate(cfg['cases']):
+   try:
+    if previous_scenario == 'pause':
+     for node in (lab.a, lab.b):
+      node.market('setswapmode', {'mode': 'maker'})
+     lab.record('lab_maker_mode_restored', case=case['name'])
+    report['tests'][case['name']] = lab.run_case(case)
+    previous_scenario = case.get('scenario', 'settle')
+   except Exception as e:
+    report['tests'][case['name']] = {'status': 'FAIL', 'error': str(e)}
+    for remaining in cfg['cases'][index + 1:]:
+     report['tests'][remaining['name']] = {
+      'status': 'NOT_RUN',
+      'reason': f"Qualification stopped after case {case['name']} failed.",
+     }
+    break
  except Exception as e:report['preflight']={'status':'FAIL','error':str(e)}
- for name in ('refund_matrix','reorg_before_after_secret','exact_four_wallet_balance_reconciliation','cross_platform'):
+ for name in UNTESTED_GATES:
   report['tests'][name]={'status':'NOT_RUN','reason':'This script does not establish this gate; no success is inferred from settlement.'}
- (a.output/'NATIVE_LIFECYCLE_REPORT.json').write_text(json.dumps(report,indent=2,default=str))
+ (output/REPORT_FILE).write_text(json.dumps(report,indent=2,default=str))
  print(json.dumps(report,indent=2,default=str));return 2
+def main():
+ p = argparse.ArgumentParser()
+ p.add_argument('--lab', type=Path, required=True)
+ p.add_argument('--output', type=Path, required=True, help='Fresh results directory for this attempt')
+ a = p.parse_args()
+ cfg = json.loads(a.lab.read_text())
+ a.output.mkdir(parents=True, exist_ok=True)
+ marker = a.output / '.qualification-in-progress'
+ try:
+  marker.touch(exist_ok=False)
+ except FileExistsError:
+  p.error('Qualification output is already reserved. Choose a fresh --output directory.')
+ try:
+  for name in (REPORT_FILE, EVENTS_FILE):
+   result = a.output / name
+   if result.exists() or result.is_symlink():
+    p.error(f'Qualification output already contains {name}. Choose a fresh --output directory.')
+  return qualify(cfg, a.output)
+ finally:
+  marker.unlink()
+
 if __name__=='__main__':raise SystemExit(main())

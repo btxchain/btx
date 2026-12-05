@@ -2181,10 +2181,12 @@ BuildOneSlotNormalizedFriParentV1(
             return out;
         }
         std::vector<unsigned char> batch_codec;
-        if (SerializeFri3AlgBatchProof(
-                child_proof.batch,
-                batch_codec) !=
-                batch_codec.size()) {
+        // Same unsequenced length read as
+        // ComputeDualV5AirProofCommitment.
+        const size_t written =
+            SerializeFri3AlgBatchProof(
+                child_proof.batch, batch_codec);
+        if (written != batch_codec.size()) {
             out.note =
                 "stage3:recursive_parent_air:"
                 "one_slot_fs_batch_codec";

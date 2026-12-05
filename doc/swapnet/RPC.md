@@ -1,4 +1,8 @@
-# Native RPC reference — 33 methods
+# Native SwapNet RPC reference
+
+For public-market readiness, quote previews and confirmation, see the
+[market RPC request catalog](RPC_MARKET.md). The stored-preview lookup is
+[documented below](#getswaptradepreview).
 
 All calls take one optional named request object. Authentication/owner status comes from the native caller and never from these fields. Amounts are atomic-unit decimal strings. See `rpc-catalog.json` and `schemas/local_request.schema.json` for constraints.
 
@@ -87,6 +91,8 @@ Scope: `trade`.
 Scope: `read`.
 
 - `limit` — optional; integer.
+
+Ongoing swaps are listed before completed, refunded, cancelled, and rejected swaps. The limit applies to the whole result, with swap IDs sorted within each group.
 
 ## getswap
 

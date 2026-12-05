@@ -13,6 +13,7 @@ export function walletView(app,{tab}={}){
  const wallet=el('select',{'aria-label':'Select wallet'}),summary=el('div',{class:'metrics'}),content=el('div'),selected=app.state.state.wallet||'';
  root.append(el('div',{class:'row'},field('Loaded wallet',wallet),button('Create',()=>{current='Manage';show();}),button('Open',()=>operationDialog(app,'loadwallet')),button('Restore',()=>operationDialog(app,'restorewallet'))),summary);
  const tabs=['Overview','Send','Receive','History','Coins','Address book','Addresses','Sign / Verify','PSBT','Manage'];let current=tabs.includes(tab)?tab:'Overview';
+ let viewRevision=0,summaryWallet='';
  const tabBar=el('nav',{class:'tabs','aria-label':'Wallet sections'});for(const name of tabs)tabBar.append(button(name,()=>{current=name;show();},'',{dataset:{walletTab:name}}));root.append(tabBar,content);
  async function read(method,params=[]){return(await app.bridge.read(method,params,wallet.value||null)).result;}
  function denomination(v){if(v===undefined||v===null)return '—';try{return formatUnit(parseBTX(String(v),{signed:true}),app.preferences.unit);}catch{return 'Invalid native amount';}}
@@ -21,24 +22,27 @@ export function walletView(app,{tab}={}){
  function copyButton(label,text){return button(label,()=>app.bridge.copy(text).catch(e=>toast(e.message,'danger')));}
  function showTransaction(row){const summary=txSummary(row)||{};const template=txExplorerTemplate(app.preferences.txExplorer||'');const txid=/^[a-fA-F0-9]{64}$/.test(summary.txid||'')?summary.txid:'';const link=template&&txid&&app.state.state.privacy!==true?el('a',{href:template.replace('%s',txid),target:'_blank',rel:'noreferrer'},'Open the configured transaction link'):null;dialog('Transaction',el('div',{class:'surface-stack'},el('p',{},`${summary.category||'transaction'} · ${mask(denomination(summary.amount))}`),el('p',{},`Confirmations: ${summary.confirmations??'—'}`),el('p',{},`Fee: ${summary.fee==null?'—':mask(denomination(summary.fee))}`),el('code',{class:'address'},summary.txid||''),link,note('This is the wallet’s record of the transaction. Chain confirmation remains a separate observation. A transaction link leaves this node only when values are visible and a template was saved.'),button('Read the full wallet record',()=>operationDialog(app,'gettransaction',[row.txid]))));}
  async function show(){
+  const revision=++viewRevision,target=wallet.value;
+  const isCurrent=()=>revision===viewRevision&&wallet.value===target;
+  if(summaryWallet!==target){summary.replaceChildren();summaryWallet=target;}
   [...tabBar.children].forEach(b=>b.classList.toggle('active',b.dataset.walletTab===current));content.replaceChildren();
-  if(!wallet.value){content.append(note('No loaded wallet selected. Models, node observation, and Atlas do not require a wallet.'));if(current==='Manage')content.append(createWalletPanel());return;}
-  app.state.update({wallet:wallet.value});const target=wallet.value;
+  if(!target){content.append(note('No loaded wallet selected. Models, node observation, and Atlas do not require a wallet.'));if(current==='Manage')content.append(createWalletPanel());return;}
+  app.state.update({wallet:target});
   try{
-   if(current==='Overview'){const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);if(wallet.value!==target)return;summary.replaceChildren(metric('Available',mask(denomination(balances.mine?.trusted)),'Spendable on this node'),metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+   if(current==='Overview'){const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);if(!isCurrent())return;summary.replaceChildren(metric('Available',mask(denomination(balances.mine?.trusted)),'Spendable on this node'),metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,wallet.value));
    else if(current==='Receive')content.append(receiveForm());
-   else if(current==='History')await historyTab();
-   else if(current==='Coins')await coinsTab();
+   else if(current==='History')await historyTab(target,isCurrent);
+   else if(current==='Coins'){const pane=el('div');content.append(pane);await coinsTab(pane,target);}
    else if(current==='Address book')await addressBookTab();
    else if(current==='Addresses'){
     const labels=await read('listlabels');content.append(table(labels.map(label=>({label})),['label'],{onSelect:r=>operationDialog(app,'getaddressesbylabel',[r.label])}),button('Set address label',()=>operationDialog(app,'setlabel')));
    }else if(current==='Sign / Verify')content.append(signVerifyForm());
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));
-  }catch(e){content.append(note(e.message,'danger'));}
+  }catch(e){if(isCurrent())content.append(note(e.message,'danger'));}
  }
  function receiveForm(){
   const amount=el('input',{placeholder:'Optional',inputmode:'decimal',autocomplete:'off',spellcheck:false}),label=el('input',{placeholder:'Optional receiving label',autocomplete:'off'}),message=el('input',{placeholder:'Optional message',autocomplete:'off'}),addressType=el('select',{'aria-label':'Address type'},...[['', 'Node default'],['p2mr','p2mr']].map(([value,text])=>el('option',{value},text))),out=el('div');
@@ -67,8 +71,8 @@ export function walletView(app,{tab}={}){
   paintRequests();
   return el('section',{class:'panel'},el('h2',{},'Request payment'),field('Amount (optional)',amount),field('Label (optional)',label),field('Address type',addressType),field('Message (optional)',message),create,out,el('h3',{},'Request history'),note('This history is local to Atlas. It is not a wallet transaction and it does not prove a payment.'),history);
  }
- async function historyTab(){
-  let offset=0,raw=[];const area=el('div');
+ async function historyTab(target,isCurrent){
+  let offset=0,displayedOffset=0,pageRequest=0,raw=[];const area=el('div');
   const category=el('select',{'aria-label':'Transaction category'},...[['','all'],['send','send'],['receive','receive'],['generate','generate'],['immature','immature'],['orphan','orphan']].map(([value,label])=>el('option',{value},label)));
   const query=el('input',{type:'search',placeholder:'Filter transactions','aria-label':'Filter transactions',autocomplete:'off'});
   const rowActions=(_v,row)=>{
@@ -85,7 +89,9 @@ export function walletView(app,{tab}={}){
   const exportStatus=el('div');
   let loadingHistory=false;
   const exportLoadedHistory=async()=>{
-   if(loadingHistory)return;
+   const epoch=app.bridge.epoch;
+   const exportIsCurrent=()=>isCurrent()&&root.isConnected&&app.bridge.epoch===epoch;
+   if(loadingHistory||!exportIsCurrent())return;
    loadingHistory=true;
    exportStatus.replaceChildren();
    try{
@@ -94,7 +100,9 @@ export function walletView(app,{tab}={}){
     let skip=0;
     let shortPage=false;
     while(loaded.length<cap){
-     const listed=await read('listtransactions',['*',pageSize,skip,true]);
+     const reply=await app.bridge.read('listtransactions',['*',pageSize,skip,true],target);
+     if(!exportIsCurrent()||reply.epoch!==epoch)return;
+     const listed=reply.result;
      const rows=Array.isArray(listed)?listed:[];
      const next=nextHistorySkip(skip,rows.length,pageSize);
      const room=cap-loaded.length;
@@ -106,43 +114,54 @@ export function walletView(app,{tab}={}){
     }
     const exportRows=loaded.map(row=>({time:formatObservedTime(row.time),category:row.category,amount:app.state.state.privacy?'hidden':row.amount,address:addressShown(row.address),confirmations:row.confirmations,txid:row.txid}));
     await app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv');
-    exportStatus.replaceChildren(note(shortPage||loaded.length<cap?`Exported ${loaded.length} transactions.`:'Exported 2000 transactions. Older history was not loaded.'));
+    if(exportIsCurrent())exportStatus.replaceChildren(note(shortPage||loaded.length<cap?`Exported ${loaded.length} transactions.`:'Exported 2000 transactions. Older history was not loaded.'));
    }finally{loadingHistory=false;}
   };
   const paint=()=>{
    const rows=historyFilter(raw,{category:category.value,query:query.value});
    const exportRows=rows.map(row=>({time:formatObservedTime(row.time),category:row.category,amount:app.state.state.privacy?'hidden':row.amount,address:addressShown(row.address),confirmations:row.confirmations,txid:row.txid}));
-   area.replaceChildren(table(rows,columns,{search:false,onSelect:showTransaction}),el('div',{class:'row'},button('Export this page',()=>app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv').catch(e=>toast(e.message,'danger'))),button('Export loaded history',()=>{exportLoadedHistory().catch(e=>toast(e.message,'danger'));})),exportStatus,note(`Native page starts at transaction ${offset}; this is not a consistent multi-page snapshot. Privacy mode hides amounts and addresses in the export.`));
+   area.replaceChildren(table(rows,columns,{search:false,onSelect:showTransaction}),el('div',{class:'row'},button('Export this page',()=>app.bridge.export(downloadCSV(exportRows,['time','category','amount','address','confirmations','txid']),'wallet-history.csv').catch(e=>toast(e.message,'danger'))),button('Export loaded history',()=>{exportLoadedHistory().catch(e=>toast(e.message,'danger'));})),exportStatus,note(`Native page starts at transaction ${displayedOffset}; this is not a consistent multi-page snapshot. Privacy mode hides amounts and addresses in the export.`));
   };
-  const load=async()=>{const listed=await read('listtransactions',['*',100,offset,true]);raw=Array.isArray(listed)?listed:[];paint();};
+  const load=async()=>{
+   const request=++pageRequest,requestedOffset=offset;
+   let listed;
+   try{listed=await read('listtransactions',['*',100,requestedOffset,true]);}
+   catch(error){if(request===pageRequest){offset=displayedOffset;throw error;}return;}
+   if(request!==pageRequest)return;
+   displayedOffset=requestedOffset;
+   raw=Array.isArray(listed)?listed:[];
+   paint();
+  };
   category.addEventListener('change',paint);query.addEventListener('input',paint);
   content.append(el('div',{class:'row'},field('Category',category),field('Filter',query),button('Newer',()=>{offset=Math.max(0,offset-100);load().catch(e=>toast(e.message,'danger'));}),button('Older',()=>{offset+=100;load().catch(e=>toast(e.message,'danger'));})),area);
   await load();
  }
- async function coinsTab(){
-  if(app.preferences.coinControl===false){content.append(note('Coin control is off in Settings.'));return;}
+ async function coinsTab(pane,target){
+  if(app.preferences.coinControl===false){pane.append(note('Coin control is off in Settings.'));return;}
+  const epoch=app.bridge.epoch;
   const listed=await read('listunspent',[0,9999999,[],true]);
+  if(pane.parentNode!==content||app.bridge.epoch!==epoch)return;
   const coins=Array.isArray(listed)?listed:[];
   const chosen=new Set();const total=el('strong',{},'0 selected'),exact=el('p');
   const pickedCoins=()=>coins.filter((_,i)=>chosen.has(i));
   const selectionSummary=()=>coinSelectionSummary(pickedCoins().map(c=>({amount:String(c.amount)})));
-  const update=()=>{const picked=pickedCoins();app.selectedCoins=picked.map(c=>({txid:c.txid,vout:Number(c.vout)}));let amount=0n;for(const c of picked)amount+=parseBTX(String(c.amount));total.textContent=`${chosen.size} selected · ${mask(formatUnit(amount,app.preferences.unit))}`;const summary=selectionSummary();exact.textContent=`${summary.count} ${summary.amount}`;};
+  const update=()=>{const picked=pickedCoins();app.selectedCoinScope={wallet:target,epoch};app.selectedCoins=picked.map(c=>({txid:c.txid,vout:Number(c.vout)}));let amount=0n;for(const c of picked)amount+=parseBTX(String(c.amount));total.textContent=`${chosen.size} selected · ${mask(formatUnit(amount,app.preferences.unit))}`;const summary=selectionSummary();exact.textContent=`${summary.count} ${summary.amount}`;};
   exact.textContent='0 0.00000000';
   const hideAddress=app.preferences.displayAddresses===false||!!app.state.state.privacy;
   const columns=[{key:'index',label:'Use',render:(v)=>el('input',{type:'checkbox',checked:chosen.has(v),dataset:{coin:v},'aria-label':`Select coin ${v}`,onChange:e=>{e.target.checked?chosen.add(v):chosen.delete(v);update();}})},{key:'amount',label:'Amount',render:v=>mask(denomination(v))},'confirmations',{key:'address',label:'Address',render:v=>addressShown(v)},'spendable','solvable','txid','vout'];
-  function syncCoins(){for(const box of content.querySelectorAll('[data-coin]'))box.checked=chosen.has(Number(box.dataset.coin));update();}
+  function syncCoins(){for(const box of pane.querySelectorAll('[data-coin]'))box.checked=chosen.has(Number(box.dataset.coin));update();}
   const indexed=coins.map((c,i)=>({...c,index:i}));
   const tree=coinTree(indexed);
-  content.append(note('Coin selection is a local draft. Locking coins or signing still requires native review.'),total,exact,note('Fee, bytes, and change are known only after the unsigned transaction is prepared.'));
-  if(!indexed.length)content.append(table([],columns,{empty:'No observed records.'}));
+  pane.append(note('Coin selection is a local draft. Locking coins or signing still requires native review.'),total,exact,note('Fee, bytes, and change are known only after the unsigned transaction is prepared.'));
+  if(!indexed.length)pane.append(table([],columns,{empty:'No observed records.'}));
   for(const group of tree){
-   content.append(el('h3',{},group.label?group.label:'—'));
+   pane.append(el('h3',{},group.label?group.label:'—'));
    for(const bucket of group.addresses){
     const shown=hideAddress?bucket.coins.map(c=>({...c,address:'••••'})):bucket.coins;
-    content.append(el('div',{class:'row'},el('h3',{},bucket.address?addressShown(bucket.address):'—'),button('Select this address',()=>{for(const coin of bucket.coins)chosen.add(coin.index);syncCoins();})),table(shown,columns));
+    pane.append(el('div',{class:'row'},el('h3',{},bucket.address?addressShown(bucket.address):'—'),button('Select this address',()=>{for(const coin of bucket.coins)chosen.add(coin.index);syncCoins();})),table(shown,columns));
    }
   }
-  content.append(el('div',{class:'row'},button('Select all',()=>{for(const coin of indexed)chosen.add(coin.index);syncCoins();}),button('Clear selection',()=>{chosen.clear();syncCoins();}),button('Copy selection',()=>{try{const summary=selectionSummary();app.bridge.copy(`${summary.count} ${summary.amount}`).catch(e=>toast(e.message,'danger'));}catch(e){toast(e.message,'danger');}}),button('Use selected inputs',()=>{current='Send';show();}),button('Lock selected',()=>operationDialog(app,'lockunspent',[false,app.selectedCoins||[]])),button('Review locked coins',()=>operationDialog(app,'listlockunspent'))));
+  pane.append(el('div',{class:'row'},button('Select all',()=>{for(const coin of indexed)chosen.add(coin.index);syncCoins();}),button('Clear selection',()=>{chosen.clear();syncCoins();}),button('Copy selection',()=>{try{const summary=selectionSummary();app.bridge.copy(`${summary.count} ${summary.amount}`).catch(e=>toast(e.message,'danger'));}catch(e){toast(e.message,'danger');}}),button('Use selected inputs',()=>{current='Send';show();}),button('Lock selected',()=>operationDialog(app,'lockunspent',[false,app.selectedCoins||[]])),button('Review locked coins',()=>operationDialog(app,'listlockunspent'))));
  }
  async function addressBookTab(){
   const errors=el('div'),detail=el('div'),receivingHost=el('div'),sendingHost=el('div');
@@ -169,19 +188,13 @@ export function walletView(app,{tab}={}){
     try{
      const map=await read('getaddressesbylabel',[label]);
      if(!map||typeof map!=='object'||Array.isArray(map))continue;
-     for(const [address,meta] of Object.entries(map))rows.push({address,label:String(label),purpose:meta&&meta.purpose?String(meta.purpose):'send'});
+     for(const [address,meta] of Object.entries(map)){
+      if(meta?.purpose==='send')rows.push({address,label:String(label),purpose:meta.purpose});
+     }
     }catch(e){errors.append(note(e.message,'danger'));}
    }
    sendingHost.append(table(rows,[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'purpose',label:'Purpose'},{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-  }catch(e){
-   errors.append(note(e.message,'danger'));
-   try{
-    const groups=await read('listaddressgroupings');
-    const rows=[];
-    if(Array.isArray(groups))for(const group of groups){if(!Array.isArray(group))continue;for(const entry of group){if(!Array.isArray(entry)||!entry[0])continue;rows.push({address:String(entry[0]),label:entry[2]?String(entry[2]):'',amount:entry[1]});}}
-    sendingHost.append(table(rows,[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'amount',label:'Amount',render:v=>v===undefined?'—':mask(denomination(v))},{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-   }catch(e2){sendingHost.append(note(e2.message,'danger'));}
-  }
+  }catch(e){sendingHost.append(note(e.message,'danger'));}
  }
  function signVerifyForm(){
   const signAddress=el('input',{autocomplete:'off',spellcheck:false}),signMessage=el('textarea',{rows:4,spellcheck:false}),signOut=el('div');
@@ -240,7 +253,7 @@ export function walletView(app,{tab}={}){
    button('Close every loaded wallet',async()=>{try{const names=await read('listwallets');const list=Array.isArray(names)?names:[];dialog('Close wallets',el('div',{class:'surface-stack'},note('Each wallet closes through its own native review.'),...list.map(name=>button(`Close ${name}`,()=>operationDialog(app,'unloadwallet',[name],name))),list.length?null:note('No wallets are loaded.')));}catch(e){toast(e.message,'danger');}})
   )));
  }
- wallet.addEventListener('change',show);
+ wallet.addEventListener('change',()=>{app.selectedCoins=[];app.selectedCoinScope=null;show();});
  (async()=>{try{const r=await app.bridge.read('listwallets');wallet.append(el('option',{value:''},'Select a loaded wallet'),...r.result.map(w=>el('option',{value:w,selected:w===selected},w)));if(!selected&&r.result.length===1)wallet.value=r.result[0];await show();}catch(e){content.append(note(e.message,'danger'));}})();
  return root;
 }
@@ -253,6 +266,8 @@ function addressFactsNote(facts){
  return shown;
 }
 function sendForm(app,wallet){
+ const scope=app.selectedCoinScope;
+ const selectedCoins=scope?.wallet===wallet&&scope.epoch===app.bridge.epoch?(app.selectedCoins||[]):[];
  const root=el('section',{class:'panel'}),recipients=el('div'),rows=[],status=el('div'),recipientNotes=el('div');
  const add=(address='',amount='')=>{if(rows.length>=32)return;const addressInput=el('input',{value:address,placeholder:'BTX destination',autocomplete:'off',spellcheck:false}),amountInput=el('input',{value:amount,placeholder:'0.00000000',inputmode:'decimal',autocomplete:'off'});const row=el('div',{class:'recipient'},field('Recipient address',addressInput),field('Amount (BTX)',amountInput));row.append(button('Remove',()=>{const i=rows.findIndex(x=>x.row===row);if(i>=0)rows.splice(i,1);row.remove();}));recipients.append(row);rows.push({row,addressInput,amountInput});};add(app.pendingPayment?.address||'',app.pendingPayment?.amount||'');app.pendingPayment=null;
  const fee=el('input',{value:'0.001',inputmode:'decimal'}),rate=el('input',{value:'2',inputmode:'decimal'}),rbf=el('input',{type:'checkbox',checked:true}),changeAddress=el('input',{placeholder:'Empty lets the wallet choose',autocomplete:'off',spellcheck:false}),subtract=el('input',{type:'checkbox',checked:app.preferences.subtractFee===true}),estimateOut=el('div');let plan=null;
@@ -268,7 +283,7 @@ function sendForm(app,wallet){
    }
    recipientNotes.replaceChildren(...shown);
   }catch(e){recipientNotes.replaceChildren(...shown,note(e.message,'danger'));}
- })),recipientNotes,el('div',{class:'fields'},field('Maximum total fee (BTX)',fee),field('Fee rate (atoms/vB)',rate),field('Opt in to replaceability',rbf),field('Change address (optional)',changeAddress),field('Subtract fee from the single recipient',subtract)),el('div',{class:'row'},button('Read node fee estimate',async()=>{try{const reply=await app.bridge.read('estimatesmartfee',[6]);const result=reply.result||{};const decimal=feeDecimal(result.feerate);if(!decimal){estimateOut.replaceChildren(note(Array.isArray(result.errors)&&result.errors.length?result.errors.join(' '):'The node returned no fee estimate in BTX per kvB.'));return;}const atomsPerVb=atomsPerVbyteFromKvb(decimal);estimateOut.replaceChildren(note(`Estimate for 6 blocks: ${decimal} BTX/kvB. The composer uses ${atomsPerVb} atoms/vB, rounded up to the next byte.`),button('Use this rate',()=>{rate.value=atomsPerVb;}));}catch(e){estimateOut.replaceChildren(note(e.message,'danger'));}})),estimateOut,note(`${app.selectedCoins?.length||0} explicitly selected inputs. Empty means native wallet coin selection.`));
- const prepare=button('Prepare unsigned transaction',async()=>{prepare.disabled=true;try{const draft={wallet,recipients:rows.map(r=>({address:r.addressInput.value.trim(),amount:r.amountInput.value.trim()})),inputs:app.selectedCoins||[],maximum_fee:fee.value,fee_rate:rate.value,replaceable:rbf.checked,change_address:changeAddress.value.trim(),subtract_fee:subtract.checked};for(const r of draft.recipients)parseBTX(r.amount);parseBTX(draft.maximum_fee);showPlan(await app.bridge.money('prepare',{draft}));}catch(e){status.replaceChildren(note(e.message,'danger'));}finally{prepare.disabled=false;}},'primary');root.append(prepare,status);return root;
+ })),recipientNotes,el('div',{class:'fields'},field('Maximum total fee (BTX)',fee),field('Fee rate (atoms/vB)',rate),field('Opt in to replaceability',rbf),field('Change address (optional)',changeAddress),field('Subtract fee from the single recipient',subtract)),el('div',{class:'row'},button('Read node fee estimate',async()=>{try{const reply=await app.bridge.read('estimatesmartfee',[6]);const result=reply.result||{};const decimal=feeDecimal(result.feerate);if(!decimal){estimateOut.replaceChildren(note(Array.isArray(result.errors)&&result.errors.length?result.errors.join(' '):'The node returned no fee estimate in BTX per kvB.'));return;}const atomsPerVb=atomsPerVbyteFromKvb(decimal);estimateOut.replaceChildren(note(`Estimate for 6 blocks: ${decimal} BTX/kvB. The composer uses ${atomsPerVb} atoms/vB, rounded up to the next byte.`),button('Use this rate',()=>{rate.value=atomsPerVb;}));}catch(e){estimateOut.replaceChildren(note(e.message,'danger'));}})),estimateOut,note(`${selectedCoins.length} explicitly selected inputs. Empty means native wallet coin selection.`));
+ const prepare=button('Prepare unsigned transaction',async()=>{prepare.disabled=true;try{const draft={wallet,recipients:rows.map(r=>({address:r.addressInput.value.trim(),amount:r.amountInput.value.trim()})),inputs:selectedCoins,maximum_fee:fee.value,fee_rate:rate.value,replaceable:rbf.checked,change_address:changeAddress.value.trim(),subtract_fee:subtract.checked};for(const r of draft.recipients)parseBTX(r.amount);parseBTX(draft.maximum_fee);showPlan(await app.bridge.money('prepare',{draft}));}catch(e){status.replaceChildren(note(e.message,'danger'));}finally{prepare.disabled=false;}},'primary');root.append(prepare,status);return root;
 }
 function drawQR(qr){const width=Number(qr.width),cells=qr.cells;if(!Number.isInteger(width)||width<1||width>177||!Array.isArray(cells)||cells.length!==width*width)return note('QR unavailable');const canvas=el('canvas',{'aria-label':'Payment URI QR code',role:'img',class:'qr'}),size=5,quiet=4;canvas.width=canvas.height=(width+quiet*2)*size;const c=canvas.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.fillStyle='#000';cells.forEach((dark,i)=>{if(dark)c.fillRect((i%width+quiet)*size,(Math.floor(i/width)+quiet)*size,size,size);});return canvas;}

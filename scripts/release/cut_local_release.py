@@ -64,7 +64,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         required=True,
-        help="Fresh output directory where the final release bundle will be staged.",
+        help="Fresh output directory where the final release bundle will be staged. Relative to the caller.",
     )
     parser.add_argument(
         "--platform-spec",
@@ -247,11 +247,11 @@ def build_collect_command(
     if args.source_repository:
         command.extend(["--source-repository", args.source_repository])
     if args.snapshot:
-        command.extend(["--snapshot", args.snapshot])
+        command.extend(["--snapshot", str(Path(args.snapshot).expanduser().resolve())])
     if args.snapshot_manifest:
-        command.extend(["--snapshot-manifest", args.snapshot_manifest])
+        command.extend(["--snapshot-manifest", str(Path(args.snapshot_manifest).expanduser().resolve())])
     if args.checksum_signature:
-        command.extend(["--checksum-signature", args.checksum_signature])
+        command.extend(["--checksum-signature", str(Path(args.checksum_signature).expanduser().resolve())])
     if args.sign_with:
         command.extend(["--sign-with", args.sign_with])
     if args.gpg_passphrase_env:
@@ -259,7 +259,7 @@ def build_collect_command(
     for platform_id in platform_ids:
         command.extend(["--required-platform", platform_id])
     for extra_source in args.release_source:
-        command.extend(["--source", extra_source])
+        command.extend(["--source", str(Path(extra_source).expanduser().resolve())])
     return command
 
 
@@ -288,11 +288,11 @@ def build_publish_command(
     if args.release_name:
         command.extend(["--release-name", args.release_name])
     if args.body_file:
-        command.extend(["--body-file", args.body_file])
+        command.extend(["--body-file", str(Path(args.body_file).expanduser().resolve())])
     if args.token:
         command.extend(["--token", args.token])
     if args.token_file:
-        command.extend(["--token-file", args.token_file])
+        command.extend(["--token-file", str(Path(args.token_file).expanduser().resolve())])
     if args.prerelease:
         command.append("--prerelease")
     if args.draft:
@@ -336,6 +336,7 @@ def main(argv: list[str]) -> int:
     repo_root = Path(args.repo_root).resolve()
     source_root = Path(args.source_root).resolve() if args.source_root else repo_root
     bundle_dir = Path(args.bundle_dir).resolve()
+    args.bundle_dir = str(bundle_dir)
     platform_specs = resolve_platform_specs(list(args.platform_spec))
     platform_ids = [str(spec["platform_id"]) for spec in platform_specs]
 

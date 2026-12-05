@@ -15,12 +15,34 @@ import subprocess
 import sys
 
 
+def _rpc_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("rpcport must be an integer between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("rpcport must be an integer between 1 and 65535")
+    return port
+
+
+def _non_flag(value: str, label: str) -> str:
+    if not value or value.startswith("-"):
+        raise SystemExit(f"COMPUTE_RECORD_INVALID: invalid {label}")
+    return value
+
+
 def rpc(args, method, *params):
     cmd = [args.btx_cli]
     if args.regtest:
         cmd.append("-regtest")
     if args.datadir:
         cmd.append(f"-datadir={args.datadir}")
+    if args.rpcuser is not None:
+        cmd.append(f"-rpcuser={args.rpcuser}")
+    if args.rpcpassword is not None:
+        cmd.append(f"-rpcpassword={args.rpcpassword}")
+    if args.rpcport is not None:
+        cmd.append(f"-rpcport={args.rpcport}")
     cmd.append(method)
     for param in params:
         cmd.append(param if isinstance(param, str) else json.dumps(param))
@@ -48,6 +70,9 @@ def main() -> None:
     parser.add_argument("--btx-cli", default="btx-cli")
     parser.add_argument("--datadir")
     parser.add_argument("--regtest", action="store_true")
+    parser.add_argument("--rpcuser")
+    parser.add_argument("--rpcpassword")
+    parser.add_argument("--rpcport", type=_rpc_port)
     parser.add_argument("--json", action="store_true")
     sub = parser.add_subparsers(dest="cmd", required=True)
     issue = sub.add_parser("issue-qualification")
@@ -72,7 +97,14 @@ def main() -> None:
     grant.add_argument("--now-ms", type=int)
     args = parser.parse_args()
     if args.cmd == "issue-qualification":
-        rpc(args, "issuecomputequalification", args.subject, args.profile, str(args.episodes), str(args.expires))
+        rpc(
+            args,
+            "issuecomputequalification",
+            _non_flag(args.subject, "subject"),
+            _non_flag(args.profile, "profile"),
+            str(args.episodes),
+            str(args.expires),
+        )
     elif args.cmd == "redeem":
         rpc(args, "redeemcomputequalification", json.dumps(load(args.challenge)), json.dumps(load(args.response)))
     elif args.cmd == "agree":
@@ -82,12 +114,12 @@ def main() -> None:
     elif args.cmd == "accept":
         rpc(args, "acceptcomputejobresult", load(args.request))
     elif args.cmd == "balance":
-        req = {"agreement_id": args.agreement}
+        req = {"agreement_id": _non_flag(args.agreement, "agreement")}
         if args.now_ms is not None:
             req["now_ms"] = args.now_ms
         rpc(args, "getcomputebalance", req)
     elif args.cmd == "grant":
-        req = {"agreement_id": args.agreement}
+        req = {"agreement_id": _non_flag(args.agreement, "agreement")}
         if args.now_ms is not None:
             req["now_ms"] = args.now_ms
         rpc(args, "issuecomputeaccessgrant", req)

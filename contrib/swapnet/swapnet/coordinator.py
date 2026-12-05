@@ -27,6 +27,10 @@ class Coordinator:
     def _driver(self,asset):
         require(asset in self.drivers,'ASSET_UNAVAILABLE','No qualified local chain driver for this asset')
         return self.drivers[asset]
+    def check_funding_budget(self,asset,max_local_fee_atoms,refund_fee_atoms):
+        # Only drivers that reserve the refund allowance out of the funding budget check it.
+        guard=getattr(self.drivers.get(asset),'check_funding_budget',None)
+        if guard is not None:guard(max_local_fee_atoms,refund_fee_atoms)
     def check_finality(self,*assets):
         # Claims and refunds on an EVM leg are seen at the finalized tag. A lag
         # near the settlement margin lets a deadline pass before they are seen.
@@ -69,7 +73,7 @@ class Coordinator:
     def get(self,ctx,sid):return self._safe_view(sid,self._owned(ctx,sid)[1])
     def list(self,ctx,limit=100):
         require(type(ctx) is Principal,'AUTH','Authenticated principal required')
-        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit)]
+        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit,active_first=True)]
     def _deadlines(self,a,b):
         ca,cb=a.clock(),b.clock();now=self.now();self.policy.check_clocks(now,ca,cb)
         target=max(21600,self.policy.reveal_margin_seconds*4)
@@ -101,6 +105,7 @@ class Coordinator:
             return self._safe_view(sid,existing)
         self.journal.ensure_capacity()
         a,b=self._driver(q.sell_asset),self._driver(q.buy_asset)
+        self.check_funding_budget(q.sell_asset,max_local_fee_atoms,refund_fee_atoms)
         a.ready();b.ready();self.check_finality(q.sell_asset,q.buy_asset)
         self.authority.reserve(ctx,q,mandate_id,max_local_fee_atoms,check_only=True)
         long,short=self._deadlines(a,b)
@@ -197,6 +202,8 @@ class Coordinator:
                 'MARKET_PRICE','Quoted price is not currently authorized')
         ctx=Principal(market['principal'],False,market.get('wallet',''))
         maxfee=market['max_local_fee_atoms']
+        # A policy saved before this check can still carry an unfundable budget.
+        self.check_funding_budget(q.buy_asset,maxfee,market['refund_fee_atoms'])
         # Reverse quote solely represents the maker's own mandate debit; the
         # bilateral agreement remains bound to the original signed quote.
         reverse=Quote(q.network,sender,digest('BTX/SWAPNET/MAKER/2',{'swap_id':sid}),q.nonce,q.sequence,
@@ -277,7 +284,7 @@ class Coordinator:
         require(body['leg']==expected,'LEG_SCOPE','Peer cannot supply local funding reference')
         ref=body['reference'];require(type(ref) is dict,'REFERENCE','Invalid transaction reference')
         agr=Agreement.parse(s['agreement']);leg=agr.short_leg if expected=='b' else agr.long_leg
-        if Asset.parse(leg.asset).family in {'btx','btc'}:
+        if Asset.parse(leg.asset).family in {'btx','btc','ltc'}:
             exact_fields(ref,{'txid','vout'});hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff)
         else:
             exact_fields(ref,{'txid','lock_id','salt'});hex32(ref['txid'].removeprefix('0x'));hex32(ref['lock_id']);hex32(ref['salt'])
@@ -339,7 +346,7 @@ class Coordinator:
             # instead of building a second one. A restored BTX or Bitcoin session
             # also adopts a lock that is no longer unspent. A failed lookup raises.
             adopted=find_funding_output(driver,own,sid, recover_history=(
-                driver.family in ('btc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
+                driver.family in ('btc', 'ltc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
             if adopted:
                 if 'lock_id' in adopted:
                     ref={'txid':adopted['txid'],'lock_id':adopted['lock_id'],'salt':adopted['salt']}
@@ -422,7 +429,7 @@ class Coordinator:
         if (not self.journal.setting('restored_session:'+sid,False)
                 or s.get('stage')!='committed' or not s.get('agreement')):return False
         agr=Agreement.parse(s['agreement']);name,own,_,_=self._own(s,agr)
-        if Asset.parse(own.asset).family!='btc':return False
+        if Asset.parse(own.asset).family not in {'btc','ltc'}:return False
         if (s.get('funding_prepared') or s.get('funding_broadcast') or s.get('recovery_ready')
                 or s['refs'].get(name)):return False
         return not any(o['asset']==own.asset and o['kind'] in {'fund','refund'}
@@ -577,9 +584,12 @@ class Coordinator:
             s['stage']='reconciling';self._save(sid,s,rev)
     def _refund_without_bitcoin(self,sid,s,rev,agr,driver,report):
         # Limit offline recovery to the original, authorized BTX refund before
-        # the counterparty leg was recorded or the secret was exposed.
+        # the counterparty leg was recorded or the secret was exposed. Nothing
+        # below reads the counterparty chain, so a Bitcoin, Litecoin or EVM
+        # counterparty leg whose local client is down qualifies alike.
         own=agr.long_leg
-        if (s['role']!='initiator' or driver.family!='btx' or not agr.short_leg.asset.startswith('btc:')
+        if (s['role']!='initiator' or driver.family!='btx'
+                or Asset.parse(agr.short_leg.asset).family not in {'btc','ltc','evm'}
                 or own.lock_domain!='height' or s['secret_exposed'] or s['refs'].get('b')
                 or s.get('observations',{}).get('b',{}).get('conflicting')
                 or not (s['funding_prepared'] and s['funding_broadcast'] and s['recovery_ready'] and s.get('refund_op'))):

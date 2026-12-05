@@ -119,6 +119,26 @@ BOOST_AUTO_TEST_CASE(mldsa_mempool_policy_disabled_without_cutover_height)
     BOOST_CHECK(!IsMLDSADisallowedForMempool(consensus_params, std::numeric_limits<int>::max()));
 }
 
+BOOST_AUTO_TEST_CASE(mldsa_mempool_recheck_gate)
+{
+    Consensus::Params consensus_params;
+    consensus_params.nMLDSADisableHeight = 2000;
+
+    // The window opens at next-block height 1040; only that step is a crossing.
+    BOOST_CHECK(CrossesMLDSAMempoolHeightGate(consensus_params, 1039, 1040));
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, 1038, 1039));
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, 1040, 1041));
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, 1999, 2000));
+
+    // A disable height closer than the window to genesis disallows from height 0: nothing to cross.
+    consensus_params.nMLDSADisableHeight = 500;
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, 0, 1));
+
+    consensus_params.nMLDSADisableHeight = std::numeric_limits<int32_t>::max();
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, 1039, 1040));
+    BOOST_CHECK(!CrossesMLDSAMempoolHeightGate(consensus_params, std::numeric_limits<int>::max() - 1, std::numeric_limits<int>::max()));
+}
+
 BOOST_AUTO_TEST_CASE(regtest_mldsa_disable_height_override)
 {
     ArgsManager args;

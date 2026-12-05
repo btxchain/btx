@@ -3876,10 +3876,11 @@ bool CrossesShieldedMempoolHeightGate(const Consensus::Params& consensus,
            crosses(consensus.nShieldedV2SendZeroOutputExitActivationHeight) ||
            crosses(consensus.nShieldedRecoveryExitActivationHeight) ||
            crosses(consensus.nShieldedUnshieldVelocityActivationHeight) ||
-           crosses(consensus.nShieldedUnshieldVelocityEndHeight);
+           crosses(consensus.nShieldedUnshieldVelocityEndHeight) ||
+           // Not shielded, but the same recheck: RemoveStaleShieldedAnchorMempoolTransactions
+           // drops what the content-elimination block rules refuse from this height.
+           crosses(consensus.nContentEliminationHeight);
 }
-
-constexpr int32_t MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS{960};
 
 /**
  * A helper which calculates heights of inputs of a given transaction.
@@ -3915,15 +3916,28 @@ std::optional<std::vector<int>> CalculatePrevHeights(
 }
 } // namespace
 
-bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height)
+std::optional<int32_t> GetMLDSAMempoolCutoffHeight(const Consensus::Params& consensusParams)
 {
     const int32_t disable_height = consensusParams.nMLDSADisableHeight;
-    if (disable_height == std::numeric_limits<int32_t>::max()) return false;
+    if (disable_height == std::numeric_limits<int32_t>::max()) return std::nullopt;
 
-    const int64_t emergency_start = std::max<int64_t>(
+    return static_cast<int32_t>(std::max<int64_t>(
         0,
-        static_cast<int64_t>(disable_height) - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS);
-    return static_cast<int64_t>(next_block_height) >= emergency_start;
+        static_cast<int64_t>(disable_height) - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS));
+}
+
+bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height)
+{
+    const std::optional<int32_t> cutoff_height = GetMLDSAMempoolCutoffHeight(consensusParams);
+    return cutoff_height.has_value() && next_block_height >= *cutoff_height;
+}
+
+bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
+                                   int previous_next_block_height,
+                                   int current_next_block_height)
+{
+    return !IsMLDSADisallowedForMempool(consensusParams, previous_next_block_height) &&
+           IsMLDSADisallowedForMempool(consensusParams, current_next_block_height);
 }
 
 bool IsSLHDSAFips205RequiredForMempool(const Consensus::Params& consensusParams, int next_block_height)
@@ -4276,6 +4290,36 @@ void RemoveStaleShieldedPoolBalanceMempoolTransactions(CTxMemPool& pool,
     pool.removeForReorg(chain, stale_pool_filter);
 }
 
+/** The per-transaction content-elimination block rules (no OP_RETURN output,
+ *  financial P2MR witness only) for a block at next_block_height, so the
+ *  mempool does not hold what that block could not include. Relay policy
+ *  (-acceptnonstdtxn, -datacarrier) can admit both before this check. */
+static bool CheckContentEliminationForNextBlock(const CTransaction& tx,
+                                                const CCoinsViewCache& view,
+                                                const Consensus::Params& consensus,
+                                                int32_t next_block_height,
+                                                std::string& reject_reason,
+                                                std::string& debug_message)
+{
+    if (!consensus.IsContentEliminationActive(next_block_height)) return true;
+    for (const CTxOut& txout : tx.vout) {
+        if (!txout.scriptPubKey.empty() && txout.scriptPubKey[0] == OP_RETURN) {
+            reject_reason = "bad-txns-opreturn-forbidden";
+            debug_message = "OP_RETURN data outputs are disabled on BTX";
+            return false;
+        }
+    }
+    if (tx.HasWitness()) {
+        std::string witness_reject;
+        if (!IsFinancialP2MRWitness(tx, view, "bad-txns-witness-", witness_reject)) {
+            reject_reason = "bad-txns-nonfinancial-witness";
+            debug_message = witness_reject;
+            return false;
+        }
+    }
+    return true;
+}
+
 void RemoveStaleShieldedAnchorMempoolTransactions(CTxMemPool& pool,
                                                   CChain& chain,
                                                   ChainstateManager& chainman,
@@ -4348,6 +4392,22 @@ void RemoveStaleShieldedAnchorMempoolTransactions(CTxMemPool& pool,
                          tx.GetHash().ToString(),
                          validation_height,
                          public_flow_reject);
+                return true;
+            }
+            std::string content_reject;
+            std::string content_debug;
+            if (!CheckContentEliminationForNextBlock(tx,
+                                                     view,
+                                                     chainman.GetConsensus(),
+                                                     validation_height,
+                                                     content_reject,
+                                                     content_debug)) {
+                LogDebug(BCLog::MEMPOOL,
+                         "removing mempool tx %s: %s at height %d (%s)\n",
+                         tx.GetHash().ToString(),
+                         content_reject,
+                         validation_height,
+                         content_debug);
                 return true;
             }
             TxValidationState script_state;
@@ -5465,6 +5525,23 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // Check for non-standard witnesses.
     if (tx.HasWitness() && m_pool.m_opts.require_standard && !IsWitnessStandard(tx, m_view, "bad-witness-", reason, ignore_rejects)) {
         return state.Invalid(TxValidationResult::TX_WITNESS_MUTATED, reason);
+    }
+
+    // From the content-elimination height the next block cannot include an
+    // OP_RETURN output or a non-financial P2MR witness, whatever relay policy
+    // allows. Not a consensus failure for the sender: a peer one block behind
+    // may still see the fork as inactive.
+    {
+        std::string content_reject;
+        std::string content_debug;
+        if (!CheckContentEliminationForNextBlock(tx,
+                                                 m_view,
+                                                 m_active_chainstate.m_chainman.GetConsensus(),
+                                                 m_active_chainstate.m_chain.Height() + 1,
+                                                 content_reject,
+                                                 content_debug)) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, content_reject, content_debug);
+        }
     }
 
     int64_t nSigOpsCost = GetTransactionSigOpCost(tx, m_view, STANDARD_SCRIPT_VERIFY_FLAGS);
@@ -8929,7 +9006,13 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                 next_velocity.RecordBlock(pindex->nHeight, block_net_egress);
                 const CAmount min_cap =
                     vparams.ShieldedUnshieldVelocityMinCapForHeight(pindex->nHeight);
-                if (!next_velocity.WithinCap(pindex->nHeight, pool_start,
+                // Every block in the window is recorded. The cap is enforced only on a
+                // block with a shielded bundle. Through v0.33.2 that was the rule, and
+                // mainnet heights 125,000-134,999 were accepted under it. Checking a
+                // block with no bundle against a pool an earlier exit already shrank
+                // rejects that history: mainnet 126,979 on a sync from genesis.
+                if (block_has_shielded_bundle &&
+                    !next_velocity.WithinCap(pindex->nHeight, pool_start,
                                              vparams.nShieldedUnshieldVelocityCapBps,
                                              vparams.nShieldedUnshieldVelocityWindowBlocks,
                                              min_cap)) {
@@ -9787,9 +9870,14 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
         }
         const int32_t previous_next_block_height{pindexNew->nHeight};
         const int32_t current_next_block_height{NextBlockHeightOrLimit(pindexNew->nHeight)};
+        // The ML-DSA relay window only stops new spends at admission; one admitted
+        // before it opened stays until this re-check runs with the next block's flags.
         if (CrossesShieldedMempoolHeightGate(m_chainman.GetConsensus(),
                                              previous_next_block_height,
-                                             current_next_block_height)) {
+                                             current_next_block_height) ||
+            CrossesMLDSAMempoolHeightGate(m_chainman.GetConsensus(),
+                                          previous_next_block_height,
+                                          current_next_block_height)) {
             RemoveStaleShieldedAnchorMempoolTransactions(*m_mempool, m_chain, m_chainman, this);
         }
     }

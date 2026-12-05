@@ -130,7 +130,9 @@ def make_macho(defined=(), undefined=(), stabs=(), extra=b""):
     return header + symtab + entries + bytes(strtab) + extra
 
 
-def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links=(), hardlinks=()):
+def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links=(), hardlinks=(),
+              file_modes=None):
+    file_modes = {} if file_modes is None else file_modes
     with tarfile.open(archive, "w:gz") as handle:
         for name in dirs:
             info = tarfile.TarInfo(name)
@@ -145,7 +147,7 @@ def write_tar(archive, files, *, uid=0, uname="root", mode=0o755, dirs=(), links
         for name, payload in files.items():
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.uid, info.gid, info.uname, info.gname = (
-                len(payload), mode, uid, uid, uname, uname)
+                len(payload), file_modes.get(name, mode), uid, uid, uname, uname)
             handle.addfile(info, io.BytesIO(payload))
 
 
@@ -521,7 +523,8 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def _gate(self, files, **kwargs):
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
-        tar_kwargs = {k: kwargs.pop(k) for k in ("uid", "uname", "mode", "dirs", "links") if k in kwargs}
+        tar_kwargs = {k: kwargs.pop(k) for k in ("uid", "uname", "mode", "dirs", "links", "file_modes")
+                      if k in kwargs}
         write_tar(archive, files, **tar_kwargs)
         return self.mod.verify_archive(archive, launch=False, **kwargs)
 
@@ -547,6 +550,19 @@ class ArchiveContentGateTest(unittest.TestCase):
         self._gate({"btx-0.35.0/bin/btxd": wrapper,
                     "btx-0.35.0/libexec/btxd.real": self._btxd(),
                     "btx-0.35.0/lib/libssl.so.3": self._libssl()})
+
+    def test_packaged_tar_launchers_must_be_executable(self) -> None:
+        root = "btx-0.35.0"
+        files = {f"{root}/lib/libssl.so.3": self._libssl()}
+        for tool in ("btxd", "btx-cli"):
+            files[f"{root}/bin/{tool}"] = f'#!/bin/sh\nexec "$SELF_DIR/../libexec/{tool}.real" "$@"\n'.encode()
+            files[f"{root}/libexec/{tool}.real"] = self._btxd()
+        self.assertIn("+contents", self._gate(files))
+        for tool in ("btxd", "btx-cli"):
+            with self.subTest(tool=tool):
+                name = f"{root}/bin/{tool}"
+                text = self._problems(files, file_modes={name: 0o644})
+                self.assertIn(f"{name}: launcher is not executable by its owner", text)
 
     def test_openssl_from_host_above_floor_fails_without_a_bundled_copy(self) -> None:
         text = self._problems({"btx-0.35.0/bin/btxd": self._btxd()})
@@ -583,6 +599,46 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def test_one_qt_major_passes(self) -> None:
         self.assertIn("+contents", self._gate(self._qt_archive("6", "6")))
+
+    def _versioned(self, *versions: bytes) -> bytes:
+        return make_elf(["libc.so.6"], verneed={"libc.so.6": ["GLIBC_2.34"]},
+                        extra=b"".join(b"\x00" + v + b"\x00" for v in versions))
+
+    def _versioned_archive(self, cli_versions=(b"v0.35.0",)) -> dict[str, bytes]:
+        root = "btx-0.35.0"
+        btxd = make_elf(["libssl.so.3", "libzmq.so.5", "libc.so.6"], runpath="$ORIGIN/../lib",
+                        verneed={"libssl.so.3": ["OPENSSL_3.2.0"], "libc.so.6": ["GLIBC_2.38"]},
+                        extra=ZMQ_HELP + b"\x00v0.34.17\x00v0.35.0\x00")
+        return {f"{root}/bin/btxd": btxd, f"{root}/lib/libssl.so.3": self._libssl(),
+                f"{root}/libexec/btx-cli.real": self._versioned(*cli_versions)}
+
+    def test_tool_built_for_an_older_release_fails(self) -> None:
+        # #1135: the v0.34.18 archive shipped btx-cli and nine other tools built as
+        # v0.34.17 or v0.34.16 next to a v0.34.18 btxd.
+        text = self._problems(self._versioned_archive(cli_versions=(b"v0.21.0", b"v0.34.18")))
+        self.assertIn("btx-0.35.0/libexec/btx-cli.real: built as v0.34.18, not v0.35.0", text)
+        self.assertNotIn("bin/btxd: built as", text)
+
+    def test_tools_built_for_the_release_pass(self) -> None:
+        # btxd names older versions in its own text; what counts is that it names this one.
+        self.assertIn("+contents", self._gate(self._versioned_archive()))
+        self.assertIn("+contents", self._gate(self._versioned_archive(cli_versions=(b"v0.35.0-dirty",))))
+
+    def test_release_version_check_skips_unversioned_files_and_libraries(self) -> None:
+        files = self._versioned_archive(cli_versions=())
+        files["btx-0.35.0/lib/libextra.so.1"] = self._versioned(b"v1.2.3")
+        self.assertIn("+contents", self._gate(files))
+
+    def test_release_version_check_needs_a_versioned_top_directory(self) -> None:
+        files = {name.replace("btx-0.35.0/", "btx/", 1): data
+                 for name, data in self._versioned_archive(cli_versions=(b"v0.34.18",)).items()}
+        self.assertNotIn("built as", self._problems_or_pass(files))
+
+    def _problems_or_pass(self, files) -> str:
+        try:
+            return self._gate(files)
+        except self.mod.VerifyError as exc:
+            return str(exc)
 
     def test_openssl_floor_is_per_library(self) -> None:
         # Ubuntu 24.04's libssl.so.3 defines only OPENSSL_3.0.0; its libcrypto.so.3

@@ -2161,6 +2161,12 @@ private:
     bool PeerSupportsShieldedRelay(const Peer& peer, const CNode& node) const;
     bool ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::chrono::microseconds now)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    /** Decide before decoding whether a tx or dltx payload of this size could be accepted.
+     *  Sets shielded_budget_charged when the payload can only be a shielded transaction and
+     *  the shielded relay budget was charged for it here. */
+    bool AdmitLooseTxPayload(Peer& peer, const CNode& node, const std::string& msg_type,
+                             size_t payload_size, bool& shielded_budget_charged)
+        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     bool ConsumeShieldedDataRelayBudget(Peer& peer, size_t bytes, std::chrono::microseconds now)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     bool ConsumeShieldedDataRequestBudget(Peer& peer, std::chrono::microseconds now)
@@ -9556,7 +9562,7 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_banman(banman),
       m_chainman(chainman),
       m_mempool(pool),
-      m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.max_orphan_txs, opts.deterministic_rng,
+      m_txdownloadman(node::TxDownloadOptions{pool, opts.max_orphan_txs, opts.deterministic_rng,
                                               [this](const GenTxid& gtxid) { return OwnStemTx(gtxid) != nullptr; }}),
       m_warnings{warnings},
       m_opts{opts}
@@ -11203,6 +11209,47 @@ bool PeerManagerImpl::ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::
     }
 
     peer.m_shielded_relay_token_bucket -= requested;
+    return true;
+}
+
+/** Read the leading CompactSize of a message without consuming it, or
+ *  nullopt if the message is too short to hold one. */
+static std::optional<uint64_t> PeekLeadingCompactSize(const DataStream& stream)
+{
+    DataStream head{std::span{stream}.first(std::min<size_t>(stream.size(), 9))};
+    try {
+        return ReadCompactSize(head, /*range_check=*/false);
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+}
+
+bool PeerManagerImpl::AdmitLooseTxPayload(Peer& peer, const CNode& node, const std::string& msg_type,
+                                          size_t payload_size, bool& shielded_budget_charged)
+{
+    shielded_budget_charged = false;
+    // Without standardness a larger transaction may still be accepted.
+    if (!m_mempool.m_opts.require_standard) return true;
+    // Weight equals serialized size here, so a transparent transaction larger
+    // than MAX_STANDARD_TX_WEIGHT is non-standard. Decoding it is wasted work,
+    // and a payload of many tiny witness items expands to far more memory than
+    // its wire size.
+    if (payload_size <= static_cast<size_t>(MAX_STANDARD_TX_WEIGHT)) return true;
+    // A larger payload can only be accepted as a shielded transaction, which
+    // needs a shielded relay peer and fits nMaxShieldedTxSize.
+    if (!PeerSupportsShieldedRelay(peer, node) ||
+        payload_size > m_chainparams.GetConsensus().nMaxShieldedTxSize) {
+        LogDebug(BCLog::NET, "Ignoring oversized %s (%u bytes) before decoding, peer=%d\n",
+                 msg_type, static_cast<unsigned int>(payload_size), node.GetId());
+        return false;
+    }
+    // Charge the shielded relay budget before decoding, as shieldedtx does.
+    if (!ConsumeShieldedRelayBudget(peer, payload_size, GetTime<std::chrono::microseconds>())) {
+        LogDebug(BCLog::NET, "Rate-limited inbound %s (%u bytes) before decoding, peer=%d\n",
+                 msg_type, static_cast<unsigned int>(payload_size), node.GetId());
+        return false;
+    }
+    shielded_budget_charged = true;
     return true;
 }
 
@@ -19098,6 +19145,18 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             CAddress::V1_NETWORK,
         };
 
+        // Check the entry count before decoding: a decoded address takes
+        // several times its wire size, so a message of a million entries
+        // costs hundreds of MB before the count check below rejects it.
+        if (const auto count{PeekLeadingCompactSize(vRecv)}; count && *count > MAX_ADDR_TO_SEND) {
+            if (!SetupAddressRelay(pfrom, *peer)) {
+                LogDebug(BCLog::NET, "ignoring %s message from %s peer=%d\n", msg_type, pfrom.ConnectionTypeAsString(), pfrom.GetId());
+                return;
+            }
+            Misbehaving(*peer, strprintf("%s message size = %u", msg_type, *count));
+            return;
+        }
+
         std::vector<CAddress> vAddr;
 
         vRecv >> ser_params(vAddr);
@@ -19850,6 +19909,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (m_chainman.IsInitialBlockDownload()) return;
 
         const size_t tx_payload_size = vRecv.size();
+        bool shielded_budget_charged{false};
+        if (!AdmitLooseTxPayload(*peer, pfrom, msg_type, tx_payload_size, shielded_budget_charged)) {
+            return;
+        }
         CTransactionRef ptx;
         vRecv >> TX_WITH_WITNESS(ptx);
         if (!vRecv.empty()) {
@@ -19876,7 +19939,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // Dandelion stems can carry full shielded transactions. Apply the same inbound shielded
             // bandwidth guard before mempool test-accept so DLTX cannot bypass the shielded proof
             // verification budget used by TX/SHIELDEDTX relay.
-            if (!ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
+            if (!shielded_budget_charged &&
+                !ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
                 LogDebug(BCLog::NET,
                          "Rate-limited inbound shielded payload over %s (%u bytes), peer=%d\n",
                          NetMsgType::DLTX,
@@ -19988,6 +20052,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // is not considered a protocol violation, so don't punish the peer.
         if (m_chainman.IsInitialBlockDownload()) return;
         const size_t tx_payload_size = vRecv.size();
+        bool shielded_budget_charged{false};
+        if (msg_type == NetMsgType::TX &&
+            !AdmitLooseTxPayload(*peer, pfrom, msg_type, tx_payload_size, shielded_budget_charged)) {
+            return;
+        }
 
         CTransactionRef ptx;
         vRecv >> TX_WITH_WITNESS(ptx);
@@ -20014,7 +20083,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // Legacy `tx` transport can carry shielded payloads. Apply shielded
             // inbound bandwidth guards here too so peers cannot bypass the
             // `shieldedtx` pre-decode rate limiter via command downgrades.
-            if (!ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
+            if (!shielded_budget_charged &&
+                !ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
                 LogDebug(BCLog::NET,
                          "Rate-limited inbound shielded payload over %s (%u bytes), peer=%d\n",
                          NetMsgType::TX,
@@ -20566,6 +20636,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
     if (msg_type == NetMsgType::BLOCKTXN)
     {
+        // A blocktxn for a block this peer has no request in flight for is
+        // ignored below. Look at the block hash first so such a message is not
+        // decoded: its transactions can expand to far more memory than their
+        // wire size. Any request in flight counts, as a blocktxn also credits
+        // the received bytes of a block request (NoteInFlightRequestPayload).
+        if (vRecv.size() >= uint256::size()) {
+            uint256 hash;
+            std::copy_n(UCharCast(vRecv.data()), uint256::size(), hash.begin());
+            const bool in_flight{WITH_LOCK(cs_main, {
+                const CNodeState* state{State(pfrom.GetId())};
+                if (state == nullptr) return false;
+                return std::any_of(state->vBlocksInFlight.begin(), state->vBlocksInFlight.end(),
+                                   [&](const QueuedBlock& entry) {
+                                       return entry.pindex != nullptr && entry.pindex->GetBlockHash() == hash;
+                                   });
+            })};
+            if (!in_flight) {
+                LogDebug(BCLog::NET, "Peer %d sent us block transactions for block we weren't expecting\n", pfrom.GetId());
+                return;
+            }
+        }
         BlockTransactions resp;
         const size_t payload_bytes{vRecv.size()};
         vRecv >> resp;

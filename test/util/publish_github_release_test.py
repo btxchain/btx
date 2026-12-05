@@ -12,6 +12,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -191,6 +192,20 @@ class PublishGitHubReleaseTest(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(FileNotFoundError, "references asset not present"):
+                self.module.ensure_bundle(bundle_dir)
+
+    def test_ensure_bundle_rejects_stale_manifest_asset_digest(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bundle_dir = self._build_bundle(
+                pathlib.Path(tmpdir),
+                manifest_overrides={"assets": [{"name": "snapshot.dat", "sha256": "0" * 64}]},
+            )
+            asset = bundle_dir / "snapshot.dat"
+            asset.write_bytes(b"current snapshot")
+            with (bundle_dir / "SHA256SUMS").open("a", encoding="utf-8") as checksums:
+                checksums.write(f"{self.module.sha256_file(asset)}  {asset.name}\n")
+
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch.*snapshot.dat"):
                 self.module.ensure_bundle(bundle_dir)
 
     def test_ensure_bundle_rejects_missing_platform_asset_reference(self):
@@ -520,7 +535,8 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 assets = []
                 if get_release_calls > 1:
                     assets = [
-                        {"name": path.name, "size": path.stat().st_size}
+                        {"name": path.name, "size": path.stat().st_size,
+                         "digest": f"sha256:{self.module.sha256_file(path)}"}
                         for path in sorted(bundle_dir.iterdir())
                         if path.is_file()
                     ]
@@ -557,6 +573,55 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 ]
             )
             self.assertEqual(checked, [("btxchain/btx", source_commit, "test-token")])
+
+    def test_public_publish_checks_staged_asset_readback(self):
+        for problem in (None, "wrong digest", "missing digest", "wrong size", "missing asset", "changed local asset"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as tmpdir:
+                module = self.module
+                source = "11" * 20
+                signer = "22" * 20
+                bundle = self._build_bundle(
+                    pathlib.Path(tmpdir), include_signature=True,
+                    manifest_overrides={"release_tag": "v0.33.0", "source_repository": "btxchain/btx",
+                                        "source_commit": source},
+                )
+                draft = {"id": 41, "draft": True, "html_url": "https://github.example/release", "assets": []}
+                assets = [{"name": p.name, "size": p.stat().st_size,
+                           "digest": f"sha256:{module.sha256_file(p)}"} for p in sorted(bundle.iterdir())]
+                if problem == "wrong digest":
+                    assets[0]["digest"] = "sha256:" + "ff" * 32
+                elif problem == "missing digest":
+                    del assets[0]["digest"]
+                elif problem == "wrong size":
+                    assets[0]["size"] += 1
+                elif problem == "missing asset":
+                    assets.pop(0)
+
+                def upload(_repo, _draft, path, _token):
+                    if problem == "changed local asset" and path.name == "btx-release-manifest.json":
+                        content = path.read_bytes()
+                        path.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+                        asset = next(item for item in assets if item["name"] == path.name)
+                        asset["digest"] = f"sha256:{module.sha256_file(path)}"
+
+                update = mock.Mock(return_value=draft)
+                with mock.patch.multiple(
+                    module, read_token=mock.Mock(return_value="fixture-token"),
+                    verify_checksum_signature=mock.Mock(return_value={signer}),
+                    require_repository_commit=mock.Mock(), resolve_repository_commit=mock.Mock(return_value=source),
+                    get_release=mock.Mock(side_effect=[draft, {**draft, "assets": assets}]),
+                    update_release=update, upload_asset=mock.Mock(side_effect=upload),
+                ), contextlib.redirect_stdout(io.StringIO()):
+                    args = ["--repo", "btxchain/btx", "--tag", "v0.33.0", "--bundle-dir", str(bundle),
+                            "--target-commit", source, "--expected-signing-fingerprint", signer, "--publish"]
+                    if problem:
+                        with self.assertRaisesRegex(RuntimeError, "Uploaded release asset verification failed"):
+                            module.main(args)
+                    else:
+                        self.assertEqual(module.main(args), 0)
+
+                self.assertEqual([call.args[3]["draft"] for call in update.call_args_list],
+                                 [True] if problem else [True, False])
 
     def test_public_publish_rejects_existing_tag_on_different_commit(self):
         with tempfile.TemporaryDirectory() as tmpdir:

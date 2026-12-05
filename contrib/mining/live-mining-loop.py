@@ -142,8 +142,8 @@ def parse_btx_conf(conf_path: pathlib.Path) -> dict[str, str]:
 def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
     """
     Build an RpcConfig from CLI flags, falling back to btx.conf and then to
-    the cookie file inside datadir. Flags always win; this matches the
-    precedence ``btx-cli`` itself uses.
+    the cookie file inside datadir. An explicit cookie path takes priority
+    over configured credentials unless both credential flags are supplied.
     """
     conf_path = (
         pathlib.Path(args.conf)
@@ -162,6 +162,8 @@ def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
     cookie_path: Optional[pathlib.Path] = None
     if args.rpccookiefile:
         cookie_path = pathlib.Path(args.rpccookiefile)
+        if not (args.rpcuser and args.rpcpassword):
+            user = password = None
     elif (user is None or password is None) and args.datadir:
         candidate = pathlib.Path(args.datadir) / ".cookie"
         if candidate.is_file():
@@ -464,7 +466,7 @@ def main(argv: list[str]) -> int:
             try:
                 rpc = resolve_rpc_config(args)
                 auth = rpc.auth_header()
-            except RpcAuthError as ce:
+            except (RpcAuthError, FileNotFoundError) as ce:
                 log(err_stream, f"rpc auth reload failed: {ce}")
 
         time.sleep(args.sleep)

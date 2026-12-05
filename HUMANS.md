@@ -1,6 +1,6 @@
 # HUMANS.md
 
-**Candidate and evidence:** this source tree is **0.34.17** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the latest stable tag is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the latest stable tag is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 This file is for **people**: researchers, communities, enterprises, independent
 labs, creators, hosts, and anyone who wants to use BTX without becoming a
@@ -107,13 +107,14 @@ path. Machine sequences belong in [AGENTS.md](AGENTS.md).
 
 ### 1. Run the current line
 
-This tree reports **v0.34.17**. Choose the
+This tree reports **v0.34.18**. Choose the
 [v0.34.16 stable archive](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-or the [v0.34.17 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.17)
-for testing. For a fresh mainnet chainstate, the fast-start snapshot is
+or the [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18)
+for testing. [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease. For a fresh mainnet chainstate, the fast-start snapshot is
 **assumeutxo-228000**. [Install and first-run guide](doc/btx-download-and-go.md).
 
-Release notes: [0.34.17](doc/release-notes-0.34.17.md). Historical notes:
+Release notes: [0.34.18](doc/release-notes-0.34.18.md). Historical notes:
+[0.34.17](doc/release-notes-0.34.17.md),
 [0.35.0rc1](doc/release-notes/release-notes-0.35.0.md),
 [0.35 lab tree](doc/modelnet/swarm/00_THIS_TREE.md), and
 [v0.34.15](doc/release-notes/release-notes-0.34.15.md).
@@ -317,7 +318,7 @@ search when you do not want the query to leave this node.
 
 ## Current line
 
-- **Candidate:** **0.34.17**; latest stable tag **v0.34.16**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
+- **Candidate:** **0.34.18**; latest stable tag **v0.34.16**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
   Model Network first-run, HCP, JIT capability, search, release campaigns,
   and creation bounties remain.
 - Host / seed / search / share / watch / doctor / load / generate / bounty:

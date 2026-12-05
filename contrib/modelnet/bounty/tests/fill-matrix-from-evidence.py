@@ -37,6 +37,7 @@ def main() -> int:
         rows = list(reader)
 
     updated = 0
+    log_hashes: dict[Path, str] = {}
     for row in rows:
         ev = by_id.get(row["test_id"])
         if not ev:
@@ -44,6 +45,22 @@ def main() -> int:
         status = ev.get("status")
         if status not in ("PASS", "FAIL", "UNSUPPORTED_ENVIRONMENT", "DEFERRED_WITH_APPROVAL"):
             continue
+        if status == "PASS":
+            log_path = ev.get("evidence_path")
+            expected = ev.get("evidence_sha256")
+            if not isinstance(log_path, str) or not log_path or not isinstance(expected, str) or not expected:
+                print(f"{row['test_id']}: PASS requires a log path and SHA-256", file=sys.stderr)
+                return 1
+            path = ROOT / log_path
+            if path not in log_hashes:
+                try:
+                    log_hashes[path] = sha256_file(path)
+                except OSError as error:
+                    print(f"{row['test_id']}: cannot read evidence log: {error}", file=sys.stderr)
+                    return 1
+            if log_hashes[path] != expected.lower():
+                print(f"{row['test_id']}: evidence log SHA-256 mismatch", file=sys.stderr)
+                return 1
         row["status"] = status
         row["source_sha"] = ev.get("source_sha", "")
         row["command"] = ev.get("command", "")

@@ -12,7 +12,7 @@ The design addresses privileged custody, private-ledger delivery opacity and man
 
 ## Recovery
 
-Mode changes and new-trade policies must not block authorized recovery. No cache or advertisement can authorize a fresh funding transaction after journal restoration. A local timeout is not an absence proof. Existing original-transaction reconciliation and immutable operation-WAL behavior are retained. Schema downgrade refuses instead of ignoring new capacity obligations.
+Mode changes and new-trade policies must not block authorized recovery. No cache or advertisement can authorize a fresh funding transaction after journal restoration. A local timeout is not an absence proof. Existing original-transaction reconciliation and immutable operation-WAL behavior are retained. The on-disk journal version alone cannot establish rollback compatibility. Follow the [rollback procedure](MIGRATION_AND_ROLLBACK.md#rollback) and keep a recovery-capable binary for existing obligations.
 
 ## Public data and privacy
 

@@ -265,7 +265,9 @@ class Application:
     def rpc_listswapassets(self,ctx):
         out=[]
         for asset,d in self.drivers.items():
-            try:d.ready();ready=True;reason=None
+            try:
+                getattr(d, 'status_ready', d.ready)()
+                ready=True;reason=None
             except SwapError as e:ready=False;reason=e.code
             out.append({'asset':asset,'family':d.family,'ready':ready,'reason':reason})
         return {'assets':out,'unknown_assets_enabled':False}
@@ -336,7 +338,7 @@ class Application:
                 'raw_transactions_redacted':True}
     def rpc_getswaphealth(self,ctx):
         return {'audit_head':self.store.verify_audit(),'database_schema':2,'last_tick_error':self.last_tick_error,
-                'pending_outbox':len(self.journal.due(self.now(),2048)),'sessions':len(self.journal.all())}
+                'pending_outbox':self.journal.pending_outbox_count(),'sessions':len(self.journal.all())}
     def rpc_getswapbootstrapinfo(self,ctx):
         return {'mechanism':'existing_btx_peers','separate_seeds':False,'admitted_peers':len(self.peers),
                 'fabricated_liquidity':False,'discovery':'active' if self.peers else 'awaiting_compatible_peer'}
@@ -350,7 +352,10 @@ class Application:
         require(r and not r[1] and loads(r[0])['principal']==ctx.name and loads(r[0])['asset']==m.buy_asset,'MANDATE_SCOPE','Maker mandate must cover local output asset and principal')
         for fee in (max_local_fee_atoms,refund_fee_atoms,claim_fee_atoms):atoms(fee,positive=True)
         require(atoms(refund_fee_atoms)<=atoms(max_local_fee_atoms),'FEE_CAP','Refund exceeds outgoing fee authorization')
-        self.coordinator._driver(m.sell_asset).ready();self.coordinator._driver(m.buy_asset).ready()
+        if enabled:
+            self.coordinator._driver(m.sell_asset).ready()
+            self.coordinator._driver(m.buy_asset).ready()
+            self.coordinator.check_funding_budget(m.buy_asset,max_local_fee_atoms,refund_fee_atoms)
         items=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])!=(m.sell_asset,m.buy_asset)]
         if enabled:items.append({'market':asdict(m),'mandate_id':mandate_id,'principal':ctx.name,'wallet':ctx.wallet,
                                 'max_local_fee_atoms':max_local_fee_atoms,'refund_fee_atoms':refund_fee_atoms,'claim_fee_atoms':claim_fee_atoms})
@@ -393,6 +398,7 @@ class Application:
             if ctx.owner or body.get('swap_id',body.get('id')) in allowed:events.append({'sequence':seq,'event':body,'hash':h})
         return {'events':events,'next_sequence':rows[-1][0] if rows else after}
     def rpc_getswapvalidationinfo(self,ctx):
-        return {'source_version':VERSION,'client_version':self.client_version,'qualification_source':'package evidence/VALIDATION_REPORT.json',
+        return {'source_version':VERSION,'client_version':self.client_version,
+                'qualification_source':'matching source tree: doc/swapnet/TESTING_AND_RELEASE.md',
                 'runtime_observations_are_not_release_certification':True,'protocol_profile':'native-btx-btc-eth-htlc-v2'}
     def close(self):self.journal.checkpoint();self.store.close()

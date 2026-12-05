@@ -1477,9 +1477,11 @@ BuildFiatShamirShaExecutionPlanV1(
     }
 
     std::vector<unsigned char> batch_codec;
-    if (SerializeFri3AlgBatchProof(
-            child_proof.batch,
-            batch_codec) != batch_codec.size() ||
+    // Same unsequenced length read as ComputeDualV5AirProofCommitment.
+    const size_t written =
+        SerializeFri3AlgBatchProof(
+            child_proof.batch, batch_codec);
+    if (written != batch_codec.size() ||
         batch_codec.empty()) {
         out.note =
             "stage3:verifier_air:"
@@ -3898,9 +3900,10 @@ uint256 ComputeVerifierChildProofCommitment(
     const AlgAirProof& child_proof)
 {
     std::vector<unsigned char> batch_bytes;
-    if (SerializeFri3AlgBatchProof(
-            child_proof.batch, batch_bytes) != batch_bytes.size() ||
-        batch_bytes.empty()) {
+    // Same unsequenced length read as ComputeDualV5AirProofCommitment.
+    const size_t written = SerializeFri3AlgBatchProof(
+        child_proof.batch, batch_bytes);
+    if (written != batch_bytes.size() || batch_bytes.empty()) {
         return {};
     }
     HashWriter hash;
