@@ -100,7 +100,30 @@ def github_download_headers(token: str) -> dict[str, str]:
     return github_api_headers(token, accept=GITHUB_BINARY_ACCEPT)
 
 
+GITHUB_TOKEN_HOSTS = frozenset({"api.github.com", "github.com"})
+
+
+def headers_for_source(source: str, headers: dict[str, str] | None) -> dict[str, str] | None:
+    """Return headers only for an https URL on GitHub itself.
+
+    The GitHub headers carry the token. --release-manifest and --asset-base-url
+    may name another host (a mirror), and a name that the GitHub release does
+    not list falls back to that host, so the token must not follow it there.
+    """
+    if not headers:
+        return headers
+    parsed = urllib.parse.urlparse(source)
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme == "https" and parsed.hostname in GITHUB_TOKEN_HOSTS and port in (None, 443):
+        return headers
+    return None
+
+
 def open_url(source: str, *, headers: dict[str, str] | None = None):
+    headers = headers_for_source(source, headers)
     if headers:
         return urllib.request.urlopen(urllib.request.Request(source, headers=headers))
     return urllib.request.urlopen(source)
