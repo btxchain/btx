@@ -1284,6 +1284,31 @@ void InitParameterInteraction(ArgsManager& args)
             LogInfo("parameter interaction: -bind on loopback only -> setting -modelbind=off\n");
         }
     }
+    {
+        // The GUI first-run wizard sets its ModelNet choices for its own
+        // session only and saves them in firstrun.json. Apply the saved
+        // choices that differ from the defaults on every later start. An
+        // explicit option (command line, btx.conf, settings.json) still wins.
+        modelnet::FirstRunConsent consent;
+        std::string consent_err;
+        if (modelnet::LoadFirstRunConsent(modelnet::FirstRunConsentPath(args.GetDataDirNet()), consent, consent_err)) {
+            if (!consent.participate && args.SoftSetBoolArg("-modelnet", false)) {
+                LogInfo("parameter interaction: first-run consent -> setting -modelnet=0\n");
+            }
+            if (consent.seed != modelnet::SeedMode::AUTO && args.SoftSetArg("-modelseed", modelnet::SeedModeName(consent.seed))) {
+                LogInfo("parameter interaction: first-run consent -> setting -modelseed=%s\n", modelnet::SeedModeName(consent.seed));
+            }
+            if (consent.preserve_rare && args.SoftSetBoolArg("-modelpreserverare", true)) {
+                LogInfo("parameter interaction: first-run consent -> setting -modelpreserverare=1\n");
+            }
+            if (!consent.resource_governor_auto && args.SoftSetArg("-resourcegovernor", "off")) {
+                LogInfo("parameter interaction: first-run consent -> setting -resourcegovernor=off\n");
+            }
+            if (consent.mining_idle && args.SoftSetBoolArg("-automining", true)) {
+                LogInfo("parameter interaction: first-run consent -> setting -automining=1\n");
+            }
+        }
+    }
 #endif
 
     if (!args.GetArgs("-externalip").empty()) {
