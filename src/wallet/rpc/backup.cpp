@@ -370,6 +370,41 @@ static constexpr uint32_t WALLET_BUNDLE_ARCHIVE_VERSION{1};
 static constexpr unsigned int WALLET_BUNDLE_ARCHIVE_DERIVATION_METHOD{0};
 static constexpr unsigned int WALLET_BUNDLE_ARCHIVE_DERIVATION_ITERATIONS{250000};
 
+/**
+ * Formatter for the archive's large byte fields (the encrypted payload and each
+ * bundled file). The default vector decoder rejects a length above MAX_SIZE
+ * (32 MiB), but these fields hold a whole wallet backup, which can be larger.
+ * Accept lengths up to the int limit of the AES CBC interface instead, and grow
+ * the buffer in MAX_VECTOR_ALLOCATE steps as the bytes arrive, so a corrupt
+ * length fails at the end of the stream instead of allocating up front. The
+ * encoding is the same as the default.
+ */
+struct WalletBundleArchiveBytesFormatter
+{
+    template <typename Stream>
+    void Ser(Stream& s, const std::vector<unsigned char>& v)
+    {
+        s << v;
+    }
+
+    template <typename Stream>
+    void Unser(Stream& s, std::vector<unsigned char>& v)
+    {
+        v.clear();
+        const uint64_t size{ReadCompactSize(s, /*range_check=*/false)};
+        // AES256CBCDecrypt::Decrypt takes the ciphertext size as an int.
+        if (size > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            throw std::ios_base::failure("WalletBundleArchiveBytesFormatter: size too large");
+        }
+        while (v.size() < size) {
+            const size_t offset{v.size()};
+            const size_t chunk{static_cast<size_t>(std::min<uint64_t>(size - offset, MAX_VECTOR_ALLOCATE))};
+            v.resize(offset + chunk);
+            s.read(AsWritableBytes(Span{v.data() + offset, chunk}));
+        }
+    }
+};
+
 struct WalletBundleArchiveFileEntry
 {
     std::string path;
@@ -377,7 +412,7 @@ struct WalletBundleArchiveFileEntry
 
     SERIALIZE_METHODS(WalletBundleArchiveFileEntry, obj)
     {
-        READWRITE(obj.path, obj.data);
+        READWRITE(obj.path, Using<WalletBundleArchiveBytesFormatter>(obj.data));
     }
 };
 
@@ -406,7 +441,8 @@ struct WalletBundleArchiveEnvelope
 
     SERIALIZE_METHODS(WalletBundleArchiveEnvelope, obj)
     {
-        READWRITE(obj.magic, obj.version, obj.derivation_method, obj.derivation_iterations, obj.salt, obj.plaintext_sha256, obj.ciphertext);
+        READWRITE(obj.magic, obj.version, obj.derivation_method, obj.derivation_iterations, obj.salt, obj.plaintext_sha256,
+                  Using<WalletBundleArchiveBytesFormatter>(obj.ciphertext));
     }
 };
 
