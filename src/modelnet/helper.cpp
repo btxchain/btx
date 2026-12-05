@@ -10204,6 +10204,34 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     return false;
                 }
             }
+            // Save the change before it is applied, as the other campaign RPCs
+            // do (SaveCampaignsWith). A disclosure that only lived in memory was
+            // gone after a restart: the campaign was FUNDING again, so funding it
+            // was no longer refused and its unlocked plaintext was withheld.
+            auto commit_unlock = [&](bool plaintext_verified, std::string& save_err) {
+                std::lock_guard<std::recursive_mutex> camp_lock(g_campaign_mu);
+                auto* live = const_cast<ReleaseCampaign*>(g_campaigns.GetByRelease(camp.release_id));
+                if (!live) live = const_cast<ReleaseCampaign*>(g_campaigns.GetByModel(camp.model_id));
+                if (!live) {
+                    save_err = "the campaign is no longer held";
+                    return false;
+                }
+                ReleaseCampaign next = *live;
+                next.secret_disclosed = true;
+                if (plaintext_verified) next.plaintext_verified = true;
+                if (!SaveCampaignsWith(cat, next, save_err)) return false;
+                *live = next;
+                camp = *live;
+                return true;
+            };
+            if (!camp.secret_disclosed) {
+                std::string save_err;
+                if (!commit_unlock(false, save_err)) {
+                    err_code = "INTERNAL";
+                    err = "cannot save campaigns.json; the release is not marked disclosed: " + save_err;
+                    return false;
+                }
+            }
             ModelSearchRecord rec;
             {
                 std::lock_guard<std::mutex> slock(g_search_mu);
@@ -10221,16 +10249,6 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 fe.rec = rec;
                 LiveObserveFeed(fe);
             }
-            auto commit_unlock = [&](bool plaintext_verified) {
-                std::lock_guard<std::recursive_mutex> camp_lock(g_campaign_mu);
-                auto* live = const_cast<ReleaseCampaign*>(g_campaigns.GetByRelease(camp.release_id));
-                if (!live) live = const_cast<ReleaseCampaign*>(g_campaigns.GetByModel(camp.model_id));
-                if (!live) return;
-                live->secret_disclosed = true;
-                if (plaintext_verified) live->plaintext_verified = true;
-                camp = *live;
-                if (CampaignFileWritable(err)) SaveCampaigns(HelperDir(cat), g_campaigns.List(), err);
-            };
             CatalogEntry local;
             Digest48 cid = camp.ciphertext_artifact_id.IsNull() ? camp.artifact_id : camp.ciphertext_artifact_id;
             bool unlocked = false;
@@ -10264,7 +10282,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                         CatalogEntry pub;
                         if (wrote && cat.ImportPath(fs::PathToString(tmp), /*pin=*/true, pub, uerr)) {
                             unlocked = true;
-                            commit_unlock(true);
+                            std::string save_err;
+                            if (!commit_unlock(true, save_err)) {
+                                unlock_error_code = "SAVE_FAILED";
+                                unlock_error = with_detail("the plaintext is stored but campaigns.json was not saved", save_err);
+                            }
                             DemandSeedIfDownloadable(cat, pub.model_id, err);
                             result.pushKV("plaintext_model_id", pub.model_id.Hex());
                             result.pushKV("plaintext_artifact_id", pub.artifact_id.Hex());
@@ -10282,7 +10304,6 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     // A plaintext object: the model itself, or a campaign made
                     // before a ciphertext was required.
                     unlocked = true;
-                    commit_unlock(false);
                     DemandSeedIfDownloadable(cat, local.model_id, err);
                 } else {
                     unlock_error_code = "READ_FAILED";
@@ -10292,7 +10313,6 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 unlock_error_code = "CIPHERTEXT_NOT_LOCAL";
                 unlock_error = "the release ciphertext is not held here; fetch it and call claimmodelrelease again";
             }
-            if (!camp.secret_disclosed) commit_unlock(false);
             PersistEconomy(cat);
             result.pushKV("secret_disclosed", true);
             result.pushKV("secret_retained", false);

@@ -27,6 +27,7 @@
 
 #ifndef WIN32
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 using namespace modelnet;
@@ -505,6 +506,48 @@ BOOST_AUTO_TEST_CASE(claimmodelrelease_reports_a_ciphertext_its_secret_does_not_
     BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(res["release_id"].get_str(), 'c'), res, code), code);
     BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
     BOOST_CHECK(res.find_value("unlock_error_code").isNull());
+}
+
+// claimmodelrelease marked the campaign disclosed in memory and ignored the
+// result of saving campaigns.json. When the save failed the claim still
+// reported SECRET_DISCLOSED, and after a restart the campaign was FUNDING
+// again. A claim that cannot be saved is now refused and changes nothing.
+BOOST_AUTO_TEST_CASE(claimmodelrelease_refuses_a_disclosure_it_cannot_save)
+{
+    // root ignores directory permissions, so the save below would not fail.
+    if (geteuid() == 0) return;
+    const fs::path root = m_path_root / "release-claim-save";
+    WriteTinySafeTensors(root / "a.dir", "{}");
+    ModelCatalog cat{root, 8 << 20};
+    const fs::path helper_dir = cat.Store().Root().parent_path();
+    UniValue res;
+    std::string code;
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "a.dir"), 'a'), res, code), code);
+    const std::string release_id = res["release_id"].get_str();
+    const auto disclosed_on_disk = [&] {
+        std::vector<ReleaseCampaign> on_disk;
+        std::string err;
+        BOOST_REQUIRE(LoadCampaigns(helper_dir, on_disk, err));
+        BOOST_REQUIRE_EQUAL(on_disk.size(), 1U);
+        return on_disk[0].secret_disclosed;
+    };
+
+    // No new file can be created next to campaigns.json, so it cannot be saved.
+    const auto perms = fs::status(helper_dir).permissions();
+    fs::permissions(helper_dir, fs::perms::owner_read | fs::perms::owner_exec);
+    const bool claimed{CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code)};
+    const std::string claim_code{code};
+    fs::permissions(helper_dir, perms);
+    BOOST_CHECK_MESSAGE(!claimed && claim_code == "INTERNAL", "claimmodelrelease reported a disclosure it did not save");
+    BOOST_CHECK(!disclosed_on_disk());
+    BOOST_REQUIRE(CallHelper(cat, "getmodelrelease", OneParam(release_id), res, code));
+    BOOST_CHECK(!res["campaigns"][0]["secret_disclosed"].get_bool());
+
+    // Once the file can be written, the same claim is saved.
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code), code);
+    BOOST_CHECK(res["secret_disclosed"].get_bool());
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    BOOST_CHECK(disclosed_on_disk());
 }
 #endif // WIN32
 
