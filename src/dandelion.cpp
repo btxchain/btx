@@ -25,6 +25,15 @@ namespace {
     return node.IsFullOutboundConn() || node.IsBlockOnlyConn() || node.IsManualConn();
 }
 
+//! An inbound peer is a relay of last resort, and only if it announced
+//! transaction relay in its VERSION message. An inbound peer that sent
+//! fRelay=false (its own block-relay-only link to us, or a -blocksonly node)
+//! disconnects on the first DLTX.
+[[nodiscard]] bool IsReserveRelayConnection(const CNode& node)
+{
+    return node.IsInboundConn() && node.m_relays_txs;
+}
+
 } // namespace
 
 DandelionManager::DandelionManager()
@@ -103,7 +112,7 @@ void DandelionManager::SelectNewRelays()
             } else {
                 fallback_candidates.push_back(candidate);
             }
-        } else if (pnode->IsInboundConn() && pnode->m_supports_dandelion) {
+        } else if (IsReserveRelayConnection(*pnode) && pnode->m_supports_dandelion) {
             // Preserve a last-resort privacy path when no outbound-style relay
             // peers are available, but never prefer inbound peers ahead of
             // outbound/block-relay/manual candidates.
@@ -276,7 +285,7 @@ bool DandelionManager::IsRelayPeerConnected(NodeId peer_id) const
         if (connected) return;
         if (pnode->GetId() == peer_id &&
             pnode->fSuccessfullyConnected &&
-            (IsPreferredRelayConnection(*pnode) || pnode->IsInboundConn())) {
+            (IsPreferredRelayConnection(*pnode) || IsReserveRelayConnection(*pnode))) {
             connected = true;
         }
     });
