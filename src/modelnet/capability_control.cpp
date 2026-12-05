@@ -368,8 +368,9 @@ bool IsCapabilityHelperMethod(const std::string& method)
     return k.count(method) != 0;
 }
 
-bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const UniValue& params, UniValue& result,
-                            std::string& err_code, std::string& err)
+namespace {
+bool DispatchCapabilityRpcUnchecked(ModelCatalog& cat, const std::string& method, const UniValue& params,
+                                    UniValue& result, std::string& err_code, std::string& err)
 {
     result = UniValue(UniValue::VOBJ);
     result.pushKV("schema_version", 1);
@@ -611,6 +612,24 @@ bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const U
     err_code = "METHOD_NOT_FOUND";
     err = method;
     return false;
+}
+} // namespace
+
+bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const UniValue& params, UniValue& result,
+                            std::string& err_code, std::string& err)
+{
+    // A param of the wrong JSON type throws from the handlers: getInt rejects a
+    // cursor of 1.5. btx-capabilityd calls this with no handler of its own, so
+    // one such request ended the daemon. Answer it as DispatchHelperRpc does.
+    try {
+        return DispatchCapabilityRpcUnchecked(cat, method, params, result, err_code, err);
+    } catch (const std::exception&) {
+        result = UniValue(UniValue::VOBJ);
+        result.pushKV("automatic_spend_atoms", 0);
+        err_code = "INTERNAL";
+        err = "malformed rpc fields";
+        return false;
+    }
 }
 
 //! How long capabilityd waits for one client's request line. It serves one
