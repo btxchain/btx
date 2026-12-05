@@ -10360,15 +10360,24 @@ void PeerManagerImpl::SendPings()
 
 std::vector<NodeId> PeerManagerImpl::GetAttestedUTXOSnapshotPeers() const
 {
-    LOCK(m_peer_mutex);
-    std::vector<NodeId> out;
-    for (const auto& [id, peer] : m_peer_map) {
-        if ((peer->m_their_services.load() & NODE_ATTESTED_UTXO_SNAPSHOT) ==
-            NODE_ATTESTED_UTXO_SNAPSHOT) {
-            out.push_back(id);
+    std::vector<NodeId> outbound;
+    std::vector<NodeId> inbound;
+    {
+        LOCK(m_peer_mutex);
+        for (const auto& [id, peer] : m_peer_map) {
+            if ((peer->m_their_services.load() & NODE_ATTESTED_UTXO_SNAPSHOT) ==
+                NODE_ATTESTED_UTXO_SNAPSHOT) {
+                (peer->m_is_inbound ? inbound : outbound).push_back(id);
+            }
         }
     }
-    return out;
+    // The service bit is self-declared. Prefer peers we connected to, and
+    // shuffle each group so a retry is not pinned to the lowest NodeId.
+    FastRandomContext rng;
+    std::shuffle(outbound.begin(), outbound.end(), rng);
+    std::shuffle(inbound.begin(), inbound.end(), rng);
+    outbound.insert(outbound.end(), inbound.begin(), inbound.end());
+    return outbound;
 }
 
 bool PeerManagerImpl::RequestAttestedUTXOManifest(NodeId peer_id,
