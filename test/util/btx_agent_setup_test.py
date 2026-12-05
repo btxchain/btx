@@ -1218,6 +1218,81 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(recorded_requests[0][0], release_url)
             self.assertTrue(all(url.startswith(api_prefix) for url, _ in recorded_requests))
 
+    def test_github_token_is_not_sent_to_a_mirror(self):
+        # --repo/--release-tag make the script list the GitHub release with the
+        # token. A name the listing does not have falls back to the
+        # --release-manifest host. That host gets the files, not the token.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(root)
+            manifest_path = self._write_manifest(root, archive_path)
+            checksum_path = root / "SHA256SUMS"
+            snapshot_manifest_path = root / "snapshot.manifest.json"
+            release_url = "https://api.github.com/repos/example/btx/releases/tags/v29.2"
+            mirror = "https://mirror.example.net/btx/v29.2"
+            payloads = {
+                release_url: json.dumps({"assets": []}).encode("utf-8"),
+                f"{mirror}/{manifest_path.name}": manifest_path.read_bytes(),
+                f"{mirror}/{checksum_path.name}": checksum_path.read_bytes(),
+                f"{mirror}/{archive_path.name}": archive_path.read_bytes(),
+                f"{mirror}/{snapshot_manifest_path.name}": snapshot_manifest_path.read_bytes(),
+            }
+            recorded_requests: list[tuple[str, dict[str, str]]] = []
+            original_urlopen = self.module.urllib.request.urlopen
+
+            try:
+                self.module.urllib.request.urlopen = self._fake_urlopen(payloads, recorded_requests)
+                with mock.patch.dict(self.module.os.environ, {"GH_TOKEN": "test-token"}, clear=False):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        exit_code = self.module.main(
+                            [
+                                "--repo",
+                                "example/btx",
+                                "--release-tag",
+                                "v29.2",
+                                "--release-manifest",
+                                f"{mirror}/{manifest_path.name}",
+                                "--platform",
+                                "linux-x86_64",
+                                "--install-dir",
+                                str(root / "install"),
+                                "--allow-unsigned-release",
+                                "--json",
+                            ]
+                        )
+            finally:
+                self.module.urllib.request.urlopen = original_urlopen
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(recorded_requests[0][0], release_url)
+            self.assertEqual(recorded_requests[0][1].get("authorization"), "Bearer test-token")
+            mirror_requests = [entry for entry in recorded_requests if entry[0].startswith(mirror + "/")]
+            self.assertEqual(len(mirror_requests), 5)  # manifest read, then manifest, SHA256SUMS, archive, snapshot
+            for url, headers in mirror_requests:
+                self.assertNotIn("authorization", headers, url)
+
+    def test_headers_for_source_keeps_the_token_on_github_hosts(self):
+        headers = self.module.github_download_headers("secret-token")
+        for url in (
+            "https://api.github.com/repos/example/btx/releases/assets/1",
+            "https://github.com/example/btx/releases/download/v1/SHA256SUMS",
+            "https://github.com:443/example/btx/releases/download/v1/SHA256SUMS",
+        ):
+            self.assertEqual(self.module.headers_for_source(url, headers), headers, url)
+        for url in (
+            "http://api.github.com/repos/example/btx/releases/assets/1",
+            "https://mirror.example.net/btx/SHA256SUMS",
+            "https://github.com.example.net/btx/SHA256SUMS",
+            "https://github.com@example.net/btx/SHA256SUMS",
+            "https://github.com:8443/example/btx/SHA256SUMS",
+            "https://github.com:bad/example/btx/SHA256SUMS",
+            "file:///tmp/SHA256SUMS",
+            "/tmp/SHA256SUMS",
+        ):
+            self.assertIsNone(self.module.headers_for_source(url, headers), url)
+        self.assertIsNone(self.module.headers_for_source("https://github.com/x", None))
+
     def test_github_download_headers_include_binary_asset_headers(self):
         headers = self.module.github_download_headers("secret-token")
         self.assertEqual(headers["Authorization"], "Bearer secret-token")
