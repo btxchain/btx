@@ -176,3 +176,68 @@ def test_explicit_bitcoin_setup_resolves_only_its_startup_warning(tmp_path, monk
         assert host.drivers[BTC].watch.url.endswith('/wallet/watch')
     finally:
         host.close()
+
+
+def _quiet_tick(host):
+    # Only the startup retry is under test: no native wallet, no market tick.
+    host.relock = lambda: None
+    host.app.tick = lambda: None
+    host._reattach_next = 0.0
+    host.tick()
+
+
+def test_saved_bitcoin_policy_reattaches_when_core_comes_back(tmp_path, monkeypatch, bitcoin_rpc):
+    directory = tmp_path / 'swapnet'
+    directory.mkdir(mode=0o700)
+    store = Store(directory / 'state.sqlite')
+    policy = {'asset': BTC, 'rpc_url': RPC_URL, 'wallet': 'funding wallet'}
+    Journal(store).set_setting('asset_policies', {BTC: policy})
+    store.close()
+    _, calls, set_fault, _ = bitcoin_rpc
+    set_fault(RPCConnectionRefused)
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: pytest.fail('no discovery with a saved policy'))
+    host = open_host(tmp_path)
+    try:
+        assert BTC not in host.drivers
+        _quiet_tick(host)
+        assert host.startup_errors == {BTC: 'RPC_UNAVAILABLE'} and BTC not in host.drivers
+        set_fault(None)
+        _quiet_tick(host)
+        assert host.startup_errors == {}
+        assert host.drivers[BTC].wallet.url == RPC_URL + '/wallet/funding%20wallet'
+        assert host.app.coordinator.drivers[BTC] is host.drivers[BTC]
+        assert BTC in host._relock_pending
+        assert host.journal.setting('asset_policies', {}) == {BTC: policy}
+    finally:
+        host.close()
+
+
+def test_discovered_bitcoin_reattaches_when_core_comes_back(tmp_path, monkeypatch, bitcoin_rpc):
+    factory, calls, set_fault, _ = bitcoin_rpc
+    set_fault(RPCTransportTimeout)
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: factory())
+    host = open_host(tmp_path)
+    try:
+        assert host.startup_errors == {'bitcoin_auto': 'RPC_UNAVAILABLE'}
+        set_fault(None)
+        _quiet_tick(host)
+        assert host.startup_errors == {}
+        assert host.drivers[BTC].wallet.url == RPC_URL + '/wallet/funding%20wallet'
+        assert BTC in host._relock_pending
+    finally:
+        host.close()
+
+
+def test_reattach_is_rate_limited(tmp_path, monkeypatch, bitcoin_rpc):
+    factory, calls, set_fault, _ = bitcoin_rpc
+    set_fault(RPCTransportTimeout)
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: factory())
+    host = open_host(tmp_path)
+    try:
+        _quiet_tick(host)
+        before = len(calls)
+        host.tick()
+        host.tick()
+        assert len(calls) == before
+    finally:
+        host.close()
