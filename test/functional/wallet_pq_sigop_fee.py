@@ -17,6 +17,9 @@ from decimal import Decimal
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_greater_than_or_equal
 
+# bumpfee raises the fee rate by at least the wallet's WALLET_INCREMENTAL_RELAY_FEE.
+WALLET_INCREMENTAL_RELAY_FEE = Decimal(5)
+
 
 class WalletPQSigopFeeTest(BitcoinTestFramework):
     def add_options(self, parser):
@@ -44,6 +47,19 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.log.info(f"  vsize {entry['vsize']}, paid {paid:.3f} sat/vB, asked {rate}")
         assert_greater_than_or_equal(paid, Decimal(rate))
         assert paid < Decimal(rate) * Decimal("1.02"), f"overpaid: {paid}"
+
+    def check_bump(self, wallet, txid):
+        """bumpfee with no fee_rate pays the original's rate plus the incremental relay fee, on the mempool's vsize."""
+        node = self.nodes[0]
+        orig = node.getmempoolentry(txid)
+        orig_rate = Decimal(orig["fees"]["base"]) * 100_000_000 / orig["vsize"]
+        node_incremental = Decimal(node.getmempoolinfo()["incrementalrelayfee"]) * 100_000
+        rate = orig_rate + max(node_incremental, WALLET_INCREMENTAL_RELAY_FEE)
+        bumped = node.getmempoolentry(wallet.bumpfee(txid)["txid"])
+        paid = Decimal(bumped["fees"]["base"]) * 100_000_000 / bumped["vsize"]
+        self.log.info(f"  vsize {orig['vsize']}, original {orig_rate:.3f} sat/vB, bumped {paid:.3f} sat/vB, expected {rate:.3f}")
+        assert_greater_than_or_equal(paid, rate)
+        assert paid < rate * Decimal("1.02"), f"overpaid: {paid}"
 
     def import_wallet(self, name, ext, internal):
         node = self.nodes[0]
@@ -108,6 +124,15 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         txid = ml_multi.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
         self.check_rate(txid, 5)
         self.mine()
+
+        self.log.info("bumpfee without fee_rate reads the original's rate off its sigop-adjusted vsize")
+        for wallet in (slh, ml_multi):
+            self.log.info(f"- {wallet.getwalletinfo()['walletname']}")
+            self.fund(wallet, 1)
+            txid = wallet.send(outputs=[{receiver.getnewaddress(): Decimal("0.3")}], options={"fee_rate": 10})["txid"]
+            self.check_rate(txid, 10)
+            self.check_bump(wallet, txid)
+            self.mine()
 
         self.log.info("2-of-2 SLH-DSA multisig wallet: 5,500 sigops per input")
         slh_multi = self.import_wallet(
