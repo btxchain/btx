@@ -2,8 +2,8 @@
 
 ## Release and evidence
 
-This tree builds **0.34.17**. Use `btxd -version` to check your installed build.
-GitHub lists `v0.34.17` as a prerelease and `v0.34.16` as the latest stable release.
+This tree builds **0.34.18**. Use `btxd -version` to check your installed build.
+GitHub lists `v0.34.18` as a prerelease and `v0.34.16` as the latest stable release.
 See [Download-and-Go](../btx-download-and-go.md) for release links and archive
 verification. A release-build flag does not establish native qualification.
 

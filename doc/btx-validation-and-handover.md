@@ -9,8 +9,8 @@ enhancements are expected to come from **community forks and modifications,
 not from a continuing operator release schedule on this line.** That is a
 handover, not a roadmap.
 
-**v0.34.15** is the last shipping tag recorded here. This candidate is
-**0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=1`).
+**v0.34.16** is the last final shipping tag recorded here. This candidate is
+**0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`).
 The Native Model Network is an **isolated in-tree plane** on the 0.34.6
 monetary baseline: it does not change ExactReplay, issuance, or fork choice,
 and it does not revoke this handover. See
@@ -156,7 +156,7 @@ While Epoch A still uses ExactReplay as consensus authority, a validating
 node runs `-matmulvalidation=consensus` and needs no pin. CPU archives that
 cannot ExactReplay may opt into trusted-mirror with attestors they choose;
 that is community-fork topology, not a shipped signer set. The 0.34.1
-monetary handover still applies. This tree is **0.35.0rc1**. Historical
+monetary handover still applies. This tree is **0.34.18**. Historical
 notes live in
 [doc/btx-gpu-verified-network-transition.md](btx-gpu-verified-network-transition.md).
 
@@ -172,7 +172,7 @@ feature, not a live surface. See [Shielded Pool](btx-protocol.md#shielded-pool).
 ## GPU-verified network (three-phase)
 
 That three-phase topology is **community-fork work**. The 0.34.1 monetary
-handover still applies. This tree is **0.35.0rc1**.
+handover still applies. This tree is **0.34.18**.
 
 Profile 1 ExactReplay is the Epoch-A consensus check. It needs a qualified
 GPU. The recommended mode is `-matmulvalidation=consensus`: **this node**
