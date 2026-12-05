@@ -138,11 +138,11 @@ static constexpr uint64_t RECOVERY_EXIT_POLICY_VERIFY_UNITS{16'000};
  * change outputs feed subsequent transactions before blocks are mined. */
 static constexpr unsigned int DEFAULT_ANCESTOR_LIMIT{100};
 /** Default for -limitancestorsize, maximum kilobytes of tx + all in-mempool ancestors */
-static constexpr unsigned int DEFAULT_ANCESTOR_SIZE_LIMIT_KVB{1024};
+static constexpr unsigned int DEFAULT_ANCESTOR_SIZE_LIMIT_KVB{1210};
 /** Default for -limitdescendantcount, max number of in-mempool descendants */
 static constexpr unsigned int DEFAULT_DESCENDANT_LIMIT{100};
 /** Default for -limitdescendantsize, maximum kilobytes of in-mempool descendants */
-static constexpr unsigned int DEFAULT_DESCENDANT_SIZE_LIMIT_KVB{1024};
+static constexpr unsigned int DEFAULT_DESCENDANT_SIZE_LIMIT_KVB{1210};
 /** Default for -datacarrier.
  * BTX is a financial-only chain: non-coinbase OP_RETURN data-carrier outputs are
  * non-standard at relay by default (see the inscription-elimination plan, Pillar
@@ -166,6 +166,17 @@ static constexpr bool DEFAULT_DATACARRIER_FULLCOUNT{true};
  * configurable as it doesn't materially change DoS parameters.
  */
 static constexpr unsigned int EXTRA_DESCENDANT_TX_SIZE_LIMIT{10000};
+/**
+ * A transaction of MAX_STANDARD_TX_WEIGHT must fit the default ancestor and
+ * descendant size limits with room for one child of up to
+ * EXTRA_DESCENDANT_TX_SIZE_LIMIT. Otherwise the wallet refuses its own
+ * standard sends and nobody can bump a large transaction with a child. A
+ * signed one-input P2MR child is several kvB (an ML-DSA input is about
+ * 3.8 kB; an SLH-DSA input is 10,000 vB at the default -bytespersigop), so a
+ * margin of 1 kvB over the largest standard transaction is not enough.
+ */
+static_assert(DEFAULT_ANCESTOR_SIZE_LIMIT_KVB * 1000 >= MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR + EXTRA_DESCENDANT_TX_SIZE_LIMIT);
+static_assert(DEFAULT_DESCENDANT_SIZE_LIMIT_KVB * 1000 >= MAX_STANDARD_TX_WEIGHT / WITNESS_SCALE_FACTOR + EXTRA_DESCENDANT_TX_SIZE_LIMIT);
 
 /**
  * Maximum number of ephemeral dust outputs allowed.
