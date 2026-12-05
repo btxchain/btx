@@ -43,7 +43,9 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const interface
     bool involvesWatchAddress = false;
     isminetype fAllFromMe = ISMINE_SPENDABLE;
     bool any_from_me = false;
-    if (wtx.is_coinbase) {
+    if (wtx.is_coinbase || wtx.tx->vin.empty()) {
+        // A transaction with no transparent inputs, such as an unshield,
+        // spends no transparent coins of this wallet (as in TxGetInputOwnership).
         fAllFromMe = ISMINE_NO;
     } else {
         for (const isminetype mine : wtx.txin_is_mine)
