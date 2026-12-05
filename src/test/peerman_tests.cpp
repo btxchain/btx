@@ -16564,6 +16564,19 @@ BOOST_AUTO_TEST_CASE(unexpected_blocktxn_is_not_decoded)
     connman.RemoveTestNode(peer);
 }
 
+BOOST_AUTO_TEST_CASE(shielded_relay_verify_budget_is_one_per_second)
+{
+    // The byte budget is not a CPU budget. Relay may start one full shielded
+    // proof check, then no another until a second has elapsed. A later second
+    // refills a single slot. Block validation does not use this bucket.
+    ShieldedRelayVerifyBucket bucket;
+    const std::chrono::microseconds start{1'000'000};
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::microseconds{500'000}));
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
+}
 
 BOOST_AUTO_TEST_SUITE_END()
 

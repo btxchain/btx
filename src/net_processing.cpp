@@ -2161,6 +2161,11 @@ private:
     bool PeerSupportsShieldedRelay(const Peer& peer, const CNode& node) const;
     bool ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::chrono::microseconds now)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    /** Node-wide cap on relay-path shielded proof checks. Block validation
+     *  does not call this. */
+    bool ConsumeShieldedRelayVerifySlot(std::chrono::microseconds now)
+        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    ShieldedRelayVerifyBucket m_shielded_relay_verify GUARDED_BY(g_msgproc_mutex);
     /** Decide before decoding whether a tx or dltx payload of this size could be accepted.
      *  Sets shielded_budget_charged when the payload can only be a shielded transaction and
      *  the shielded relay budget was charged for it here. */
@@ -11233,6 +11238,12 @@ bool PeerManagerImpl::ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::
     return true;
 }
 
+bool PeerManagerImpl::ConsumeShieldedRelayVerifySlot(std::chrono::microseconds now)
+{
+    AssertLockHeld(g_msgproc_mutex);
+    return ConsumeShieldedRelayVerify(m_shielded_relay_verify, now);
+}
+
 /** Read the leading CompactSize of a message without consuming it, or
  *  nullopt if the message is too short to hold one. */
 static std::optional<uint64_t> PeekLeadingCompactSize(const DataStream& stream)
@@ -15336,6 +15347,14 @@ bool PeerManagerImpl::ProcessOrphanTx(Peer& peer)
     LOCK2(::cs_main, m_tx_download_mutex);
 
     if (CTransactionRef porphanTx = m_txdownloadman.GetTxToReconsider(peer.m_id)) {
+        // A shielded orphan still runs the full proof check. The work-set
+        // entry is already taken; leaving it for a later parent is cheaper
+        // than verifying with no slot. The orphan itself stays stored.
+        if (porphanTx->HasShieldedBundle() &&
+            !ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+            LogDebug(BCLog::NET, "Shielded orphan verification deferred, peer=%d\n", peer.m_id);
+            return false;
+        }
         const MempoolAcceptResult result = m_chainman.ProcessTransaction(porphanTx);
         const TxValidationState& state = result.m_state;
         const Txid& orphanHash = porphanTx->GetHash();
@@ -19980,11 +19999,26 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // node originated the parent.
         if (SpendsStemTransaction(tx)) return;
 
-        // Validate before adding to stem pool (DoS protection)
+        // Validate before adding to stem pool (DoS protection).
+        // A shielded stem pays the same node-wide verification slot as tx.
+        if (tx.HasShieldedBundle()) {
+            if (m_banman && m_banman->IsDiscouraged(pfrom.addr)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            if (!ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+                LogDebug(BCLog::NET, "Shielded relay verification budget exhausted, peer=%d\n", pfrom.GetId());
+                return;
+            }
+        }
         {
             LOCK(cs_main);
             const MempoolAcceptResult result = m_chainman.ProcessTransaction(ptx, /*test_accept=*/true);
             if (result.m_result_type != MempoolAcceptResult::ResultType::VALID) {
+                if (tx.HasShieldedBundle() &&
+                    result.m_state.GetRejectReason().find("bad-shielded-proof") != std::string::npos) {
+                    Misbehaving(*peer, "invalid shielded proof");
+                }
                 // If missing inputs and a parent is in the stempool, reject the
                 // child rather than force-fluffing the parent. This prevents an
                 // adversary from deanonymizing stempool transactions by crafting
@@ -20120,6 +20154,20 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
+        // One full SMILE check per second for the whole node, on the relay
+        // path only. A discouraged address does not get another one. The
+        // transaction is left unknown so an honest peer can offer it again.
+        if (tx.HasShieldedBundle()) {
+            if (m_banman && m_banman->IsDiscouraged(pfrom.addr)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            if (!ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+                LogDebug(BCLog::NET, "Shielded relay verification budget exhausted, peer=%d\n", pfrom.GetId());
+                return;
+            }
+        }
+
         const uint256& txid = ptx->GetHash();
         const uint256& wtxid = ptx->GetWitnessHash();
 
@@ -20196,7 +20244,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             pfrom.m_last_tx_time = GetTime<std::chrono::seconds>();
         }
         if (state.IsInvalid()) {
+            const bool shielded_proof_failure{
+                tx.HasShieldedBundle() &&
+                state.GetRejectReason().find("bad-shielded-proof") != std::string::npos};
             if (auto package_to_validate{ProcessInvalidTx(pfrom.GetId(), ptx, state, /*first_time_failure=*/true)}) {
+                // The proof already failed. Do not run it again inside a package.
+                if (shielded_proof_failure) {
+                    pfrom.fDisconnect = true;
+                    return;
+                }
                 const auto package_result{ProcessNewPackage(m_chainman.ActiveChainstate(), m_mempool, package_to_validate->m_txns, /*test_accept=*/false, /*client_maxfeerate=*/std::nullopt)};
                 LogDebug(BCLog::TXPACKAGES, "package evaluation for %s: %s\n", package_to_validate->ToString(),
                          package_result.m_state.IsValid() ? "package accepted" : "package rejected");
