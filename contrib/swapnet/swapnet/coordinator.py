@@ -27,6 +27,10 @@ class Coordinator:
     def _driver(self,asset):
         require(asset in self.drivers,'ASSET_UNAVAILABLE','No qualified local chain driver for this asset')
         return self.drivers[asset]
+    def check_funding_budget(self,asset,max_local_fee_atoms,refund_fee_atoms):
+        # Only drivers that reserve the refund allowance out of the funding budget check it.
+        guard=getattr(self.drivers.get(asset),'check_funding_budget',None)
+        if guard is not None:guard(max_local_fee_atoms,refund_fee_atoms)
     def check_finality(self,*assets):
         # Claims and refunds on an EVM leg are seen at the finalized tag. A lag
         # near the settlement margin lets a deadline pass before they are seen.
@@ -101,6 +105,7 @@ class Coordinator:
             return self._safe_view(sid,existing)
         self.journal.ensure_capacity()
         a,b=self._driver(q.sell_asset),self._driver(q.buy_asset)
+        self.check_funding_budget(q.sell_asset,max_local_fee_atoms,refund_fee_atoms)
         a.ready();b.ready();self.check_finality(q.sell_asset,q.buy_asset)
         self.authority.reserve(ctx,q,mandate_id,max_local_fee_atoms,check_only=True)
         long,short=self._deadlines(a,b)
@@ -197,6 +202,8 @@ class Coordinator:
                 'MARKET_PRICE','Quoted price is not currently authorized')
         ctx=Principal(market['principal'],False,market.get('wallet',''))
         maxfee=market['max_local_fee_atoms']
+        # A policy saved before this check can still carry an unfundable budget.
+        self.check_funding_budget(q.buy_asset,maxfee,market['refund_fee_atoms'])
         # Reverse quote solely represents the maker's own mandate debit; the
         # bilateral agreement remains bound to the original signed quote.
         reverse=Quote(q.network,sender,digest('BTX/SWAPNET/MAKER/2',{'swap_id':sid}),q.nonce,q.sequence,
