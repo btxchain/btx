@@ -10993,10 +10993,24 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
         return;
     }
 
+    // Unknown inventory types are not served. Drop every one of them, including
+    // while fPauseSend is set: skipping does not need send-buffer space, and a
+    // leftover entry keeps ProcessMessages from polling further inbound messages.
+    auto skip_unknown = [&]() {
+        while (it != peer.m_getdata_requests.end() &&
+               !it->IsGenTxMsg() && !it->IsGenBlkMsg()) {
+            LogDebug(BCLog::NET, "unknown getdata type \"%s\" peer=%d\n",
+                     it->ToString(), pfrom.GetId());
+            ++it;
+        }
+    };
+
     // Process as many TX items from the front of the getdata queue as
     // possible, since they're common and it's efficient to batch process
-    // them.
-    while (it != peer.m_getdata_requests.end() && it->IsGenTxMsg()) {
+    // them. An unknown type between transactions is skipped.
+    while (it != peer.m_getdata_requests.end()) {
+        skip_unknown();
+        if (it == peer.m_getdata_requests.end() || !it->IsGenTxMsg()) break;
         if (interruptMsgProc) return;
         // The send buffer provides backpressure. If there's no space in
         // the buffer, pause processing until the next call.
@@ -11064,18 +11078,20 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
             drain_archive_blocks)};
     if (!skip_archive_blocks) {
         int served{0};
-        while (it != peer.m_getdata_requests.end() && !pfrom.fPauseSend) {
+        while (it != peer.m_getdata_requests.end()) {
+            skip_unknown();
+            if (it == peer.m_getdata_requests.end() || !it->IsGenBlkMsg()) break;
             if (interruptMsgProc) break;
-            if (!it->IsGenBlkMsg()) {
-                ++it;
-                break;
-            }
+            if (pfrom.fPauseSend) break;
+            if (block_serve_cap >= 0 && served >= block_serve_cap) break;
             const CInv& inv = *it++;
             (void)ProcessGetBlockData(pfrom, peer, inv, /*try_cs_main=*/false,
                                       /*hold_g_msgproc=*/true);
             ++served;
-            if (block_serve_cap >= 0 && served >= block_serve_cap) break;
         }
+    } else {
+        // The archive worker serves blocks. An unknown entry must not sit in front of them.
+        skip_unknown();
     }
 
     peer.m_getdata_requests.erase(peer.m_getdata_requests.begin(), it);
@@ -11132,9 +11148,14 @@ bool PeerManagerImpl::ServeArchiveBlockGetData(std::atomic<bool>& interrupt)
             ++it;
         }
         const auto first_block{it};
-        while (it != peer->m_getdata_requests.end() && !pnode->fPauseSend &&
-               it->IsGenBlkMsg()) {
-            if (interrupt) break;
+        while (it != peer->m_getdata_requests.end()) {
+            if (!it->IsGenTxMsg() && !it->IsGenBlkMsg()) {
+                // Unknown type. Skip it even when the send buffer is full so
+                // it cannot pin the blocks queued behind it.
+                ++it;
+                continue;
+            }
+            if (!it->IsGenBlkMsg() || pnode->fPauseSend || interrupt) break;
             const GetBlockDataOutcome outcome{ProcessGetBlockData(
                 *pnode, *peer, *it, /*try_cs_main=*/true,
                 /*hold_g_msgproc=*/false)};

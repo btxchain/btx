@@ -2344,6 +2344,54 @@ BOOST_AUTO_TEST_CASE(getdata_unknown_block_sends_notfound)
     BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
 }
 
+BOOST_AUTO_TEST_CASE(getdata_unknown_type_does_not_stall_queue)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    ConnmanTestMsg& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    PeerManager& peerman{*Assert(m_node.peerman)};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    CNode peer{/*id=*/91018, /*sock=*/nullptr, CAddress{},
+               /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
+               CAddress{}, /*addrNameIn=*/"unknown-getdata-peer",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false, /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        PeerManager& peerman;
+        ConnmanTestMsg& connman;
+        CNode& peer;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(peer);
+            connman.RemoveTestNode(peer);
+        }
+    } finalize{peerman, connman, peer};
+
+    // Two unknown types, then a block we do not have. The unknowns must be
+    // skipped in the same pass so the block is answered and a later PING is
+    // still read.
+    std::vector<CInv> inv{
+        {7u, uint256::ONE},
+        {9u, uint256::ONE},
+        {MSG_BLOCK | MSG_WITNESS_FLAG, uint256::ONE},
+    };
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::GETDATA, inv)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
+
+    connman.FlushSendBuffer(peer);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::PING, uint64_t{1})));
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::PONG));
+}
+
 BOOST_AUTO_TEST_CASE(catchup_requests_only_lowest_hole_and_fails_over_silent_peer)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);

@@ -1092,6 +1092,10 @@ public:
      */
     bool ReceiveMsgBytes(Span<const uint8_t> msg_bytes, bool& complete) EXCLUSIVE_LOCKS_REQUIRED(!cs_vRecv);
 
+    /** Bytes that can still be read without passing -maxreceivebuffer.
+     *  Zero once the process queue is already at the cap. */
+    size_t GetReceiveFloodRoom() EXCLUSIVE_LOCKS_REQUIRED(!m_msg_process_queue_mutex);
+
     void SetCommonVersion(int greatest_common_version)
     {
         Assume(m_greatest_common_version == INIT_PROTO_VERSION);

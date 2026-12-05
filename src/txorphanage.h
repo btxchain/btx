@@ -59,8 +59,13 @@ public:
     /** Erase all orphans included in or invalidated by a new block */
     void EraseForBlock(const CBlock& block);
 
-    /** Limit the orphanage to the given maximum */
+    /** Drop expired orphans, then drop random orphans until the count is at
+     *  most max_orphans and memory is within the matching budget
+     *  (max_orphans * MAX_STANDARD_TX_WEIGHT). */
     void LimitOrphans(unsigned int max_orphans, FastRandomContext& rng);
+    /** Same as LimitOrphans(max_orphans), but with an explicit memory ceiling.
+     *  AddTx's acceptance checks are not applied here. */
+    void LimitOrphans(unsigned int max_orphans, FastRandomContext& rng, uint64_t max_memory);
 
     /** Add any orphans that list a particular tx as a parent into the from peer's work set */
     void AddChildrenToWorkSet(const CTransaction& tx, FastRandomContext& rng);
@@ -97,6 +102,10 @@ public:
      * only counted once within this total. */
     unsigned int TotalOrphanUsage() const { return m_total_orphan_usage; }
 
+    /** Heap estimate for stored orphans, including container and by-prev index
+     *  nodes that weight does not count. */
+    uint64_t TotalOrphanMemory() const { return m_total_orphan_memory; }
+
     /** Total usage (weight) of orphans for which this peer is an announcer. If an orphan has multiple
      * announcers, its weight will be accounted for in each PeerOrphanInfo, so the total of all
      * peers' UsageByPeer() may be larger than TotalOrphanBytes(). */
@@ -112,10 +121,17 @@ public:
 protected:
     struct OrphanTx : public OrphanTxBase {
         size_t list_pos;
+        uint64_t memory{0};
     };
 
     /** Total usage (weight) of all entries in m_orphans. */
     unsigned int m_total_orphan_usage{0};
+
+    /** Total estimated heap of all entries in m_orphans. */
+    uint64_t m_total_orphan_memory{0};
+
+    uint64_t StoredTxMemory(const CTransactionRef& tx) const;
+    static uint64_t AnnouncerNodeMemory();
 
     /** Total number of <peer, tx> pairs. Can be larger than m_orphans.size() because multiple peers
      * may have announced the same orphan. */

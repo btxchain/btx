@@ -2562,15 +2562,35 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
         {
             // typical socket buffer is 8K-64K
             uint8_t pchBuf[0x10000];
-            int nBytes = 0;
+            // Some kernels deliver one byte past the length given to recv() when
+            // the segment carries TCP urgent data. Leave one byte of slack in
+            // pchBuf. A paused peer is not selected for read; if it still shows
+            // up, do not pull past -maxreceivebuffer. Disconnect when there is
+            // no room, so a level-triggered exceptional socket cannot spin this
+            // thread.
+            size_t requested{sizeof(pchBuf) - 1};
+            if (pnode->fPauseRecv || (errorSet && !recvSet)) {
+                const size_t room{pnode->GetReceiveFloodRoom()};
+                requested = std::min(requested, room);
+                if (requested == 0) {
+                    LogDebug(BCLog::NET, "receive flood on exceptional socket, %s\n", pnode->DisconnectMsg(fLogIPs));
+                    pnode->CloseSocketDisconnect();
+                    continue;
+                }
+            }
+            ssize_t nBytes{0};
             {
                 LOCK(pnode->m_sock_mutex);
                 if (!pnode->m_sock) {
                     continue;
                 }
-                nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                nBytes = pnode->m_sock->Recv(pchBuf, requested, MSG_DONTWAIT);
             }
-            if (nBytes > 0)
+            if (nBytes > 0 && static_cast<size_t>(nBytes) > requested) {
+                LogDebug(BCLog::NET, "recv exceeded receive bound, %s\n", pnode->DisconnectMsg(fLogIPs));
+                pnode->CloseSocketDisconnect();
+            }
+            else if (nBytes > 0)
             {
                 bool notify = false;
                 if (!pnode->ReceiveMsgBytes({pchBuf, (size_t)nBytes}, notify)) {
@@ -2586,7 +2606,7 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     WakeMessageHandler();
                 }
             }
-            else if (nBytes == 0)
+            else if (requested > 0 && nBytes == 0)
             {
                 // socket closed gracefully
                 if (!pnode->fDisconnect) {
@@ -4581,6 +4601,13 @@ CNode::CNode(NodeId idIn,
     } else {
         LogDebug(BCLog::NET, "Added connection peer=%d\n", id);
     }
+}
+
+size_t CNode::GetReceiveFloodRoom()
+{
+    LOCK(m_msg_process_queue_mutex);
+    if (m_msg_process_queue_size >= m_recv_flood_size) return 0;
+    return m_recv_flood_size - m_msg_process_queue_size;
 }
 
 void CNode::MarkReceivedMsgsForProcessing()

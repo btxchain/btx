@@ -403,27 +403,32 @@ class UTXODriver:
                 tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
-        # Wallet history from the funding block, before a bounded block walk.
+        # Wallet history from the funding block, before one block of full
+        # transactions. Never one RPC per transaction, and never 64 blocks
+        # on the worker that also has to refund.
         seen=self._wallet_spend(ref,funding_height)
         if seen:self.journal.set_setting(key,{'txid':seen['txid']});return seen
         tip=self.rpc('getblockcount')
-        start=max(0,funding_height,cached.get('height',funding_height)-20)
-        stop=min(tip,start+63)
-        for height in range(start,stop+1):
-            blockhash=self.rpc('getblockhash',height)
-            listed=self.rpc('getblock',blockhash,1)
-            txids=listed.get('tx') if isinstance(listed,dict) else None
-            require(isinstance(txids,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
-            for txid in txids:
-                if not isinstance(txid,str):continue
-                try:tx=self.rpc('getrawtransaction',txid,True,blockhash)
-                except SwapError:continue
-                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
-                    tx={**tx,'blockhash':blockhash,'confirmations':tip-height+1}
-                    self.journal.set_setting(key,{'txid':tx['txid'],'height':height});return tx
-        self.journal.set_setting(key,{'height':stop+1})
+        cursor=cached.get('height')
+        if type(cursor) is int and cursor>tip:return None
+        start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
+        if start>tip:return None
+        blockhash=self.rpc('getblockhash',start)
+        listed=self.rpc('getblock',blockhash,2)
+        txs=listed.get('tx') if isinstance(listed,dict) else None
+        require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
+        for tx in txs:
+            if not isinstance(tx,dict):continue
+            vins=tx.get('vin')
+            if not isinstance(vins,list):continue
+            if not any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):continue
+            txid=tx.get('txid')
+            if not isinstance(txid,str):continue
+            found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
+            self.journal.set_setting(key,{'txid':txid,'height':start});return found
+        self.journal.set_setting(key,{'height':start+1})
         return None
-    def observe(self,terms,ref):
+    def observe(self,terms,ref,*,seek_spend=True):
         clock=self.clock();now=self.now()
         if ref is None:return Report(LegObservation(observed_at=now),clock)
         hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff);self.verify_terms(terms)
@@ -444,6 +449,10 @@ class UTXODriver:
             conf=coin.get('confirmations',0)
             if coin.get('coinbase') and conf<100:exact=False
             return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        # A funding receipt is only a hint. Do not walk blocks for it, and do
+        # not call a missing coin a live fund.
+        if not seek_spend:
+            return Report(LegObservation(conflicting=True,observed_at=now),clock,None,blockhash)
         spending=self._spending(ref,terms,fund_height)
         if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
         preimage=None
@@ -461,6 +470,9 @@ class UTXODriver:
         refunded=not claimed and spending.get('locktime',0)>=terms.lock_value
         return Report(LegObservation(True,exact,canonical and scanonical,sconf,False,claimed,refunded,
                                      not exact or not(claimed or refunded),now),clock,preimage,sblock)
+    def observe_receipt(self,terms,ref):
+        """Counterparty funding hint. Never scans blocks on the worker thread."""
+        return self.observe(terms,ref,seek_spend=False)
     def _relock_resolved(self, coin):
         locked = self.wallet('listlockunspent')
         if type(locked) is not list:

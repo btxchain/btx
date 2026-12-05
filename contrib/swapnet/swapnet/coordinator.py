@@ -289,12 +289,42 @@ class Coordinator:
         else:
             exact_fields(ref,{'txid','lock_id','salt'});hex32(ref['txid'].removeprefix('0x'));hex32(ref['lock_id']);hex32(ref['salt'])
             self._driver(leg.asset).verify_reference(sid,leg,ref)
-        report=self._driver(leg.asset).observe(leg,ref)
-        require(report.observation.present and report.observation.exact_terms and not report.observation.conflicting,
-                'FUNDING_UNVERIFIED','Funding receipt does not match the agreed output')
+        # A repeated receipt for the reference already stored is a replay. The
+        # output may have been claimed or refunded since. A new or replaced
+        # reference must still be the live agreed output.
         if expected in s['refs']:
-            require(s['refs'][expected]==ref,'FUNDING_REPLACED','Counterparty attempted to change funding reference');return
+            require(s['refs'][expected]==ref,'FUNDING_REPLACED','Counterparty attempted to change funding reference')
+            return
+        report=self._funding_report(self._driver(leg.asset),leg,ref)
+        obs=report.observation
+        # A receipt is not itself a fund. It must already be the live agreed
+        # output: present, exact, canonical, and neither claimed nor refunded.
+        require(obs.present and obs.exact_terms and obs.canonical and not obs.conflicting
+                and not obs.claimed and not obs.refunded,
+                'FUNDING_UNVERIFIED','Funding receipt does not match the agreed output')
         s['refs'][expected]=ref;s['updated_at']=self.now();self._save(sid,s,rev)
+    def _funding_report(self,driver,leg,ref):
+        receipt=getattr(driver,'observe_receipt',None)
+        if callable(receipt):return receipt(leg,ref)
+        return driver.observe(leg,ref)
+    def _before_short_funding(self,s,agr):
+        """Responder funding only. Refuse a short leg the initiator can no longer claim,
+        and refuse a long leg that is not a settled unspent lock. A receipt is not enough."""
+        long,short=agr.long_leg,agr.short_leg
+        a,b=self._driver(long.asset),self._driver(short.asset)
+        now=self.now();ca,cb=a.clock(),b.clock()
+        self.policy.validate_deadlines(Deadline(long.lock_domain,long.lock_value),
+                                       Deadline(short.lock_domain,short.lock_value),ca,cb,now)
+        if b.family=='evm':
+            remain,_=Deadline(short.lock_domain,short.lock_value).remaining(cb)
+            confirm_wait=self.policy.confirmations('evm')*cb.fastest_block_seconds
+            require(remain>b.finality_lag()+self.policy.reveal_margin_seconds+confirm_wait,
+                    'LATE_REVEAL','Short leg would be funded too late for the initiator to claim')
+        ref=s['refs'].get('a')
+        require(ref,'FUNDING_UNVERIFIED','Initiator funding receipt is not a settled unspent lock')
+        report=self._funding_report(a,long,ref);obs=report.observation
+        require(obs.settled(a.family,self.policy,now) and not obs.claimed and not obs.refunded,
+                'FUNDING_UNVERIFIED','Initiator funding receipt is not a settled unspent lock')
     def cancel(self,ctx,sid):
         rev,s=self._owned(ctx,sid)
         require(not self._imported_unknown(sid,s),'RECOVERY_READ_ONLY','Imported payment state is unresolved')
@@ -321,6 +351,7 @@ class Coordinator:
         return (('a',agr.long_leg,'b',agr.short_leg) if s['role']=='initiator' else ('b',agr.short_leg,'a',agr.long_leg))
     def _prepare(self,sid,s,rev,agr):
         self._require_effect(sid,s)
+        if s['role']=='responder':self._before_short_funding(s,agr)
         own_name,own,incoming_name,incoming=self._own(s,agr)
         driver=self._driver(own.asset);incoming_driver=self._driver(incoming.asset)
         if incoming_driver.family=='evm' and hasattr(incoming_driver,'claim_account_can_cover'):
@@ -390,6 +421,7 @@ class Coordinator:
         rev=self._save(sid,s,rev);self.journal.checkpoint();return rev
     def _fund(self,sid,s,rev,agr):
         self._require_effect(sid,s)
+        if s['role']=='responder':self._before_short_funding(s,agr)
         own_name,own,_,_=self._own(s,agr)
         require(s.get('fund_op') and (s.get('refund_op') or s.get('evm_refund_plan')) and s['recovery_ready'],'RECOVERY_MISSING','Durable refund missing')
         # Consumption is durable before bytes can escape. Revocation cannot cancel
