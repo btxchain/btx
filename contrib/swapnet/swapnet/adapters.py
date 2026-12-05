@@ -114,7 +114,7 @@ class BTXAdapter(UtxoAdapter):
     def __init__(self,rpc,wallet_rpc,genesis):super().__init__(rpc,wallet_rpc,genesis,'btx')
     def descriptor(self,hash_hex,claim_pubkey,refund_pubkey,refund_height):
         hex32(hash_hex);integer(refund_height,lo=1,hi=499999999)
-        # Initial profile is raw ML-DSA-44 public keys; other PQ schemes need an explicit profile.
+        # A BTX lock is a raw ML-DSA-44 public key. No other key profile is accepted.
         for key in (claim_pubkey,refund_pubkey):
             require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected an ML-DSA-44 public key. This leg cannot use secp256k1 or SLH-DSA')
         require(claim_pubkey!=refund_pubkey,'KEY_REUSE','Claim/refund keys must differ')
