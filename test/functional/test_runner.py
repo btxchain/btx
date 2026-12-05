@@ -493,6 +493,7 @@ BASE_SCRIPTS = [
     'wallet_bridge_refund.py --descriptors',
     'wallet_bridge_psbt.py --descriptors',
     'wallet_bridge_pending_recovery.py --descriptors',
+    'wallet_bridge_exchange_watchonly.py --descriptors',
     'wallet_bridge_batch_commitment.py --descriptors',
     'wallet_bridge_rebalance.py --descriptors',
     'wallet_bridge_happy_path.py --descriptors',

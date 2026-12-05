@@ -26,6 +26,7 @@
 #include <util/overflow.h>
 #include <util/strencodings.h>
 #include <validation.h>
+#include <wallet/bcp1_watchonly.h>
 #include <wallet/bridge_wallet.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
@@ -2492,10 +2493,22 @@ void CheckBridgeViewGrantComponentMatches(const UniValue& value,
     return out;
 }
 
+// The bridge submit RPCs sign and broadcast in one call. Like send and sendall
+// (FinishTransaction), a BCP/1 exchange watch-only wallet must not sign here,
+// not even through its -signer: it uses the external signing package flow.
+void RefuseBridgeSignOrThrow(const CWallet& wallet)
+{
+    bilingual_str refuse_err;
+    if (RefusePrivateSign(wallet, refuse_err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, refuse_err.original);
+    }
+}
+
 [[nodiscard]] CTransactionRef FinalizeBridgePsbtWithWalletOrThrow(const std::shared_ptr<CWallet>& pwallet,
                                                                   PartiallySignedTransaction psbt,
                                                                   const std::string& context)
 {
+    RefuseBridgeSignOrThrow(*pwallet);
     EnsureWalletIsUnlocked(*pwallet);
 
     bool complete{false};
@@ -15747,6 +15760,8 @@ RPCHelpMan bridge_submitshieldtx()
         RPCExamples{HelpExampleCli("bridge_submitshieldtx", "\"<plan_hex>\" \"<txid>\" 0 5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             auto pwallet = EnsureWalletForBridge(request);
+            // Refuse before a pending journal record is saved for a wallet that may not sign.
+            RefuseBridgeSignOrThrow(*pwallet);
             pwallet->BlockUntilSyncedToCurrentChain();
             RequireShieldedPoolCreditsEnabledOrThrow(*pwallet, "bridge_submitshieldtx");
 
@@ -15866,6 +15881,8 @@ RPCHelpMan bridge_submitunshieldtx()
         RPCExamples{HelpExampleCli("bridge_submitunshieldtx", "\"<plan_hex>\" \"<txid>\" 0 5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             auto pwallet = EnsureWalletForBridge(request);
+            // Refuse before a pending journal record is saved for a wallet that may not sign.
+            RefuseBridgeSignOrThrow(*pwallet);
             pwallet->BlockUntilSyncedToCurrentChain();
 
             const BridgePlan plan = DecodeBridgePlanOrThrow(request.params[0]);
