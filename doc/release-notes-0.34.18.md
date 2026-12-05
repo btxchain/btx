@@ -1,6 +1,8 @@
 # 0.34.18
 
-This branch reports `v0.34.18`. It does not change consensus, script, issuance, fork choice, or who qualifies. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. ExactReplay of this commit was not run.
+This branch reports `v0.34.18`. It does not change script, issuance, fork choice, or who qualifies. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. ExactReplay of this commit was not run.
+
+One consensus restoration: from height 125,000 through 134,999, `ConnectBlock` still records every block in the unshield-velocity window, and it enforces the cap only on a block that contains a shielded bundle. That is the rule those blocks were mined under, through v0.33.2. v0.33.3 also applied the cap to a block with no bundle, so a sync from genesis stopped at mainnet block 126,978 and rejected 126,979 (`358a3d278cc115bebe0454d12d1b3f16f2e6eb57d9971ea812d8e89d3e7b3b75`) with `shielded-unshield-velocity-exceeded`. An exit that exceeds the cap is still rejected. Blocks from height 135,000 on are unchanged. A node already past this window does not reorg.
 
 `v0.34.17` remains the previous prerelease. The last final shipping tag remains `v0.34.16`. `SHA256SUMS` for this prerelease is not signed.
 
