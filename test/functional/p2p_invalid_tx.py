@@ -24,6 +24,11 @@ from test_framework.util import (
 )
 from data import invalid_txs
 
+# Keep this synchronized with src/net_processing.h. BTX raises the default
+# orphan bound from 100 to 200 for larger PQ witnesses; the overflow check
+# below must go one orphan past that bound to see an eviction.
+DEFAULT_MAX_ORPHAN_TRANSACTIONS = 200
+
 
 class InvalidTxRequestTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -143,7 +148,7 @@ class InvalidTxRequestTest(BitcoinTestFramework):
         assert_equal(expected_mempool, set(node.getrawmempool()))
 
         self.log.info('Test orphan pool overflow')
-        orphan_tx_pool = [CTransaction() for _ in range(101)]
+        orphan_tx_pool = [CTransaction() for _ in range(DEFAULT_MAX_ORPHAN_TRANSACTIONS + 1)]
         for i in range(len(orphan_tx_pool)):
             orphan_tx_pool[i].vin.append(CTxIn(outpoint=COutPoint(i, 333)))
             orphan_tx_pool[i].vout.append(CTxOut(nValue=11 * COIN, scriptPubKey=SCRIPT_PUB_KEY_OP_TRUE))
@@ -160,7 +165,7 @@ class InvalidTxRequestTest(BitcoinTestFramework):
             node.p2ps[0].send_txs_and_test([rejected_parent], node, success=False)
 
         self.log.info('Test that a peer disconnection causes erase its transactions from the orphan pool')
-        with node.assert_debug_log(['Erased 100 orphan transaction(s) from peer=']):
+        with node.assert_debug_log(['Erased {} orphan transaction(s) from peer='.format(DEFAULT_MAX_ORPHAN_TRANSACTIONS)]):
             self.reconnect_p2p(num_connections=1)
 
         self.log.info('Test that a transaction in the orphan pool is included in a new tip block causes erase this transaction from the orphan pool')
