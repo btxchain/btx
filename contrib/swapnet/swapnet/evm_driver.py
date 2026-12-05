@@ -21,7 +21,7 @@ ZERO='0x'+'00'*20
 class EVMDriver:
     family='evm'
     def __init__(self,asset,rpc,journal,vault,contract,runtime_hash,*,clock=None):
-        self.asset=Asset.parse(asset);require(self.asset.family=='evm' and self.asset.token=='native','ASSET_DISABLED','Automatic EVM execution is native ETH only')
+        self.asset=Asset.parse(asset);require(self.asset.family=='evm' and self.asset.token=='native','ASSET_DISABLED','Automatic EVM execution is native coin only')
         self.rpc,self.journal,self.vault=rpc,journal,vault
         self.now=clock or (lambda:int(time.time()))
         self.adapter=EVMAdapter(rpc,self.asset.genesis,self.asset.chain_id,contract,runtime_hash)
@@ -66,7 +66,7 @@ class EVMDriver:
     def verify_terms(self,t):
         require(t.asset==self.asset.id and t.lock_domain=='timestamp','CHAIN','EVM terms use wrong chain or lock domain')
         require(t.lock_commitment==self.commitment(t.hashlock,t.claim_key,t.refund_key,t.lock_value),'CONTRACT_TERMS','EVM commitment changed')
-        require(t.claim_key==t.payout and t.refund_key==t.refund_payout,'PAYOUT','Initial ETH profile pays directly to the approved account')
+        require(t.claim_key==t.payout and t.refund_key==t.refund_payout,'PAYOUT','Initial EVM profile pays directly to the approved account')
         require(t.claim_key!=t.refund_key,'SELF_SWAP','Same account cannot fund and claim')
         return {'contract':self.contract,'script_pubkey':t.lock_commitment}
     def watch_terms(self,t,local_key=None):
@@ -83,14 +83,14 @@ class EVMDriver:
     def _prepare(self,sid,kind,key_handle,to,value,data,cap,*,fixed_nonce=None,replacement_of=None):
         self.adapter.check_chain();cap=atoms(cap,positive=True)
         key=self.vault.key(key_handle,family='evm',genesis=self.asset.genesis,role='funding');sender=address_from_key(key)
-        require(sender==self._account()[2],'SIGNER_SCOPE','Unexpected ETH signing account')
+        require(sender==self._account()[2],'SIGNER_SCOPE','Unexpected EVM signing account')
         req={'from':sender,'to':to,'value':hex(value),'data':'0x'+data.hex()}
         estimated=int(self.rpc('eth_estimateGas',req),16);gas=max(21000,(estimated*12+9)//10)
         priority,maximum=self._fees(cap)
         require(gas*maximum<=cap,'FEE_CAP','Estimated EVM transaction exceeds approved gas cap')
         # Reject insufficient balance before allocating a durable nonce.
         balance=int(self.rpc('eth_getBalance',sender,'pending'),16)
-        require(balance>=value+gas*maximum,'INSUFFICIENT_GAS','Local ETH account cannot fund value plus approved gas')
+        require(balance>=value+gas*maximum,'INSUFFICIENT_GAS','Local EVM account cannot fund value plus approved gas')
         pending=int(self.rpc('eth_getTransactionCount',sender,'pending'),16)
         operation=digest('BTX/SWAPNET/EVM-NONCE/2',{'swap_id':sid,'kind':kind,'data_hash':keccak256(data).hex()})
         nonce=(self.journal.reserve_nonce(self.asset.id,sender,operation,pending) if fixed_nonce is None else fixed_nonce)
@@ -107,7 +107,7 @@ class EVMDriver:
         require(ref==self.reference(sid,t,ref['txid']),'CONTRACT_ID','Counterparty changed sender-scoped contract identifier')
     def prepare_funding(self,sid,t,key,reservation_id,max_fee_atoms):
         self.watch_terms(t,key)
-        require(key['public']==t.refund_key,'SIGNER_SCOPE','Wrong ETH funder')
+        require(key['public']==t.refund_key,'SIGNER_SCOPE','Wrong EVM funder')
         ref=self.reference(sid,t,'0x'+'00'*32)
         data=self.adapter.funding_data(ref['salt'],t.hashlock,t.claim_key,t.lock_value)
         # Reserve enough owner-approved fee capacity for refund plus withdrawal.
@@ -128,15 +128,15 @@ class EVMDriver:
                              calldata('refund(bytes32)',bytes.fromhex(plan['lock_id'])),str(cap))
     def prepare_claim_template(self,sid,t,ref,key):
         self.watch_terms(t,key);self.verify_reference(sid,t,ref)
-        require(key['public']==t.claim_key,'SIGNER_SCOPE','Wrong ETH claimant')
+        require(key['public']==t.claim_key,'SIGNER_SCOPE','Wrong EVM claimant')
         report=self.observe(t,ref)
         require(report.observation.present and report.observation.exact_terms and report.observation.canonical and report.observation.finalized,
-                'FUNDING_UNVERIFIED','ETH funding has not finalized')
+                'FUNDING_UNVERIFIED','EVM funding has not finalized')
         return {'family':'evm','swap_id':sid,'lock_id':ref['lock_id'],'key_handle':key['handle'],
                 'beneficiary':t.payout,'fee_atoms':t.max_claim_fee_atoms}
     def finish_claim(self,t,ref,template,secret):
         require(hashlock(secret)==t.hashlock,'PREIMAGE','Incorrect EVM preimage')
-        require(template['beneficiary']==t.payout==self._account()[2],'SIGNER_SCOPE','ETH claim beneficiary changed')
+        require(template['beneficiary']==t.payout==self._account()[2],'SIGNER_SCOPE','EVM claim beneficiary changed')
         require(template['lock_id']==ref['lock_id'],'CONTRACT_ID','Claim contract changed')
         cap=atoms(t.max_claim_fee_atoms)//2
         return self._prepare(template['swap_id'],'claim',template['key_handle'],self.contract,0,
@@ -167,9 +167,9 @@ class EVMDriver:
                 self.journal.broadcast(op['id'],self)
             receipt=self.rpc('eth_getTransactionReceipt',op['txid'])
             if not receipt:return False
-            require(int(receipt['status'],16)==1,'WITHDRAW_REVERTED','ETH withdrawal transaction reverted')
+            require(int(receipt['status'],16)==1,'WITHDRAW_REVERTED','EVM withdrawal transaction reverted')
             return int(receipt['blockNumber'],16)<=int(tag['number'],16) and self.rpc('eth_getBlockByNumber',receipt['blockNumber'],False)['hash']==receipt['blockHash']
-        require(credit>=atoms(t.amount_atoms),'CREDIT_MISSING','Finalized ETH credit is insufficient')
+        require(credit>=atoms(t.amount_atoms),'CREDIT_MISSING','Finalized EVM credit is insufficient')
         p=self._prepare(sid,'withdraw',key['handle'],self.contract,0,
                         calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),address_bytes(beneficiary),atoms(t.amount_atoms)),str(cap))
         oid=self.journal.prepare(sid,self.asset.id,'withdraw',p.txid,p.raw,{**p.metadata,'fee_atoms':p.fee_atoms})
