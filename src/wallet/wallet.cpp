@@ -276,6 +276,14 @@ struct PendingBridgeCommitResult
                                                 CTransactionRef& tx,
                                                 std::string& error)
 {
+    // Pending bridge recovery signs and broadcasts. A BCP/1 exchange watch-only
+    // wallet must not sign in-process or through its -signer (see FinishTransaction).
+    bilingual_str refuse_err;
+    if (RefusePrivateSign(wallet, refuse_err)) {
+        // The prefix keeps PendingBridgeNeedsManualAction reporting manual_action_required.
+        error = "Failed to sign bridge PSBT: " + refuse_err.original;
+        return false;
+    }
     bool complete{false};
     if (const auto update_err = wallet.FillPSBT(psbt,
                                                 complete,
