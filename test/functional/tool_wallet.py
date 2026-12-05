@@ -24,6 +24,10 @@ from test_framework.util import (
 from test_framework.wallet import getnewdestination
 from test_framework.wallet_util import create_legacy_wallet_with_tool
 
+# The wallet tool does not read -keypool, so each active descriptor gets
+# DEFAULT_KEYPOOL_SIZE keys (src/wallet/scriptpubkeyman.h).
+DEFAULT_KEYPOOL_SIZE = 20
+
 
 class ToolWalletTest(BitcoinTestFramework):
     def add_options(self, parser):
@@ -93,10 +97,17 @@ class ToolWalletTest(BitcoinTestFramework):
 
     def assert_tool_output(self, output, *args, stderr=''):
         p = self.bitcoin_wallet_process(*args)
-        stdout, stderr = p.communicate()
-        assert_equal(stderr, stderr)
-        assert_equal(stdout, output)
+        out, err = p.communicate()
+        assert_equal(err, stderr)
+        assert_equal(out, output)
         assert_equal(p.poll(), 0)
+
+    def dump_stderr(self, file_format):
+        """What a successful dump of a wallet stored as file_format writes to stderr."""
+        warnings = ""
+        if file_format.startswith("bdb"):
+            warnings += "dump: WARNING: BDB-backed wallets have a wallet id that is not currently dumped.\n"
+        return warnings + "The dumpfile may contain private keys. To ensure the safety of your BTX, do not share the dumpfile.\n"
 
     def wallet_shasum(self):
         return sha256sum_file(self.wallet_path).hex()
@@ -114,7 +125,7 @@ class ToolWalletTest(BitcoinTestFramework):
     def get_expected_info_output(self, name="", transactions=0, keypool=2, address=0, imported_privs=0):
         wallet_name = self.default_wallet_name if name == "" else name
         if self.options.descriptors:
-            output_types = 4  # p2pkh, p2sh, segwit, bech32m
+            output_types = 1  # p2mr
             return textwrap.dedent('''\
                 Wallet info
                 ===========
@@ -210,13 +221,16 @@ class ToolWalletTest(BitcoinTestFramework):
             args.append("-format={}".format(file_format))
         args.append("createfromdump")
 
+        load_format = dump_data["format"] if file_format is None else file_format
         load_output = ""
+        if load_format.startswith("bdb") or dump_data["format"].startswith("bdb"):
+            load_output += "Warning: BDB-backed wallets have a wallet id that is not currently restored.\n"
         if file_format is not None and file_format != dump_data["format"]:
             load_output += "Warning: Dumpfile wallet format \"{}\" does not match command line specified format \"{}\".\n".format(dump_data["format"], file_format)
         self.assert_tool_output('', *args, stderr=load_output)
         assert (self.nodes[0].wallets_path / wallet_name).is_dir()
 
-        self.assert_tool_output('', '-wallet={}'.format(wallet_name), '-dumpfile={}'.format(rt_dumppath), 'dump', stderr="The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n")
+        self.assert_tool_output('', '-wallet={}'.format(wallet_name), '-dumpfile={}'.format(rt_dumppath), 'dump', stderr=self.dump_stderr(load_format))
 
         rt_dump_data = self.read_dump(rt_dumppath)
         wallet_dat = self.nodes[0].wallets_path / wallet_name / "wallet.dat"
@@ -312,7 +326,7 @@ class ToolWalletTest(BitcoinTestFramework):
         shasum_before = self.wallet_shasum()
         timestamp_before = self.wallet_timestamp()
         self.log.debug('Wallet file timestamp before calling create: {}'.format(timestamp_before))
-        out = "Topping up keypool...\n" + self.get_expected_info_output(name="foo", keypool=2000)
+        out = "Topping up keypool...\n" + self.get_expected_info_output(name="foo", keypool=2 * DEFAULT_KEYPOOL_SIZE)
         self.assert_tool_output(out, '-wallet=foo', 'create')
         shasum_after = self.wallet_shasum()
         timestamp_after = self.wallet_timestamp()
@@ -338,13 +352,10 @@ class ToolWalletTest(BitcoinTestFramework):
         self.log.debug('Wallet file timestamp after calling getwalletinfo: {}'.format(timestamp_after))
 
         assert_equal(0, out['txcount'])
+        assert_equal(DEFAULT_KEYPOOL_SIZE, out['keypoolsize'])
+        assert_equal(DEFAULT_KEYPOOL_SIZE, out['keypoolsize_hd_internal'])
         if not self.options.descriptors:
-            assert_equal(1000, out['keypoolsize'])
-            assert_equal(1000, out['keypoolsize_hd_internal'])
             assert_equal(True, 'hdseedid' in out)
-        else:
-            assert_equal(4000, out['keypoolsize'])
-            assert_equal(4000, out['keypoolsize_hd_internal'])
 
         self.log_wallet_timestamp_comparison(timestamp_before, timestamp_after)
         assert_equal(timestamp_before, timestamp_after)
@@ -372,7 +383,7 @@ class ToolWalletTest(BitcoinTestFramework):
 
         self.log.info('Checking basic dump')
         wallet_dump = self.nodes[0].datadir_path / "wallet.dump"
-        self.assert_tool_output('', '-wallet=todump', '-dumpfile={}'.format(wallet_dump), 'dump', stderr='The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n')
+        self.assert_tool_output('', '-wallet=todump', '-dumpfile={}'.format(wallet_dump), 'dump', stderr=self.dump_stderr(file_format))
 
         dump_data = self.read_dump(wallet_dump)
         orig_dump = dump_data.copy()
@@ -426,12 +437,12 @@ class ToolWalletTest(BitcoinTestFramework):
         bad_ver_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_ver1.dump"
         dump_data["BITCOIN_CORE_WALLET_DUMP"] = "0"
         self.write_dump(dump_data, bad_ver_wallet_dump)
-        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of bitcoin-wallet only supports version 1 dumpfiles. Got dumpfile with version 0', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), 'createfromdump')
+        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of btx-wallet only supports version 1 dumpfiles. Got dumpfile with version 0', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), 'createfromdump')
         assert not (self.nodes[0].wallets_path / "badload").is_dir()
         bad_ver_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_ver2.dump"
         dump_data["BITCOIN_CORE_WALLET_DUMP"] = "2"
         self.write_dump(dump_data, bad_ver_wallet_dump)
-        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of bitcoin-wallet only supports version 1 dumpfiles. Got dumpfile with version 2', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), 'createfromdump')
+        self.assert_raises_tool_error('Error: Dumpfile version is not supported. This version of btx-wallet only supports version 1 dumpfiles. Got dumpfile with version 2', '-wallet=badload', '-dumpfile={}'.format(bad_ver_wallet_dump), 'createfromdump')
         assert not (self.nodes[0].wallets_path / "badload").is_dir()
         bad_magic_wallet_dump = self.nodes[0].datadir_path / "wallet-bad_magic.dump"
         del dump_data["BITCOIN_CORE_WALLET_DUMP"]
@@ -500,8 +511,9 @@ class ToolWalletTest(BitcoinTestFramework):
                 break
             locktime += 1
 
-        # conflict with parent
-        conflict_unsigned = self.nodes[0].createrawtransaction(inputs=[conflict_utxo], outputs=[{wallet.getnewaddress(): 9.9999}])
+        # conflict with parent. It must pay more than the parent and the child together, and each
+        # of those spends a P2MR input of several kB, so 0.0001 is not enough.
+        conflict_unsigned = self.nodes[0].createrawtransaction(inputs=[conflict_utxo], outputs=[{wallet.getnewaddress(): 9.99}])
         conflict_signed = wallet.signrawtransactionwithwallet(conflict_unsigned)["hex"]
         conflict_txid = self.nodes[0].sendrawtransaction(conflict_signed)
         self.generate(self.nodes[0], 1)
@@ -520,7 +532,7 @@ class ToolWalletTest(BitcoinTestFramework):
             Descriptors: {"yes" if self.options.descriptors else "no"}
             Encrypted: no
             HD (hd seed available): yes
-            Keypool Size: {"8" if self.options.descriptors else "1"}
+            Keypool Size: {"2" if self.options.descriptors else "1"}
             Transactions: 4
             Address Book: 4
         ''')
@@ -534,7 +546,7 @@ class ToolWalletTest(BitcoinTestFramework):
         self.stop_node(0)
 
         wallet_dump = self.nodes[0].datadir_path / "endian.dump"
-        self.assert_tool_output('', "-wallet=endian", f"-dumpfile={wallet_dump}", "dump", stderr="The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n")
+        self.assert_tool_output('', "-wallet=endian", f"-dumpfile={wallet_dump}", "dump", stderr=self.dump_stderr("bdb"))
         expected_dump = self.read_dump(wallet_dump)
 
         self.do_tool_createfromdump("native_endian", "endian.dump", "bdb")
@@ -556,12 +568,14 @@ class ToolWalletTest(BitcoinTestFramework):
         # When a record exceeds some size threshold, both BDB and SQLite will store the data
         # in one or more overflow pages. We want to make sure that our tooling can dump such
         # records, even when they span multiple pages. To make a large record, we just need
-        # to make a very big transaction.
+        # to make a very big transaction. Each P2MR input carries an ML-DSA signature and
+        # public key (about 3.7 kB), so a few dozen inputs are enough; 500 would exceed
+        # MAX_STANDARD_TX_WEIGHT.
         self.generate(self.nodes[0], 101)
         def_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
         outputs = {}
-        for i in range(500):
-            outputs[wallet.getnewaddress(address_type="p2sh-segwit")] = 0.01
+        for i in range(30):
+            outputs[wallet.getnewaddress()] = 0.01
         def_wallet.sendmany(amounts=outputs)
         self.generate(self.nodes[0], 1)
         send_res = wallet.sendall([def_wallet.getnewaddress()])
@@ -569,11 +583,12 @@ class ToolWalletTest(BitcoinTestFramework):
         assert_equal(send_res["complete"], True)
         tx = wallet.gettransaction(txid=send_res["txid"], verbose=True)
         assert_greater_than(tx["decoded"]["size"], 70000)
+        file_format = wallet.getwalletinfo()["format"]
 
         self.stop_node(0)
 
         wallet_dump = self.nodes[0].datadir_path / "bigrecords.dump"
-        self.assert_tool_output('', "-wallet=bigrecords", f"-dumpfile={wallet_dump}", "dump", stderr="The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n")
+        self.assert_tool_output('', "-wallet=bigrecords", f"-dumpfile={wallet_dump}", "dump", stderr=self.dump_stderr(file_format))
         dump = self.read_dump(wallet_dump)
         for k,v in dump.items():
             if tx["hex"] in v:
@@ -604,7 +619,7 @@ class ToolWalletTest(BitcoinTestFramework):
         self.start_node(0)
         self.nodes[0].loadwallet("unclean_lsn")
         self.stop_node(0)
-        self.assert_tool_output('', "-wallet=unclean_lsn", f"-dumpfile={wallet_dump}", "dump", stderr="The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n")
+        self.assert_tool_output('', "-wallet=unclean_lsn", f"-dumpfile={wallet_dump}", "dump", stderr=self.dump_stderr("bdb"))
 
     def test_compare_legacy_dump_with_framework_bdb_parser(self):
         self.log.info("Verify that legacy wallet database dump matches the one from the test framework's BDB parser")
@@ -624,7 +639,7 @@ class ToolWalletTest(BitcoinTestFramework):
         self.stop_node(0)
 
         wallet_dumpfile = self.nodes[0].datadir_path / "bdb_ro_test.dump"
-        self.assert_tool_output('', "-wallet={}".format(wallet_name), "-dumpfile={}".format(wallet_dumpfile), "dump", stderr="The dumpfile may contain private keys. To ensure the safety of your Bitcoin, do not share the dumpfile.\n")
+        self.assert_tool_output('', "-wallet={}".format(wallet_name), "-dumpfile={}".format(wallet_dumpfile), "dump", stderr=self.dump_stderr("bdb"))
 
         expected_dump = self.read_dump(wallet_dumpfile)
         # remove extra entries from wallet tool dump that are not actual key/value pairs from the database
