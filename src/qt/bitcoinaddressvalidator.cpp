@@ -96,10 +96,11 @@ BitcoinAddressCheckValidator::BitcoinAddressCheckValidator(QObject *parent) :
 
 QValidator::State BitcoinAddressCheckValidator::validate(QString &input, std::vector<int>&error_locations) const
 {
-    // Validate the passed BTX address
+    // Validate the passed BTX address. Only P2MR is a valid BTX address to
+    // enter: other types still decode, but BTX does not send to them.
     std::string error_msg;
     CTxDestination dest = DecodeDestination(input.toStdString(), error_msg, &error_locations);
-    if (IsValidDestination(dest)) {
+    if (std::holds_alternative<WitnessV2P2MR>(dest)) {
         return QValidator::Acceptable;
     }
 

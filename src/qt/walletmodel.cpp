@@ -151,7 +151,9 @@ void WalletModel::updateWatchOnlyFlag(bool fHaveWatchonly)
 
 bool WalletModel::validateAddress(const QString& address) const
 {
-    return IsValidDestinationString(address.toStdString());
+    // BTX sends only to P2MR. Other address types still decode, but relay
+    // policy rejects their outputs, so a send to one would never relay.
+    return std::holds_alternative<WitnessV2P2MR>(DecodeDestination(address.toStdString()));
 }
 
 bool WalletModel::checkAddressForUsage(const std::vector<std::string>& addresses) const
