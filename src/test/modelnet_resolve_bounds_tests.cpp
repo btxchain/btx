@@ -278,6 +278,16 @@ BOOST_AUTO_TEST_CASE(search_http_hides_models_a_peer_may_not_list)
     BOOST_CHECK(nresp.body.find(held.model_id.Hex()) == std::string::npos);
     BOOST_CHECK(nresp.body.find(held.artifact_id.Hex()) == std::string::npos);
 
+    // A full page with a hidden row is still a full page. truncated counts the
+    // rows before the filter, as the peer's next offset does; otherwise the
+    // search-record pager starts over at offset 0 and never reads past it.
+    nreq.body = "{\"limit\":2}";
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    UniValue page;
+    BOOST_REQUIRE(page.read(nresp.body));
+    BOOST_CHECK_EQUAL(page["records"].size(), 1U);
+    BOOST_CHECK(page["truncated"].isBool() && page["truncated"].get_bool());
+
     // The query route lists catalog model ids too and must apply the same
     // filter; the seeded gate alone leaked the blocked model.
     nreq.path = "/btx-model/2/query";
