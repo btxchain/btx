@@ -148,7 +148,23 @@ std::vector<std::shared_ptr<wallet::CWallet>> WalletsForObservation(const JSONRP
     return {};
 }
 
-wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const UniValue& options)
+/** Fill an empty refund_height from the signed campaign q.release_id names, or
+ *  check a set one against it. Returns false when they differ. A quote
+ *  without a release_id has no campaign, and without a helper answer nothing
+ *  changes. */
+bool MergeNamedCampaign(wallet::FrozenFundingQuote& q)
+{
+    if (q.release_id.empty()) return true;
+    UniValue helper;
+    std::string helper_err;
+    UniValue params(UniValue::VARR);
+    params.push_back(q.release_id);
+    if (!HelperCall("getmodelrelease", params, helper, helper_err)) return true;
+    return wallet::MergeHelperCampaign(helper, q.release_id, q);
+}
+
+wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const UniValue& options,
+                                            bool check_campaign = true)
 {
     wallet::FrozenFundingQuote q;
     q.release_id = release_id;
@@ -159,16 +175,9 @@ wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const
     if (!release_id.empty()) q.release_id = release_id;
     // Ask for the campaign the quote names. The first argument is empty for an
     // options object and for sign, submit and settlement, whose release_id is
-    // in the frozen quote. A quote without a release_id has no campaign.
-    if (q.release_id.empty()) return q;
-    UniValue helper;
-    std::string helper_err;
-    UniValue params(UniValue::VARR);
-    params.push_back(q.release_id);
-    if (HelperCall("getmodelrelease", params, helper, helper_err)) {
-        if (!wallet::MergeHelperCampaign(helper, q.release_id, q)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "refund_height does not match the signed release campaign");
-        }
+    // in the frozen quote.
+    if (check_campaign && !MergeNamedCampaign(q)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "refund_height does not match the signed release campaign");
     }
     return q;
 }
@@ -1876,11 +1885,18 @@ static RPCHelpMan exportmodelrecovery()
             if (!request.params[1].isNull() && request.params[1].isObject()) {
                 options = request.params[1];
             }
-            wallet::FrozenFundingQuote q = QuoteFromRequest(release_id, options);
-            // MergeHelperCampaign may fill a signed refund_height. It never carries
-            // the claimant or the refund key, so when those are still absent, recover the
-            // terms submitmodelfunding persisted on the funding transaction. This
-            // lets a funder who kept only release_id/txid still reclaim a failed
+            // A recovery export describes a funding output that already exists, and
+            // its refund_height is the one in that output's descriptor. A funding
+            // made while the helper did not know the signed campaign can have
+            // another refund_height than the campaign. So the campaign is not
+            // checked here: it must not refuse the funding's own refund_height,
+            // and it must not replace the one submitmodelfunding persisted. It
+            // only fills a refund_height that neither the caller nor the persisted
+            // terms give (below).
+            wallet::FrozenFundingQuote q = QuoteFromRequest(release_id, options, /*check_campaign=*/false);
+            // When the claimant or the refund key are absent, recover the terms
+            // submitmodelfunding persisted on the funding transaction. This lets a
+            // funder who kept only release_id/txid still reclaim a failed
             // campaign, instead of needing the preparemodelfunding JSON.
             bool ambiguous = false;
             if (q.descriptor.empty() && !q.release_id.empty()) {
@@ -1924,6 +1940,8 @@ static RPCHelpMan exportmodelrecovery()
                     }
                 }
             }
+            // The signed campaign may still supply a refund_height nothing else gave.
+            if (q.refund_height == 0) (void)MergeNamedCampaign(q);
             std::string err;
             if (q.descriptor.empty() && !q.key_hash_hex.empty() && !q.claimant_key.empty() &&
                 !q.refund_key.empty() && q.refund_height > 0) {
