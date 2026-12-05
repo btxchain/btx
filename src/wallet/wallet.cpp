@@ -1928,6 +1928,14 @@ bool CWallet::SlhdsaFips205ForNextBlock() const
     return Params().GetConsensus().IsShieldedC002Active(next_height);
 }
 
+std::optional<PQAlgorithm> CWallet::PQSigningAlgoForNextBlock(std::optional<PQAlgorithm> requested) const
+{
+    if (requested) return requested;
+    // The node's own mempool rule, so the wallet switches at the same block.
+    if (HaveChain() && chain().isMLDSADisallowedForNextBlock()) return PQAlgorithm::SLH_DSA_128S;
+    return std::nullopt;
+}
+
 void CWallet::MarkInputsDirty(const CTransactionRef& tx)
 {
     for (const CTxIn& txin : tx->vin) {
@@ -3265,6 +3273,9 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     // atomic. (Spends authored within one block of the boundary should be mined
     // promptly; a tx signed in one regime is rejected once the other activates.)
     const bool slhdsa_fips205 = SlhdsaFips205ForNextBlock();
+    // Inside the ML-DSA disable window the mempool refuses an ML-DSA leaf
+    // spend, so without an explicit choice sign the SLH-DSA backup leaf.
+    preferred_pq_signing_algo = PQSigningAlgoForNextBlock(preferred_pq_signing_algo);
 
     // Try to sign with all ScriptPubKeyMans
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
@@ -3534,7 +3545,10 @@ SigningResult CWallet::SignMessage(const MessageSignatureFormat format, const st
             coins.emplace(to_sign.vin[0].prevout, Coin(txs->m_to_spend.vout[0], 1, false));
 
             std::map<int, bilingual_str> errors;
-            if (SignTransaction(to_sign, coins, SIGHASH_ALL, errors)) {
+            // A message proof is not validated at a block height and the
+            // BIP-322 verifier has no ML-DSA disable rule: keep the ML-DSA-first
+            // leaf order whatever the next block's mempool rule is.
+            if (SignTransaction(to_sign, coins, SIGHASH_ALL, errors, /*inputs_amount_sum=*/nullptr, PQAlgorithm::ML_DSA_44)) {
                 // P2MR BIP-322 signatures are witness-only. A scriptSig is the
                 // classical P2PKH path and must not be emitted.
                 if (!to_sign.vin[0].scriptSig.empty() || to_sign.vin[0].scriptWitness.IsNull()) {

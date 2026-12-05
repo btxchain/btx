@@ -720,6 +720,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_shielded_c002_sunset_lifecycle.py',
     'wallet_shielded_exact_exit_search_limit.py',
     'wallet_c002_slh_mempool_boundary.py',
+    'wallet_mldsa_disable_window.py',
     'wallet_shielded_velocity_cap.py',
     'mining_shielded_exit_velocity_template.py',
     'wallet_shielded_rpc_surface.py',
