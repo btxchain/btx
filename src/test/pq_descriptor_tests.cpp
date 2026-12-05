@@ -13,8 +13,13 @@
 
 #include <boost/test/unit_test.hpp>
 
+#ifndef WIN32
+#include <pthread.h>
+#endif
+
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -277,6 +282,92 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_tree_syntax_multiple_backups)
     BOOST_CHECK_EQUAL(out.p2mr_spends.begin()->second.scripts.size(), 3U);
     BOOST_CHECK(scripts[0] == BuildP2MROutput(expected_root));
 }
+
+BOOST_AUTO_TEST_CASE(mr_descriptor_nested_backup_tree_keeps_leaf_order)
+{
+    // The tree depends only on the leaf order, however the braces nest.
+    // Write 199 backups left-nested, the first one wrapped in its own braces,
+    // then reparse ToString(), which renders them right-nested.
+    const std::vector<unsigned char> mldsa_key = MakePattern(MLDSA44_PUBKEY_SIZE, 0x3b);
+    constexpr size_t backup_count{199};
+    std::vector<std::string> backups;
+    std::vector<uint256> leaf_hashes{ComputeP2MRLeafHash(P2MR_LEAF_VERSION, BuildP2MRScript(PQAlgorithm::ML_DSA_44, mldsa_key))};
+    for (size_t i = 0; i < backup_count; ++i) {
+        const std::vector<unsigned char> slh_key = MakePattern(SLHDSA128S_PUBKEY_SIZE, static_cast<unsigned char>(i));
+        backups.push_back("pk_slh(" + HexStr(slh_key) + ")");
+        leaf_hashes.push_back(ComputeP2MRLeafHash(P2MR_LEAF_VERSION, BuildP2MRScript(PQAlgorithm::SLH_DSA_128S, slh_key)));
+    }
+    const CScript expected = BuildP2MROutput(ComputeP2MRMerkleRoot(leaf_hashes));
+
+    // {{...{{B0},B1},...},B198}
+    std::string tree(backup_count - 1, '{');
+    tree += "{" + backups[0] + "}";
+    for (size_t i = 1; i < backup_count; ++i) tree += "," + backups[i] + "}";
+    const auto desc = ParseSingleDescriptor(AddChecksum("mr(" + HexStr(mldsa_key) + "," + tree + ")"));
+
+    std::vector<CScript> scripts;
+    FlatSigningProvider out;
+    BOOST_REQUIRE(desc->Expand(/*pos=*/0, DUMMY_SIGNING_PROVIDER, scripts, out));
+    BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+    BOOST_CHECK(scripts[0] == expected);
+    BOOST_REQUIRE_EQUAL(out.p2mr_spends.size(), 1U);
+    BOOST_CHECK_EQUAL(out.p2mr_spends.begin()->second.scripts.size(), backup_count + 1);
+
+    const std::string rendered = desc->ToString();
+    const auto reparsed = ParseSingleDescriptor(rendered);
+    BOOST_CHECK_EQUAL(reparsed->ToString(), rendered);
+    std::vector<CScript> reparsed_scripts;
+    FlatSigningProvider reparsed_out;
+    BOOST_REQUIRE(reparsed->Expand(/*pos=*/0, DUMMY_SIGNING_PROVIDER, reparsed_scripts, reparsed_out));
+    BOOST_REQUIRE_EQUAL(reparsed_scripts.size(), 1U);
+    BOOST_CHECK(reparsed_scripts[0] == expected);
+}
+
+#ifndef WIN32
+BOOST_AUTO_TEST_CASE(mr_descriptor_deep_backup_tree_fits_a_small_thread_stack)
+{
+    // The backup tree parser used to recurse once per brace, and a left branch
+    // is not a tail call, so every '{' cost a stack frame before any leaf was
+    // checked. Parse a left-nested tree 20000 levels deep on a 512 KiB stack
+    // (the macOS default for a non-main thread, such as an RPC worker). It must
+    // reach the innermost leaf and reject it as it does in a shallow tree,
+    // rather than overflow the stack and crash the process.
+    const std::string mldsa_hex = HexStr(MakePattern(MLDSA44_PUBKEY_SIZE, 0x3c));
+    constexpr size_t depth{20000};
+    std::string deep = "mr(" + mldsa_hex + ",";
+    deep.append(depth, '{');
+    deep += "x";
+    for (size_t i = 0; i < depth; ++i) deep += ",x}";
+    deep += ")";
+
+    struct Ctx {
+        const std::string* descriptor{nullptr};
+        bool parsed{true};
+        std::string error;
+    };
+    Ctx ctx;
+    ctx.descriptor = &deep;
+    pthread_attr_t attr;
+    BOOST_REQUIRE_EQUAL(pthread_attr_init(&attr), 0);
+    BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, 512 * 1024), 0);
+    pthread_t thread;
+    auto entry = [](void* arg) -> void* {
+        auto* c = static_cast<Ctx*>(arg);
+        FlatSigningProvider provider;
+        c->parsed = !Parse(*c->descriptor, provider, c->error).empty();
+        return nullptr;
+    };
+    BOOST_REQUIRE_EQUAL(pthread_create(&thread, &attr, entry, &ctx), 0);
+    BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attr);
+
+    FlatSigningProvider provider;
+    std::string shallow_error;
+    BOOST_REQUIRE(Parse("mr(" + mldsa_hex + ",{x,x})", provider, shallow_error).empty());
+    BOOST_CHECK(!ctx.parsed);
+    BOOST_CHECK_EQUAL(ctx.error, shallow_error);
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(mr_descriptor_two_leaf_tree_with_hd_backup)
 {
