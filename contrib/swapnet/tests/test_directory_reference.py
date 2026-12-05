@@ -117,5 +117,29 @@ class DirectoryReferenceTests(unittest.TestCase):
         self.assertIn('fresh', {identity for identity, _, _ in wedged.records})
         self.assertEqual(digest(DIRECTORY_DOMAIN, {'version': 1}), digest(DIRECTORY_DOMAIN, {'version': 1}))
 
+    def test_reference_prices_one_whole_coin_of_the_sell_asset(self):
+        btx = 'btx:' + NETWORK + ':0:native'
+        eth = 'evm:' + 'ef' * 32 + ':1:native'
+        token = 'evm:' + 'ef' * 32 + ':1:0x' + 'aa' * 20
+        def record(identity, sell, buy, sell_atoms):
+            body = {'version': 1, 'network': NETWORK, 'identity': identity, 'sequence': 1,
+                    'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': sell, 'buy_asset': buy,
+                    'sell_atoms': sell_atoms, 'buy_atoms': '500000000'}
+            return envelope(body, identity)
+        book = ReferenceBook()
+        # One ETH is 10**18 wei.
+        book.ingest(record('a', eth, btx, str(10**18)), NETWORK, NOW, verify)
+        self.assertEqual(book.votes(NOW)[(eth, btx)], {'a': 500000000})
+        # An ERC-20 asset id does not state its decimals, so a token is not priced per coin.
+        for identity, sell, sell_atoms in (('b', eth, UNIT), ('c', token, UNIT), ('d', token, str(10**18))):
+            with self.assertRaises(SwapError):
+                book.ingest(record(identity, sell, btx, sell_atoms), NETWORK, NOW, verify)
+        # The buy side is counted in its own atoms, so one BTX priced in wei or token units is unchanged.
+        self.assertIsNotNone(book.ingest(record('e', btx, eth, UNIT), NETWORK, NOW, verify))
+        self.assertIsNotNone(book.ingest(record('f', btx, token, UNIT), NETWORK, NOW, verify))
+        self.assertEqual(representative_rate([{'sell_atoms': str(10**18), 'buy_atoms': '500000000'}], 10**18),
+                         500000000)
+        self.assertIsNone(representative_rate([{'sell_atoms': UNIT, 'buy_atoms': '1'}], 10**18))
+
 if __name__ == '__main__':
     unittest.main()

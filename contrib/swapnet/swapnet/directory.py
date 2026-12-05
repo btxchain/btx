@@ -144,10 +144,19 @@ def _signed_body(envelope, network, now, domain, fields, verify):
     require(verify(body['identity'], signature, message) is True, 'BAD_SIGNATURE', 'Directory signature rejected')
     return body
 
-def rate_for_unit(sell_atoms, buy_atoms):
+def coin_atoms(asset_id):
+    """Atoms in one coin of an asset: 10**8 for BTX, BTC and LTC, 10**18 wei for native EVM.
+    An ERC-20 asset id does not state its decimals, so it has no per-coin unit here."""
+    asset = Asset.parse(asset_id)
+    if asset.family != 'evm':
+        return int(UNIT)
+    require(asset.token == 'native', 'REFERENCE_UNIT', 'An ERC-20 asset id does not state its decimals')
+    return 10 ** 18
+
+def rate_for_unit(sell_atoms, buy_atoms, coin=int(UNIT)):
     sell = atoms(sell_atoms, positive=True)
     buy = atoms(buy_atoms, positive=True)
-    return buy * int(UNIT) // sell
+    return buy * coin // sell
 
 def agreeing_cluster(values):
     """Rates within a factor of two of their lower median. Empty when fewer than three remain."""
@@ -169,11 +178,10 @@ def agreeing_median(values):
         return None
     return kept[(len(kept) - 1) // 2]
 
-def representative_rate(tiers):
-    """Rate of the tier closest to one coin, when that tier is within a factor of two of one coin."""
+def representative_rate(tiers, coin=int(UNIT)):
+    """Rate of the tier closest to one coin (coin sell-asset atoms), when that tier is within a factor of two of one coin."""
     if type(tiers) is not list or not tiers:
         return None
-    unit = int(UNIT)
     chosen = None
     distance = None
     for tier in tiers:
@@ -181,12 +189,12 @@ def representative_rate(tiers):
             continue
         try:
             sell = atoms(tier.get('sell_atoms'), positive=True)
-            rate = rate_for_unit(tier.get('sell_atoms'), tier.get('buy_atoms'))
+            rate = rate_for_unit(tier.get('sell_atoms'), tier.get('buy_atoms'), coin)
         except SwapError:
             continue
-        if sell * 2 < unit or unit * 2 < sell:
+        if sell * 2 < coin or coin * 2 < sell:
             continue
-        gap = abs(sell - unit)
+        gap = abs(sell - coin)
         if distance is None or gap < distance:
             distance = gap
             chosen = rate
@@ -252,7 +260,8 @@ class ReferenceBook:
                             verify)
         sell, buy = Asset.parse(body['sell_asset']), Asset.parse(body['buy_asset'])
         require(sell.id != buy.id and 'btx' in (sell.family, buy.family), 'PAIR', 'Native BTX pair required')
-        require(body['sell_atoms'] == UNIT, 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
+        coin = coin_atoms(sell.id)
+        require(body['sell_atoms'] == str(coin), 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
         atoms(body['buy_atoms'], positive=True)
         key = (body['identity'], sell.id, buy.id)
         mark_key = body['identity'] + '\n' + sell.id + '\n' + buy.id
@@ -266,7 +275,7 @@ class ReferenceBook:
             own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
             require(own < MAX_REFERENCES_PER_IDENTITY, 'REFERENCE_FULL', 'Reference cache is full for this identity')
             require(len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
-        self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms']), 'envelope': envelope}
+        self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms'], coin), 'envelope': envelope}
         self.watermarks[mark_key] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
         return body
 
