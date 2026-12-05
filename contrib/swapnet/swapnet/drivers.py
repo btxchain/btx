@@ -428,7 +428,13 @@ class UTXODriver:
         if ref is None:return Report(LegObservation(observed_at=now),clock)
         hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff);self.verify_terms(terms)
         try:funding=self._read_tx(ref['txid'])
-        except SwapError:return Report(LegObservation(observed_at=now),clock)
+        except SwapError:
+            # A failed history read (bound wallet unloaded, no txindex) is not
+            # proof of absence: the UTXO set still shows an unspent lock.
+            try:coin=self.rpc('gettxout',ref['txid'],ref['vout'],True)
+            except SwapError:coin=None
+            if not coin:return Report(LegObservation(observed_at=now),clock)
+            return self._unspent_report(terms,coin,clock,now,True,'')
         if ref['vout']>=len(funding['vout']):return Report(LegObservation(conflicting=True,observed_at=now),clock)
         output=funding['vout'][ref['vout']]
         exact=output['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(output['value'])==atoms(terms.amount_atoms)
@@ -438,12 +444,7 @@ class UTXODriver:
             fund_height=header.get('height',fund_height)
         if funding.get('confirmations',0)<0:canonical=False
         coin=self.rpc('gettxout',ref['txid'],ref['vout'],True)
-        if coin:
-            exact=exact and coin['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(coin['value'])==atoms(terms.amount_atoms)
-            canonical=coin.get('bestblock')==self.rpc('getbestblockhash')
-            conf=coin.get('confirmations',0)
-            if coin.get('coinbase') and conf<100:exact=False
-            return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        if coin:return self._unspent_report(terms,coin,clock,now,exact,blockhash)
         spending=self._spending(ref,terms,fund_height)
         if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
         preimage=None
@@ -461,6 +462,12 @@ class UTXODriver:
         refunded=not claimed and spending.get('locktime',0)>=terms.lock_value
         return Report(LegObservation(True,exact,canonical and scanonical,sconf,False,claimed,refunded,
                                      not exact or not(claimed or refunded),now),clock,preimage,sblock)
+    def _unspent_report(self,terms,coin,clock,now,exact,blockhash):
+        exact=exact and coin['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(coin['value'])==atoms(terms.amount_atoms)
+        canonical=coin.get('bestblock')==self.rpc('getbestblockhash')
+        conf=coin.get('confirmations',0)
+        if coin.get('coinbase') and conf<100:exact=False
+        return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
     def _relock_resolved(self, coin):
         locked = self.wallet('listlockunspent')
         if type(locked) is not list:
