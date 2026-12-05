@@ -8,6 +8,7 @@
 #include <wallet/coincontrol.h>
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
+#include <interfaces/wallet.h>
 #include <key_io.h>
 #include <qt/bitcoinamountfield.h>
 #include <qt/bitcoinunits.h>
@@ -22,6 +23,7 @@
 #include <qt/recentrequeststablemodel.h>
 #include <qt/sendcoinsdialog.h>
 #include <qt/sendcoinsentry.h>
+#include <qt/transactionrecord.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
@@ -30,6 +32,7 @@
 #include <validation.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
+#include <wallet/types.h>
 #include <wallet/wallet.h>
 
 #include <chrono>
@@ -53,6 +56,8 @@ using wallet::CCoinControl;
 using wallet::CRecipient;
 using wallet::CWallet;
 using wallet::CreateMockableWalletDatabase;
+using wallet::ISMINE_NO;
+using wallet::ISMINE_SPENDABLE;
 using wallet::RemoveWallet;
 using wallet::WALLET_FLAG_DESCRIPTORS;
 using wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS;
@@ -648,4 +653,59 @@ void WalletTests::walletTests()
     }
 #endif
     TestGUI(m_node);
+}
+
+void WalletTests::decomposeTransactionWithoutTransparentInputs()
+{
+    // An unshield has an empty transparent vin. MakeWalletTx() then leaves
+    // txin_is_mine empty and the wallet reports a debit of zero.
+    const CTxDestination mine_dest{WitnessV2P2MR{uint256::ONE}};
+    const CTxDestination other_dest{WitnessV2P2MR{uint256{2}}};
+
+    CMutableTransaction mtx;
+    mtx.vout.emplace_back(5 * COIN, GetScriptForDestination(mine_dest));
+    mtx.vout.emplace_back(3 * COIN, GetScriptForDestination(other_dest));
+
+    interfaces::WalletTx wtx;
+    wtx.tx = MakeTransactionRef(mtx);
+    wtx.txout_is_mine = {ISMINE_SPENDABLE, ISMINE_NO};
+    wtx.txout_is_change = {false, false};
+    wtx.txout_address = {mine_dest, other_dest};
+    wtx.txout_address_is_mine = {ISMINE_SPENDABLE, ISMINE_NO};
+    wtx.credit = 5 * COIN;
+    wtx.debit = 0;
+    wtx.change = 0;
+    wtx.time = 0;
+    wtx.is_coinbase = false;
+
+    // Only the output that pays this wallet is listed, as a receive. The
+    // output that pays another wallet is not listed as a send from this one.
+    QList<TransactionRecord> parts = TransactionRecord::decomposeTransaction(wtx);
+    QCOMPARE(static_cast<int>(parts.size()), 1);
+    QCOMPARE(parts[0].type, TransactionRecord::RecvWithAddress);
+    QCOMPARE(parts[0].idx, 0);
+    QCOMPARE(parts[0].credit, 5 * COIN);
+    QCOMPARE(parts[0].debit, CAmount{0});
+    QCOMPARE(parts[0].address, EncodeDestination(mine_dest));
+
+    // A wallet address with no address book entry is flagged as change. With
+    // no input from this wallet, the payment to it is still a receive.
+    wtx.txout_is_change = {true, false};
+    parts = TransactionRecord::decomposeTransaction(wtx);
+    QCOMPARE(static_cast<int>(parts.size()), 1);
+    QCOMPARE(parts[0].type, TransactionRecord::RecvWithAddress);
+    QCOMPARE(parts[0].idx, 0);
+    QCOMPARE(parts[0].credit, 5 * COIN);
+
+    // The same outputs funded by a transparent input of this wallet still list
+    // the payment to the other wallet as a send, with the fee added to it.
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    wtx.tx = MakeTransactionRef(mtx);
+    wtx.txin_is_mine = {ISMINE_SPENDABLE};
+    wtx.debit = 9 * COIN;
+    parts = TransactionRecord::decomposeTransaction(wtx);
+    QCOMPARE(static_cast<int>(parts.size()), 1);
+    QCOMPARE(parts[0].type, TransactionRecord::SendToAddress);
+    QCOMPARE(parts[0].idx, 1);
+    QCOMPARE(parts[0].debit, -4 * COIN);
 }
