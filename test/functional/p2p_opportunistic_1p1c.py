@@ -29,6 +29,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_greater_than,
+    get_fee,
 )
 from test_framework.wallet import (
     MiniWallet,
@@ -62,19 +63,37 @@ class PackageRelayTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.extra_args = [[
             "-datacarriersize=100000",
-            "-limitdescendantsize=1",
+            # BTX's default descendant size limit (1024 kvB) needs -maxmempool of at least 41 MB.
+            # 125 kvB is the most -maxmempool=5 allows, and it fits the P2MR packages below.
+            "-limitdescendantsize=125",
             "-maxmempool=5",
         ]]
         self.supports_cli = False
 
     def create_tx_below_mempoolminfee(self, wallet):
         """Create a 1-input 0.1sat/vB transaction using a confirmed UTXO. Decrement and use
-        self.sequence so that subsequent calls to this function result in unique transactions."""
+        self.sequence so that subsequent calls to this function result in unique transactions.
+
+        The transaction pays to self.wallet, which spends it. With self.wallet_nonsegwit it
+        spends a RAW_P2PKH coin, signed in the scriptSig, so its txid equals its wtxid."""
 
         self.sequence -= 1
-        assert_greater_than(self.nodes[0].getmempoolinfo()["mempoolminfee"], Decimal(DEFAULT_MIN_RELAY_TX_FEE) / COIN)
+        feerate = Decimal(DEFAULT_MIN_RELAY_TX_FEE) / COIN
+        assert_greater_than(self.nodes[0].getmempoolinfo()["mempoolminfee"], feerate)
 
-        return wallet.create_self_transfer(fee_rate=Decimal(DEFAULT_MIN_RELAY_TX_FEE) / COIN, sequence=self.sequence, confirmed_only=True)
+        if wallet is self.wallet:
+            return wallet.create_self_transfer(fee_rate=feerate, sequence=self.sequence, confirmed_only=True)
+        # BTX relays only P2MR and OP_RETURN outputs, so a RAW_P2PKH self-transfer is non-standard.
+        # Pay self.wallet's P2MR script instead. The signature has a fixed length, so the vsize is
+        # final before re-signing, which is needed because SIGHASH_ALL covers the output.
+        utxo = wallet.get_utxo(confirmed_only=True)
+        tx = wallet.create_self_transfer(utxo_to_spend=utxo, sequence=self.sequence)["tx"]
+        tx.vout[0].scriptPubKey = self.wallet.get_output_script()
+        tx.vout[0].nValue = int((utxo["value"] - get_fee(tx.get_vsize(), feerate)) * COIN)
+        wallet.sign_tx(tx)
+        txid = tx.rehash()
+        assert_equal(txid, tx.getwtxid())
+        return {"tx": tx, "txid": txid, "new_utxo": {"txid": txid, "vout": 0, "value": Decimal(tx.vout[0].nValue) / COIN}}
 
     @cleanup
     def test_basic_child_then_parent(self):
@@ -110,7 +129,7 @@ class PackageRelayTest(BitcoinTestFramework):
     def test_basic_parent_then_child(self, wallet):
         node = self.nodes[0]
         low_fee_parent = self.create_tx_below_mempoolminfee(wallet)
-        high_fee_child = wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=20*FEERATE_1SAT_VB)
+        high_fee_child = self.wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=20*FEERATE_1SAT_VB)
 
         peer_sender = node.add_outbound_p2p_connection(P2PInterface(), p2p_idx=1, connection_type="outbound-full-relay")
         peer_ignored = node.add_outbound_p2p_connection(P2PInterface(), p2p_idx=2, connection_type="outbound-full-relay")
@@ -151,8 +170,8 @@ class PackageRelayTest(BitcoinTestFramework):
         low_fee_parent = self.create_tx_below_mempoolminfee(wallet)
         # This feerate is above mempoolminfee, but not enough to also bump the low feerate parent.
         feerate_just_above = node.getmempoolinfo()["mempoolminfee"]
-        med_fee_child = wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=feerate_just_above)
-        high_fee_child = wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999*FEERATE_1SAT_VB)
+        med_fee_child = self.wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=feerate_just_above)
+        high_fee_child = self.wallet.create_self_transfer(utxo_to_spend=low_fee_parent["new_utxo"], fee_rate=999*FEERATE_1SAT_VB)
 
         peer_sender = node.add_outbound_p2p_connection(P2PInterface(), p2p_idx=1, connection_type="outbound-full-relay")
         peer_ignored = node.add_outbound_p2p_connection(P2PInterface(), p2p_idx=2, connection_type="outbound-full-relay")
@@ -222,7 +241,8 @@ class PackageRelayTest(BitcoinTestFramework):
         node = self.nodes[0]
         low_fee_parent = self.create_tx_below_mempoolminfee(self.wallet)
         coin = low_fee_parent["new_utxo"]
-        address = node.get_deterministic_priv_key().address
+        # A P2MR output: BTX rejects any other output as non-standard before orphan handling.
+        address = self.wallet.get_address()
         # Create raw transaction spending the parent, but with no signature (a consensus error).
         hex_orphan_no_sig = node.createrawtransaction([{"txid": coin["txid"], "vout": coin["vout"]}], {address : coin["value"] - Decimal("0.0001")})
         tx_orphan_bad_wit = tx_from_hex(hex_orphan_no_sig)
@@ -317,7 +337,7 @@ class PackageRelayTest(BitcoinTestFramework):
         # 2-parent-1-child package where both parents are below mempool min feerate
         parent_low_1 = self.create_tx_below_mempoolminfee(self.wallet_nonsegwit)
         parent_low_2 = self.create_tx_below_mempoolminfee(self.wallet_nonsegwit)
-        child_bumping = self.wallet_nonsegwit.create_self_transfer_multi(
+        child_bumping = self.wallet.create_self_transfer_multi(
             utxos_to_spend=[parent_low_1["new_utxo"], parent_low_2["new_utxo"]],
             fee_per_output=999*parent_low_1["tx"].get_vsize(),
         )
