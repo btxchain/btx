@@ -27,7 +27,7 @@ from pathlib import Path
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
-from test_framework.util import get_datadir_path
+from test_framework.util import assert_raises_rpc_error, get_datadir_path
 
 MATMUL_OFF_ARGS = [
     "-regtestmatmulbindingheight=2147483647",
@@ -49,7 +49,7 @@ INDEX_PEERS = [f"127.0.0.1:{39301 + i}" for i in range(SEARCH_FANOUT_MAX + 4)]
 MINI_ID = "a1" * 48
 BASE_ID = "b2" * 48
 LARGE_ID = "c3" * 48
-LARGE_PUBLISHER = "d4" * 48
+FOREIGN_PUBLISHER = "d4" * 48
 
 QUERY_ID_RE = re.compile(r"\A[0-9a-f]{16}\Z")
 
@@ -320,20 +320,24 @@ class ModelNetSearchTest(BitcoinTestFramework):
             "file_count": 2,
             "parameter_count": 7000000,
         })
-        self._publish(node, LARGE_ID, {
+        large = {
             "canonical_name": "zephyrquartz-large",
             "display_name": "zephyrquartz-large",
             "family": "llama",
             "architecture": "decoder",
             "format": "safetensors",
-            "publisher_identity": LARGE_PUBLISHER,
             "publisher_display_name": "quartzlab",
             "tags": ["research"],
             "short_description": "zephyrquartz routing fixture, largest",
             "size_bytes": 8192,
             "file_count": 3,
             "parameter_count": 70000000,
-        })
+        }
+        # A version-2 record speaks for its signer only (95d4b2da): this node
+        # cannot publish a record that names another publisher.
+        assert_raises_rpc_error(-8, "publisher identity is not the signer", node.publishmodelsearchrecord,
+                                LARGE_ID, {**large, "publisher_identity": FOREIGN_PUBLISHER})
+        self._publish(node, LARGE_ID, large)
 
         self.log.info("SEARCH-02: default scope is LOCAL for bare and untargeted queries")
         bare = self._search(node)
@@ -553,13 +557,17 @@ class ModelNetSearchTest(BitcoinTestFramework):
             raise AssertionError(f"hide must not affect retrieve-by-id: {still_there}")
         node.unhidesearchmodel(MINI_ID)
 
-        muted = node.mutesearchpublisher(LARGE_PUBLISHER)
+        # All three records are signed by this node, so they share one publisher.
+        own_publisher = node.getmodelsearchrecord(LARGE_ID)["publisher_identity"]
+        if own_publisher in ("", "0" * 96):
+            raise AssertionError(f"record must name its signer as publisher: {own_publisher}")
+        muted = node.mutesearchpublisher(own_publisher)
         if muted.get("muted") is not True:
             raise AssertionError(f"mutesearchpublisher: {muted}")
         after_mute = self._search(node, quartz)
-        if self._ids(after_mute) != sorted([MINI_ID, BASE_ID]):
+        if self._ids(after_mute) != []:
             raise AssertionError(f"muted publisher must leave search: {self._ids(after_mute)}")
-        node.unmutesearchpublisher(LARGE_PUBLISHER)
+        node.unmutesearchpublisher(own_publisher)
         restored = self._search(node, quartz)
         if self._ids(restored) != sorted([MINI_ID, BASE_ID, LARGE_ID]):
             raise AssertionError(f"unhide/unmute must restore the view: {self._ids(restored)}")
