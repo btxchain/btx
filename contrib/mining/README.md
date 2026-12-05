@@ -227,11 +227,13 @@ operator policy.
 For a first-run bootstrap on releases with a snapshot manifest, see
 [`contrib/faststart`](../faststart). Those entry points fetch the matching
 snapshot, run `loadtxoutset`, and watch `getchainstates` until the bootstrap
-chainstate clears. Miner/service presets also pin the published mainnet
-attestor pubkeys and, on mainnet, check `getmatmultrustedstatus` after RPC
-is ready so `getblocktemplate` follows the attested tip. That check is
-local RPC after you have joined the seed/archive mesh; P2P seeds do not
-advertise the key set.
+chainstate clears. Miner/service presets write `matmulvalidation=consensus`:
+the node ExactReplays, and no attestor set is shipped or pinned.
+Trusted-mirror is an opt-in: pass `--matmul-validation=trusted` with the
+`--matmul-trusted-pubkey` keys you chose. Only then, on mainnet, does the
+script check `getmatmultrustedstatus` after RPC is ready, against those
+keys. P2P seeds do not advertise a key set. See
+[`contrib/faststart/README.md`](../faststart/README.md).
 
 Stop:
 
