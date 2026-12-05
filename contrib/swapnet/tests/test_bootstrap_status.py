@@ -54,3 +54,28 @@ def test_live_and_persisted_pause_report_discovery_disabled(tmp_path):
         ('paused', 1, False),
         ('active', 2, True),
     ]
+
+
+def test_directory_pages_are_charged_to_the_sending_peer(tmp_path):
+    # The books keep a share per sending peer and never refuse this node's own
+    # record. A page from a peer must therefore reach them with that peer as source.
+    config = json.dumps({'datadir': str(tmp_path), 'network': '11' * 32, 'chain': 'regtest'})
+    seen = []
+
+    def ingest(book, envelope, network, now, verify, source=None):
+        seen.append((type(book).__name__, source))
+        return None
+
+    with patch('swapnet.embedded.discover_bitcoin', return_value=None), \
+         patch('swapnet.directory.DirectoryBook.ingest', ingest), \
+         patch('swapnet.directory.ReferenceBook.ingest', ingest):
+        host = Host(config, Mock(side_effect=AssertionError('Unexpected native call')), Mock())
+        try:
+            host.on_peer(7, True)
+            page = json.dumps({'version': 1, 'envelopes': [{'body': {}, 'signature': ''}]})
+            host.on_message(7, 'swdir', page)
+            host.on_message(7, 'swref', page)
+        finally:
+            host.close()
+    assert seen == [('DirectoryBook', 7), ('ReferenceBook', 7)]
+

@@ -87,7 +87,7 @@ class Host:
                              directory_bootstrap=self.config.get('directory_bootstrap', True),
                              directory_url=directory_url,
                              directory_endpoint=directory_endpoint,
-                             connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
+                             connect_peer=lambda endpoint,*origin:self.native('_swapnet_connect_peer',endpoint,*origin),
                              setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
                              shared_core=lambda op,body:self.native('_shared_p2p',op,body))
         # btxd refuses native RPC until this host is built (RPC warmup), so

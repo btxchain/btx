@@ -18,6 +18,11 @@ MAX_TTL = 600
 MAX_DIRECTORY = 2048
 MAX_REFERENCES = 2048
 MAX_REFERENCES_PER_IDENTITY = 8
+# Records a single sending peer may add to a book. Identities are free keys, so
+# without a share one peer could fill a book and every later record, this
+# node's own included, would be refused.
+MAX_DIRECTORY_PER_SOURCE = MAX_DIRECTORY // 4
+MAX_REFERENCES_PER_SOURCE = MAX_REFERENCES // 4
 MAX_CURSOR = 580
 
 def directory_message(body):
@@ -195,15 +200,18 @@ def representative_rate(tiers):
 class DirectoryBook:
     def __init__(self, watermarks=None):
         self.records = {}
+        self.sources = {}
         self.watermarks = watermarks if watermarks is not None else {}
 
     def _prune(self, now):
         stale = [identity for identity, row in self.records.items() if row['expires_at'] <= now]
         for identity in stale:
             del self.records[identity]
+            self.sources.pop(identity, None)
         _prune_marks(self.watermarks, now)
 
-    def ingest(self, envelope, network, now, verify):
+    def ingest(self, envelope, network, now, verify, source=None):
+        """source is the sending peer; None is this node's own record, which a full book never refuses."""
         body = _signed_body(envelope, network, now, DIRECTORY_DOMAIN,
                             {'version', 'network', 'identity', 'sequence', 'issued_at', 'expires_at', 'endpoint', 'url'},
                             verify)
@@ -217,8 +225,15 @@ class DirectoryBook:
         previous = self.records.get(identity)
         if body['sequence'] <= mark_sequence(self.watermarks.get(identity, 0)) or (previous and body['sequence'] <= previous['sequence']):
             return None
-        require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
-        require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
+        if source is not None:
+            require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
+            require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
+            if not previous:
+                share = sum(1 for key, from_peer in self.sources.items() if from_peer == source)
+                require(share < MAX_DIRECTORY_PER_SOURCE, 'DIRECTORY_FULL', 'This peer has used its share of the directory cache')
+                self.sources[identity] = source
+        else:
+            self.sources.pop(identity, None)
         self.records[identity] = {**body, 'envelope': envelope}
         self.watermarks[identity] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
         return body
@@ -237,15 +252,18 @@ class DirectoryBook:
 class ReferenceBook:
     def __init__(self, watermarks=None):
         self.records = {}
+        self.sources = {}
         self.watermarks = watermarks if watermarks is not None else {}
 
     def _prune(self, now):
         stale = [key for key, row in self.records.items() if row['expires_at'] <= now]
         for key in stale:
             del self.records[key]
+            self.sources.pop(key, None)
         _prune_marks(self.watermarks, now)
 
-    def ingest(self, envelope, network, now, verify):
+    def ingest(self, envelope, network, now, verify, source=None):
+        """source is the sending peer; None is this node's own reference, which a full book never refuses."""
         body = _signed_body(envelope, network, now, REFERENCE_DOMAIN,
                             {'version', 'network', 'identity', 'sequence', 'issued_at', 'expires_at',
                              'sell_asset', 'buy_asset', 'sell_atoms', 'buy_atoms'},
@@ -260,12 +278,18 @@ class ReferenceBook:
         previous = self.records.get(key)
         if body['sequence'] <= mark_sequence(self.watermarks.get(mark_key, 0)) or (previous and body['sequence'] <= previous['sequence']):
             return None
-        require(previous or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
+        require(previous or source is None or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
         if mark_key not in self.watermarks:
             prefix = body['identity'] + '\n'
             own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
             require(own < MAX_REFERENCES_PER_IDENTITY, 'REFERENCE_FULL', 'Reference cache is full for this identity')
-            require(len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
+            require(source is None or len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
+        if source is not None and not previous:
+            share = sum(1 for item, from_peer in self.sources.items() if from_peer == source)
+            require(share < MAX_REFERENCES_PER_SOURCE, 'REFERENCE_FULL', 'This peer has used its share of the reference cache')
+            self.sources[key] = source
+        elif source is None:
+            self.sources.pop(key, None)
         self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms']), 'envelope': envelope}
         self.watermarks[mark_key] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
         return body

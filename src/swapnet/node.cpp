@@ -16,6 +16,7 @@
 #include <util/chaintype.h>
 #include <util/strencodings.h>
 #include <logging.h>
+#include <net.h>
 #include <random.h>
 #include <shared_p2p/runtime.h>
 #include <algorithm>
@@ -105,11 +106,21 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
     } else if (method=="listwallets") r.m_wallet_restriction.clear();
     if (!r.params.read(params)||!r.params.isArray()) throw std::runtime_error("Invalid native parameters");
     if (method=="_swapnet_connect_peer") {
-        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid peer request");
+        // A second parameter "directory" marks a dial of an endpoint that a peer's
+        // directory record named; an owner's invite connection has none.
+        if (!wallet.empty() || r.params.size()<1 || r.params.size()>2 || !r.params[0].isStr() ||
+            (r.params.size()==2 && (!r.params[1].isStr() || r.params[1].get_str()!="directory")))
+            throw std::runtime_error("Invalid peer request");
+        const bool from_directory=r.params.size()==2;
         const std::string endpoint=r.params[0].get_str();
         if (endpoint.empty() || endpoint.size()>300 || std::any_of(endpoint.begin(),endpoint.end(),
             [](unsigned char c){return c<=32||c=='/'||c=='?'||c=='#'||c=='@'||c=='%'||c=='\\';}))
             throw std::runtime_error("Unsafe endpoint");
+        if (from_directory) {
+            std::vector<CNodeStats> peers;
+            if (node.connman) node.connman->GetNodeStats(peers);
+            if (!DirectoryDialAllowed(peers)) throw std::runtime_error("Manual connection limit reached");
+        }
         r.strMethod="addnode";
         r.params=UniValue(UniValue::VARR);
         r.params.push_back(endpoint);
@@ -173,6 +184,10 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
     auto text=result.write(); if(text.size()>4*1024*1024) throw std::runtime_error("Native result exceeds bound");
     return text;
 }
+}
+bool DirectoryDialAllowed(const std::vector<CNodeStats>& peers) {
+    const auto manual=std::count_if(peers.begin(),peers.end(),[](const CNodeStats& s){return s.m_conn_type==ConnectionType::MANUAL;});
+    return manual<MAX_ADDNODE_CONNECTIONS;
 }
 void SetWalletBridge(WalletBridge bridge) { std::lock_guard<std::mutex> lock(g_mutex);g_wallet_bridge=std::move(bridge); }
 void SetupArgs(ArgsManager& args) {

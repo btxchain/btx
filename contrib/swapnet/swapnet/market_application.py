@@ -241,7 +241,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             self._directory_dialed.pop(oldest,None)
         self._directory_dialed[endpoint]=now
         self._directory_dials.append(now)
-        try:self.connect_peer(endpoint)
+        # 'directory' lets btxd refuse once it holds the addnode limit of manual
+        # connections; an owner's invite connection is not limited this way.
+        try:self.connect_peer(endpoint,'directory')
         except SwapError:pass
 
     def _directory_pull_ok(self,peer,command):
@@ -308,7 +310,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         book=self.directory_book if command=='swdir' else self.reference_book
         fresh=False;last=None;accepted_tail=None
         for envelope in payload['envelopes']:
-            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify)
+            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify,source=peer)
             except SwapError as error:
                 last=error;continue
             accepted_tail=envelope['body']['identity'] if command=='swdir' else reference_cursor(envelope['body'])
