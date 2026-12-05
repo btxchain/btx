@@ -308,7 +308,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         book=self.directory_book if command=='swdir' else self.reference_book
         fresh=False;last=None;accepted_tail=None
         for envelope in payload['envelopes']:
-            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify)
+            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify,source=peer)
             except SwapError as error:
                 last=error;continue
             accepted_tail=envelope['body']['identity'] if command=='swdir' else reference_cursor(envelope['body'])

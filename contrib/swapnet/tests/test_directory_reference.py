@@ -1,7 +1,8 @@
 """Directory contacts and pair references. No daemon and no executable quote."""
 import unittest
 from swapnet.canonical import digest
-from swapnet.directory import (DIRECTORY_DOMAIN, MAX_REFERENCES, UNIT, DirectoryBook, ReferenceBook,
+from swapnet.directory import (DIRECTORY_DOMAIN, MAX_DIRECTORY, MAX_DIRECTORY_PER_SOURCE, MAX_REFERENCES,
+                               MAX_REFERENCES_PER_SOURCE, UNIT, DirectoryBook, ReferenceBook,
                                agreeing_median, dial_endpoint, dialable_endpoint, https_contact,
                                rate_for_unit, reference_cursor, representative_rate)
 from swapnet.errors import SwapError
@@ -116,6 +117,47 @@ class DirectoryReferenceTests(unittest.TestCase):
         wedged.ingest(record('fresh', '100'), NETWORK, NOW, verify)
         self.assertIn('fresh', {identity for identity, _, _ in wedged.records})
         self.assertEqual(digest(DIRECTORY_DOMAIN, {'version': 1}), digest(DIRECTORY_DOMAIN, {'version': 1}))
+
+    def test_one_peer_fills_only_its_share_of_the_directory(self):
+        # Identities are free keys. One sending peer may add only its share,
+        # so it cannot fill the book against every other peer.
+        book = DirectoryBook()
+        for i in range(MAX_DIRECTORY_PER_SOURCE):
+            self.assertIsNotNone(book.ingest(directory(f'flood-{i}'), NETWORK, NOW, verify, source=1))
+        with self.assertRaisesRegex(SwapError, 'share'):
+            book.ingest(directory('flood-extra'), NETWORK, NOW, verify, source=1)
+        self.assertIsNotNone(book.ingest(directory('honest'), NETWORK, NOW, verify, source=2))
+        # A newer record of an identity it already added is not a new entry.
+        self.assertIsNotNone(book.ingest(directory('flood-0', sequence=2), NETWORK, NOW, verify, source=1))
+
+    def test_a_full_directory_still_takes_this_nodes_own_record(self):
+        book = DirectoryBook()
+        for i in range(MAX_DIRECTORY):
+            book.ingest(directory(f'peer-{i}'), NETWORK, NOW, verify, source=i // MAX_DIRECTORY_PER_SOURCE)
+        with self.assertRaisesRegex(SwapError, 'full'):
+            book.ingest(directory('late'), NETWORK, NOW, verify, source=99)
+        self.assertIsNotNone(book.ingest(directory('own'), NETWORK, NOW, verify))
+        self.assertIn('own', book.records)
+
+    def test_one_peer_fills_only_its_share_of_the_references(self):
+        book = ReferenceBook()
+        sell = 'btx:' + NETWORK + ':0:native'
+        def record(identity, source_genesis='cd' * 32):
+            body = {'version': 1, 'network': NETWORK, 'identity': identity, 'sequence': 1,
+                    'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': sell,
+                    'buy_asset': 'btc:' + source_genesis + ':0:native', 'sell_atoms': UNIT, 'buy_atoms': '100'}
+            return envelope(body, identity)
+        for i in range(MAX_REFERENCES_PER_SOURCE):
+            book.ingest(record(f'flood-{i}'), NETWORK, NOW, verify, source=1)
+        with self.assertRaisesRegex(SwapError, 'share'):
+            book.ingest(record('flood-extra'), NETWORK, NOW, verify, source=1)
+        self.assertIsNotNone(book.ingest(record('honest'), NETWORK, NOW, verify, source=2))
+        for i in range(MAX_REFERENCES_PER_SOURCE + 1, MAX_REFERENCES):
+            book.ingest(record(f'other-{i}'), NETWORK, NOW, verify, source=10 + i // MAX_REFERENCES_PER_SOURCE)
+        self.assertEqual(len(book.records), MAX_REFERENCES)
+        with self.assertRaisesRegex(SwapError, 'full'):
+            book.ingest(record('late'), NETWORK, NOW, verify, source=99)
+        self.assertIsNotNone(book.ingest(record('own'), NETWORK, NOW, verify))
 
 if __name__ == '__main__':
     unittest.main()
