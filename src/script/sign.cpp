@@ -529,6 +529,7 @@ enum class P2MRLeafType {
     HTLC,
     HTLC_TX,
     HTLC_SHA256,
+    COMMITMENT,
 };
 
 struct P2MRLeafInfo {
@@ -746,6 +747,13 @@ static bool ExtractP2MRLeafInfo(Span<const unsigned char> script, P2MRLeafInfo& 
         return true;
     }
 
+    // The mr() commit() leaf, OP_RETURN <32-byte hash>. It is a known leaf that
+    // can never be satisfied; the other leaves of the tree stay spendable.
+    if (script.size() == 34 && script[0] == OP_RETURN && script[1] == 32) {
+        info.type = P2MRLeafType::COMMITMENT;
+        return true;
+    }
+
     if (script.size() > 35 && script[0] == 32 && script[33] == OP_CHECKTEMPLATEVERIFY && script[34] == OP_DROP) {
         P2MRLeafInfo csfs_info;
         size_t consumed{0};
@@ -916,6 +924,9 @@ std::optional<P2MRWitness> MaximumP2MRLeafWitness(const P2MRLeafInfo& info)
         return P2MRWitness{
             MaximumP2MRScriptSignature(info.htlc_algo),
             std::vector<unsigned char>(32)};
+    case P2MRLeafType::COMMITMENT:
+        // An OP_RETURN leaf has no satisfying witness.
+        return std::nullopt;
     }
     return std::nullopt;
 }
@@ -972,6 +983,9 @@ std::optional<P2MRWitness> SelectedP2MRLeafWitness(
     case P2MRLeafType::HTLC_SHA256:
         // These paths require a caller-supplied message, preimage, or matching
         // transaction template. A provider alone cannot prove satisfiability.
+        return std::nullopt;
+    case P2MRLeafType::COMMITMENT:
+        // An OP_RETURN leaf has no satisfying witness.
         return std::nullopt;
     }
     return std::nullopt;
@@ -1038,6 +1052,8 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     for (const auto& [script, controls] : spenddata.scripts) {
         P2MRLeafInfo info;
         if (!ExtractP2MRLeafInfo(script, info)) return std::nullopt;
+        // A commitment leaf can never be spent, so it does not bound the input.
+        if (info.type == P2MRLeafType::COMMITMENT) continue;
         const auto base_witness{MaximumP2MRLeafWitness(info)};
         if (!base_witness) return std::nullopt;
 
@@ -1132,6 +1148,7 @@ bool HasGenericP2MRSigningPath(
         case P2MRLeafType::HTLC:
         case P2MRLeafType::HTLC_TX:
         case P2MRLeafType::HTLC_SHA256:
+        case P2MRLeafType::COMMITMENT:
             break;
         }
     }
@@ -1467,6 +1484,9 @@ static bool SignP2MR(const SigningProvider& provider,
             commit_candidate(priority, std::move(candidate), script_bytes, *control);
             continue;
         }
+        case P2MRLeafType::COMMITMENT:
+            // An OP_RETURN leaf has no satisfying witness.
+            continue;
         }
     }
 

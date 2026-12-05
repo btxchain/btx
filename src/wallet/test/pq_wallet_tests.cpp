@@ -787,6 +787,89 @@ BOOST_AUTO_TEST_CASE(p2mr_mixed_tree_requires_an_available_generic_key)
         funding.vout[0], wallet.get(), &include_unsafe), 0);
 }
 
+BOOST_AUTO_TEST_CASE(p2mr_commitment_leaf_does_not_hide_the_key_leaf)
+{
+    // An mr() commit() leaf is OP_RETURN <hash>. It can never be spent, but
+    // the key leaf next to it must still be sized, selected, and signed.
+    const auto seed = MakePQSeed(0x2c);
+    const uint256 commitment_hash{MakePattern(32, 0x6c)};
+    const std::string commit_expr = "commit(" + HexStr(commitment_hash) + ")";
+    const std::string key_expr = MakeP2MRKeyPathExpr(seed, /*internal=*/false);
+
+    auto plain = MakeDirectP2MRSpendFixture(
+        AddChecksum("mr(" + key_expr + ")"), /*prev_txid_seed=*/48);
+    auto committed = MakeDirectP2MRSpendFixture(
+        AddChecksum("mr(" + key_expr + "," + commit_expr + ")"), /*prev_txid_seed=*/49);
+    const CScript& committed_spk = committed.prev_coin.out.scriptPubKey;
+
+    // The commitment leaf only adds one merkle node to the key leaf's control
+    // block, so both estimates grow by exactly that node.
+    const auto plain_maximum = CalculateMaximumP2MRInputWeight(
+        plain.prev_coin.out.scriptPubKey, plain.provider);
+    const auto plain_selected = CalculateSelectedP2MRInputWeight(
+        plain.prev_coin.out.scriptPubKey, plain.provider, PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(plain_maximum);
+    BOOST_REQUIRE(plain_selected);
+    const auto committed_maximum = CalculateMaximumP2MRInputWeight(committed_spk, committed.provider);
+    const auto committed_selected = CalculateSelectedP2MRInputWeight(
+        committed_spk, committed.provider, PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(committed_maximum);
+    BOOST_REQUIRE(committed_selected);
+    const int64_t node_size{static_cast<int64_t>(P2MR_CONTROL_NODE_SIZE)};
+    BOOST_CHECK_EQUAL(*committed_maximum, *plain_maximum + node_size);
+    BOOST_CHECK_EQUAL(*committed_selected, *plain_selected + node_size);
+    BOOST_CHECK(HasGenericP2MRSigningPath(committed_spk, committed.provider));
+    BOOST_CHECK_GT(
+        CalculateMaximumSignedInputSize(
+            committed.prev_coin.out,
+            COutPoint{},
+            &committed.provider,
+            /*can_grind_r=*/false,
+            /*coin_control=*/nullptr),
+        0);
+
+    BOOST_REQUIRE(SignDirectP2MRSpend(committed, /*slhdsa_fips205=*/true, PQAlgorithm::ML_DSA_44));
+    BOOST_CHECK_EQUAL(SignedP2MRLeafOpcode(committed.tx), static_cast<unsigned char>(OP_CHECKSIG_MLDSA));
+    BOOST_CHECK_GE(*committed_selected, GetTransactionInputWeight(committed.tx.vin[0]));
+    BOOST_CHECK(VerifyDirectP2MRSpend(committed.tx, committed.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
+
+    // A tree whose only leaf is a commitment has nothing to spend.
+    CScript commitment_leaf;
+    commitment_leaf << OP_RETURN << ToByteVector(commitment_hash);
+    auto commitment_only = MakeP2MRWeightFixture(
+        {commitment_leaf.begin(), commitment_leaf.end()}, /*depth=*/0);
+    BOOST_CHECK(!CalculateMaximumP2MRInputWeight(
+        commitment_only.script_pubkey, commitment_only.provider));
+    BOOST_CHECK(!CalculateSelectedP2MRInputWeight(
+        commitment_only.script_pubkey, commitment_only.provider, PQAlgorithm::ML_DSA_44));
+    BOOST_CHECK(!HasGenericP2MRSigningPath(
+        commitment_only.script_pubkey, commitment_only.provider));
+
+    // A wallet coin on such a descriptor is offered to coin selection.
+    const std::string receive_desc = AddChecksum("mr(" + key_expr + "," + commit_expr + ")");
+    const std::string change_desc = AddChecksum(
+        "mr(" + MakeP2MRKeyPathExpr(seed, /*internal=*/true) + "," + commit_expr + ")");
+    const auto wallet = CreateP2MRDescriptorWalletFromStrings(
+        *this, receive_desc, change_desc);
+
+    const CTxDestination dest = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    CMutableTransaction funding;
+    funding.vout.emplace_back(5 * COIN, GetScriptForDestination(dest));
+
+    LOCK(wallet->cs_wallet);
+    BOOST_REQUIRE(wallet->AddToWallet(
+        MakeTransactionRef(funding), TxStateInMempool{}, /*update_wtx=*/nullptr,
+        /*fFlushOnClose=*/false));
+
+    CCoinControl include_unsafe;
+    include_unsafe.m_include_unsafe_inputs = true;
+    BOOST_CHECK_GT(CalculateMaximumSignedInputSize(
+        funding.vout[0], wallet.get(), &include_unsafe), 0);
+    const CoinsResult selectable = *Assert(AvailableCoins(
+        *wallet, &include_unsafe, /*feerate=*/std::nullopt));
+    BOOST_CHECK_EQUAL(selectable.Size(), 1U);
+}
+
 BOOST_AUTO_TEST_CASE(sign_p2mr_transaction_multisig_leaf)
 {
     const auto seed = MakePQSeed(0x31);
