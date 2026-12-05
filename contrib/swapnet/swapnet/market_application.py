@@ -39,6 +39,10 @@ MARKET_METHODS={
 MARKET_COMMANDS=frozenset({'swcap','swoget','swopage','swoffer','sworeq'})
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
 READINESS_PAIR_LIMIT = 100
+OFFER_PAGE_INTERVAL = 10
+OFFER_PAGE_TIMEOUT = 30
+OFFER_PAGE_MAX_ATTEMPTS = 3
+OFFER_PAGE_MAX_PAGES = 256
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,setup_bitcoin=None,
@@ -82,6 +86,8 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         self.authority.owner(ctx)
         was_recovering=self.participation.mode=='recovery'
         result=self.participation.set(mode)
+        if self.participation.mode == 'recovery':
+            self.offer_pages.clear()
         if not self.participation.may_make():
             self.journal.set_setting('own_advertisement',None)
             # Existing signed quotes/agreements and their reservations are not
@@ -471,11 +477,34 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         for p in targets:sent=bool(self.send(p,command,raw)) or sent
         return sent
 
-    def _start_offer_page(self,peer,after='',pages=0):
-        if pages>=256:return
-        token=secrets.token_hex(16)
-        self.offer_pages[peer]={'token':token,'pages':pages,'after':after,'expires':self.now()+30}
-        self.send(peer,'swoget',dumps({'version':1,'token':token,'after':after,'limit':8}).decode())
+    def _schedule_offer_page(self, peer, *, after='', pages=0, delay=0):
+        if pages >= OFFER_PAGE_MAX_PAGES:
+            self.offer_pages.pop(peer, None)
+            return
+        self.offer_pages[peer] = {
+            'after': after, 'pages': pages, 'attempts': 0,
+            'token': None, 'due': self.now() + delay,
+        }
+
+    def _send_due_offer_pages(self, now):
+        for peer, pending in list(self.offer_pages.items()):
+            if now < pending['due']:
+                continue
+            if pending['attempts'] >= OFFER_PAGE_MAX_ATTEMPTS:
+                del self.offer_pages[peer]
+                continue
+
+            # An unanswered or locally refused request keeps the same cursor.
+            # Only an accepted response can move the sweep to the next page.
+            pending['attempts'] += 1
+            pending['token'] = None
+            pending['due'] = now + OFFER_PAGE_INTERVAL
+            token = secrets.token_hex(16)
+            request = {'version': 1, 'token': token, 'after': pending['after'], 'limit': 8}
+            if self.send(peer, 'swoget', dumps(request).decode()):
+                pending['token'] = token
+                # Keep the original inclusive deadline for receiving replies.
+                pending['due'] = now + OFFER_PAGE_TIMEOUT + 1
 
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
@@ -489,7 +518,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             first=peer not in self.market_peers;self.market_peers.add(peer)
             if first and self.participation.mode!='recovery':
                 self._announce_market_capability(peer)
-                self._start_offer_page(peer)
+                self._schedule_offer_page(peer)
             return
         if command in {'swoget','swopage','swoffer','sworeq'}:
             require(peer in self.market_peers,'CAPABILITY','Public market capability not negotiated')
@@ -512,7 +541,8 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if command=='swopage':
             p=loads(raw);exact_fields(p,{'version','token','offers','next_cursor'})
             pending=self.offer_pages.get(peer)
-            require(pending and pending['token']==p['token'] and self.now()<=pending['expires'],'PAGE','Unsolicited or stale page')
+            require(pending and pending['token'] is not None and pending['token'] == p['token']
+                    and self.now() < pending['due'], 'PAGE', 'Unsolicited or stale page')
             require(type(p['offers']) is list and len(p['offers'])<=8,'PAGE','Too many page records')
             last=pending['after']
             for env in p['offers']:
@@ -521,8 +551,11 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                 self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
             cursor=p['next_cursor']
             require(cursor is None or (p['offers'] and cursor==last),'PAGE','Invalid continuation cursor')
-            if cursor:self._start_offer_page(peer,cursor,pending['pages']+1)
-            else:self.offer_pages.pop(peer,None)
+            if cursor:
+                self._schedule_offer_page(peer, after=cursor, pages=pending['pages'] + 1,
+                                          delay=OFFER_PAGE_INTERVAL)
+            else:
+                self.offer_pages.pop(peer, None)
             return
         if command=='swoffer':
             env=loads(raw)
@@ -670,12 +703,13 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         self.public.close_expired(self.now())
         if self.participation.mode!='recovery':
             self._send_public_requests()
-            if self.now()>=self._next_offer_refresh:
+            now = self.now()
+            if now >= self._next_offer_refresh:
                 for peer in sorted(self.market_peers):
-                    if peer not in self.offer_pages:self._start_offer_page(peer)
-                self._next_offer_refresh=self.now()+60
-        for peer,pending in list(self.offer_pages.items()):
-            if pending['expires']<self.now():self.offer_pages.pop(peer,None)
+                    if peer not in self.offer_pages:
+                        self._schedule_offer_page(peer)
+                self._next_offer_refresh = now + 60
+            self._send_due_offer_pages(now)
         self._refresh_own_directory()
         self._flush_directory_relays()
 
