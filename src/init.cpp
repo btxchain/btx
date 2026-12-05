@@ -1067,7 +1067,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-miningchainguardneartipwindow=<n>", strprintf("Block window used to count near-tip outbound peers for local mining chain-alignment status (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_NEAR_TIP_WINDOW), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguardstalepeerseconds=<n>", strprintf("Seconds after which lagging peers without fresh block signals are ignored by local mining chain-alignment status (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_STALE_PEER_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguarddeferredreorgwatchseconds=<n>", strprintf("Seconds to keep local mining chain_guard in warning state after reorg hysteresis defers a competing branch and no later reorg/rejection has resolved it; 0 disables this warning (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_DEFERRED_REORG_WATCH_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
-    argsman.AddArg("-miningchainguarddefaultmesh", "When local mining chain_guard is unhealthy, periodically enroll the configured mining peer mesh (-miningpeermesh, or the compiled defaults when unset) into the runtime addnode set so daemon-only mining nodes converge without an external supervisor (default: 1 on mainnet when -miningchainguard is enabled)", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg("-miningchainguarddefaultmesh", "When local mining chain_guard is unhealthy, periodically enroll the configured mining peer mesh (-miningpeermesh, or the compiled defaults when unset) into the runtime addnode set so daemon-only mining nodes converge without an external supervisor (default: 1 on mainnet when -miningchainguard is enabled; 0 with -connect, -maxconnections=0 or an -onlynet that excludes ipv4 and ipv6, unless -miningpeermesh is set)", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningpeermesh=<host:port>", "Peers the mining chain guard will manually connect to when the miner mesh degrades (repeatable). When set, replaces the compiled default mesh entirely so a fork can point this at its own hosts and operators can opt out of the bundled domains. Manual connections receive inbound-authority exemptions (IsManualConn / NoBan) that ordinary peers do not. Default when unset: node.btx.dev:19335, node.btxchain.org:19335, node.btx.tools:19335. Does not change DNS seeds or trusted-mode pin keys.", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguardmeshrefreshseconds=<n>", strprintf("Minimum seconds between automatic default mining peer mesh enrollment attempts while local mining chain_guard is unhealthy; 0 disables daemon-side mesh refresh (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_MESH_REFRESH_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
@@ -1205,6 +1205,10 @@ void InitParameterInteraction(ArgsManager& args)
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -dnsseed=0\n");
         if (args.SoftSetBoolArg("-listen", false))
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -listen=0\n");
+        // Nor let the mining chain guard add the compiled peer mesh. An explicit
+        // -miningpeermesh is the operator's own list, so its refresh stays on.
+        if (!args.IsArgSet("-miningpeermesh") && args.SoftSetBoolArg("-miningchainguarddefaultmesh", false))
+            LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -miningchainguarddefaultmesh=0\n");
     }
 
     std::string proxy_arg = args.GetArg("-proxy", "");
@@ -1327,6 +1331,12 @@ void InitParameterInteraction(ArgsManager& args)
         });
         if (!clearnet_reachable && args.SoftSetBoolArg("-dnsseed", false)) {
             LogInfo("parameter interaction: -onlynet excludes IPv4 and IPv6 -> setting -dnsseed=0\n");
+        }
+        // The compiled mining peer mesh is clearnet host names. An explicit
+        // -miningpeermesh is the operator's own list, so its refresh stays on.
+        if (!clearnet_reachable && !args.IsArgSet("-miningpeermesh") &&
+            args.SoftSetBoolArg("-miningchainguarddefaultmesh", false)) {
+            LogInfo("parameter interaction: -onlynet excludes IPv4 and IPv6 -> setting -miningchainguarddefaultmesh=0\n");
         }
     }
 }

@@ -81,7 +81,8 @@ Best practices:
   `-miningchainguarddefaultmesh=0` only for controlled deployments with an
   explicit peer policy, or adjust
   `-miningchainguardmeshrefreshseconds` to change the default 60-second
-  throttle.
+  throttle. With `-connect`, `-maxconnections=0` or an `-onlynet` that
+  excludes IPv4 and IPv6, the default is 0 unless `-miningpeermesh` is set.
 - Reorg hysteresis is still the first line of defense against long-lived
   competing branches. The default emergency profile protects every active-chain
   rewrite (`reorghysteresisdepth=0`) and requires the candidate branch to exceed
