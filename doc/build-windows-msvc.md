@@ -21,12 +21,14 @@ The former is assumed hereinafter.
 
 Download and install [Git for Windows](https://git-scm.com/download/win). Once installed, Git is available from PowerShell or the Command Prompt.
 
-### 3. Clone Bitcoin Repository
+### 3. Clone the BTX Repository
 
-Clone the Bitcoin Core repository to a directory. All build scripts and commands will run from this directory.
+Clone the BTX repository to a directory. All build scripts and commands will run from this directory.
 ```
-git clone https://github.com/bitcoin/bitcoin.git
+git clone https://github.com/btxchain/btx.git
 ```
+
+Configure also needs Python 3.11 with the `cryptography` module, because SwapNet is built into `btxd`, and ModelNet needs OpenSSL 3.5 or newer. See [BTX on this tree](#btx-on-this-tree).
 
 
 ## Triplets and Presets
@@ -84,16 +86,28 @@ choco install llvm ninja -y
 Then configure, build, and package. If `nvcc` is on `PATH`, CMake turns the CUDA backend on and then stops because `BTX_CUDA_ARCHITECTURES` is empty. Pass `-DBTX_ENABLE_CUDA_EXPERIMENTAL=OFF` for a CPU build, or set the architectures for a CUDA build:
 
 ```powershell
-cmake --preset windows-clangcl-static
-cmake --build build --target btxd btx-cli
-python scripts/release/package_release_archive.py --output-dir build\release --version <version> --platform-id windows-x86_64 --btxd build\bin\btxd.exe --btx-cli build\bin\btx-cli.exe
+cmake --preset windows-clangcl-static -DWITH_MODELNET=OFF
+cmake --build build --target btxd btx-cli btx-util
+python scripts/release/package_release_archive.py --output-dir build\release --version <version> --platform-id windows-x86_64 --btxd build\bin\btxd.exe --btx-cli build\bin\btx-cli.exe --windows-python-runtime <python-runtime-dir>
 ```
 
+`-DWITH_MODELNET=OFF` builds without ModelNet. To keep it, pass
+`-DOPENSSL_ROOT_DIR=` with an OpenSSL 3.5 or newer prefix instead.
+
+The packager requires `btx-util.exe` next to `btx-cli.exe` or `btxd.exe`, or
+a path passed with `--btx-util`.
+`<python-runtime-dir>` is a prepared x64 embeddable Python: its
+`python3XX.dll` and `python3XX.zip` match the Python DLL that `btxd.exe`
+imports, it has `LICENSE.txt`, and `Lib\site-packages` holds `cryptography`
+at the version pinned in `contrib/swapnet/requirements-tested-runtime.txt`.
+If `btxd.exe` links LLVM OpenMP (`libomp140.x86_64.dll`), also pass
+`--windows-openmp-runtime` with a directory that holds `libomp.dll` and its
+`LICENSE.txt`.
+
 The resulting `build\release\btx-<version>-x86_64-w64-mingw32.zip` archive
-contains `btxd.exe`, `btx-cli.exe`, and the helper files listed in
+contains `btxd.exe`, `btx-cli.exe`, `btx-util.exe`, the bundled runtime, and
+the helper files listed in
 [`scripts/release/support_files.txt`](/scripts/release/support_files.txt).
-This branch also includes a ready-made generic archive and checksum under
-`contrib\prebuilt\windows\`.
 
 ### 7. vcpkg-specific Issues and Workarounds
 
