@@ -3785,4 +3785,64 @@ BOOST_AUTO_TEST_CASE(helper_keeps_an_unreadable_research_identity)
     GlobalSafety().ResetForTests();
 }
 
+// searchbounties and getmodelbounties with a scope other than LOCAL add what
+// each fanout peer's ext/search reply carries. They passed its cards and
+// records on unparsed, and one record whose object_kind was not a string threw
+// and failed the whole search.
+BOOST_AUTO_TEST_CASE(network_bounty_search_takes_verified_peer_records_only)
+{
+    using namespace modelnet;
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+    const int64_t now = 500'000; // MakeSigned records expire at 1'000'000
+    const auto signed_bounty = [&](const std::string& name, uint8_t tag) {
+        auto r = MakeSigned(name, pk, sk, tag);
+        r.object_kind = "BOUNTY";
+        r.bounty_id = r.model_id.Hex();
+        BOOST_REQUIRE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err));
+        BOOST_REQUIRE_MESSAGE(VerifySearchRecord(r, now, err), err);
+        return r;
+    };
+    const auto good = signed_bounty("Japanese repository maintenance", 0x41);
+
+    UniValue bad_kind = SearchRecordToJson(signed_bounty("Bounty with a numeric kind", 0x42));
+    bad_kind.pushKV("object_kind", 5);
+    UniValue first_records(UniValue::VARR);
+    first_records.push_back(bad_kind);
+    first_records.push_back(SearchRecordToJson(good));
+    UniValue first(UniValue::VOBJ);
+    first.pushKV("records", first_records);
+    UniValue cards;
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(first, now));
+    BOOST_CHECK_EQUAL(cards.size(), 1U);
+
+    // The unsigned result card, a record changed after signing, a record whose
+    // bounty_id is not its signed model_id and a MODEL record add nothing.
+    auto tampered = signed_bounty("Tampered bounty", 0x43);
+    tampered.short_description = "changed after signing";
+    auto relabelled = signed_bounty("Relabelled bounty", 0x44);
+    relabelled.bounty_id = good.model_id.Hex();
+    SearchHit hit;
+    hit.rec = good;
+    UniValue results(UniValue::VARR);
+    results.push_back(SearchResultCard(hit));
+    UniValue records(UniValue::VARR);
+    records.push_back(SearchRecordToJson(tampered));
+    records.push_back(SearchRecordToJson(relabelled));
+    records.push_back(SearchRecordToJson(MakeSigned("A model, not a bounty", pk, sk, 0x45)));
+    records.push_back(SearchRecordToJson(good));
+    UniValue reply(UniValue::VOBJ);
+    reply.pushKV("results", results);
+    reply.pushKV("records", records);
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(reply, now));
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), good.model_id.Hex());
+    BOOST_CHECK_EQUAL(cards[0]["object_kind"].get_str(), "BOUNTY");
+    BOOST_CHECK(cards[0]["signed_metadata"].get_bool());
+
+    // An expired record adds nothing either.
+    BOOST_CHECK_EQUAL(PeerBountySearchCards(reply, 2'000'000).size(), 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
