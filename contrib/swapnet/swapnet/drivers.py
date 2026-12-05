@@ -12,7 +12,7 @@ import math
 import statistics
 import time
 from .assets import Asset
-from .adapters import BTXAdapter,BitcoinAdapter,UtxoLock,create_funded_psbt,to_atoms,coin_string
+from .adapters import BTXAdapter,BitcoinAdapter,UtxoLock,btx_lock_key,create_funded_psbt,to_atoms,coin_string
 from .bitcoin import Transaction,build_spend,sign_digest,TxInput,TxOutput,parse_htlc_script
 from .canonical import atoms,hex32,integer,hashlock,digest
 from .errors import require,SwapError
@@ -116,8 +116,9 @@ class UTXODriver:
         require(role in {'claim','refund'},'KEY_ROLE','Unknown contract key role')
         if self.family=='btx':
             address=self.wallet('getnewaddress','swapnet-'+role,'p2mr')
-            pub=self.wallet('exportpqkey',address)['pubkey']
-            require(len(pub)==2624,'BTX_KEY','Expected ML-DSA-44 key')
+            exported=self.wallet('exportpqkey',address,'slh-dsa-shake-128s')
+            pub=exported['key']
+            require(btx_lock_key(pub)=='slh-dsa-128s','BTX_KEY','Expected an SLH-DSA-128s key')
             return {'public':pub,'handle':address,'payout':self.wallet('getnewaddress','swapnet-payout','p2mr'),'role':role}
         kid=self.vault.create_key(self.family,self.asset.genesis,role)
         pub=self.vault.public_key(kid,family=self.family,genesis=self.asset.genesis,role=role).hex()
@@ -219,15 +220,21 @@ class UTXODriver:
         psbt=self.rpc('createpsbt',[{'txid':ref['txid'],'vout':ref['vout'],'sequence':0xfffffffd}],
                       [{destination:coin_string(atoms(terms.amount_atoms)-fee)}],locktime,True)
         return add_witness_utxo(psbt,atoms(terms.amount_atoms),terms.lock_commitment)
-    def initial_spend_fee(self,cap):
+    def initial_spend_fee(self,cap,terms):
         # PQ witnesses are materially larger than ECDSA. This conservative size
         # estimate is local policy, not a consensus rule; all final fees stay capped.
+        # An SLH-DSA spend is 10,000 vB at the policy sigop floor. An ML-DSA
+        # lock that is already open keeps the 4,500 vB estimate.
+        if self.family=='btx' and (btx_lock_key(terms.claim_key)=='slh-dsa-128s' or btx_lock_key(terms.refund_key)=='slh-dsa-128s'):
+            target=self.fee_rate*10000
+            require(atoms(cap)>=target,'FEE_CAP','Fee cap is below the 10000 vB relay size of an SLH-DSA lock')
+            return target
         target=self.fee_rate*(4500 if self.family=='btx' else 220)
         value=min(atoms(cap),target)
         require(value>0,'FEE_CAP','A positive fee cap is required')
         return value
     def prepare_refund(self,sid,terms,ref,key,fee_atoms=None):
-        c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_refund_fee_atoms)
+        c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_refund_fee_atoms,terms)
         require(fee<=atoms(terms.max_refund_fee_atoms),'FEE_CAP','Refund exceeds agreement fee')
         if self.family=='btx':
             psbt=self._single_psbt(terms,ref,terms.refund_payout,fee,terms.lock_value)
@@ -244,7 +251,7 @@ class UTXODriver:
         self._check_spend(dec,terms,ref,terms.refund_payout,fee,refund=True)
         return Prepared(dec['txid'],raw,ref,str(fee),{})
     def prepare_claim_template(self,sid,terms,ref,key,fee_atoms=None,*,replacing=False):
-        c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_claim_fee_atoms)
+        c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_claim_fee_atoms,terms)
         require(fee<=atoms(terms.max_claim_fee_atoms),'FEE_CAP','Claim exceeds signed fee cap')
         require(fee>0,'FEE_CAP','A positive UTXO claim fee is required')
         report=self.observe(terms,ref)
