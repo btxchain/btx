@@ -16,6 +16,8 @@
 #endif
 namespace modelnet::security {
     namespace {
+        // Submit refuses a job once this many are queued (SEC_JOB_QUEUE_LIMIT).
+        constexpr size_t kQueuedJobLimit=8;
         uint64_t SteadyMs() {
             return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
@@ -130,7 +132,7 @@ namespace modelnet::security {
             task->name=std::move(name);
             {
                 std::lock_guard lock(mutex);
-                Require(!stop&&queue.size()<8,"SEC_JOB_QUEUE_LIMIT");
+                Require(!stop&&queue.size()<kQueuedJobLimit,"SEC_JOB_QUEUE_LIMIT");
                 for(auto it=tasks.begin(); it!=tasks.end(); ) {
                     if(it->second->expires&&it->second->expires<=SteadyMs())it=tasks.erase(it);
                     else ++it;
@@ -313,22 +315,30 @@ namespace modelnet::security {
                             const auto cursor_key="remote_work_cursor:"+worker;
                             const auto rows=db.Query("SELECT id FROM objects WHERE kind='work' AND id>? ORDER BY id LIMIT 64",
                             {db.Meta(cursor_key)});
+                            size_t inspected=0,submitted=0;
+                            // Only skipped or submitted work moves the cursor. Work that a full
+                            // queue cannot take, or whose Submit throws, is first in line next tick.
+                            const auto advance=[&](const std::string& id){++inspected;db.SetMeta(cursor_key,id);};
                             for(const auto& row:rows){
-                                db.SetMeta(cursor_key,row[0]);
                                 MeshTables(db);
                                 const auto work=db.Get(row[0]);
                                 const auto& body=work["body"];
                                 const auto target=Text(body,"target_host",128);
-                                if(target!="any"&&target!=Text(local,"host",128))continue;
-                                if(!db.Query("SELECT work FROM mesh_work_runs WHERE work=? AND worker=?",{row[0],worker}).empty())continue;
+                                if(target!="any"&&target!=Text(local,"host",128)){advance(row[0]);continue;}
+                                if(!db.Query("SELECT work FROM mesh_work_runs WHERE work=? AND worker=?",{row[0],worker}).empty()){advance(row[0]);continue;}
                                 auto pkgs=StringArray(local["remote_work"]["packages"],128);
-                                if(std::find(pkgs.begin(),pkgs.end(),DigestField(body,"package"))==pkgs.end())continue;
+                                if(std::find(pkgs.begin(),pkgs.end(),DigestField(body,"package"))==pkgs.end()){advance(row[0]);continue;}
                                 const auto name="work:"+row[0];
-                                bool running;
-                                {std::lock_guard lock(mutex);running=internal_running.contains(name);}
-                                if(!running){Json r=Object();r.pushKV("op","work");r.pushKV("id",row[0]);Submit(r,true,name);}
+                                bool running,full;
+                                {std::lock_guard lock(mutex);running=internal_running.contains(name);full=queue.size()>=kQueuedJobLimit;}
+                                if(!running&&full)break;
+                                if(!running){Json r=Object();r.pushKV("op","work");r.pushKV("id",row[0]);Submit(r,true,name);++submitted;}
+                                advance(row[0]);
+                                // The queue is shared: submit at most two per tick, as the evaluation scan does.
+                                if(submitted==2)break;
                             }
-                            if(rows.size()<64)db.SetMeta(cursor_key,"");
+                            // Wrap only after inspecting every row of a short page, as the evaluation scan does.
+                            if(inspected==rows.size()&&rows.size()<64)db.SetMeta(cursor_key,"");
                         }
                         Database::Transaction tx(db);
                         db.SetMeta("maintenance_error","");

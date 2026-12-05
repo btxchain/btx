@@ -115,7 +115,7 @@ struct Fixture {
     }
     void Revoke(const std::string& id){auto b=Common(realm,1,NowMs());b.pushKV("subject",id);b.pushKV("sequence",1);b.pushKV("reason","test incident");auto e=Signed("revocation",b,owner,&second);ImportRecord(db,Policy::Load(db,NowMs()),e,NowMs());}
     Json ReadRequest(){auto r=Object();r.pushKV("tool","read");r.pushKV("path","source.txt");return r;}
-    std::string InstallProbePackage(){auto p=Object();p.pushKV("executable",probe.string());p.pushKV("sha384",Hash(ReadFile(probe,128*1024*1024)));p.pushKV("sandbox",StaticSandboxDigest());p.pushKV("wall_ms",1000);p.pushKV("cpu_ms",1000);p.pushKV("memory_bytes",256*1024*1024);const auto id=DomainHash("BTX/LocalStaticPackage/v1",Canonical(p));auto packages=local["packages"];packages.pushKV(id,p);local.pushKV("packages",packages);SaveLocal();return id;}
+    std::string InstallProbePackage(uint64_t wall_ms=1000){auto p=Object();p.pushKV("executable",probe.string());p.pushKV("sha384",Hash(ReadFile(probe,128*1024*1024)));p.pushKV("sandbox",StaticSandboxDigest());p.pushKV("wall_ms",wall_ms);p.pushKV("cpu_ms",1000);p.pushKV("memory_bytes",256*1024*1024);const auto id=DomainHash("BTX/LocalStaticPackage/v1",Canonical(p));auto packages=local["packages"];packages.pushKV(id,p);local.pushKV("packages",packages);SaveLocal();return id;}
     Json FollowMandate(std::string runtime_id={}){auto b=Common(realm,1,now);b.pushKV("channel","coding/stable");b.pushKV("profile","restricted-tools");b.pushKV("runtimes",Strings({runtime_id.empty()?runtime:runtime_id}));b.pushKV("tool_schemas",Strings({schema}));b.pushKV("automatic_follow",true);return Signed("mandate",b,owner);}
     Json Channel(unsigned seq,const std::string& cap,std::string previous=""){auto b=Common(realm,1,now);b.pushKV("name","coding/stable");b.pushKV("sequence",seq);b.pushKV("capsule",cap);b.pushKV("previous",previous);return Signed("channel",b,owner,&second);}
 };
@@ -216,6 +216,27 @@ void CheckScheduledEndpoint(Fixture& f,const std::string& id) {
     auto evidence=Object();evidence.pushKV("challenge",id);evidence.pushKV("phase",rows[0][0]);
     evidence.pushKV("evaluation",report);evidence.pushKV("receipt",receipt);scheduler_evidence.push_back(evidence);
 }
+#if defined(__linux__)
+std::string QueueWork(Fixture& f,const std::string& plan) {
+    const Json manifest=f.local["evaluation_plans"][plan]["plan"];
+    Json b=Common(f.realm,1,NowMs(),50000);
+    b.pushKV("composition",f.composition);b.pushKV("capsule",f.capsule);b.pushKV("package",plan);
+    b.pushKV("purpose","verification");
+    b.pushKV("input_sha384",manifest["input_sha384"]);
+    b.pushKV("expected_output_sha384",manifest["expected_output_sha384"]);
+    b.pushKV("target_host","any");b.pushKV("nonce",Hex(RandomBytes(32)));
+    b.pushKV("max_output_bytes",static_cast<uint64_t>(8192));
+    return f.Import(Signed("work",b,f.owner));
+}
+void EnableRemoteWork(Fixture& f,const std::string& plan) {
+    auto remote=Object();remote.pushKV("enabled",true);remote.pushKV("packages",Strings({plan}));
+    remote.pushKV("compositions",Strings({f.composition}));f.local.pushKV("remote_work",remote);f.SaveLocal();
+}
+bool WorkStarted(Fixture& f,const std::string& id) {
+    return !f.db.Query("SELECT name FROM sqlite_master WHERE name='mesh_work_runs'").empty()&&
+           !f.db.Query("SELECT work FROM mesh_work_runs WHERE work=?",{id}).empty();
+}
+#endif
 }
 int main(int argc,char** argv) {
     fs::path probe;fs::path report;
@@ -645,6 +666,95 @@ int main(int argc,char** argv) {
         Service service(f.root);
         wait(lower,"work below the scan position did not run after the wrap");
     });
+#if defined(__linux__)
+    // Both need a worker that keeps running until its wall limit (Linux static sandbox).
+    h.Test("mesh-remote-work-scan-submits-two-per-tick",[&]{
+        Check(!probe.empty(),"native sandbox worker required");
+        Fixture f(probe);
+        const auto plan=InstallPlan(f);
+        // Local run-static jobs on the "sleep" input hold both workers for 5 s each.
+        const auto busy=f.InstallProbePackage(5000);
+        const auto grant=f.Grant();
+        std::vector<std::string> ids;
+        for(unsigned i=0;i<12;++i)ids.push_back(QueueWork(f,plan));
+        std::sort(ids.begin(),ids.end());
+        const auto cursor_key="remote_work_cursor:"+KeyId(f.alice.public_key);
+        Service service(f.root);
+        auto hold=Object();hold.pushKV("tool","run-static");hold.pushKV("package",busy);hold.pushKV("payload_hex","736c656570");
+        std::vector<Json> prepared;
+        for(unsigned i=0;i<2;++i){
+            auto r=Object();r.pushKV("op","prepare");r.pushKV("grant",grant);r.pushKV("context",f.Context());r.pushKV("request",hold);
+            prepared.push_back(service.Handle(r));Check(Boolean(prepared.back(),"ok"),prepared.back().write().c_str());
+        }
+        auto phase=[&](const Json& p){return f.db.Query("SELECT phase FROM permits WHERE id=?",{Text(p,"permit")})[0][0];};
+        // Hold both workers just after a pass. The second job is sent only after the
+        // first has passed its clock check, so the two cannot race on the stored clock.
+        WaitMaintenance(f,f.db.Meta("maintenance_at"));
+        for(const auto& p:prepared){
+            auto r=Object();r.pushKV("op","execute");r.pushKV("secret",Text(p,"secret"));r.pushKV("context",f.Context());r.pushKV("request",hold);
+            const auto out=service.Handle(r);Check(Boolean(out,"ok"),out.write().c_str());
+            WaitFor([&]{return phase(p)!="prepared";},"local job did not start");
+        }
+        for(const auto& p:prepared)Check(phase(p)=="executing","local job did not hold a worker");
+        // With both workers held, twelve submissions in the next pass would overflow the 8-job queue.
+        EnableRemoteWork(f,plan);
+        const auto tick=f.db.Meta("maintenance_at");
+        // One statement reads one snapshot of that pass; the next starts 2 s later.
+        Rows pass;
+        auto value=[&](const std::string& key){for(const auto& row:pass)if(row[0]==key)return row[1];return std::string{};};
+        WaitFor([&]{
+            pass=f.db.Query("SELECT k,v FROM meta WHERE k IN (?,?,?)",{"maintenance_at","maintenance_error",cursor_key});
+            return value("maintenance_at")!=tick||!value("maintenance_error").empty();
+        },"maintenance did not run while local jobs held the workers",4000);
+        Check(value("maintenance_error").empty(),("maintenance pass failed: "+value("maintenance_error")).c_str());
+        Check(value(cursor_key)==ids[1],"pass did not stop after two submitted work items");
+        WaitFor([&]{
+            Check(f.db.Meta("maintenance_error").empty(),"maintenance failed while the work backlog drained");
+            return std::all_of(ids.begin(),ids.end(),[&](const std::string& id){return WorkStarted(f,id);});
+        },"work backlog did not drain",30000);
+    });
+    h.Test("mesh-remote-work-scan-waits-for-full-queue",[&]{
+        Check(!probe.empty(),"native sandbox worker required");
+        Fixture f(probe);
+        const auto plan=InstallPlan(f);
+        // Local run-static jobs on the "sleep" input hold both workers for 5 s each.
+        const auto busy=f.InstallProbePackage(5000);
+        const auto grant=f.Grant(16);
+        std::vector<std::string> ids;
+        for(unsigned i=0;i<3;++i)ids.push_back(QueueWork(f,plan));
+        const auto cursor_key="remote_work_cursor:"+KeyId(f.alice.public_key);
+        {
+            Service service(f.root);
+            auto hold=Object();hold.pushKV("tool","run-static");hold.pushKV("package",busy);hold.pushKV("payload_hex","736c656570");
+            std::vector<std::string> secrets;
+            for(unsigned i=0;i<16;++i){
+                auto r=Object();r.pushKV("op","prepare");r.pushKV("grant",grant);r.pushKV("context",f.Context());r.pushKV("request",hold);
+                const auto p=service.Handle(r);Check(Boolean(p,"ok"),p.write().c_str());secrets.push_back(Text(p,"secret"));
+            }
+            // Fill the queue just after a pass, then enable remote work for the next pass.
+            WaitMaintenance(f,f.db.Meta("maintenance_at"));
+            const auto tick=f.db.Meta("maintenance_at");
+            std::string refusal;
+            for(const auto& secret:secrets){
+                auto r=Object();r.pushKV("op","execute");r.pushKV("secret",secret);r.pushKV("context",f.Context());r.pushKV("request",hold);
+                const auto out=service.Handle(r);
+                if(!Boolean(out,"ok")){refusal=Text(out,"error");break;}
+            }
+            Check(refusal=="SEC_JOB_QUEUE_LIMIT","fixture did not fill the job queue");
+            EnableRemoteWork(f,plan);
+            WaitFor([&]{return f.db.Meta("maintenance_at")!=tick||!f.db.Meta("maintenance_error").empty();},
+                    "maintenance did not run with a full job queue",4000);
+            const auto error=f.db.Meta("maintenance_error");
+            Check(error.empty(),("full job queue failed the maintenance pass: "+error).c_str());
+            Check(f.db.Meta(cursor_key).empty(),"scan moved its cursor past work the full queue did not take");
+            for(const auto& id:ids)Check(!WorkStarted(f,id),"remote work started while local jobs held the queue");
+        }
+        // A restart drops the queued local jobs; the deferred work then runs.
+        Service service(f.root);
+        WaitFor([&]{return std::all_of(ids.begin(),ids.end(),[&](const std::string& id){return WorkStarted(f,id);});},
+                "deferred remote work did not run",8000);
+    });
+#endif
     h.Test("mesh-owner-consent-and-untrusted-artifact-denial",[&]{
         Fixture f;
         auto grant=f.Grant();Reject([&]{MeshExport(f.db,grant,NowMs());},"SEC_MESH_PRIVATE_KIND");
