@@ -739,6 +739,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_sendall.py --descriptors',
     'wallet_bcp1_pool_slot_unique.py --descriptors',
     'wallet_pq_sigop_fee.py',
+    'wallet_pq_psbt_leaf_preference.py',
     'wallet_p2mr_locked_key_lookup.py --descriptors',
     'wallet_locked_funding.py --descriptors',
     'wallet_locked_funding_more.py --descriptors',

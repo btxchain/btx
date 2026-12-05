@@ -850,6 +850,7 @@ public:
      * @param[out] n_signed the number of inputs signed by this wallet
      * @param[in] finalize whether to create the final scriptSig or scriptWitness if possible
      * @param[in] htlc_presign sign a selected htlc_sha256 claim leaf before its preimage is known
+     * @param[in] preferred_pq_signing_algo P2MR leaf preference for inputs with no selected leaf, as in SignTransaction
      * return error
      */
     std::optional<common::PSBTError> FillPSBT(PartiallySignedTransaction& psbtx,
@@ -863,7 +864,8 @@ public:
                   bilingual_str* error_detail = nullptr,
                   P2MRTimelockAdjustment* timelock_adjustment = nullptr,
                   const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare = {},
-                  bool htlc_presign = false) const;
+                  bool htlc_presign = false,
+                  std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt) const;
 
     /**
      * Submit the transaction to the node's mempool and then relay to peers.
