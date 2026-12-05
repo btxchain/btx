@@ -8,11 +8,13 @@
 
 #include <checkqueue.h>
 #include <clientversion.h>
+#include <common/args.h>
 #include <consensus/amount.h>
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <init.h>
 #include <kernel/mempool_options.h>
 #include <key.h>
 #include <policy/policy.h>
@@ -1218,6 +1220,32 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
     CheckIsNotStandard(t, "dust-nonanchor");
     g_mempool_opts.permitephemeral_send = true;
     CheckIsStandard(t);
+}
+
+BOOST_AUTO_TEST_CASE(datacarriercost_help_default)
+{
+    // -help must print the -datacarriercost default in the unit the option is
+    // parsed in (vbytes per data byte), so passing the printed default back
+    // leaves the data weight at DEFAULT_WEIGHT_PER_DATA_BYTE.
+    const std::string help{m_node.args->GetHelpMessage()};
+    const size_t entry{help.find("  -datacarriercost\n")};
+    BOOST_REQUIRE(entry != std::string::npos);
+    const size_t entry_end{help.find("\n\n", entry)};
+    const std::string marker{"(default:"};
+    const size_t marker_pos{help.find(marker, entry)};
+    BOOST_REQUIRE(marker_pos < entry_end);
+    const size_t value_begin{help.find_first_not_of(" \n", marker_pos + marker.size())};
+    const size_t value_end{help.find(')', value_begin)};
+    BOOST_REQUIRE(value_end < entry_end);
+    const std::string printed_default{help.substr(value_begin, value_end - value_begin)};
+
+    const unsigned int saved_weight{::g_weight_per_data_byte};
+    ArgsManager args;
+    args.ForceSetArg("-datadir", fs::PathToString(m_path_root));
+    args.ForceSetArg("-datacarriercost", printed_default);
+    BOOST_CHECK(AppInitParameterInteraction(args));
+    BOOST_CHECK_EQUAL(::g_weight_per_data_byte, DEFAULT_WEIGHT_PER_DATA_BYTE);
+    ::g_weight_per_data_byte = saved_weight;
 }
 
 BOOST_AUTO_TEST_CASE(max_standard_legacy_sigops)
