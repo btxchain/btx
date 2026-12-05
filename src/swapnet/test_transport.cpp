@@ -135,6 +135,7 @@ int main() {
     assert(!t.Receive(1,"swhello","2:"+network,3000));
     assert(t.Receive(1,"swprov","{}",4000));
     assert(t.TakeInbound()->command=="swprov");
+    assert(t.TakeOutboundForPeer(1)->command=="swhello");
     assert(t.Send(1,"swdir","{}"));
     assert(t.TakeOutboundForPeer(1)->command=="swdir");
     assert(t.Receive(1,"swdget","{}",4500));
