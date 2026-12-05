@@ -1191,6 +1191,15 @@ static bool IsHTLCSha256ClaimLeaf(Span<const unsigned char> script)
     return ParseP2MRHTLCSha256Leaf(script, hash, algo, pubkey);
 }
 
+/** Leaves that start with <32-byte template hash> OP_CHECKTEMPLATEVERIFY. */
+static bool IsP2MRCTVLeaf(P2MRLeafType type)
+{
+    return type == P2MRLeafType::CTV_ONLY ||
+           type == P2MRLeafType::CTV_CSFS_ONLY ||
+           type == P2MRLeafType::CTV_CHECKSIG ||
+           type == P2MRLeafType::CTV_MULTISIG;
+}
+
 static bool SignP2MR(const SigningProvider& provider,
                      const BaseSignatureCreator& creator,
                      const WitnessV2P2MR& output,
@@ -1261,6 +1270,15 @@ static bool SignP2MR(const SigningProvider& provider,
 
         P2MRLeafInfo leaf_info;
         if (!ExtractP2MRLeafInfo(script, leaf_info)) continue;
+
+        // A CTV leaf can only spend the transaction it commits to. Unless the
+        // caller selected it or it is the only known leaf, do not let a leaf
+        // whose template does not match this transaction shadow the others.
+        if (IsP2MRCTVLeaf(leaf_info.type) && sigdata.p2mr_leaf_script.empty() &&
+            sigdata.p2mr_spenddata.scripts.size() > 1 &&
+            !creator.Checker().CheckCTVHash(leaf_info.ctv_hash)) {
+            continue;
+        }
 
         const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, script);
         const std::vector<unsigned char> script_bytes(script.begin(), script.end());
