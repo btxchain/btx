@@ -938,6 +938,58 @@ BOOST_AUTO_TEST_CASE(importdepositpool_watchonly)
     RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
+BOOST_AUTO_TEST_CASE(importdepositpool_result_matches_help)
+{
+    // One solvable pubkey entry and two address-only entries.
+    const auto seed = MasterSeedFromDerivation();
+    UniValue pool(UniValue::VARR);
+    UniValue solvable_entry(UniValue::VOBJ);
+    solvable_entry.pushKV("index", 0);
+    solvable_entry.pushKV("pubkey", HexStr(DeriveMlDsa(seed, bcp1::BRANCH_DEPOSIT, /*index=*/0).GetPubKey()));
+    pool.push_back(solvable_entry);
+    for (const uint32_t index : {1U, 2U}) {
+        pool.push_back(P2MRAddressFromMlDsaKey(DeriveMlDsa(seed, bcp1::BRANCH_DEPOSIT, index)));
+    }
+
+    auto wallet = MakeWatchOnlyDescriptorWallet(*this, "bcp1-pool-help");
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    AddWallet(context, wallet);
+
+    UniValue params(UniValue::VARR);
+    params.push_back(pool);
+    JSONRPCRequest req = WalletRpc(context, params);
+    // Check the result against its documentation in every build type, as
+    // debug builds and the functional tests do.
+    const bool doc_check{gArgs.GetBoolArg("-rpcdoccheck", DEFAULT_RPC_DOC_CHECK)};
+    gArgs.ForceSetArg("-rpcdoccheck", "1");
+    UniValue result;
+    BOOST_CHECK_NO_THROW(result = importdepositpool().HandleRequest(req));
+    gArgs.ForceSetArg("-rpcdoccheck", doc_check ? "1" : "0");
+    BOOST_REQUIRE(result.isObject());
+
+    BOOST_CHECK_EQUAL(result["imported"].getInt<int>(), 3);
+    BOOST_CHECK_EQUAL(result["address_only"].getInt<int>(), 2);
+    BOOST_CHECK(!result["solvable"].get_bool());
+    BOOST_CHECK(result["warning"].isStr());
+
+    // help importdepositpool must name every returned key with the type returned.
+    const std::string help{importdepositpool().ToString()};
+    for (const std::string& key : result.getKeys()) {
+        const UniValue& value{result[key]};
+        const std::string type{value.isBool() ? "(boolean" : value.isNum() ? "(numeric" : value.isStr() ? "(string" : "(json"};
+        const size_t pos{help.find("\"" + key + "\" : ")};
+        BOOST_CHECK_MESSAGE(pos != std::string::npos, strprintf("help importdepositpool does not document \"%s\"", key));
+        if (pos == std::string::npos) continue;
+        const std::string line{help.substr(pos, help.find('\n', pos) - pos)};
+        BOOST_CHECK_MESSAGE(line.find(type) != std::string::npos,
+                            strprintf("help importdepositpool documents %s, but the RPC returned %s", line, value.write()));
+    }
+
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
+
 BOOST_AUTO_TEST_CASE(finalizeexternalsign_rejects_corrupt_signature)
 {
     const auto seed = MasterSeedFromDerivation();
