@@ -7,7 +7,7 @@ Transport::Transport(std::string network, bool enabled): m_network(std::move(net
         throw std::invalid_argument("SwapNet requires an exact genesis hash");
 }
 bool Transport::KnownCommand(const std::string& c) {
-    return c=="swhello"||c=="swget"||c=="swprov"||c=="swrfq"||c=="swquote"||c=="swterms"||c=="swreceipt"||c=="swcap"||c=="swoget"||c=="swopage"||c=="swoffer"||c=="sworeq";
+    return c=="swhello"||c=="swget"||c=="swprov"||c=="swrfq"||c=="swquote"||c=="swterms"||c=="swreceipt"||c=="swcap"||c=="swoget"||c=="swopage"||c=="swoffer"||c=="sworeq"||c=="swdget"||c=="swdir"||c=="swrget"||c=="swref";
 }
 void Transport::SetEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(m_mutex);m_enabled=enabled;

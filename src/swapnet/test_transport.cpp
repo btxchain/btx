@@ -135,6 +135,11 @@ int main() {
     assert(!t.Receive(1,"swhello","2:"+network,3000));
     assert(t.Receive(1,"swprov","{}",4000));
     assert(t.TakeInbound()->command=="swprov");
+    assert(t.Send(1,"swdir","{}"));
+    assert(t.TakeOutboundForPeer(1)->command=="swdir");
+    assert(t.Receive(1,"swdget","{}",4500));
+    assert(t.TakeInbound()->command=="swdget");
+    assert(!t.Send(1,"swunknown","{}"));
     assert(!t.Receive(1,"swprov",std::string(65537,'x'),5000));
     assert(!t.Receive(1,"walletpass","{}",5000));
     for(int i=0;i<500;++i)t.Receive(1,"swrfq","{}",6000);
