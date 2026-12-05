@@ -1205,6 +1205,9 @@ void PersistAfterMutation(
     std::lock_guard config_lock{g_mutex};
     if (!g_persist_enabled || g_persist_path.empty()) return;
     std::lock_guard worker_lock{g_persist_worker_mutex};
+    // A failed worker has exited and never drains the queue again. Do not
+    // grow it until restart; Flush/ClosePersistence report the stored error.
+    if (!g_persist_worker_error.empty()) return;
     g_persist_pending.push_back(attestation);
     ++g_persist_queued;
     g_persist_worker_cv.notify_all();
@@ -1263,13 +1266,18 @@ void StartPersistenceWorker(const fs::path& path)
                 std::lock_guard lock{g_persist_worker_mutex};
                 g_persist_completed += batch.size();
                 if (!ok && g_persist_worker_error.empty()) {
-                    g_persist_worker_error = std::move(error);
+                    g_persist_worker_error = error;
                 }
             }
             g_persist_worker_cv.notify_all();
             // Never process a later record after a failed DB sync: doing so
             // could checkpoint away the only WAL copy of the failed batch.
-            if (!ok) return;
+            if (!ok) {
+                LogWarning("MatMul attestation persistence stopped until "
+                           "restart: %s\n",
+                           error);
+                return;
+            }
         }
     }};
 }
@@ -2223,6 +2231,12 @@ bool FlushPersistence(std::string& error)
         target = g_persist_queued;
     }
     return WaitForPersistenceTarget(path, target, error);
+}
+
+size_t PersistencePendingForTest()
+{
+    std::lock_guard lock{g_persist_worker_mutex};
+    return g_persist_pending.size();
 }
 
 HistoricalReverifyAdmit TryAdmitHistoricalReverify(

@@ -246,6 +246,7 @@ void ClosePersistence();
 [[nodiscard]] bool PersistenceEnabled();
 /** Synchronize queued records and checkpoint the bounded WAL (no-op if closed). */
 bool FlushPersistence(std::string& error);
+[[nodiscard]] size_t PersistencePendingForTest();
 
 /**
  * Historical ExactReplay re-verify budget (authority serve path).
