@@ -359,8 +359,6 @@ class Coordinator:
         if s['role']=='responder' and 'claim_template' not in s:
             s['claim_template']=incoming_driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
             rev=self._save(sid,s,rev)
-        self.authority.check(s['grant_id'],agr.id,kind='fund',asset=own.asset,amount_atoms=own.amount_atoms,
-                             fee_atoms=s['max_local_fee_atoms'],funding_script=own.lock_commitment)
         # The operation WAL is the recovery authority if a crash happened after a
         # signed transaction was committed but before its session pointer was saved.
         prior=[o for o in self.journal.operations(sid,private=True) if o['kind']=='fund' and o['asset']==own.asset]
@@ -390,6 +388,11 @@ class Coordinator:
                     else:
                         funded=None
             else:
+                # Only new funding needs live funding authority. A lock that is
+                # already on chain is adopted and given its refund even after the
+                # grant or mandate has expired or been revoked.
+                self.authority.check(s['grant_id'],agr.id,kind='fund',asset=own.asset,amount_atoms=own.amount_atoms,
+                                     fee_atoms=s['max_local_fee_atoms'],funding_script=own.lock_commitment)
                 funded=driver.prepare_funding(sid,own,s['keys']['refund'],s['reservation_id'],s['max_local_fee_atoms'])
         # No broadcast until BOTH immutable funding and refund records are durable.
         # An adopted output has no new funding transaction to persist or broadcast.
