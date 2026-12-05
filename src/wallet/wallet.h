@@ -832,8 +832,10 @@ public:
 
     /** Fetch the inputs and sign with SIGHASH_ALL. */
     bool SignTransaction(CMutableTransaction& tx, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    /** Sign the tx given the input coins and sighash. */
-    bool SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum = nullptr, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt, bool adjust_timelocks = true, P2MRTimelockAdjustment* timelock_adjustment = nullptr) const;
+    /** Sign the tx given the input coins and sighash.
+     *  slhdsa_fips205_mode selects the SLH-DSA signature mode. std::nullopt
+     *  uses the mode the next block requires (SlhdsaFips205ForNextBlock()). */
+    bool SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum = nullptr, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt, bool adjust_timelocks = true, P2MRTimelockAdjustment* timelock_adjustment = nullptr, std::optional<bool> slhdsa_fips205_mode = std::nullopt) const;
     SigningResult SignMessage(const MessageSignatureFormat format, const std::string& message, const CTxDestination& address, std::string& str_sig) const;
 
     /**
