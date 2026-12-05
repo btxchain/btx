@@ -16549,8 +16549,9 @@ void CheckHtlcSpendOutputOrThrow(CWallet& wallet, const CTxOut& out, CAmount fee
 // wallet FillPSBT path cannot route to a signer — we locate the single leaf key directly instead.
 [[nodiscard]] FlatSigningProvider LeafKeyProviderOrThrow(CWallet& wallet,
                                                          const std::vector<unsigned char>& leaf_pubkey,
-                                                         const std::string& role)
+                                                         const std::string& role) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
+    AssertLockHeld(wallet.cs_wallet);
     FlatSigningProvider provider;
     for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
         auto* desc_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
@@ -16576,9 +16577,15 @@ void CheckHtlcSpendOutputOrThrow(CWallet& wallet, const CTxOut& out, CAmount fee
                                                           bool& complete_out,
                                                           const std::string& context)
 {
-    EnsureWalletIsUnlocked(*pwallet);
-
-    const FlatSigningProvider provider = LeafKeyProviderOrThrow(*pwallet, leaf_pubkey, role);
+    // Hold cs_wallet across the unlock check and the key copy, as FillPSBT and
+    // signrawtransactionwithwallet do. The descriptor managers may only be walked
+    // under it, and taking it first keeps the lock order cs_wallet -> cs_desc_man
+    // that walletpassphrase and walletlock use.
+    const FlatSigningProvider provider = [&] {
+        LOCK(pwallet->cs_wallet);
+        EnsureWalletIsUnlocked(*pwallet);
+        return LeafKeyProviderOrThrow(*pwallet, leaf_pubkey, role);
+    }();
 
     const int next_height = pwallet->chain().getHeight().value_or(-1) + 1;
     const bool slhdsa_fips205 = Params().GetConsensus().IsShieldedC002Active(next_height);
