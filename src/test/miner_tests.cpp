@@ -946,6 +946,8 @@ void MinerTestingSetup::TestBasicMining(const CScript& scriptPubKey, const std::
             }
             BOOST_CHECK(has_parent);
             BOOST_CHECK(!has_child);
+            // It is not the coinbase-only fallback, so getblocktemplate caches it.
+            BOOST_CHECK(!block_template->isMempoolValidationFallback());
         }
 
         // Delete the dummy blocks again.
