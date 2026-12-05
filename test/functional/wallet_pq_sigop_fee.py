@@ -7,8 +7,10 @@
 Relay policy charges a transaction max(weight, sigop cost * -bytespersigop).
 One SLH-DSA checksig is 500 sigops (10,000 vbytes at the default 20) and a
 2-of-3 ML-DSA multisig leaf is 1,050 sigops (21,000 vbytes), both more than
-the input's weight. The node runs with -corepolicy=0 so that the release
-relay floor of 1 sat/vB applies, as on mainnet.
+the input's weight. A watch-only coordinator sizes such an input from the
+committed leaves and must count their sigops too. The node runs with
+-corepolicy=0 so that the release relay floor of 1 sat/vB applies, as on
+mainnet.
 """
 from decimal import Decimal
 
@@ -115,6 +117,37 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.fund(slh_multi, 3)
         txid = slh_multi.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
         self.check_rate(txid, 5)
+        self.mine()
+
+        self.log.info("Watch-only coordinator of a 2-of-3 ML-DSA multisig: the funded PSBT relays at 1 sat/vB")
+        cosigners = []
+        keys = []
+        for i in range(3):
+            node.createwallet(wallet_name=f"cosigner_{i}")
+            cosigners.append(node.get_wallet_rpc(f"cosigner_{i}"))
+            keys.append(cosigners[i].exportpqkey(cosigners[i].getnewaddress())["key"])
+        node.createwallet(wallet_name="coordinator", disable_private_keys=True, blank=True)
+        coordinator = node.get_wallet_rpc("coordinator")
+        address = coordinator.addpqmultisigaddress(2, keys, "", True)["address"]
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        utxo = coordinator.listunspent()[0]
+        # An explicit 1 sat/vB, then the default fallback fee (also 1 sat/vB).
+        for options in ({"fee_rate": 1}, {}):
+            funded = coordinator.walletcreatefundedpsbt(
+                inputs=[{"txid": utxo["txid"], "vout": utxo["vout"]}],
+                outputs=[{receiver.getnewaddress(): Decimal("0.5")}],
+                options={"add_inputs": False, "changeAddress": address, **options})
+            psbt = coordinator.walletprocesspsbt(funded["psbt"], sign=False, bip32derivs=True, finalize=False)["psbt"]
+            signed = [cosigner.walletprocesspsbt(psbt)["psbt"] for cosigner in cosigners[:2]]
+            final = node.finalizepsbt(node.combinepsbt(signed))
+            assert final["complete"]
+            result = node.testmempoolaccept([final["hex"]])[0]
+            assert result["allowed"], result.get("reject-reason")
+            paid = Decimal(result["fees"]["base"]) * 100_000_000 / result["vsize"]
+            self.log.info(f"  {options or 'fallback fee'}: vsize {result['vsize']}, paid {paid:.3f} sat/vB")
+            assert_greater_than_or_equal(paid, 1)
+            assert paid < Decimal("1.02"), f"overpaid: {paid}"
 
 
 if __name__ == "__main__":

@@ -168,14 +168,15 @@ static bool AllowWatchOnlyP2MRSizingFallback(
     return coin_control && coin_control->fAllowWatchOnly;
 }
 
-int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, bool can_grind_r, const CCoinControl* coin_control)
+int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, bool can_grind_r, const CCoinControl* coin_control, unsigned int bytes_per_sigop)
 {
     if (!provider) return -1;
 
     if (IsP2MROutput(txout.scriptPubKey)) {
         if (!HasGenericP2MRSigningPath(txout.scriptPubKey, *provider)) return -1;
-        const auto weight{CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *provider)};
-        return weight ? static_cast<int>(GetVirtualTransactionSize(*weight, 0, 0)) : -1;
+        int64_t sigop_cost{0};
+        const auto weight{CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *provider, &sigop_cost)};
+        return weight ? static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, bytes_per_sigop)) : -1;
     }
 
     if (const auto desc = InferDescriptor(txout.scriptPubKey, *provider)) {
@@ -210,8 +211,8 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet, 
         }
         if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
             HasGenericP2MRSigningPath(txout.scriptPubKey, *signing_provider)) {
-            if (const auto weight = CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *signing_provider)) {
-                return static_cast<int>(GetVirtualTransactionSize(*weight, 0, 0));
+            if (const auto weight = CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *signing_provider, &sigop_cost)) {
+                return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
             }
         }
         return -1;
@@ -251,7 +252,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
         }
         if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
             HasGenericP2MRSigningPath(txo.scriptPubKey, *signing_provider)) {
-            const auto maximum_weight = CalculateMaximumP2MRInputWeight(txo.scriptPubKey, *signing_provider);
+            const auto maximum_weight = CalculateMaximumP2MRInputWeight(txo.scriptPubKey, *signing_provider, &sigop_cost);
             if (!maximum_weight) return {};
             return maximum_weight;
         }
@@ -442,7 +443,7 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
         }
 
         if (input_bytes == -1) {
-            input_bytes = CalculateMaximumSignedInputSize(txout, outpoint, &coin_control.m_external_provider, can_grind_r, &coin_control);
+            input_bytes = CalculateMaximumSignedInputSize(txout, outpoint, &coin_control.m_external_provider, can_grind_r, &coin_control, BytesPerSigOp(&wallet));
         }
 
         if (input_bytes == -1) {
