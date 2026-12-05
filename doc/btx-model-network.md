@@ -271,7 +271,7 @@ Escrow reuses existing P2MR templates only — no new opcode:
 - Contributor lot: `mr(cltv_multi_pq(locktime,m,keys…),refund(height,refund_key))`
 - Staged winner payout: `mr(htlc_sha256(hash,claimant),refund(height,original_refund_key))`
 
-This tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`). Bounty
+This tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`). Bounty
 coordination shipped in **v0.34.7** and continues here on the isolated
 helper; the wallet still signs every spend. See
 [doc/bounties.md](bounties.md) and
