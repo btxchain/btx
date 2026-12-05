@@ -24,6 +24,8 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoin
 struct TxSize {
     int64_t vsize{-1};
     int64_t weight{-1};
+    //! Witness sigop cost of the P2MR leaves the wallet will sign
+    int64_t sigop_cost{-1};
 };
 
 /** Calculate the size of the transaction using CoinControl to determine

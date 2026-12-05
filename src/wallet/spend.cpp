@@ -303,7 +303,7 @@ TxSize CalculateMaximumSignedTxSize(const CTransaction &tx, const CWallet *walle
     // (an SLH-DSA checksig alone is 500 * 20 = 10,000 vbytes under default
     // policy), so the mempool vsize of a P2MR spend is often set by its sigops,
     // not its weight. Size the fee for the same vsize the mempool will use.
-    return TxSize{GetVirtualTransactionSize(weight, sigop_cost, BytesPerSigOp(wallet)), weight};
+    return TxSize{GetVirtualTransactionSize(weight, sigop_cost, BytesPerSigOp(wallet)), weight, sigop_cost};
 }
 
 TxSize CalculateMaximumSignedTxSize(const CTransaction &tx, const CWallet *wallet, const CCoinControl* coin_control)
@@ -1620,6 +1620,14 @@ static util::Result<CreatedTransactionResult> CreateTransactionInternal(
     // Give up if change keypool ran out and change is required
     if (scriptChange.empty() && change_pos) {
         return util::Error{error};
+    }
+
+    // The mempool refuses a transaction over MAX_STANDARD_TX_SIGOPS_COST. An
+    // SLH-DSA CHECKSIGADD alone costs 5,000, so P2MR multisig inputs reach it
+    // far below the weight limit. Signing does not change the count, so check
+    // it before signing.
+    if (tx_sizes.sigop_cost > MAX_STANDARD_TX_SIGOPS_COST) {
+        return util::Error{_("Transaction has too many signature operations to relay. Please spend fewer inputs at a time")};
     }
 
     if (sign && !wallet.SignTransaction(txNew, coin_control.m_preferred_pq_signing_algo)) {
