@@ -39,8 +39,8 @@
 #endif
 #endif
 
-#if defined(ENABLE_X86_SHANI)
-#include <compat/cpuid.h> // GetCPUID / HAVE_GETCPUID (runtime SHA-NI detection)
+#if defined(ENABLE_X86_SHANI) || defined(ENABLE_AVX2)
+#include <compat/cpuid.h> // GetCPUID / GetXGETBV / HAVE_GETCPUID (runtime SHA-NI and AVX2 detection)
 #endif
 
 #if defined(ENABLE_ARM_SHANI)
@@ -204,6 +204,29 @@ bool UseXof4Shani()
 #endif
 
 #if defined(ENABLE_AVX2)
+bool RuntimeX86Avx2Available()
+{
+    // Runtime CPUID gate: ENABLE_AVX2 only means the compiler can build
+    // sha256_xof_avx2.cpp. The CPU running the binary may lack AVX2 (e.g. Sandy
+    // Bridge, AVX-less Pentium/Celeron, generic VM CPU models), or the OS may
+    // not save YMM state, and Transform8x41 would then #UD. Same OSXSAVE
+    // (leaf-1 ecx bit 27), XCR0 XMM|YMM and leaf-7 AVX2 (ebx bit 5) probe as
+    // DenseHaveAvx2 in matmul_v4_rc_freivalds_sampled.cpp.
+#if defined(HAVE_GETCPUID)
+    uint32_t eax, ebx, ecx, edx;
+    GetCPUID(1, 0, eax, ebx, ecx, edx);
+    const bool have_osxsave = (ecx >> 27) & 1;
+    if (!have_osxsave) return false;
+    uint32_t xcr0_lo, xcr0_hi;
+    GetXGETBV(xcr0_lo, xcr0_hi);
+    if ((xcr0_lo & 6) != 6) return false;
+    GetCPUID(7, 0, eax, ebx, ecx, edx);
+    return (ebx >> 5) & 1;
+#else
+    return false;
+#endif
+}
+
 void XofBlock41x8Avx2(const uint8_t seed_bytes[32], uint8_t domain, uint64_t block0,
                       uint8_t hashes[8][32])
 {
@@ -239,7 +262,7 @@ bool UseXof8Avx2()
     if (const char* env = std::getenv("BTX_BMX4_XOF8_AVX2")) {
         if (env[0] == '0' && env[1] == '\0') return false;
     }
-    static const bool ok = Xof8Avx2SelfTest();
+    static const bool ok = RuntimeX86Avx2Available() && Xof8Avx2SelfTest();
     return ok;
 }
 #endif

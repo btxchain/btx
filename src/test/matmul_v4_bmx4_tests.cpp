@@ -940,6 +940,30 @@ BOOST_AUTO_TEST_CASE(portable_xof_matches_streaming)
     }
 }
 
+BOOST_AUTO_TEST_CASE(xof_dispatch_respects_host_cpu_features)
+{
+    // ExpandMantissaStream and ExpandScaleStream pick the x86 SHA-NI XOF, then
+    // the AVX2 multibuffer, then the scalar XOF. Each fast path must check the
+    // running CPU and OS, not only the build flags: on an x86 CPU with neither
+    // SHA-NI nor usable AVX2 (e.g. under qemu-x86_64 -cpu Westmere) the AVX2
+    // self-test used to execute YMM code and the process died with SIGILL.
+    // Whichever path the host takes, both streams must equal the references
+    // built from the scalar XOF (the portable mantissa schedule and the
+    // block-parallel scale schedule). Sizes stay small enough for an emulator.
+    const uint256 seed = ParseUint256("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
+    for (size_t n : {size_t{1}, size_t{255}, size_t{256}, size_t{4099}}) {
+        std::vector<int8_t> mant(n), mant_ref(n);
+        bx::ExpandMantissaStream(seed, n, mant.data());
+        bx::ExpandMantissaStreamPortable(seed, n, mant_ref.data());
+        BOOST_CHECK(mant == mant_ref);
+    }
+    const size_t scale_count = (size_t{1} << 20) + 3;
+    std::vector<uint8_t> scale(scale_count), scale_ref(scale_count);
+    bx::ExpandScaleStream(seed, scale_count, scale.data());
+    bx::ExpandScaleStreamParallel(seed, scale_count, scale_ref.data(), /*threads=*/2);
+    BOOST_CHECK(scale == scale_ref);
+}
+
 BOOST_AUTO_TEST_CASE(streaming_digest_matches_serialized)
 {
     const uint32_t n = 64;
