@@ -6079,6 +6079,68 @@ BOOST_FIXTURE_TEST_CASE(dumptxoutset_succeeds_on_default_node_after_pool_disable
     BOOST_CHECK_EQUAL(closed_pin->GetHex().size(), 64U);
 }
 
+BOOST_FIXTURE_TEST_CASE(chainstatemanager_refuses_closed_snapshot_section_with_tables, ShieldedPoolClosedStartupSetup)
+{
+    ChainstateManager& chainman = *Assert(m_node.chainman);
+    // Every count below is zero, so the section has no payload.
+    const fs::path shielded_section_path{m_args.GetDataDirNet() / "closed_section_tables.dat"};
+    {
+        AutoFile outfile{fsbridge::fopen(shielded_section_path, "wb")};
+        BOOST_REQUIRE(!outfile.IsNull());
+        BOOST_REQUIRE_EQUAL(outfile.fclose(), 0);
+    }
+
+    LOCK(::cs_main);
+    const CBlockIndex* const tip{chainman.ActiveTip()};
+    BOOST_REQUIRE(tip != nullptr);
+    BOOST_REQUIRE(chainman.GetConsensus().IsShieldedPoolDisabled(tip->nHeight));
+    BOOST_REQUIRE(!chainman.HasShieldedState());
+    const auto closed_pin{chainman.ComputeClosedShieldedSnapshotStatePin()};
+    BOOST_REQUIRE(closed_pin.has_value());
+    const auto load_section = [&](const node::ShieldedSnapshotSectionHeader& header)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main) -> util::Result<void> {
+        AutoFile infile{fsbridge::fopen(shielded_section_path, "rb")};
+        BOOST_REQUIRE(!infile.IsNull());
+        return chainman.LoadShieldedSnapshotSection(
+            infile, header, tip,
+            ChainstateManager::ShieldedSnapshotPinPolicy{
+                .required_pin = closed_pin,
+                .persist_accepted_pin = true,
+            });
+    };
+
+    // The closed pin is a compiled constant, so it does not cover these
+    // tables. IsClosedFrozenSection() accepts each header.
+    node::ShieldedSnapshotSectionHeader forged_velocity;
+    forged_velocity.m_unshield_velocity.RecordBlock(tip->nHeight, COIN);
+    node::ShieldedSnapshotSectionHeader forged_registry_roots;
+    forged_registry_roots.m_account_registry_roots = {uint256::ONE};
+    node::ShieldedSnapshotSectionHeader forged_recent_counts;
+    forged_recent_counts.m_recent_output_counts = {0};
+    const std::vector<std::pair<node::ShieldedSnapshotSectionHeader, std::string>> refused{
+        {forged_velocity, "forged section refused"},
+        {forged_registry_roots, "forged section refused"},
+        // The recent-output window check refuses this one first.
+        {forged_recent_counts, "recent output-count entries"},
+    };
+    for (const auto& [header, expected_error] : refused) {
+        BOOST_REQUIRE(header.IsClosedFrozenSection());
+        const auto result{load_section(header)};
+        BOOST_CHECK(!result);
+        BOOST_CHECK(util::ErrorString(result).original.find(expected_error) != std::string::npos);
+        // The rollback leaves the node without shielded state, as before.
+        BOOST_CHECK(!chainman.HasShieldedState());
+        BOOST_CHECK_EQUAL(chainman.GetShieldedUnshieldVelocityWindowTotal(tip->nHeight, 1), 0);
+    }
+
+    // The default header is what the closed dumper writes. It still loads.
+    BOOST_REQUIRE(load_section(node::ShieldedSnapshotSectionHeader{}));
+    BOOST_CHECK(chainman.HasShieldedState());
+    ShieldedUnshieldVelocity loaded_velocity;
+    BOOST_REQUIRE(chainman.ReadShieldedUnshieldVelocity(loaded_velocity));
+    BOOST_CHECK(loaded_velocity.Empty());
+}
+
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_force_shielded_state_after_pool_disable, ShieldedPoolClosedForcedStateSetup)
 {
     ChainstateManager& chainman = *Assert(m_node.chainman);
