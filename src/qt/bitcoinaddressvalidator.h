@@ -23,7 +23,7 @@ public:
     virtual State validate(QString &input, int &pos) const override;
 };
 
-/** BTX address widget validator, checks for a valid BTX address.
+/** BTX address widget validator, checks for a valid BTX (P2MR) address.
  */
 class BitcoinAddressCheckValidator : public BitcoinAddressEntryValidator
 {

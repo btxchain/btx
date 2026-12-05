@@ -8,7 +8,9 @@
 #include <wallet/coincontrol.h>
 #include <interfaces/chain.h>
 #include <interfaces/node.h>
+#include <key.h>
 #include <key_io.h>
+#include <pubkey.h>
 #include <qt/bitcoinamountfield.h>
 #include <qt/bitcoinunits.h>
 #include <qt/clientmodel.h>
@@ -25,6 +27,8 @@
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#include <qt/walletmodeltransaction.h>
+#include <script/script.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
@@ -103,6 +107,12 @@ void ConfirmSend(QString* text = nullptr, QMessageBox::StandardButton confirm_ty
     QTimer::singleShot(0, [text, confirm_type]{
         ConfirmSendAttempt(text, confirm_type);
     });
+}
+
+//! A P2MR payee that no wallet in these tests owns. BTX sends only to P2MR.
+CTxDestination P2MRPayee()
+{
+    return WitnessV2P2MR{uint256::ONE};
 }
 
 //! Send coins to address and return txid.
@@ -332,8 +342,8 @@ void TestGUI(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
     // Wallet model notifications are asynchronous; under sanitizers the initial
     // transaction table population can lag behind test setup.
     QTRY_COMPARE_WITH_TIMEOUT(transactionTableModel->rowCount({}), 105, 30000);
-    uint256 txid1 = SendCoins(*wallet.get(), sendCoinsDialog, PKHash(), 5 * COIN, /*rbf=*/false);
-    uint256 txid2 = SendCoins(*wallet.get(), sendCoinsDialog, PKHash(), 10 * COIN, /*rbf=*/true);
+    uint256 txid1 = SendCoins(*wallet.get(), sendCoinsDialog, P2MRPayee(), 5 * COIN, /*rbf=*/false);
+    uint256 txid2 = SendCoins(*wallet.get(), sendCoinsDialog, P2MRPayee(), 10 * COIN, /*rbf=*/true);
     // Transaction table model updates on a QueuedConnection, so process events to ensure it's updated.
     qApp->processEvents();
     QCOMPARE(transactionTableModel->rowCount({}), 107);
@@ -545,6 +555,54 @@ void TestGUIBumpFeeLocked(interfaces::Node& node, const std::shared_ptr<CWallet>
     QVERIFY(pq_wallet->IsLocked());
 }
 
+//! BTX sends only to P2MR. Other address types still decode, but the Send tab
+//! must refuse them: a transaction that pays one can never relay, yet the
+//! wallet would keep it and hold its inputs as spent.
+void TestGUISendRefusesNonP2MR(interfaces::Node& node, const std::shared_ptr<CWallet>& wallet)
+{
+    std::unique_ptr<const PlatformStyle> platformStyle(PlatformStyle::instantiate("other"));
+    MiniGUI mini_gui(node, platformStyle.get());
+    mini_gui.initModelForWallet(node, wallet, platformStyle.get());
+    WalletModel& walletModel = *mini_gui.walletModel;
+    QVBoxLayout* entries = mini_gui.sendCoinsDialog.findChild<QVBoxLayout*>("entries");
+    SendCoinsEntry* entry = qobject_cast<SendCoinsEntry*>(entries->itemAt(0)->widget());
+    QValidatedLineEdit* pay_to = entry->findChild<QValidatedLineEdit*>("payTo");
+    entry->findChild<BitcoinAmountField*>("payAmount")->setValue(1 * COIN);
+
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    const std::vector<CTxDestination> non_p2mr{
+        PKHash{pubkey},
+        ScriptHash{CScript{} << OP_TRUE},
+        WitnessV0KeyHash{pubkey},
+        WitnessV0ScriptHash{CScript{} << OP_TRUE},
+        WitnessV1Taproot{XOnlyPubKey{pubkey}},
+        WitnessUnknown{3, std::vector<unsigned char>(32, 0x01)},
+    };
+    for (const CTxDestination& dest : non_p2mr) {
+        const QString address{QString::fromStdString(EncodeDestination(dest))};
+        QVERIFY2(IsValidDestinationString(address.toStdString()), qPrintable(address));
+        QVERIFY2(!walletModel.validateAddress(address), qPrintable(address));
+
+        // The field turns invalid and the entry does not validate, so Send stops here.
+        pay_to->setText(address);
+        QVERIFY2(!pay_to->isValid(), qPrintable(address));
+        QVERIFY2(!entry->validate(node), qPrintable(address));
+
+        SendCoinsRecipient recipient;
+        recipient.address = address;
+        recipient.amount = 1 * COIN;
+        WalletModelTransaction transaction{QList<SendCoinsRecipient>{recipient}};
+        QCOMPARE(walletModel.prepareTransaction(transaction, CCoinControl{}).status, WalletModel::InvalidAddress);
+    }
+
+    // A P2MR payee still passes the same checks.
+    const QString p2mr_address{QString::fromStdString(EncodeDestination(P2MRPayee()))};
+    QVERIFY(walletModel.validateAddress(p2mr_address));
+    pay_to->setText(p2mr_address);
+    QVERIFY(pay_to->isValid());
+    QVERIFY(entry->validate(node));
+}
+
 void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
 {
     const std::shared_ptr<CWallet>& wallet = SetupLegacyWatchOnlyWallet(node, test);
@@ -584,7 +642,7 @@ void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
     timer.start(500);
 
     // Send tx and verify PSBT copied to the clipboard.
-    SendCoins(*wallet.get(), sendCoinsDialog, PKHash(), 5 * COIN, /*rbf=*/false, QMessageBox::Save);
+    SendCoins(*wallet.get(), sendCoinsDialog, P2MRPayee(), 5 * COIN, /*rbf=*/false, QMessageBox::Save);
     auto find_psbt_dlg = []() -> PSBTOperationsDialog * {
         for (QWidget* widget : QApplication::topLevelWidgets()) {
             if (widget->inherits("PSBTOperationsDialog")) {
@@ -626,6 +684,9 @@ void TestGUI(interfaces::Node& node)
 
     // Fee bump on a locked P2MR wallet, funded from the descriptor wallet
     TestGUIBumpFeeLocked(node, desc_wallet);
+
+    // The Send tab refuses non-P2MR payees
+    TestGUISendRefusesNonP2MR(node, desc_wallet);
 
     // Legacy watch-only wallet test
     // Verify PSBT creation.
