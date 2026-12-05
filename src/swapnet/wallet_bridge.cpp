@@ -9,7 +9,6 @@
 #include <script/signingprovider.h>
 #include <addresstype.h>
 #include <sync.h>
-#include <pqkey.h>
 #include <util/strencodings.h>
 #include <util/time.h>
 #include <wallet/rpc/util.h>
@@ -25,15 +24,7 @@ UniValue ImportHTLC(const JSONRPCRequest& request) {
     if(!w)throw JSONRPCError(RPC_WALLET_NOT_FOUND,"SwapNet wallet not found");
     const auto hash=request.params[0].get_str(), claim=request.params[1].get_str(), refund=request.params[2].get_str();
     const auto height=request.params[3].getInt<int64_t>();const auto address=request.params[4].get_str();
-    const auto lock_key=[](const std::string& key) {
-        if(key.size()==2624&&IsHex(key)) return true;
-        if(key.rfind("pk_slh(",0)==0&&key.size()==72&&key.back()==')') {
-            const std::string inner=key.substr(7,64);
-            return IsHex(inner)&&ParseHex(inner).size()==SLHDSA128S_PUBKEY_SIZE;
-        }
-        return false;
-    };
-    if(hash.size()!=64||!IsHex(hash)||!lock_key(claim)||!lock_key(refund)||height<1||height>=500000000)
+    if(hash.size()!=64||!IsHex(hash)||claim.size()!=2624||!IsHex(claim)||refund.size()!=2624||!IsHex(refund)||height<1||height>=500000000)
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid native HTLC terms");
     LOCK(w->cs_wallet);EnsureWalletIsUnlocked(*w);
     const auto dest=DecodeDestination(address);
@@ -46,8 +37,7 @@ UniValue ImportHTLC(const JSONRPCRequest& request) {
         auto keys=d->GetSigningProvider(script,true);if(!keys)continue;
         for(const auto& [pub,key]:keys->pq_keys) {
             const auto hex=HexStr(pub);
-            const std::string rendered=pub.size()==SLHDSA128S_PUBKEY_SIZE?"pk_slh("+hex+")":hex;
-            if(key.IsValid()&&(rendered==claim||rendered==refund)){provider.pq_keys.emplace(pub,key);found=true;}
+            if(key.IsValid()&&(hex==claim||hex==refund)){provider.pq_keys.emplace(pub,key);found=true;}
         }
     }
     if(!found)throw JSONRPCError(RPC_WALLET_ERROR,"Owned key does not match either signed contract branch");

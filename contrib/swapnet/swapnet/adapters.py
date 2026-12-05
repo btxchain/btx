@@ -12,25 +12,6 @@ from .bitcoin import htlc_script,p2wsh,p2wsh_address,Transaction
 from .machine import LegObservation
 
 COIN=100_000_000
-_ML_DSA_KEY=re.compile(r'[0-9a-f]{2624}')
-_SLH_KEY=re.compile(r'pk_slh\([0-9a-f]{64}\)')
-
-def btx_lock_key(key):
-    """The key form inside a BTX HTLC branch, or None when the string is not one."""
-    if type(key) is str and _ML_DSA_KEY.fullmatch(key):
-        return 'ml-dsa-44'
-    if type(key) is str and _SLH_KEY.fullmatch(key):
-        return 'slh-dsa-128s'
-    return None
-
-def require_new_btx_lock(asset_id, *keys):
-    """A new agreement on a BTX leg names SLH-DSA keys. An open ML-DSA lock stays readable."""
-    from .assets import Asset
-    if Asset.parse(asset_id).family != 'btx':
-        return
-    for key in keys:
-        require(btx_lock_key(key)=='slh-dsa-128s','BTX_PQ_KEY',
-                'A new BTX lock uses an SLH-DSA-128s key written pk_slh(...). An ML-DSA-44 lock that is already open can still be watched, claimed, and refunded.')
 
 def create_funded_psbt(caller, inputs, outputs, locktime, options, bip32derivs, *, request_v0, legacy_options=False):
     """Use the wallet's RPC argument contract without guessing its PSBT default."""
@@ -133,13 +114,9 @@ class BTXAdapter(UtxoAdapter):
     def __init__(self,rpc,wallet_rpc,genesis):super().__init__(rpc,wallet_rpc,genesis,'btx')
     def descriptor(self,hash_hex,claim_pubkey,refund_pubkey,refund_height):
         hex32(hash_hex);integer(refund_height,lo=1,hi=499999999)
-        # A new lock is pk_slh(...). An ML-DSA-44 lock that was already agreed is still read.
-        kinds=set()
+        # Initial profile is raw ML-DSA-44 public keys; other PQ schemes need an explicit profile.
         for key in (claim_pubkey,refund_pubkey):
-            kind=btx_lock_key(key)
-            require(kind is not None,'BTX_PQ_KEY','Expected an ML-DSA-44 public key or pk_slh(...). This leg cannot use secp256k1')
-            kinds.add(kind)
-        require(len(kinds)==1,'BTX_PQ_KEY','A BTX lock uses one key type on the claim and refund branches')
+            require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected an ML-DSA-44 public key. This leg cannot use secp256k1 or SLH-DSA')
         require(claim_pubkey!=refund_pubkey,'KEY_REUSE','Claim/refund keys must differ')
         raw=f'mr(htlc_sha256({hash_hex},{claim_pubkey}),refund({refund_height},{refund_pubkey}))'
         info=self.rpc('getdescriptorinfo',raw)

@@ -9,7 +9,6 @@ import math
 import secrets
 import time
 from .authorization import Principal,Grant
-from .adapters import require_new_btx_lock
 from .assets import Asset
 from .canonical import atoms,hex32,hashlock,digest,exact_fields,integer,loads
 from .errors import require,SwapError,RPCConnectionRefused,RPCTransportTimeout
@@ -216,8 +215,6 @@ class Coordinator:
         # ready() and clock() are RPCs. Their observed_at is after the now
         # captured for the quote, so the deadline check has to read the clock again.
         self.policy.validate_deadlines(long,short,a.clock(),b.clock(),self.now())
-        require_new_btx_lock(q.sell_asset,p['long_refund_key'])
-        require_new_btx_lock(q.buy_asset,p['short_claim_key'])
         ak=a.new_key('claim');bk=b.new_key('refund')
         long_fee=market['claim_fee_atoms'];short_fee=market['refund_fee_atoms']
         h=hex32(p['hashlock'])
@@ -256,8 +253,6 @@ class Coordinator:
                 'TIMEOUT_CHANGED','Counterparty changed proposed deadlines')
         require(la.max_refund_fee_atoms==p['long_refund_fee_atoms'] and lb.max_claim_fee_atoms==p['short_claim_fee_atoms'],
                 'FEE_CAP','Counterparty changed authorized fee limits')
-        require_new_btx_lock(la.asset,la.claim_key,la.refund_key)
-        require_new_btx_lock(lb.asset,lb.claim_key,lb.refund_key)
         a,b=self._driver(la.asset),self._driver(lb.asset)
         a.verify_terms(la);b.verify_terms(lb)
         self.policy.validate_deadlines(Deadline(la.lock_domain,la.lock_value),Deadline(lb.lock_domain,lb.lock_value),a.clock(),b.clock(),self.now())
