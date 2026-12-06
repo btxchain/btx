@@ -93,8 +93,8 @@ std::string StrOf(const UniValue& o, const char* key)
     return o[key].get_str();
 }
 
-/** One stored record, as written and as listed, stays well under the 256 KiB
- *  helper reply cap so get/list of any record can always be answered. */
+/** One stored record, as written and as listed, stays under the 192 KiB
+ *  listing page below, so get/list of any record can always be answered. */
 constexpr size_t kMaxRecordJsonBytes = 128 * 1024;
 
 bool LowerHex(const std::string& s, size_t len)
@@ -692,8 +692,8 @@ bool ComputeStore::Dispatch(const std::string& method, const UniValue& params, U
         result.pushKV("automatic_spend_atoms", 0);
         return true;
     }
-    // btxd reads at most 256 KiB (MAX_RPC_BODY) of a helper reply and one signed
-    // record is ~14 KB, so listings page by size from "start" and report next_start.
+    // One signed record is ~14 KB. Listings page by size from "start" and report
+    // next_start, so a helper reply stays small.
     auto list_page = [&](const std::map<std::string, SignedEnvelope>& map, const std::string* resource_ref) {
         uint64_t start = 0;
         if (a.exists("start") && !U64Field(a, "start", start, err)) return Fail(err_code, err, "COMPUTE_RECORD_INVALID", "start");
