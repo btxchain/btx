@@ -161,3 +161,49 @@ def test_a_funded_swap_is_not_closed_when_the_grant_expires(pair):
     for _ in range(18):
         pair.step()
     assert pair.state('alice')['stage'] == pair.state('bob')['stage'] == 'complete'
+
+
+def test_maker_closes_when_the_first_receipt_arrives_after_the_refund(pair):
+    # The maker is offline while the initiator funds, times out and refunds,
+    # then the first funding receipt arrives. Two closes are possible:
+    # - before a1e10668 the receipt is stored and the close after a verified
+    #   remote refund applies (counterparty_refunded_unfunded);
+    # - since a1e10668 a receipt for an output already refunded is refused
+    #   with FUNDING_UNVERIFIED, nothing is stored, and only the close at the
+    #   short lock from this branch applies (short_lock_passed_unfunded).
+    silent_initiator(pair)
+    alice = pair.nodes['alice'][3]
+    late = []
+    for _ in range(3):
+        alice.tick()
+        late += [m for m in pair.queue if m[1] == 'bob' and m[2] == 'funded']
+        pair.queue.clear()
+    assert late and len(pair.a.records) == 1
+    long_lock = int(pair.state('alice')['agreement']['long_leg']['lock_value'])
+    pair.a.mine(long_lock - pair.a.height + 1)
+    for _ in range(10):
+        alice.tick()
+        pair.queue.clear()
+        pair.a.mine()
+        pair.time.n += 1
+        if pair.state('alice')['stage'] == 'refunded':
+            break
+    assert pair.state('alice')['stage'] == 'refunded'
+    sender, _, _, sid, body = late[0]
+    refused = False
+    try:
+        pair.nodes['bob'][3].receive_reference(sender, sid, body)
+    except SwapError as error:
+        assert error.code == 'FUNDING_UNVERIFIED'
+        refused = True
+    stored = bool(pair.state('bob')['refs'].get('a'))
+    assert refused != stored
+    lock = int(pair.state('bob')['agreement']['short_leg']['lock_value'])
+    pair.b.mine(max(0, lock - pair.b.height))
+    maker_ticks(pair, 3)
+    bob = pair.state('bob')
+    assert bob['stage'] == 'cancelled'
+    expected = 'short_lock_passed_unfunded' if refused else 'counterparty_refunded_unfunded'
+    assert bob['last_action'] == expected
+    assert held(pair, 'bob') == (0, 0)
+    assert not pair.b.records
