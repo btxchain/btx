@@ -94,18 +94,19 @@ const std::set<std::string> NATIVE_METHODS={
  "decodescript","decodepsbt","decoderawtransaction","createpsbt","finalizepsbt","sendrawtransaction","testmempoolaccept",
  "listwallets","getwalletinfo","getnewaddress","getaddressinfo","listunspent","listlockunspent","lockunspent","gettransaction","listtransactions",
  "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_shared_p2p"};
-std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std::string& method,const std::string& params) {
+std::string CoreCall(node::NodeContext& node,const std::optional<std::string>& wallet,const std::string& method,const std::string& params) {
     if (!NATIVE_METHODS.count(method)||params.size()>4*1024*1024) throw std::runtime_error("Native request rejected");
     JSONRPCRequest r; r.context=&node; r.strMethod=method; r.authUser="__swapnet_internal__";
-    // "-" blocks every wallet. A named call is limited to that wallet.
-    // listwallets is the only unnamed read used to discover a single wallet.
-    if (!wallet.empty()) {
-        r.URI="/wallet/"+EncodePath(wallet);
-        r.m_wallet_restriction=wallet;
+    // Without a wallet target, "-" blocks all wallet access.
+    // A selected wallet can have the empty name. Give it an exact scope.
+    if (wallet) {
+        r.URI="/wallet/"+EncodePath(*wallet);
+        r.m_wallet_restriction=*wallet;
+        r.m_wallet_restricted_to_unnamed=wallet->empty();
     } else if (method=="listwallets") r.m_wallet_restriction.clear();
     if (!r.params.read(params)||!r.params.isArray()) throw std::runtime_error("Invalid native parameters");
     if (method=="_swapnet_connect_peer") {
-        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid peer request");
+        if (wallet || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid peer request");
         const std::string endpoint=r.params[0].get_str();
         if (endpoint.empty() || endpoint.size()>300 || std::any_of(endpoint.begin(),endpoint.end(),
             [](unsigned char c){return c<=32||c=='/'||c=='?'||c=='#'||c=='@'||c=='%'||c=='\\';}))
@@ -119,7 +120,7 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         return text;
     }
     if (method=="_shared_p2p") {
-        if (!wallet.empty() || r.params.size()!=2 || !r.params[0].isStr() || !r.params[1].isObject())
+        if (wallet || r.params.size()!=2 || !r.params[0].isStr() || !r.params[1].isObject())
             throw std::runtime_error("Invalid shared control request");
         const auto op=r.params[0].get_str();
         const auto& body=r.params[1];

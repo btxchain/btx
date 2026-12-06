@@ -56,6 +56,8 @@ public:
     std::string URI;
     std::string authUser;
     std::string m_wallet_restriction{"-"};
+    // Internal dispatch may explicitly restrict a call to the unnamed wallet.
+    bool m_wallet_restricted_to_unnamed{false};
     std::string peerAddr;
     std::any context;
     JSONRPCVersion m_json_version = JSONRPCVersion::V1_LEGACY;

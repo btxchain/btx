@@ -64,10 +64,11 @@ std::runtime_error PythonError(const char* operation) {
 }
 PyObject* CoreCallback(PyObject* capsule,PyObject* args) {
     const char *wallet,*method,*params;
-    if(!PyArg_ParseTuple(args,"sss",&wallet,&method,&params))return nullptr;
+    if(!PyArg_ParseTuple(args,"zss",&wallet,&method,&params))return nullptr;
     auto* cb=static_cast<Callbacks*>(PyCapsule_GetPointer(capsule,"swapnet.callbacks"));
     if(!cb)return nullptr;
-    try { auto result=cb->core(wallet,method,params);return PyUnicode_FromStringAndSize(result.data(),result.size()); }
+    const auto target = wallet ? std::optional<std::string>{wallet} : std::nullopt;
+    try { auto result=cb->core(target,method,params);return PyUnicode_FromStringAndSize(result.data(),result.size()); }
     catch(const NativeAbsent&){PyErr_SetString(PyExc_LookupError,"native-absent");return nullptr;}
     catch(...) {PyErr_SetString(PyExc_RuntimeError,"Native operation rejected");return nullptr;}
 }

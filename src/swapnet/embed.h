@@ -3,6 +3,7 @@
 #define BTX_SWAPNET_EMBED_H
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <cstdint>
 namespace swapnet {
@@ -11,7 +12,7 @@ namespace swapnet {
 // generic so a broadcast is not repeated over an unknown error.
 struct NativeAbsent {};
 struct Callbacks {
-    std::function<std::string(const std::string&,const std::string&,const std::string&)> core;
+    std::function<std::string(const std::optional<std::string>&,const std::string&,const std::string&)> core;
     std::function<bool(std::int64_t,const std::string&,const std::string&)> send;
 };
 // All methods must be called on the worker thread that constructed the engine.
