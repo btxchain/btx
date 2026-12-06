@@ -143,6 +143,9 @@ public:
      * not the piece store. Does not start a runtime.
      */
     bool MaterializeCheckout(const Digest48& model_or_artifact, const fs::path& dest, std::string& err);
+    /** Where the helper checks an artifact out (loadmodel, exportmodelpath).
+     *  removemodel and quota eviction delete it with the artifact. */
+    fs::path CheckoutDir(const Digest48& artifact) const;
     bool GetVerifiedPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
                            std::vector<unsigned char>& bytes, std::vector<Digest48>& proof,
                            uint64_t& file_size, std::string& err) const;
