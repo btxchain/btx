@@ -156,7 +156,10 @@ class Host:
     def auto_bitcoin(self):
         chain=self.config.get('chain','main')
         if chain not in {'main','regtest','signet','testnet4'}:return
-        rpc=discover_bitcoin(Path.home(),chain,sys.platform)
+        # An account without a resolvable home has no default Bitcoin datadir.
+        try:home=Path.home()
+        except RuntimeError:return
+        rpc=discover_bitcoin(home,chain,sys.platform)
         if rpc:
             driver=self._bitcoin(rpc)
             if driver.asset.id not in self.drivers:self.drivers[driver.asset.id]=driver
