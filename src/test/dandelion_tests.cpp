@@ -581,6 +581,53 @@ BOOST_AUTO_TEST_CASE(relay_selection_uses_block_relay_peers_when_full_outbound_a
     connman.ClearTestNodes();
 }
 
+BOOST_AUTO_TEST_CASE(relay_selection_skips_inbound_peers_without_tx_relay)
+{
+    ConnmanTestMsg connman{0x1337, 0x1337, *m_node.addrman, *m_node.netgroupman, Params()};
+    NodeId next_id{0};
+
+    // An inbound peer that opened a block-relay-only link to us sends
+    // fRelay=false, so m_relays_txs stays false. It still announces
+    // Dandelion++, but it disconnects on the first DLTX.
+    const CNode* block_relay_inbound = AddDandelionPeer(connman,
+                                                        next_id,
+                                                        /*keyed_netgroup=*/81,
+                                                        0x11111111,
+                                                        true,
+                                                        ConnectionType::INBOUND);
+    BOOST_REQUIRE(!block_relay_inbound->m_relays_txs);
+
+    Dandelion::DandelionManager manager;
+    manager.Initialize(&connman);
+    manager.ForceRotateEpoch();
+    BOOST_CHECK(manager.GetRelayPeers().empty());
+
+    // With no relay, a local transaction is fluffed at once instead of being
+    // stemmed to that peer.
+    const CTransactionRef local_tx = CreateTestTx();
+    const auto [local_result, local_relay] = manager.AcceptStemTransaction(
+        local_tx, /*from_peer=*/-1, ::GetSerializeSize(TX_WITH_WITNESS(local_tx)));
+    BOOST_CHECK_EQUAL(local_result, Dandelion::DandelionManager::AcceptResult::FLUFF_IMMEDIATELY);
+    BOOST_CHECK(!local_relay.has_value());
+    BOOST_CHECK(!manager.GetRelayDestination(/*from_peer=*/-1).has_value());
+
+    // An inbound peer that announced transaction relay is still a relay of
+    // last resort.
+    CNode* tx_relay_inbound = AddDandelionPeer(connman,
+                                               next_id,
+                                               /*keyed_netgroup=*/82,
+                                               0x12121212,
+                                               true,
+                                               ConnectionType::INBOUND);
+    tx_relay_inbound->m_relays_txs = true;
+    manager.ForceRotateEpoch();
+    const auto relays = manager.GetRelayPeers();
+    BOOST_REQUIRE_EQUAL(relays.size(), 1U);
+    BOOST_CHECK_EQUAL(relays.front(), tx_relay_inbound->GetId());
+
+    connman.ClearTestNodes();
+}
+
 BOOST_AUTO_TEST_CASE(same_peer_transactions_rotate_within_bounded_relay_pool)
 {
     ConnmanTestMsg connman{0x1337, 0x1337, *m_node.addrman, *m_node.netgroupman, Params()};
