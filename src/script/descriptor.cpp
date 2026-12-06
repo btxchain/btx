@@ -3784,20 +3784,31 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return append_leaf(std::move(spec), checksig_key.rendered, leaf_specs, leaf_exprs);
         };
 
-        auto parse_backup_tree = [&](auto&& self,
-                                     Span<const char> arg,
+        // Walk the backup tree with an explicit stack rather than one call per
+        // brace, so a deeply nested tree cannot overflow the thread's stack.
+        // The right branch is pushed before the left one, which keeps the
+        // leaves, and the numbering of their keys, in the order written.
+        auto parse_backup_tree = [&](Span<const char> tree_arg,
                                      std::vector<std::unique_ptr<PubkeyProvider>>& providers,
                                      std::vector<MRLeafSpec>& leaf_specs,
                                      std::vector<std::string>& leaf_exprs) -> bool {
-            if (arg.empty()) {
-                error = "mr(): empty backup tree expression";
-                return false;
-            }
-            if ((arg.front() == '{') != (arg.back() == '}')) {
-                error = "mr(): malformed backup tree braces";
-                return false;
-            }
-            if (arg.front() == '{' && arg.back() == '}') {
+            std::vector<Span<const char>> todo{tree_arg};
+            while (!todo.empty()) {
+                const Span<const char> arg = todo.back();
+                todo.pop_back();
+                if (arg.empty()) {
+                    error = "mr(): empty backup tree expression";
+                    return false;
+                }
+                if ((arg.front() == '{') != (arg.back() == '}')) {
+                    error = "mr(): malformed backup tree braces";
+                    return false;
+                }
+                if (arg.front() != '{') {
+                    if (!parse_leaf_expr(arg, providers, leaf_specs, leaf_exprs)) return false;
+                    continue;
+                }
+
                 auto inner = arg.subspan(1, arg.size() - 2);
                 if (inner.empty()) {
                     error = "mr(): empty braces in backup tree";
@@ -3810,7 +3821,8 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     return false;
                 }
                 if (inner.empty()) {
-                    return self(self, left, providers, leaf_specs, leaf_exprs);
+                    todo.push_back(left);
+                    continue;
                 }
 
                 if (!Const(",", inner)) {
@@ -3826,10 +3838,10 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     error = strprintf("mr(): unexpected trailing token '%c' in backup tree", inner[0]);
                     return false;
                 }
-                if (!self(self, left, providers, leaf_specs, leaf_exprs)) return false;
-                return self(self, right, providers, leaf_specs, leaf_exprs);
+                todo.push_back(right);
+                todo.push_back(left);
             }
-            return parse_leaf_expr(arg, providers, leaf_specs, leaf_exprs);
+            return true;
         };
 
         const auto primary_arg = Expr(expr);
@@ -3849,7 +3861,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 return {};
             }
             const auto backup_arg = Expr(expr);
-            if (!parse_backup_tree(parse_backup_tree, backup_arg, providers, leaf_specs, leaf_exprs)) return {};
+            if (!parse_backup_tree(backup_arg, providers, leaf_specs, leaf_exprs)) return {};
         }
         // 0.34.12 and 0.34.13 rendered an mr() with 3 or more leaves as the flat
         // "mr(A,B,C)", which is not valid syntax, and stored it in wallets in that
@@ -3858,7 +3870,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         while (!options.new_descriptor_rules && expr.size() && expr[0] == ',') {
             Const(",", expr);
             const auto extra_arg = Expr(expr);
-            if (!parse_backup_tree(parse_backup_tree, extra_arg, providers, leaf_specs, leaf_exprs)) return {};
+            if (!parse_backup_tree(extra_arg, providers, leaf_specs, leaf_exprs)) return {};
         }
         if (expr.size()) {
             error = strprintf("mr(): unexpected trailing token '%c'", expr[0]);
