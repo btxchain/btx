@@ -183,26 +183,26 @@ QString fontToCss(const QFont& font)
     return css;
 }
 
-// Return a pre-generated dummy bech32m address (P2TR) with invalid checksum.
+// Return a pre-generated dummy bech32m address (P2MR) with invalid checksum.
 static std::string DummyAddress(const CChainParams &params)
 {
     std::string addr;
     switch (params.GetChainType()) {
     case ChainType::MAIN:
-        addr = "btx1p35yvjel7srp783ztf8v6jdra7dhfzk5jaun8xz2qp6ws7z80n4tq2jku9f";
+        addr = "btx1z35yvjel7srp783ztf8v6jdra7dhfzk5jaun8xz2qp6ws7z80n4tq2jku9f";
         break;
     case ChainType::SIGNET:
     case ChainType::TESTNET:
-        addr = "tbtx1pp3lj8zc6xk7nrnr83yu0snu8klz4m2dhylp6g2flah40lmzfv6cs6fvm7a";
+        addr = "tbtx1zp3lj8zc6xk7nrnr83yu0snu8klz4m2dhylp6g2flah40lmzfv6cs6fvm7a";
         break;
     case ChainType::TESTNET4:
-        addr = "tbtx41pw2ecvc4nat0dwetv47583la7rafp967z5a96s4vpy4wsm3j2yvjqnj6uxa";
+        addr = "tbtx41zw2ecvc4nat0dwetv47583la7rafp967z5a96s4vpy4wsm3j2yvjqnj6uxa";
         break;
     case ChainType::REGTEST:
-        addr = "btxrt1p8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
+        addr = "btxrt1z8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
         break;
     case ChainType::SHIELDEDV2DEV:
-        addr = "btxv21p8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
+        addr = "btxv21z8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
         break;
     } // no default case, so the compiler can warn about missing cases
     assert(!addr.empty());
