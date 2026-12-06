@@ -207,3 +207,24 @@ def test_maker_closes_when_the_first_receipt_arrives_after_the_refund(pair):
     assert bob['last_action'] == expected
     assert held(pair, 'bob') == (0, 0)
     assert not pair.b.records
+
+
+def restored(pair, n):
+    pair.nodes[n][1].set_setting('restored_session:' + pair.sid, True)
+
+
+def test_a_restored_initiator_is_not_closed_when_its_grant_lapses(pair):
+    # After a restore the funding flags are gone, but the lock may already be
+    # on chain. Cancelling would stop the refund from being tracked.
+    short_initiator_mandate(pair, 60)
+
+    def broken(*a, **k):
+        raise SwapError('FEE_CAP', 'simulated funding failure')
+    pair.nodes['alice'][3].drivers[A].prepare_funding = broken
+    pair.start()
+    restored(pair, 'alice')
+    for _ in range(80):
+        pair.step()
+    alice = pair.state('alice')
+    assert alice['stage'] == 'committed'
+    assert alice.get('last_action') != 'funding_authorization_expired'

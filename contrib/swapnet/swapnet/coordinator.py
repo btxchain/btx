@@ -300,6 +300,12 @@ class Coordinator:
     @staticmethod
     def _unfundable(s):
         return s['stage']=='committed' and not s['funding_prepared'] and not s['funding_broadcast']
+    def _may_close_unfunded(self,sid,s):
+        # A restored initiator has lost its local funding flags; its lock may
+        # already be on chain. Leave it to the restore and adoption path
+        # instead of cancelling it and losing track of the refund. (A restored
+        # responder past its short lock is already in the discovery path.)
+        return self._unfundable(s) and not self.journal.setting('restored_session:'+sid,False)
     def _close_unfunded(self,sid,s,rev,reason):
         # cancel() keeps last_error, so the funding error that led here stays visible.
         s['last_action']=reason;s['updated_at']=self.now();self._save(sid,s,rev)
@@ -504,7 +510,7 @@ class Coordinator:
         agr=Agreement.parse(s['agreement'])
         if self._observation_only(sid,s):
             self._discover_only(sid,s,rev,agr);return
-        if s['role']=='initiator' and self._unfundable(s) and self.authority.funding_closed(s['grant_id']):
+        if s['role']=='initiator' and self._may_close_unfunded(sid,s) and self.authority.funding_closed(s['grant_id']):
             # The initiator funds first. Without a valid grant it never will, and a grant is
             # never renewed. Close and tell the responder, which then releases its budget.
             return self._close_unfunded(sid,s,rev,'funding_authorization_expired')
