@@ -32,6 +32,8 @@
 
 #ifndef WIN32
 #include <sys/file.h>
+#else
+#include <windows.h>
 #endif
 
 namespace pwc {
@@ -143,7 +145,17 @@ public:
         m_fd = open(fs::PathToString(path).c_str(), O_RDWR | O_CREAT, 0600);
         if (m_fd >= 0) flock(m_fd, LOCK_EX);
 #else
-        (void)path;
+        // Without LOCKFILE_FAIL_IMMEDIATELY, LockFileEx waits like flock(LOCK_EX).
+        // The lock belongs to the handle, so two handles exclude each other even
+        // in one process, as two flock descriptors do.
+        m_handle = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (m_handle != INVALID_HANDLE_VALUE) {
+            OVERLAPPED overlapped{};
+            m_locked = LockFileEx(m_handle, LOCKFILE_EXCLUSIVE_LOCK, 0, std::numeric_limits<DWORD>::max(),
+                                  std::numeric_limits<DWORD>::max(), &overlapped);
+        }
 #endif
     }
     ~FileLock()
@@ -153,19 +165,32 @@ public:
             flock(m_fd, LOCK_UN);
             close(m_fd);
         }
+#else
+        if (m_handle != INVALID_HANDLE_VALUE) {
+            if (m_locked) {
+                OVERLAPPED overlapped{};
+                UnlockFileEx(m_handle, 0, std::numeric_limits<DWORD>::max(), std::numeric_limits<DWORD>::max(), &overlapped);
+            }
+            CloseHandle(m_handle);
+        }
 #endif
     }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
     bool Ok() const
     {
 #ifndef WIN32
         return m_fd >= 0;
 #else
-        return true;
+        return m_locked;
 #endif
     }
 private:
 #ifndef WIN32
     int m_fd{-1};
+#else
+    HANDLE m_handle{INVALID_HANDLE_VALUE};
+    bool m_locked{false};
 #endif
 };
 
@@ -380,6 +405,7 @@ bool SolveQualification(const UniValue& challenge, uint64_t time_budget_ms, bool
 
 bool QualificationRegistry::Open(const fs::path& path, std::string& err)
 {
+    LOCK(m_mutex);
     m_path = path;
     m_healthy = false;
     m_error.clear();
@@ -394,8 +420,21 @@ bool QualificationRegistry::Open(const fs::path& path, std::string& err)
     return true;
 }
 
+bool QualificationRegistry::Healthy() const
+{
+    LOCK(m_mutex);
+    return m_healthy;
+}
+
 UniValue QualificationRegistry::Health() const
 {
+    LOCK(m_mutex);
+    return HealthLocked();
+}
+
+UniValue QualificationRegistry::HealthLocked() const
+{
+    AssertLockHeld(m_mutex);
     UniValue o(UniValue::VOBJ);
     o.pushKV("healthy", m_healthy);
     o.pushKV("path", fs::PathToString(m_path));
@@ -407,6 +446,7 @@ UniValue QualificationRegistry::Health() const
 
 bool QualificationRegistry::Load(std::string& err)
 {
+    AssertLockHeld(m_mutex);
     if (!fs::exists(m_path)) {
         m_entries.clear();
         return true;
@@ -418,7 +458,7 @@ bool QualificationRegistry::Load(std::string& err)
     }
     std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    const auto parse_entries = [&] {
+    const auto parse_entries = [&]() EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
         UniValue parsed;
         if (!parsed.read(raw) || !parsed.isObject() || !parsed.exists("entries") || !parsed["entries"].isArray() ||
             !parsed.exists("schema") || !parsed["schema"].isNum() || parsed["schema"].getInt<int>() != 1) {
@@ -464,6 +504,7 @@ bool QualificationRegistry::Load(std::string& err)
 
 bool QualificationRegistry::Save(std::string& err)
 {
+    AssertLockHeld(m_mutex);
     UniValue entries(UniValue::VARR);
     for (const auto& e : m_entries) {
         UniValue row(UniValue::VOBJ);
@@ -506,6 +547,7 @@ bool QualificationRegistry::Save(std::string& err)
 
 QualificationRegistry::Entry* QualificationRegistry::Find(const std::string& id)
 {
+    AssertLockHeld(m_mutex);
     for (auto& e : m_entries) {
         if (e.id == id) return &e;
     }
@@ -514,6 +556,7 @@ QualificationRegistry::Entry* QualificationRegistry::Find(const std::string& id)
 
 bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::string& err_code, std::string& err)
 {
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error.empty() ? "registry unhealthy" : m_error;
@@ -547,7 +590,7 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
         for (size_t i = 0; i < m_entries.size(); ++i) {
             if (m_entries[i].redeemed && m_entries[i].expires_at_ms < now) evictable.push_back(i);
         }
-        std::sort(evictable.begin(), evictable.end(), [&](size_t l, size_t r) {
+        std::sort(evictable.begin(), evictable.end(), [&](size_t l, size_t r) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
             return m_entries[l].redeemed_at_ms < m_entries[r].redeemed_at_ms;
         });
         const size_t need = m_entries.size() - kQualRegistryMax + 1;
@@ -586,6 +629,8 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
 bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& response, bool redeem, int64_t now_ms,
                                    UniValue& out, std::string& err_code, std::string& err)
 {
+    // Held to the end, so two calls for one challenge cannot both find it unredeemed.
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error.empty() ? "registry unhealthy" : m_error;
@@ -749,6 +794,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
 
 bool QualificationRegistry::Status(const std::string& challenge_id, int64_t now_ms, UniValue& out, std::string& err_code, std::string& err)
 {
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error;
@@ -765,7 +811,7 @@ bool QualificationRegistry::Status(const std::string& challenge_id, int64_t now_
         err_code = "COMPUTE_CHALLENGE_INVALID";
         return false;
     }
-    UniValue o = Health();
+    UniValue o = HealthLocked();
     const Entry* entry = Find(challenge_id);
     if (!entry) {
         o.pushKV("status", "unknown");
