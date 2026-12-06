@@ -305,6 +305,47 @@ BOOST_AUTO_TEST_CASE(grant_never_starts_before_agreement)
 
 // P2. A receipt field of the wrong type must not block settlement of every
 // other agreement on the node, whether it arrives by import or is already on disk.
+// A record file of the local store with a field of the wrong type threw out
+// of EnvelopeFromJson ("signature": 5) or VerifySignedEnvelope ("signer_id":
+// 5). Load then stopped with the store marked loaded but not corrupt, so the
+// next call used a store with the files read so far.
+BOOST_AUTO_TEST_CASE(type_broken_local_record_fails_the_store_closed)
+{
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("envelope_version", 1);
+    body.pushKV("record_type", "ComputeOffer");
+    body.pushKV("network_id", modelnet::PwcNetworkId("regtest").Hex());
+    body.pushKV("signer_id", 5);
+    body.pushKV("public_key_hex", "00");
+    body.pushKV("delegation_id", "");
+    body.pushKV("payload", UniValue(UniValue::VOBJ));
+    UniValue bad_signature(UniValue::VOBJ);
+    bad_signature.pushKV("body", body);
+    bad_signature.pushKV("signature", 5);
+    UniValue bad_signer(UniValue::VOBJ);
+    bad_signer.pushKV("body", body);
+    bad_signer.pushKV("signature", "00");
+    int n = 0;
+    for (const UniValue& record : {bad_signature, bad_signer}) {
+        std::vector<unsigned char> pk, sk;
+        const fs::path dir = NewDir(m_path_root, "type-broken-" + std::to_string(++n), pk, sk);
+        fs::create_directories(dir / "compute" / "offers");
+        {
+            std::ofstream out(dir / "compute" / "offers" / "broken.json");
+            out << record.write();
+        }
+        const std::string me = HexStr(pk);
+        UniValue req(UniValue::VOBJ);
+        req.pushKV("offer", Offer(me, Keys({me}), Keys({me}), "PREPAID", 1'000'000, "type-broken"));
+        req.pushKV("now_ms", 1000);
+        BOOST_CHECK(Refused(dir, "createcomputeoffer", req, "COMPUTE_RECORD_INVALID"));
+        BOOST_CHECK(Refused(dir, "createcomputeoffer", req, "COMPUTE_RECORD_INVALID"));
+        // Without the broken file the same offer is created.
+        fs::remove(dir / "compute" / "offers" / "broken.json");
+        BOOST_CHECK(!CreateOffer(dir, req["offer"]).empty());
+    }
+}
+
 BOOST_AUTO_TEST_CASE(malformed_receipt_cannot_block_settlement)
 {
     std::vector<unsigned char> pk, sk, kpk, ksk;
