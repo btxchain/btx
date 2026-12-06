@@ -169,12 +169,19 @@ class CompactBlocksBlockReconstructionLimitTest(BitcoinTestFramework):
             base_size = len(tx_info['tx'].serialize())
 
             if base_size < target_size:
-                # Each padded output approximately 200 bytes
-                bytes_per_output = 200
+                # BTX regtest enforces the reduced-data output limit in
+                # CheckBlock (consensus.fReducedDataLimits in
+                # src/kernel/chainparams.cpp, CheckReducedDataOutputLimits in
+                # src/validation.cpp): a scriptPubKey other than OP_RETURN may
+                # be at most nMaxTxoutScriptPubKeyBytes (34) bytes. Pad with
+                # 34-byte scripts, so that a block carrying these transactions
+                # is valid and connects. The outputs are still non-standard.
+                # Each padded output is 8 (value) + 1 (length) + 34 bytes.
+                bytes_per_output = 43
                 num_outputs = (target_size - base_size) // bytes_per_output
 
                 for _ in range(num_outputs):
-                    padding_data = b'x' * 190
+                    padding_data = b'x' * 31
                     script = CScript([padding_data, OP_DROP, OP_TRUE])
                     tx_info['tx'].vout.append(CTxOut(100, script))
                     tx_info['tx'].vout[0].nValue -= 100
@@ -427,6 +434,9 @@ class CompactBlocksBlockReconstructionLimitTest(BitcoinTestFramework):
         indices = list(range(num_fit))
         result = self.send_compact_block(rejected_txs, indices)
         assert result["missing_indices"] == [], f"Expected all {num_fit} transactions to fit at boundary"
+        # The block must connect, so that the second send below is a new block
+        # on the new tip and not this block again.
+        assert_equal(int(self.nodes[0].getbestblockhash(), 16), result["block"].sha256)
 
         # Add one more transaction - should evict exactly one
         self.log.info("Adding one more transaction at the boundary...")
@@ -462,6 +472,9 @@ class CompactBlocksBlockReconstructionLimitTest(BitcoinTestFramework):
         indices = list(range(num_fit))
         result = self.send_compact_block(rejected_txs, indices)
         assert result["missing_indices"] == [], f"Expected all {num_fit} transactions to fit at boundary"
+        # The block must connect, so that the second send below is a new block
+        # on the new tip and not this block again.
+        assert_equal(int(self.nodes[0].getbestblockhash(), 16), result["block"].sha256)
 
          # Add one more transaction - should evict exactly one
         self.log.info("Adding one more transaction at the boundary...")
