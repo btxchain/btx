@@ -66,6 +66,7 @@ test('native connection changes reset Network observations, while polls and navi
   doc.querySelectorAll = selector => findAll(root, child => matches(child, selector));
   globalThis.window = new EventTarget();
   let epoch = 0, received = 0, pool = 0;
+  let nodeAvailable = true;
   globalThis.__TAURI__ = {core: {invoke: async (command, args) => {
     if (command === 'atlas_status') return {connected: false};
     if (command === 'atlas_connect') {
@@ -76,8 +77,12 @@ test('native connection changes reset Network observations, while polls and navi
     }
     if (command === 'atlas_pending_links') return [];
     assert.equal(command, 'atlas_read');
+    if (args.request.method === 'getblockchaininfo' && !nodeAvailable) {
+      throw {code: 'NODE_UNAVAILABLE', message: 'Cannot connect to local BTX RPC'};
+    }
     const result = {
       help: '',
+      getblockchaininfo: {chain: 'regtest', blocks: 101},
       getmempoolinfo: {size: pool, bytes: pool * 100},
       getnettotals: {totalbytesrecv: received, totalbytessent: received},
     }[args.request.method] ?? {};
@@ -102,7 +107,9 @@ test('native connection changes reset Network observations, while polls and navi
     node.children[0].textContent === label)[0]?.children[1].textContent;
   const samples = () => findAll(root, node => node.getAttribute('role') === 'img' &&
     node.getAttribute('aria-label')?.includes('mempool samples'))[0]?.children.map(node => node.getAttribute('title')) ?? [];
+  assert.match(root.textContent, /NOT CONNECTED/);
   await connect('127.0.0.1:18001');
+  assert.match(root.textContent, /LIVE LOCAL/);
   assert.equal(metric('Session received'), '0 B');
   assert.ok(samples().includes('12 transactions'));
   await connect('127.0.0.1:18002');
@@ -120,4 +127,17 @@ test('native connection changes reset Network observations, while polls and navi
   fire(findAll(root, node => node.dataset.view === 'network')[0], 'click');
   assert.equal(metric('Session received'), '15 B');
   assert.deepEqual(samples(), currentSamples);
+
+  nodeAvailable = false;
+  t.mock.timers.tick(10_000);
+  await settle();
+  const badge = () => findAll(root, node => node.classList.contains('badge')).find(node =>
+    ['LIVE LOCAL', 'NOT CONNECTED', 'WAITING FOR NODE', 'NODE UNAVAILABLE'].includes(node.textContent));
+  const unavailable = {text: badge().textContent, warning: badge().classList.contains('warning')};
+  nodeAvailable = true;
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(badge().textContent, 'LIVE LOCAL');
+  assert.equal(badge().classList.contains('cyan'), true);
+  assert.deepEqual(unavailable, {text: 'NODE UNAVAILABLE', warning: true});
 });
