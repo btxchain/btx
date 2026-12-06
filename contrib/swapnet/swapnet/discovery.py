@@ -65,7 +65,11 @@ class Catalog:
         if sell is not None: Asset.parse(sell)
         if buy is not None: Asset.parse(buy)
         with self.store.lock:
-            rows=self.store.db.execute('SELECT identity,body FROM providers WHERE expires>? AND identity>? ORDER BY identity',(now,after)).fetchall()
+            query = 'SELECT identity,body FROM providers WHERE expires>? AND identity>? ORDER BY identity'
+            if sell is None and buy is None:
+                rows = self.store.db.execute(query + ' LIMIT ?', (now, after, limit)).fetchall()
+            else:
+                rows = self.store.db.execute(query, (now, after)).fetchall()
         result=[]
         for identity,raw in rows:
             env=loads(raw)

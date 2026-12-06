@@ -11,6 +11,7 @@ import time
 from .canonical import loads,dumps,digest,hex32,exact_fields,integer,atoms
 from .authorization import Principal,Authority
 from .coordinator import Coordinator
+from .catalog_pager import CatalogPager
 from .journal import Journal
 from .service import Service,Context,METHODS as LEGACY_METHODS
 from .marketmaker import Maker,Market
@@ -49,6 +50,7 @@ class Application:
         self.store,self.network,self.identity,self.vault,self.drivers,self.send=store,hex32(network),identity,vault,drivers,send
         self.now=clock or (lambda:int(time.time()));self.journal=Journal(store);self.authority=Authority(store,self.journal,self.now)
         self.routes={};self.peers=set();self.relay_seen=OrderedDict();self.packet_errors=0
+        self._provider_replies = CatalogPager(self.now)
         self.recent_packet_errors=[];self.last_tick_error=None
         self.configure_asset,self.wallet_info,self.export_recovery=configure_asset,wallet_info,export_recovery
         self.clear_startup_error=clear_startup_error
@@ -92,6 +94,7 @@ class Application:
         if ad and ad['body']['expires_at']>self.now():self.send(peer,'swprov',dumps(ad).decode())
     def peer_disconnected(self,peer):
         self.peers.discard(peer);self.routes={k:v for k,v in self.routes.items() if v[0]!=peer}
+        self._provider_replies.close(peer)
     def emit(self,recipient,kind,sid,payload):
         require(kind in PACKET_COMMANDS,'MESSAGE_KIND','Unknown packet kind');hex32(sid)
         now=self.now();sender=self.identity.address()
@@ -124,9 +127,8 @@ class Application:
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
         if command=='swget':
-            q=loads(raw);exact_fields(q,{'after','limit'});integer(q['limit'],lo=1,hi=32)
-            result=self.service.catalog.search(self.now(),after=q['after'],limit=q['limit'])
-            for env in result['providers']:self.send(peer,'swprov',dumps(env).decode())
+            q=loads(raw);exact_fields(q,{'after','limit'})
+            self._provider_replies.request(peer,q['after'],q['limit'])
             return
         if command=='swprov':
             env=loads(raw);provider_id=env.get('body',{}).get('identity')
@@ -234,6 +236,10 @@ class Application:
             self._route(recipient,command,packet);self.journal.sent(mid,now)
             if packet['body']['kind'] in {'ack','rfq'}:self.journal.ack(mid,recipient)
         self.coordinator.tick()
+        self._provider_replies.pump(
+            lambda after: self.service.catalog.search(now, after=after, limit=1),
+            lambda peer, envelope: self.send(peer, 'swprov', dumps(envelope).decode()),
+        )
         if now-self._last_maintenance>=60:
             self.journal.compact_outbox(now);self.routes={k:v for k,v in self.routes.items() if v[1]>now and v[0] in self.peers}
             self._last_maintenance=now
