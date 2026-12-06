@@ -33,7 +33,10 @@ The canonical share form is `btx://<resource-token>`. The client resolves it,
 retrieves it **free where possible**, verifies it, and makes it available for
 **local** use. Optional BTX payments settle scarce delivery or public
 release. They are not an admission charge to research participation, not a
-remote-inference tariff, and not a consensus privilege.
+remote-inference tariff, and not a consensus privilege. The helper verifies
+neither kind on chain (`paid_chain_verify=false`): a delivery payment is a
+quote and a local journal entry, and a release funding is observed on chain
+only through `getmodelfundingsettlement`.
 
 This is **not** a remote inference marketplace. There is no inference seller,
 inference endpoint, inference tariff, or cloud fallback. A model that does
@@ -85,7 +88,7 @@ Complete format vectors are in the spec package `examples/resource-uris.txt`.
 | Community member | Capped disk/egress for selected collections | A GPU, a paid plan, a storage token |
 | Lab / publisher | Signed collections and exact checkpoints | A BTX-operated account |
 | Router operator | Introduce hosts; resolve signed records | Monetary validation or payload storage |
-| Commercial mirror | Optional paid delivery where free supply is insufficient | Influence over free ranking, consensus, or collection policy |
+| Commercial mirror | Optional paid delivery where free supply is insufficient (quote and local journal; `paid_chain_verify=false`) | Influence over free ranking, consensus, or collection policy |
 
 Fresh headless `btxd` defaults to a bounded **1 GiB** payload budget,
 automatic spending **0**, and runtime execution **off**. Explicit
