@@ -55,7 +55,12 @@ class Application{
  connectDialog(){const endpoint=el('input',{value:this.preferences.endpoint,placeholder:'127.0.0.1:RPC_PORT',spellcheck:false}),error=el('div');const d=dialog('Connect to your BTX node',el('div',{class:'surface-stack'},note('Use the RPC port configured in btx.conf. A native file dialog selects the cookie; it never enters this page.'),field('Loopback endpoint',endpoint),error),{actions:[{label:'Choose cookie and connect',kind:'primary',action:async close=>{try{await this.connect(endpoint.value);close();}catch(e){error.replaceChildren(note(e.message,'danger'));}}}]});}
  async connect(endpoint){
   this.poller.stop();
-  await this.bridge.connect(endpoint);
+  try{
+   await this.bridge.connect(endpoint);
+  }catch(error){
+   if(this.alive&&!document.hidden&&this.bridge.connected)this.poller.start();
+   throw error;
+  }
   this.preferences.endpoint=endpoint;
   this.savePreferences();
   this.trafficBaseline=null;
