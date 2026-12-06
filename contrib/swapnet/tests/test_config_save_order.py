@@ -46,7 +46,7 @@ def factory(app,ledger):
     return calls
 
 def host(app,mode):
-    h=SimpleNamespace(_wallet='',journal=app.journal,app=app,loaded=[WALLET] if mode=='automatic' else [WALLET,OTHER],calls=0)
+    h=SimpleNamespace(_wallet=None,journal=app.journal,app=app,loaded=[WALLET] if mode=='automatic' else [WALLET,OTHER],calls=0)
     def native(method,*args):
         assert method=='listwallets'
         h.calls+=1;return h.loaded
@@ -85,7 +85,7 @@ def test_wallet_failed_save_remains_unbound_then_retry_reopens(apps,mode,failure
     with reject(app,'native_wallet'):
         for _ in range(failures):
             with pytest.raises(sqlite3.IntegrityError,match='injected setting'):bind(h,mode)
-            assert h._wallet=='' and settings(app)==before and reopen(app,'native_wallet','')==''
+            assert h._wallet is None and settings(app)==before and reopen(app,'native_wallet','')==''
             assert budgets(app)==balance and len(wire)==sent
     assert bind(h,mode)==WALLET and h._wallet==WALLET
     assert reopen(app,'native_wallet')==WALLET

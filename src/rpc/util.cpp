@@ -1497,7 +1497,7 @@ void PushWarnings(const std::vector<bilingual_str>& warnings, UniValue& obj)
 
 bool GetWalletRestrictionFromJSONRPCRequest(const JSONRPCRequest& request, std::string& out_wallet_allowed)
 {
-    if (request.m_wallet_restriction.empty()) return false;
+    if (request.m_wallet_restriction.empty() && !request.m_wallet_restricted_to_unnamed) return false;
     out_wallet_allowed = request.m_wallet_restriction;
     return true;
 }

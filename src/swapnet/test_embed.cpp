@@ -8,7 +8,7 @@
 int main(int argc,char** argv) {
     assert(argc==2);std::filesystem::path path(argv[1]);std::filesystem::create_directories(path);
     const std::string network(64,'a');swapnet::Callbacks cb;
-    cb.core=[](const std::string&,const std::string& method,const std::string&)->std::string {
+    cb.core=[](const std::optional<std::string>&,const std::string& method,const std::string&)->std::string {
         if(method=="listwallets")return "[]";
         throw std::runtime_error("mock node: unsupported chain call");
     };

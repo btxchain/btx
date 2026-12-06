@@ -44,7 +44,7 @@ class Host:
         protect_private_directory(self.directory)
         self.store=Store(self.directory/'state.sqlite');self.journal=Journal(self.store)
         require(self.store.db.execute('SELECT count(*) FROM sessions').fetchone()[0]==0,'LEGACY_STATE','Legacy observer sessions require offline review; preserve their database and native wallet')
-        self._wallet=self.config.get('wallet','') or self.journal.setting('native_wallet','')
+        self._wallet=self.config.get('wallet','') or self.journal.setting('native_wallet')
         keypath=self.directory/'vault.key'
         if not keypath.exists():atomic_private_write(keypath,os.urandom(32))
         require(keypath.is_file() and not keypath.is_symlink(),'VAULT_PATH','Unsafe wrapping key')
@@ -98,11 +98,11 @@ class Host:
         if asset.startswith('btc:'):
             self.startup_errors.pop('bitcoin_auto', None)
 
-    def native(self,method,*params):return self._call('',method,params)
+    def native(self,method,*params):return self._call(None,method,params)
     def selected_wallet(self):
         wallets=self.native('listwallets')
         require(type(wallets) is list,'WALLET_STATE','Native wallet list unavailable')
-        if self._wallet:
+        if self._wallet is not None:
             require(self._wallet in wallets,'WALLET_UNLOADED','Bound SwapNet wallet is not loaded');return self._wallet
         require(len(wallets)==1,'WALLET_SELECTION','Load exactly one wallet or set -swapnetwallet; discovery remains available')
         selected=wallets[0];self.journal.set_setting('native_wallet',selected)
@@ -189,12 +189,12 @@ class Host:
         loaded=False;warning=None
         try:
             wallets=self.native('listwallets')
-            loaded=(self._wallet in wallets) if self._wallet else len(wallets)==1
-            if self._wallet and self._wallet not in wallets:
+            loaded=(self._wallet in wallets) if self._wallet is not None else len(wallets)==1
+            if self._wallet is not None and self._wallet not in wallets:
                 warning='Bound wallet is not loaded. loadwallet is required after a restart; createwallet does not reload it.'
         except SwapError as e:
             warning=e.code
-        out={'native_wallet':self._wallet,'wallet_loaded':loaded,'wallet_warning':warning,
+        out={'native_wallet':self._wallet or '','wallet_loaded':loaded,'wallet_warning':warning,
              'identity':self.identity.peek(),'foreign_keys_separate':True,
              'wrapping_key_protection':'local-owner-filesystem','startup_errors':self.startup_errors,'foreign_accounts':[]}
         for asset,driver in self.drivers.items():
@@ -207,8 +207,8 @@ class Host:
                 if method=='getswaptradepreview':
                     # A review lookup must not establish a wallet binding or
                     # probe a wallet merely to inspect its historical terms.
-                    require(not self._wallet or wallet==self._wallet,'WALLET_SCOPE','RPC wallet differs from the bound SwapNet wallet')
-                elif not self._wallet:
+                    require(self._wallet is None or wallet==self._wallet,'WALLET_SCOPE','RPC wallet differs from the bound SwapNet wallet')
+                elif self._wallet is None:
                     require(owner,'OWNER_REQUIRED','Only an owner may establish the native wallet binding')
                     require(wallet in self.native('listwallets'),'WALLET_UNLOADED','Requested wallet not loaded')
                     self.journal.set_setting('native_wallet',wallet);self._wallet=wallet
@@ -216,7 +216,7 @@ class Host:
                     require(wallet==self._wallet,'WALLET_SCOPE','RPC wallet differs from the bound SwapNet wallet')
             require(len(params_json)<=65536,'RPC_REQUEST_LIMIT','Request too large')
             params=json.loads(params_json)
-            result=self.app.rpc(Principal(principal,owner,wallet or self._wallet),method,params)
+            result=self.app.rpc(Principal(principal,owner,wallet or self._wallet or ''),method,params)
             return json.dumps({'result':result},separators=(',',':'),allow_nan=False)
         except SwapError as e:return json.dumps({'error':e.as_dict()},separators=(',',':'))
         except (ValueError,KeyError,TypeError):return json.dumps({'error':{'code':'PARAMS','message':'Malformed request or local state'}})
