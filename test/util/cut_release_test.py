@@ -211,6 +211,84 @@ class CutReleaseTest(unittest.TestCase):
             self.assertTrue(summary["snapshot_report"].endswith("release-artifacts/29.2/snapshot/snapshot.report.json"))
             self.assertEqual(summary["published"], True)
 
+    def test_main_generates_snapshot_in_requested_output_locations(self):
+        output_names = {
+            "snapshot": ("--snapshot-out", "--snapshot", "snapshot.dat"),
+            "snapshot_manifest": ("--snapshot-manifest-out", "--manifest-out", "snapshot.manifest.json"),
+            "snapshot_report": ("--snapshot-report-out", "--json-out", "snapshot.report.json"),
+        }
+        for mode in ("relative", "absolute", "default"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir).resolve()
+                repo_root = root / "checkout"
+                self._create_primary_guix_outputs(repo_root, "v29.2")
+                caller = root / "operator"
+                caller.mkdir()
+                generator = repo_root / "contrib" / "devtools" / "generate_assumeutxo.py"
+                generator.parent.mkdir(parents=True)
+                generator.write_text(
+                    "from pathlib import Path\n"
+                    "import sys\n"
+                    "for flag in ('--snapshot', '--manifest-out', '--json-out'):\n"
+                    "    output = Path(sys.argv[sys.argv.index(flag) + 1])\n"
+                    "    output.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "    output.write_text(flag, encoding='utf-8')\n",
+                    encoding="utf-8",
+                )
+                argv = [
+                    "--repo-root", str(repo_root),
+                    "--tag", "v29.2",
+                    "--bundle-dir", str(caller / "bundle"),
+                    "--generate-snapshot",
+                    "--snapshot-type", "latest",
+                ]
+                if mode != "default":
+                    output_dir = pathlib.Path("custom outputs")
+                    if mode == "absolute":
+                        output_dir = root / output_dir
+                    for option, _, name in output_names.values():
+                        argv.extend([option, str(output_dir / name)])
+                    expected_dir = caller / output_dir
+                else:
+                    expected_dir = repo_root / "release-artifacts" / "29.2" / "snapshot"
+
+                real_run_checked = self.module.run_checked
+
+                def run_generator_only(command, **kwargs):
+                    if pathlib.Path(command[1]) == generator:
+                        real_run_checked(command, **kwargs)
+
+                output = io.StringIO()
+                previous = pathlib.Path.cwd()
+                try:
+                    os.chdir(caller)
+                    with mock.patch.object(self.module, "run_checked", side_effect=run_generator_only) as run:
+                        with contextlib.redirect_stdout(output):
+                            result = self.module.main(argv)
+                finally:
+                    os.chdir(previous)
+
+                self.assertEqual(result, 0)
+                self.assertEqual(run.call_args_list[0].kwargs["cwd"], repo_root)
+                summary = json.loads(output.getvalue())
+                for field, (_, flag, name) in output_names.items():
+                    with self.subTest(output=field):
+                        expected_path = expected_dir / name
+                        misplaced_path = repo_root / "custom outputs" / name
+                        self.assertEqual(
+                            (expected_path.is_file(), misplaced_path.is_file()),
+                            (True, False),
+                            "expected output and unexpected checkout output",
+                        )
+                        self.assertEqual(expected_path.read_text(encoding="utf-8"), flag)
+                        self.assertEqual(summary[field], str(expected_path))
+                collect = next(
+                    call.args[0] for call in run.call_args_list
+                    if pathlib.Path(call.args[0][1]).name == "collect_release_assets.py"
+                )
+                for flag, field in (("--snapshot", "snapshot"), ("--snapshot-manifest", "snapshot_manifest")):
+                    self.assertEqual(collect[collect.index(flag) + 1], summary[field])
+
     def test_main_rejects_half_provided_snapshot_pair(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)

@@ -348,15 +348,16 @@ def maybe_generate_snapshot(args: argparse.Namespace, repo_root: Path) -> tuple[
     if args.snapshot_type == "rollback" and not args.rollback:
         raise ValueError("--rollback is required when --snapshot-type=rollback")
 
+    # Anchor explicit outputs before the generator runs from the checkout.
     default_dir = default_snapshot_dir(repo_root, args.tag)
-    snapshot_path = Path(args.snapshot_out) if args.snapshot_out else default_dir / "snapshot.dat"
+    snapshot_path = Path(args.snapshot_out).absolute() if args.snapshot_out else default_dir / "snapshot.dat"
     snapshot_manifest_path = (
-        Path(args.snapshot_manifest_out)
+        Path(args.snapshot_manifest_out).absolute()
         if args.snapshot_manifest_out
         else default_dir / "snapshot.manifest.json"
     )
     snapshot_report_path = (
-        Path(args.snapshot_report_out)
+        Path(args.snapshot_report_out).absolute()
         if args.snapshot_report_out
         else default_dir / "snapshot.report.json"
     )
