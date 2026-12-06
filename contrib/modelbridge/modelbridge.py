@@ -100,7 +100,14 @@ def parse_range(headers, size: int) -> tuple[int, int] | None:
         return None
     a, _, b = spec.partition("-")
     try:
-        first = int(a) if a else 0
+        if not a:
+            # Suffix form bytes=-N: the last N bytes (RFC 9110 14.1.2), not
+            # bytes 0..N. bytes=- and bytes=-0 select nothing.
+            n = int(b)
+            if n <= 0 or size <= 0:
+                return None
+            return max(0, size - n), size - 1
+        first = int(a)
         last = int(b) if b else size - 1
     except ValueError:
         return None
