@@ -132,10 +132,10 @@ def test_claimed_logs_stay_inside_a_node_block_range():
         assert driver._claimed_logs('cd' * 32, hex(funding)) == []
         query = seen['query']
         start, end = int(query['fromBlock'], 16), int(query['toBlock'], 16)
-        assert end == tip and 0 <= end - start <= CLAIM_LOG_RANGE
+        assert end == tip and 0 < end - start + 1 <= CLAIM_LOG_RANGE
         return start
 
-    assert logs_for(50_000, 0x10) == 50_000 - CLAIM_LOG_RANGE
+    assert logs_for(50_000, 0x10) == 50_000 - CLAIM_LOG_RANGE + 1
     assert logs_for(50_000, 49_900) == 49_900
 
 

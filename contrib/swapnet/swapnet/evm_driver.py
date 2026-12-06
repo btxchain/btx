@@ -18,8 +18,10 @@ from .evm import EVMAdapter,Eip1559Transaction,abi_word,address_bytes,address_fr
 
 ZERO='0x'+'00'*20
 # Stay under the block-range cap common eth_getLogs nodes enforce (often 1k–5k).
-# A mined claim that is not yet finalized is inside this window; an older claim
-# is already visible in finalized storage and does not need the wide read.
+# One read covers at most this many blocks, both ends included. Finalized
+# storage says Claimed but does not keep the preimage; only the Claimed log
+# does. An older claim is found by paging from the funding block, one window
+# per observation, with the position kept in the journal.
 CLAIM_LOG_RANGE=1024
 
 class EVMDriver:
@@ -327,21 +329,52 @@ class EVMDriver:
             else:
                 # A mined but not finalized reveal is already public. Preserve it even
                 # while finalized storage still reports Locked.
-                logs=self._claimed_logs(ref['lock_id'],receipt['blockNumber'])
-                for log in logs:
-                    raw=bytes.fromhex(log['data'].removeprefix('0x'))
-                    if len(raw)==32 and hashlock(raw)==t.hashlock:preimage=raw.hex()
+                preimage=self._claim_preimage(self._claimed_logs(ref['lock_id'],receipt['blockNumber']),t.hashlock)
+                if preimage is None and obs.claimed:
+                    # Claimed in storage, but the claim is older than the recent
+                    # window. Without its log the long leg could not be claimed.
+                    preimage=self._claim_preimage(self._older_claimed_logs(ref['lock_id'],receipt['blockNumber'],t.hashlock),t.hashlock)
         return Report(obs,clock,preimage,blockhash)
-    def _claimed_logs(self,lock_id,funding_block):
+    @staticmethod
+    def _claim_preimage(logs,hashlock_hex):
+        found=None
+        for log in logs:
+            raw=bytes.fromhex(log['data'].removeprefix('0x'))
+            if len(raw)==32 and hashlock(raw)==hashlock_hex:found=raw.hex()
+        return found
+    def _log_tip(self):
         latest=self.rpc('eth_getBlockByNumber','latest',False)
         require(latest and isinstance(latest.get('number'),str),'CHAIN_SYNC','EVM chain tip unavailable')
-        tip=int(latest['number'],16)
-        start=int(funding_block,16)
-        if start>tip:start=tip
-        if tip-start>CLAIM_LOG_RANGE:start=tip-CLAIM_LOG_RANGE
-        logs=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':hex(start),'toBlock':hex(tip),
+        return int(latest['number'],16)
+    def _logs_between(self,lock_id,start,stop):
+        logs=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':hex(start),'toBlock':hex(stop),
                         'topics':['0x'+keccak256(b'Claimed(bytes32,bytes32)').hex(),'0x'+lock_id]})
         require(type(logs) is list and len(logs)<=64,'LOG_LIMIT','Excessive claim logs')
+        return logs
+    def _claimed_logs(self,lock_id,funding_block):
+        tip=self._log_tip()
+        start=int(funding_block,16)
+        if start>tip:start=tip
+        if tip-start>=CLAIM_LOG_RANGE:start=tip-CLAIM_LOG_RANGE+1
+        return self._logs_between(lock_id,start,tip)
+    def _older_claimed_logs(self,lock_id,funding_block,hashlock_hex):
+        # One window per call, from the funding block forward. A window that
+        # held the claim is read again next time, so the preimage stays known.
+        # Once paging reaches the recent window, which _claimed_logs reads on
+        # every call, it starts over at the funding block: a node that once
+        # answered the claim's window empty (load balancer, log index still
+        # building) must not lose the preimage for good.
+        key='evm-claim-scan:'+self.asset.id+':'+lock_id
+        first=int(funding_block,16)
+        cursor=self.journal.setting(key,{}).get('from')
+        start=cursor if type(cursor) is int and cursor>=first else first
+        tip=self._log_tip()
+        if start>tip-CLAIM_LOG_RANGE:start=first
+        if start>tip:return []
+        stop=min(tip,start+CLAIM_LOG_RANGE-1)
+        logs=self._logs_between(lock_id,start,stop)
+        found=self._claim_preimage(logs,hashlock_hex) is not None
+        self.journal.set_setting(key,{'from':start if found else stop+1})
         return logs
     def _funding_receipt(self,ref):
         receipt=self.rpc('eth_getTransactionReceipt',ref['txid'])
