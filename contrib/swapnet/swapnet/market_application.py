@@ -17,6 +17,7 @@ from .marketmaker import Market
 from .quote import Quote,SignedQuote
 from .market_lifecycle import Participation
 from .public_market import PublicMarket,MAX_RECORD
+from .provider_pages import COMMAND as PROVIDER_CATALOG_COMMAND, ProviderPages
 from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, UNIT, agreeing_cluster, dial_endpoint,
@@ -53,6 +54,7 @@ class Application(BaseApplication):
         self._directory_pulls={};self._directory_pending={};self._directory_relay_at={}
         self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
+        self.provider_pages = ProviderPages(self.network)
         self.public=PublicMarket(self.store,self.journal,self.network,self.identity)
         self.connect_peer=connect_peer;self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
         self.market_peers=set();self.offer_pages={};self.alternatives={};self.route_attempts={}
@@ -88,8 +90,11 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             # revoked. Advertisements expire; no new capacity is allocated.
         else:
             self._last_advertisement=0
+        if self.participation.mode == 'recovery':
+            self.provider_pages.pause()
         if was_recovering and self.participation.mode!='recovery':
             for peer in sorted(self.peers):
+                self.provider_pages.join(peer, self.now(), self.send)
                 self._announce_market_capability(peer)
                 if self.directory_bootstrap:
                     self.send(peer,'swdget',dumps({'version':1}).decode())
@@ -422,7 +427,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if peer in self.peers:return
         require(len(self.peers)<128,'PEER_LIMIT','Peer limit reached');self.peers.add(peer)
         if self.participation.mode!='recovery':
-            self.send(peer,'swget',dumps({'after':'','limit':32}).decode())
+            self.provider_pages.join(peer, self.now(), self.send)
             self._announce_market_capability(peer)
             if self.directory_bootstrap:
                 self.send(peer,'swdget',dumps({'version':1}).decode())
@@ -433,6 +438,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
 
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
+        self.provider_pages.leave(peer)
         self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None)
         for identity in list(self.alternatives):
             self.alternatives[identity].pop(peer,None)
@@ -477,8 +483,25 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         self.offer_pages[peer]={'token':token,'pages':pages,'after':after,'expires':self.now()+30}
         self.send(peer,'swoget',dumps({'version':1,'token':token,'after':after,'limit':8}).decode())
 
+    def _accept_provider_page_record(self, peer, record):
+        try:
+            # Use the same signature validation, route refresh and gossip
+            # deduplication as a single signed advertisement.
+            super().on_message(peer, 'swprov', dumps(record).decode())
+        except SwapError as error:
+            if error.code != 'REPLAY':
+                raise
+            # A valid but older advert cannot replace a newer local record. The
+            # signed catalog checks this after verifying the incoming signature.
+
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
+        if command == PROVIDER_CATALOG_COMMAND:
+            self.provider_pages.receive(
+                peer, raw, self.now(), self.send, self.service.catalog,
+                lambda record: self._accept_provider_page_record(peer, record),
+            )
+            return
         if command in {'swdget','swdir','swrget','swref'}:
             if not self.directory_bootstrap:return
             self._on_directory(peer,command,raw);return
@@ -669,6 +692,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         super().tick()
         self.public.close_expired(self.now())
         if self.participation.mode!='recovery':
+            self.provider_pages.tick(self.now(), self.send)
             self._send_public_requests()
             if self.now()>=self._next_offer_refresh:
                 for peer in sorted(self.market_peers):
