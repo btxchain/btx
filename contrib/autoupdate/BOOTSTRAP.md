@@ -248,10 +248,19 @@ btx-util verifyupdatesig ml-dsa-44 <pubkey-hex> version.txt version.txt.sig   # 
 Key environment variables (see the top of `install.sh` for the full list):
 
 - `BTX_AUTOUPDATE_PUBKEY_ALGO` / `BTX_AUTOUPDATE_PUBKEY` — release scheme + key
-  (normally forwarded by the node).
+  (normally forwarded by the node). The installer takes the same PQ scheme names
+  as btxd (`ml-dsa-44`, `ml_dsa_44`, `mldsa44`, `ml-dsa`, and the matching
+  `slh-dsa-128s` spellings). An unknown name stops the run; it is never checked
+  against the classical key.
 - `BTX_HEALTH_PROBE` (default 1) / `BTX_HEALTH_TIMEOUT_SECONDS` (default 60) —
   post-restart RPC health probe; on failure the installer rolls back to the
   previously active release.
+- `BTX_UPDATE_BACKOFF_SECONDS` (default 3600) — a rollback is recorded in
+  `<install-root>/update-backoff.json` (version, commit, time, count). Until
+  this long after it, doubled for each further rollback up to 6 h, runs
+  launched by the node skip that version and commit before stopping anything
+  (status `update-backoff` / `skipped`). Running the installer by hand clears
+  the record; a new version or commit does not match it.
 - `BTX_RELEASE_RETENTION` (default 3) — release trees and build worktrees kept.
 - `BTX_MIN_FREE_GB` (default 6) — refuse to start a build below this free space.
 - `BTX_PREFER_PREBUILT` (default 1) — use a signed prebuilt matching this
@@ -259,8 +268,9 @@ Key environment variables (see the top of `install.sh` for the full list):
 - `BTX_USE_CCACHE` (default 1), `BTX_CACHE_ROOT` — build cache controls.
 - `BTX_STATUS_FILE` (default `<install-root>/status.jsonl`) — append-only JSON
   progress log (stages: preflight, verify-manifest, fetch-source, build,
-  verify-binaries, activate, restart, health-probe, rollback, complete; plus a
-  `failed` record pinning where a run stopped). Set empty to disable.
+  verify-binaries, activate, restart, health-probe, rollback, update-backoff,
+  complete; plus a `failed` record pinning where a run stopped). Set empty to
+  disable.
 - `XDG_{DATA,BIN,CACHE}_HOME` — honored for default paths; required (or explicit
   `BTX_INSTALL_ROOT`/`BTX_LINK_DIR`/`BTX_CACHE_ROOT`) for service accounts with
   no usable `$HOME`.

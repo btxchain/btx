@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+OFFER_DOMAIN = "BTX/ComputeOffer/v1"
 
 
 def binary(name: str) -> str:
@@ -36,16 +37,77 @@ def binary(name: str) -> str:
     sys.exit(f"missing {name}; set BTX_BUILDDIR")
 
 
+def _rpc_port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("rpcport must be an integer between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("rpcport must be an integer between 1 and 65535")
+    return port
+
+
+def _non_flag(value: str, label: str) -> str:
+    if not value or value.startswith("-"):
+        raise SystemExit(f"COMPUTE_RECORD_INVALID: invalid {label}")
+    return value
+
+
 def cli(args, method, *payloads):
     cmd = [args.btx_cli or binary("btx-cli")]
     if args.regtest:
         cmd.append("-regtest")
     if args.datadir:
         cmd.append(f"-datadir={args.datadir}")
+    if args.rpcuser is not None:
+        cmd.append(f"-rpcuser={args.rpcuser}")
+    if args.rpcpassword is not None:
+        cmd.append(f"-rpcpassword={args.rpcpassword}")
+    if args.rpcport is not None:
+        cmd.append(f"-rpcport={args.rpcport}")
     cmd.append(method)
     for payload in payloads:
         cmd.append(payload if isinstance(payload, str) else json.dumps(payload))
-    subprocess.check_call(cmd)
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode != 0:
+        raise SystemExit(proc.returncode)
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
+def _normalize_quote_request(raw_text: str) -> str:
+    try:
+        req = json.loads(raw_text, parse_constant=_reject_constant)
+    except ValueError as exc:
+        raise SystemExit(f"COMPUTE_RECORD_INVALID: invalid JSON ({exc})") from None
+    if not isinstance(req, dict):
+        return raw_text
+    offer = req.get("offer")
+    if not isinstance(offer, dict):
+        return raw_text
+    if "envelope" not in offer and "body" not in offer:
+        return raw_text
+    if "settlement" in offer:
+        raise SystemExit("COMPUTE_RECORD_INVALID: mixed offer envelope and settlement")
+    env = offer
+    if "envelope" in env:
+        inner = env.get("envelope")
+        if not isinstance(inner, dict):
+            raise SystemExit("COMPUTE_RECORD_INVALID: offer envelope")
+        env = inner
+    body = env.get("body")
+    if not isinstance(body, dict) or not isinstance(body.get("payload"), dict):
+        raise SystemExit("COMPUTE_RECORD_INVALID: offer payload")
+    if "domain" in body and body.get("domain") != OFFER_DOMAIN:
+        raise SystemExit("COMPUTE_RECORD_INVALID: offer domain")
+    payload = body["payload"]
+    if payload.get("record_type") != "compute_offer_v1" or not isinstance(payload.get("settlement"), dict):
+        raise SystemExit("COMPUTE_RECORD_INVALID: expected compute_offer_v1")
+    normalized = dict(req)
+    normalized["offer"] = payload
+    return json.dumps(normalized)
 
 
 def main() -> None:
@@ -53,6 +115,9 @@ def main() -> None:
     parser.add_argument("--regtest", action="store_true")
     parser.add_argument("--datadir")
     parser.add_argument("--btx-cli")
+    parser.add_argument("--rpcuser")
+    parser.add_argument("--rpcpassword")
+    parser.add_argument("--rpcport", type=_rpc_port)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     profile = sub.add_parser("profile")
@@ -88,7 +153,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.cmd == "profile":
-        cli(args, "getcomputeworkprofile", args.name)
+        cli(args, "getcomputeworkprofile", _non_flag(args.name, "profile name"))
     elif args.cmd in ("benchmark", "passport"):
         harness = binary("matmul-v4-rc-harness")
         out = getattr(args, "out", "rc-report.json")
@@ -104,9 +169,9 @@ def main() -> None:
         subprocess.check_call(cmd)
     elif args.cmd == "solve-qualification":
         challenge = json.loads(Path(args.challenge).read_text(encoding="utf-8"))
-        cli(args, "solvecomputequalification", json.dumps(challenge), args.backend)
+        cli(args, "solvecomputequalification", json.dumps(challenge), _non_flag(args.backend, "backend"))
     elif args.cmd == "quote":
-        cli(args, "quotecomputeaccess", Path(args.request).read_text(encoding="utf-8"))
+        cli(args, "quotecomputeaccess", _normalize_quote_request(Path(args.request).read_text(encoding="utf-8")))
     elif args.cmd == "verify-record":
         cli(args, "verifycomputeaccessgrant", Path(args.request).read_text(encoding="utf-8"))
     elif args.cmd == "run-regtest-job":

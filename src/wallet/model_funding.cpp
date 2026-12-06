@@ -10,6 +10,7 @@
 #include <core_io.h>
 #include <crypto/sha256.h>
 #include <key_io.h>
+#include <modelnet/release.h>
 #include <modelnet/types.h>
 #include <pqkey.h>
 #include <rpc/protocol.h>
@@ -37,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <tinyformat.h>
+#include <vector>
 #include <uint256.h>
 
 namespace wallet {
@@ -509,12 +511,44 @@ bool ParseFrozenFundingQuote(const UniValue& options, FrozenFundingQuote& q, std
     return true;
 }
 
-void MergeHelperCampaign(const UniValue& helper, const std::string& release_id, FrozenFundingQuote& q)
+bool MergeHelperCampaign(const UniValue& helper, const std::string& release_id, FrozenFundingQuote& q)
 {
-    (void)helper;
-    (void)release_id;
-    (void)q;
-    // GAP-12: helper cannot supply amount, refund key, claimant, or locktime.
+    // The static campaign signature covers refund_height. It does not cover a
+    // claimant key or a refund key, so those stay caller-supplied. An unsigned
+    // helper object changes nothing.
+    if (!helper.isObject()) return true;
+    modelnet::Digest48 want;
+    std::string err;
+    const bool filter = !release_id.empty();
+    if (filter && !modelnet::Digest48::FromHex(release_id, want, err)) return true;
+
+    std::vector<const UniValue*> candidates;
+    if (helper.exists("campaigns") && helper["campaigns"].isArray()) {
+        for (size_t i = 0; i < helper["campaigns"].size(); ++i) {
+            const UniValue& item = helper["campaigns"][i];
+            if (item.isObject()) candidates.push_back(&item);
+        }
+    } else if (helper.exists("release_id") && helper["release_id"].isStr()) {
+        candidates.push_back(&helper);
+    }
+
+    int verified = 0;
+    modelnet::ReleaseCampaign kept;
+    for (const UniValue* item : candidates) {
+        modelnet::ReleaseCampaign parsed;
+        std::string perr;
+        if (!modelnet::CampaignFromJson(*item, parsed, perr)) continue;
+        if (filter && parsed.release_id != want) continue;
+        if (!modelnet::VerifyReleaseCampaign(parsed, perr)) continue;
+        kept = std::move(parsed);
+        ++verified;
+    }
+    if (verified != 1 || kept.refund_height == 0) return true;
+    if (q.refund_height == 0) {
+        q.refund_height = kept.refund_height;
+        return true;
+    }
+    return q.refund_height == kept.refund_height;
 }
 
 bool DecodeFundingTxHex(const std::string& hex, CMutableTransaction& tx, std::string& err)

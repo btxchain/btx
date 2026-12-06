@@ -74,8 +74,15 @@ class LocalRPC:
 def bitcoin_cookie_candidates(home,network='main',platform='linux'):
     require(network in {'main','regtest','testnet4','signet'},'NETWORK','Unknown Bitcoin network')
     home=Path(home)
-    base=(home/'Library/Application Support/Bitcoin' if platform=='darwin' else
-          home/'AppData/Roaming/Bitcoin' if platform=='win32' else home/'.bitcoin')
+    if platform == 'win32':
+        roaming = Path(os.environ.get('APPDATA') or home/'AppData/Roaming') / 'Bitcoin'
+        local = Path(os.environ.get('LOCALAPPDATA') or home/'AppData/Local') / 'Bitcoin'
+        # Bitcoin Core keeps an existing Roaming datadir even before its RPC starts.
+        base = roaming if roaming.exists() else local
+    elif platform == 'darwin':
+        base = home/'Library/Application Support/Bitcoin'
+    else:
+        base = home/'.bitcoin'
     directory=base if network=='main' else base/network
     return [directory/'.cookie']
 

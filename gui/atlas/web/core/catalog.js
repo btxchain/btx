@@ -3616,6 +3616,48 @@ export const OPERATIONS = [
   },
   {
     "group": "SwapNet",
+    "method": "listswappublicoffers",
+    "title": "Public SwapNet offers",
+    "risk": "read",
+    "args": [
+      {
+        "name": "request",
+        "kind": "json",
+        "required": false
+      }
+    ],
+    "notes": "Optional after, limit, sell_asset, and buy_asset. This is the connected node\u2019s local offer catalogue.",
+    "wallet": false
+  },
+  {
+    "group": "SwapNet",
+    "method": "getswapauthinfo",
+    "title": "SwapNet caller context",
+    "risk": "read",
+    "args": [],
+    "notes": "Read the principal and wallet scope reported by the connected node.",
+    "wallet": false
+  },
+  {
+    "group": "SwapNet",
+    "method": "inspectswapinvite",
+    "title": "Inspect SwapNet invitation",
+    "risk": "read",
+    "args": [
+      {
+        "name": "request",
+        "kind": "json",
+        "required": true,
+        "default": {
+          "uri": ""
+        }
+      }
+    ],
+    "notes": "Requires uri and accepts optional allow_private. Inspection does not connect to the advertised peer.",
+    "wallet": false
+  },
+  {
+    "group": "SwapNet",
     "method": "listswapproviders",
     "title": "Swap providers",
     "risk": "read",

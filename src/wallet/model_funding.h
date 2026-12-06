@@ -47,7 +47,8 @@ bool NormalizePqDescriptorKey(const std::string& in, std::string& out, std::stri
 bool ExpandHtlcSha256Descriptor(const std::string& descriptor, CScript& script_pubkey, std::string& canonical, std::string& err);
 bool BuildHtlcSha256Descriptor(FrozenFundingQuote& q, std::string& err);
 bool ParseFrozenFundingQuote(const UniValue& options, FrozenFundingQuote& q, std::string& err);
-void MergeHelperCampaign(const UniValue& helper, const std::string& release_id, FrozenFundingQuote& q);
+/** Copy a verified campaign's refund height into an empty quote. A caller height that disagrees is rejected. Claimant and refund keys never come from the helper. Returns false only on that height mismatch. */
+bool MergeHelperCampaign(const UniValue& helper, const std::string& release_id, FrozenFundingQuote& q);
 bool DecodeFundingTxHex(const std::string& hex, CMutableTransaction& tx, std::string& err);
 bool MatchFrozenTemplate(const FrozenFundingQuote& frozen, const CMutableTransaction& tx, std::string& err);
 /**

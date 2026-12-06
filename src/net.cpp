@@ -2562,15 +2562,35 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
         {
             // typical socket buffer is 8K-64K
             uint8_t pchBuf[0x10000];
-            int nBytes = 0;
+            // Some kernels deliver one byte past the length given to recv() when
+            // the segment carries TCP urgent data. Leave one byte of slack in
+            // pchBuf. A paused peer is not selected for read; if it still shows
+            // up, do not pull past -maxreceivebuffer. Disconnect when there is
+            // no room, so a level-triggered exceptional socket cannot spin this
+            // thread.
+            size_t requested{sizeof(pchBuf) - 1};
+            if (pnode->fPauseRecv || (errorSet && !recvSet)) {
+                const size_t room{pnode->GetReceiveFloodRoom()};
+                requested = std::min(requested, room);
+                if (requested == 0) {
+                    LogDebug(BCLog::NET, "receive flood on exceptional socket, %s\n", pnode->DisconnectMsg(fLogIPs));
+                    pnode->CloseSocketDisconnect();
+                    continue;
+                }
+            }
+            ssize_t nBytes{0};
             {
                 LOCK(pnode->m_sock_mutex);
                 if (!pnode->m_sock) {
                     continue;
                 }
-                nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                nBytes = pnode->m_sock->Recv(pchBuf, requested, MSG_DONTWAIT);
             }
-            if (nBytes > 0)
+            if (nBytes > 0 && static_cast<size_t>(nBytes) > requested) {
+                LogDebug(BCLog::NET, "recv exceeded receive bound, %s\n", pnode->DisconnectMsg(fLogIPs));
+                pnode->CloseSocketDisconnect();
+            }
+            else if (nBytes > 0)
             {
                 bool notify = false;
                 if (!pnode->ReceiveMsgBytes({pchBuf, (size_t)nBytes}, notify)) {
@@ -2586,7 +2606,7 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     WakeMessageHandler();
                 }
             }
-            else if (nBytes == 0)
+            else if (requested > 0 && nBytes == 0)
             {
                 // socket closed gracefully
                 if (!pnode->fDisconnect) {
@@ -3778,12 +3798,24 @@ bool CConnman::BindListenPort(const CService& addrBind, bilingual_str& strError,
         return false;
     }
 
+#ifdef WIN32
+    // Prevent another process from binding to the same address and port,
+    // which could allow it to intercept incoming P2P connections. On Windows,
+    // SO_REUSEADDR is NOT exclusive, so another process running under the same
+    // user account could bind to the same port.
+    if (sock->SetSockOpt(SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (sockopt_arg_type)&nOne, sizeof(int)) == SOCKET_ERROR) {
+        strError = Untranslated(strprintf("Error setting SO_EXCLUSIVEADDRUSE on socket: %s", NetworkErrorString(WSAGetLastError())));
+        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n", strError.original);
+        return false;
+    }
+#else
     // Allow binding if the port is still in TIME_WAIT state after
     // the program was closed and restarted.
     if (sock->SetSockOpt(SOL_SOCKET, SO_REUSEADDR, (sockopt_arg_type)&nOne, sizeof(int)) == SOCKET_ERROR) {
         strError = Untranslated(strprintf("Error setting SO_REUSEADDR on socket: %s, continuing anyway", NetworkErrorString(WSAGetLastError())));
         LogPrintf("%s\n", strError.original);
     }
+#endif
 
     // some systems don't have IPV6_V6ONLY but are always v6only; others do have the option
     // and enable it by default or not. Try to enable it, if possible.
@@ -4569,6 +4601,13 @@ CNode::CNode(NodeId idIn,
     } else {
         LogDebug(BCLog::NET, "Added connection peer=%d\n", id);
     }
+}
+
+size_t CNode::GetReceiveFloodRoom()
+{
+    LOCK(m_msg_process_queue_mutex);
+    if (m_msg_process_queue_size >= m_recv_flood_size) return 0;
+    return m_recv_flood_size - m_msg_process_queue_size;
 }
 
 void CNode::MarkReceivedMsgsForProcessing()

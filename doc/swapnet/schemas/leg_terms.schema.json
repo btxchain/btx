@@ -8,7 +8,7 @@
       "type": "string"
     },
     "asset": {
-      "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+      "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
       "type": "string"
     },
     "claim_key": {

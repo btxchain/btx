@@ -11,6 +11,68 @@ export BTX_MINING_HOST_OS_FOR_TEST=Linux
 export BTX_MINING_HOST_ARCH_FOR_TEST=x86_64
 export BTX_MINING_USE_DEFAULT_BOOTSTRAP_PEERS=0
 
+test_launcher_provisioning() {
+  local fresh="${TMPDIR}/results-launcher-fresh"
+  local repeat="${TMPDIR}/results-launcher-repeat"
+  local fake_cli="${TMPDIR}/fake-cli-launcher-provisioning"
+  mkdir -p "${repeat}"
+  cat > "${fake_cli}" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  case "${arg}" in
+    getwalletinfo|getnewaddress|getmininginfo|generatetoaddress)
+      printf '%s\n' "${arg}" >> "${CALL_LOG:?}"
+      case "${arg}" in
+        getwalletinfo) printf '{}\n' ;;
+        getnewaddress) printf 'fixture-new-address\n' ;;
+        getmininginfo) printf '{"chain_guard":{"healthy":true,"should_pause_mining":false,"reason":"ok"}}\n' ;;
+        generatetoaddress)
+          [[ "${!#}" == fixture-new-address ]]
+          printf '["fixture-block"]\n'
+          ;;
+      esac
+      exit 0
+      ;;
+  esac
+done
+exit 1
+STUB
+  chmod +x "${fake_cli}"
+
+  CALL_LOG="${TMPDIR}/launcher-fresh.rpc" BTX_MINING_MAX_LOOPS=2 \
+    /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" --foreground \
+      --cli="${fake_cli}" --results-dir="${fresh}" --sleep=0 > "${TMPDIR}/launcher-fresh.out"
+  [[ "$(cat "${fresh}/miner-mining-address.txt")" == fixture-new-address ]]
+  [[ "$(grep -Fxc getwalletinfo "${TMPDIR}/launcher-fresh.rpc")" -eq 1 ]]
+  [[ "$(grep -Fxc getnewaddress "${TMPDIR}/launcher-fresh.rpc")" -eq 1 ]]
+  grep -Fxq generatetoaddress "${TMPDIR}/launcher-fresh.rpc"
+  grep -Fxq '["fixture-block"]' "${fresh}/live-mining-loop.log"
+  printf 'fresh launch: provisioned once, supervisor used the provisioned address\n'
+
+  printf '%s\n' "$$" > "${repeat}/live-mining-loop.pid"
+  printf 'fixture-existing-address\n' > "${repeat}/miner-mining-address.txt"
+  CALL_LOG="${TMPDIR}/launcher-repeat.rpc" \
+    /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
+      --cli="${fake_cli}" --results-dir="${repeat}" > "${TMPDIR}/launcher-repeat.out"
+  grep -q "Live mining loop already running with PID" "${TMPDIR}/launcher-repeat.out"
+  [[ "$(cat "${repeat}/live-mining-loop.pid")" == "$$" ]]
+  local repeat_rpc_count=0
+  if [[ -s "${TMPDIR}/launcher-repeat.rpc" ]]; then
+    repeat_rpc_count="$(grep -c . "${TMPDIR}/launcher-repeat.rpc")"
+  fi
+  printf 'repeat launch: RPC count=%s; address=%s\n' \
+    "${repeat_rpc_count}" \
+    "$(cat "${repeat}/miner-mining-address.txt")"
+  [[ ! -s "${TMPDIR}/launcher-repeat.rpc" ]]
+  [[ "$(cat "${repeat}/miner-mining-address.txt")" == fixture-existing-address ]]
+}
+
+test_launcher_provisioning
+if [[ "${1:-}" == "--launcher-provisioning-only" ]]; then
+  exit 0
+fi
+
 cleanup_pidfile() {
   local pidfile="$1"
   if [[ ! -f "${pidfile}" ]]; then
@@ -678,7 +740,7 @@ JSON
     ;;
   getpeerinfo)
     cat <<JSON
-[{"inbound":false,"addr":"192.0.2.1:19335","connection_type":"manual","minping":0.001,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.2:19335","connection_type":"manual","minping":0.002,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.3:19335","connection_type":"manual","minping":0.003,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.0.2.4:19335","connection_type":"manual","minping":0.004,"synced_headers":100,"synced_blocks":100}]
+[{"inbound":false,"addr":"192.168.2.1:19335","connection_type":"manual","minping":0.001,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.2:19335","connection_type":"manual","minping":0.002,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.3:19335","connection_type":"manual","minping":0.003,"synced_headers":100,"synced_blocks":100},{"inbound":false,"addr":"192.168.2.4:19335","connection_type":"manual","minping":0.004,"synced_headers":100,"synced_blocks":100}]
 JSON
     ;;
   generatetoaddress)
@@ -1035,20 +1097,28 @@ esac
 EOF
 chmod +x "${TMPDIR}/fake-cli-launch-cwd"
 
-STATE_DIR="${STATE_DIR}" \
-BTX_MINING_CLI="${TMPDIR}/fake-cli-launch-cwd" \
-BTX_MINING_MAX_LOOPS=2 \
-BTX_MINING_START_VERIFY_SECS=0 \
-/bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
-  --results-dir="${RESULTS_DIR}" \
-  --address-file="${TMPDIR}/address.txt" \
-  --sleep=0 \
-  --launch-cwd="${LAUNCH_CWD}" >/dev/null
+(
+  cd "${TMPDIR}"
+  STATE_DIR="${STATE_DIR}" \
+  EXPECTED_PIDFILE="${RESULTS_DIR}/live-mining-loop.pid" \
+  BTX_MINING_CLI="./fake-cli-launch-cwd" \
+  BTX_MINING_MAX_LOOPS=2 \
+  BTX_MINING_START_VERIFY_SECS=0 \
+  /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
+    --results-dir=results-launch-cwd \
+    --address-file=address.txt \
+    --should-mine-command='test "$(cat "$EXPECTED_PIDFILE")" = "$$" && kill -0 "$$" && echo "$$" > "$STATE_DIR/observed-pid"' \
+    --sleep=0 \
+    --launch-cwd=stable-launch-cwd > "${STATE_DIR}/launcher.out"
+)
 
 for _ in 1 2 3 4 5; do
-  [[ -f "${STATE_DIR}/cwd.txt" ]] && break
+  [[ -s "${STATE_DIR}/observed-pid" && ! -e "${RESULTS_DIR}/live-mining-loop.pid" ]] && break
   sleep 1
 done
+test -s "${STATE_DIR}/observed-pid"
+test ! -e "${RESULTS_DIR}/live-mining-loop.pid"
+grep -Fq "pid file: ${RESULTS_DIR}/live-mining-loop.pid launch_cwd:" "${STATE_DIR}/launcher.out"
 grep -qx "${EXPECTED_LAUNCH_CWD}" "${STATE_DIR}/cwd.txt"
 
 STATE_DIR="${TMPDIR}/state-backend-requirement"

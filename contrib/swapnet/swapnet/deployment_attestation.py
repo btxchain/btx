@@ -53,8 +53,18 @@ def verify_deployment(rpc,contract,manifest):
         predicted='0x'+keccak256(b'\xff'+address_bytes(factory)+salt+keccak256(init))[-20:].hex()
         require(predicted.lower()==contract.lower(),'DEPLOYMENT_BINDING','CREATE2 address does not match exact init code')
     require(init and keccak256(init).hex()==expected,'DEPLOYMENT_CREATION','Creation bytecode differs from release manifest')
+    # The pinned init code has no constructor writes. Slot 0 is the reentrancy
+    # guard and must still be zero at the creation block. This is a local read.
+    stored=rpc('eth_getStorageAt',contract,'0x0',receipt['blockNumber'])
+    require(type(stored) is str and stored.startswith('0x') and 3<=len(stored)<=66,
+            'DEPLOYMENT_STORAGE','Initial storage is unavailable')
+    try:word=int(stored,16)
+    except ValueError as error:
+        raise SwapError('DEPLOYMENT_STORAGE','Initial storage is unavailable') from error
+    require(word==0,'DEPLOYMENT_STORAGE','Pinned contract initial storage is not empty')
     # Re-read after assembling the observations to reject a mixed-reorg view.
     require(rpc('eth_getBlockByNumber',receipt['blockNumber'],False)['hash']==receipt['blockHash'],
             'DEPLOYMENT_REORG','Deployment changed during verification')
     return {'verified':True,'transaction_id':txid,'block_hash':receipt['blockHash'],
-            'creation_hash':expected,'source':'independently configured local EVM client'}
+            'creation_hash':expected,'initial_storage':{'0x0':'0x'+'00'*32},
+            'source':'independently configured local EVM client'}

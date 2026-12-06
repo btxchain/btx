@@ -18,6 +18,10 @@ MIGRATION = '''
 CREATE TABLE IF NOT EXISTS sn_settings(k TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sn_inbox(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sn_inbox_broadcast(id TEXT PRIMARY KEY, sender TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sn_inbox_directed(
+ id TEXT PRIMARY KEY REFERENCES sn_inbox(id) ON DELETE CASCADE,
+ sender TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS sn_inbox_directed_sender ON sn_inbox_directed(sender, expires);
 CREATE TABLE IF NOT EXISTS sn_commit_receipts(
  id TEXT PRIMARY KEY REFERENCES sn_inbox(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS sn_outbox(id TEXT PRIMARY KEY, recipient TEXT NOT NULL,
@@ -81,7 +85,10 @@ class Journal:
         """Return True for prior admission, not necessarily completed handling.
 
         A broadcast row can be dropped to keep room for a directed packet.
-        Directed rows are not dropped to admit more broadcasts.
+        Directed rows are not dropped to admit more broadcasts. Each sender
+        keeps at most 32 directed rows, so a few peers cannot fill the shared
+        cache and block another sender's swap messages. A completed negotiation
+        row is not the one that is dropped.
         """
         hex32(mid)
         sender=sender if type(sender) is str else ''
@@ -89,25 +96,44 @@ class Journal:
         with self.store.transaction() as db:
             db.execute('DELETE FROM sn_inbox WHERE expires<?',(now,))
             db.execute('DELETE FROM sn_inbox_broadcast WHERE id NOT IN (SELECT id FROM sn_inbox)')
+            db.execute('DELETE FROM sn_inbox_directed WHERE id NOT IN (SELECT id FROM sn_inbox)')
             if db.execute('SELECT 1 FROM sn_inbox WHERE id=?',(mid,)).fetchone():return True
             if broadcast and sender:
                 rows=db.execute('SELECT id FROM sn_inbox_broadcast WHERE sender=? ORDER BY expires',(sender,)).fetchall()
                 if len(rows)>=32:
                     db.execute('DELETE FROM sn_inbox WHERE id=?',(rows[0][0],))
                     db.execute('DELETE FROM sn_inbox_broadcast WHERE id=?',(rows[0][0],))
+            if not broadcast and sender:
+                held=db.execute('SELECT count(*) FROM sn_inbox_directed WHERE sender=?',(sender,)).fetchone()[0]
+                if held>=32:
+                    old=db.execute(
+                        'SELECT id FROM sn_inbox_directed WHERE sender=? AND id NOT IN '
+                        '(SELECT id FROM sn_commit_receipts) ORDER BY expires LIMIT 1',(sender,)).fetchone()
+                    require(old is not None,'INBOX_LIMIT','Replay cache full for this sender')
+                    db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
             while db.execute('SELECT count(*) FROM sn_inbox').fetchone()[0]>=8192:
                 old=db.execute('SELECT id FROM sn_inbox_broadcast ORDER BY expires LIMIT 1').fetchone()
+                if old is None:
+                    heavy=db.execute(
+                        'SELECT sender FROM sn_inbox_directed WHERE id NOT IN (SELECT id FROM sn_commit_receipts) '
+                        'GROUP BY sender ORDER BY count(*) DESC, min(expires) LIMIT 1').fetchone()
+                    old=db.execute(
+                        'SELECT id FROM sn_inbox_directed WHERE sender=? AND id NOT IN '
+                        '(SELECT id FROM sn_commit_receipts) ORDER BY expires LIMIT 1',
+                        (heavy[0],)).fetchone() if heavy else None
                 require(old is not None,'INBOX_LIMIT','Replay cache full')
                 db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
                 db.execute('DELETE FROM sn_inbox_broadcast WHERE id=?',(old[0],))
             db.execute('INSERT INTO sn_inbox VALUES(?,?)',(mid,expires))
             if broadcast:db.execute('INSERT INTO sn_inbox_broadcast VALUES(?,?,?)',(mid,sender,expires))
+            elif sender:db.execute('INSERT INTO sn_inbox_directed VALUES(?,?,?)',(mid,sender,expires))
         return False
     def forget_message(self,mid):
         # A message whose processing raised before commit may be retried safely.
         with self.store.transaction() as db:
             db.execute('DELETE FROM sn_inbox WHERE id=?',(mid,))
             db.execute('DELETE FROM sn_inbox_broadcast WHERE id=?',(mid,))
+            db.execute('DELETE FROM sn_inbox_directed WHERE id=?',(mid,))
     def commit_completed(self,mid):
         """Negotiation completion; retain the historical commit-named API/table."""
         hex32(mid)
@@ -126,6 +152,10 @@ class Journal:
             require(db.execute('SELECT count(*) FROM sn_outbox WHERE acknowledged=0').fetchone()[0]<2048,'OUTBOX_LIMIT','Outbox full')
             db.execute('INSERT OR IGNORE INTO sn_outbox VALUES(?,?,?,?,?,0,0)',(mid,recipient,command,dumps(packet),now))
         return mid
+    def pending_outbox_count(self):
+        with self.store.lock:
+            return self.store.db.execute('SELECT count(*) FROM sn_outbox WHERE acknowledged=0').fetchone()[0]
+
     def due(self,now,limit=32):
         with self.store.lock:
             rows=self.store.db.execute('SELECT id,recipient,command,body,attempts FROM sn_outbox WHERE acknowledged=0 AND next_try<=? ORDER BY next_try LIMIT ?',(now,limit)).fetchall()
@@ -306,11 +336,25 @@ class Journal:
         with self.store.lock:
             rows=self.store.db.execute('SELECT id FROM sn_negotiations WHERE principal=? AND id IN ('+','.join('?' for _ in ids)+')',(principal,*ids)).fetchall()
         return {r[0] for r in rows}
-    def all(self,principal=None,limit=512):
+    def all(self,principal=None,limit=512,*,active_first=False):
         integer(limit,lo=1,hi=4096)
+        principal_filter = ['principal=?'] if principal is not None else []
+        params = (principal,) if principal is not None else ()
+        terminal = "stage IN ('complete','refunded','cancelled','rejected')"
+
+        def select(stage_filter, count):
+            filters = principal_filter + ([stage_filter] if stage_filter else [])
+            where = ' WHERE ' + ' AND '.join(filters) if filters else ''
+            query = 'SELECT id,revision,body FROM sn_negotiations' + where + ' ORDER BY id LIMIT ?'
+            return self.store.db.execute(query, (*params, count)).fetchall()
+
         with self.store.lock:
-            if principal is None:rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations ORDER BY id LIMIT ?',(limit,)).fetchall()
-            else:rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE principal=? ORDER BY id LIMIT ?',(principal,limit)).fetchall()
+            if active_first:
+                rows = select('NOT (' + terminal + ')', limit)
+                if len(rows) < limit:
+                    rows.extend(select(terminal, limit - len(rows)))
+            else:
+                rows = select(None, limit)
         return [(r[0],r[1],local_load(r[2])) for r in rows]
     def claim_quote(self,qid,sid,*,db=None):
         with (self.store.transaction() if db is None else nullcontext(db)) as db:

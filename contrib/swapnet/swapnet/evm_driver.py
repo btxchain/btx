@@ -17,6 +17,10 @@ from .drivers import Prepared,Report
 from .evm import EVMAdapter,Eip1559Transaction,abi_word,address_bytes,address_from_key,calldata,keccak256,lock_id
 
 ZERO='0x'+'00'*20
+# Stay under the block-range cap common eth_getLogs nodes enforce (often 1k–5k).
+# A mined claim that is not yet finalized is inside this window; an older claim
+# is already visible in finalized storage and does not need the wide read.
+CLAIM_LOG_RANGE=1024
 
 class EVMDriver:
     family='evm'
@@ -105,6 +109,11 @@ class EVMDriver:
         return {'txid':txid,'lock_id':lock_id(self.asset.chain_id,self.contract,t.refund_key,salt),'salt':salt}
     def verify_reference(self,sid,t,ref):
         require(ref==self.reference(sid,t,ref['txid']),'CONTRACT_ID','Counterparty changed sender-scoped contract identifier')
+    def check_funding_budget(self,max_fee_atoms,refund_fee_atoms):
+        # prepare_funding holds the refund allowance back and funds with the rest, so a
+        # budget equal to the allowance can never fund. Refuse it before anything commits.
+        require(atoms(max_fee_atoms)>atoms(refund_fee_atoms),'FEE_CAP',
+                'EVM funding needs max_local_fee_atoms above refund_fee_atoms, which is held back for the refund')
     def prepare_funding(self,sid,t,key,reservation_id,max_fee_atoms):
         self.watch_terms(t,key)
         require(key['public']==t.refund_key,'SIGNER_SCOPE','Wrong ETH funder')
@@ -318,13 +327,22 @@ class EVMDriver:
             else:
                 # A mined but not finalized reveal is already public. Preserve it even
                 # while finalized storage still reports Locked.
-                logs=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':receipt['blockNumber'],'toBlock':'latest',
-                                'topics':['0x'+keccak256(b'Claimed(bytes32,bytes32)').hex(),'0x'+ref['lock_id']]})
-                require(type(logs) is list and len(logs)<=64,'LOG_LIMIT','Excessive claim logs')
+                logs=self._claimed_logs(ref['lock_id'],receipt['blockNumber'])
                 for log in logs:
                     raw=bytes.fromhex(log['data'].removeprefix('0x'))
                     if len(raw)==32 and hashlock(raw)==t.hashlock:preimage=raw.hex()
         return Report(obs,clock,preimage,blockhash)
+    def _claimed_logs(self,lock_id,funding_block):
+        latest=self.rpc('eth_getBlockByNumber','latest',False)
+        require(latest and isinstance(latest.get('number'),str),'CHAIN_SYNC','EVM chain tip unavailable')
+        tip=int(latest['number'],16)
+        start=int(funding_block,16)
+        if start>tip:start=tip
+        if tip-start>CLAIM_LOG_RANGE:start=tip-CLAIM_LOG_RANGE
+        logs=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':hex(start),'toBlock':hex(tip),
+                        'topics':['0x'+keccak256(b'Claimed(bytes32,bytes32)').hex(),'0x'+lock_id]})
+        require(type(logs) is list and len(logs)<=64,'LOG_LIMIT','Excessive claim logs')
+        return logs
     def _funding_receipt(self,ref):
         receipt=self.rpc('eth_getTransactionReceipt',ref['txid'])
         if not receipt or not receipt.get('blockNumber') or int(receipt.get('status','0x0'),16)!=1:return None

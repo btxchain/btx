@@ -13,16 +13,41 @@ from .machine import LegObservation
 
 COIN=100_000_000
 
-def create_funded_psbt(caller, inputs, outputs, locktime, options, bip32derivs, *, request_v0):
+def create_funded_psbt(caller, inputs, outputs, locktime, options, bip32derivs, *, request_v0, legacy_options=False):
     """Use the wallet's RPC argument contract without guessing its PSBT default."""
-    args=[inputs,outputs,locktime,dict(options),bip32derivs]
+    options=dict(options);extra=[]
     if request_v0:
         help_text=caller('help','walletcreatefundedpsbt')
         require(type(help_text) is str,'PSBT_VERSION','Wallet PSBT argument contract is unavailable')
         if re.search(r'\bpsbt_version\b',help_text):
             # Core32's version is argument6, after transaction version (default).
-            args.extend([None,0])
-    return caller('walletcreatefundedpsbt',*args)
+            extra=[None,0]
+    if request_v0 and legacy_options:
+        # An older wallet (Litecoin Core 0.21) rejects options it does not know.
+        # Its default coin selection already leaves unsafe coins out, and the
+        # minimum depth is kept by choosing the inputs here.
+        if 'include_unsafe' in options and not re.search(r'\binclude_unsafe\b',help_text):
+            require(options.pop('include_unsafe') is False,'PSBT_OPTIONS','Wallet cannot include unsafe inputs')
+        if 'minconf' in options and not re.search(r'\bminconf\b',help_text):
+            minconf=options.pop('minconf')
+            if not inputs:
+                inputs=confirmed_inputs(caller,outputs,minconf,options.get('fee_rate',1))
+                options['add_inputs']=False
+    return caller('walletcreatefundedpsbt',inputs,outputs,locktime,options,bip32derivs,*extra)
+
+def confirmed_inputs(caller, outputs, minconf, fee_rate):
+    """Pick wallet coins with at least minconf confirmations, largest first, until they
+    cover the outputs and a generous fee (148 vB per input covers a legacy input)."""
+    integer(minconf,lo=1);integer(fee_rate,lo=1,hi=10000)
+    need=sum(to_atoms(v) for o in outputs for v in o.values())
+    coins=sorted((c for c in caller('listunspent',minconf,9999999)
+                  if c.get('spendable') and c.get('safe',True) and c.get('confirmations',0)>=minconf),
+                 key=lambda c:(-to_atoms(c['amount']),c['txid'],c['vout']))
+    chosen=[];total=0
+    for c in coins:
+        chosen.append({'txid':c['txid'],'vout':c['vout']});total+=to_atoms(c['amount'])
+        if total>=need+fee_rate*(11+43*(len(outputs)+1)+148*len(chosen)):return chosen
+    raise SwapError('INSUFFICIENT_CONFIRMED','Not enough wallet funds with the required confirmations')
 
 def to_atoms(value):
     require(type(value) in {str,int,Decimal},'RPC_AMOUNT','RPC amount must not pass through binary floating point')
@@ -48,7 +73,7 @@ class UtxoLock:
 class UtxoAdapter:
     def __init__(self,rpc,wallet_rpc,genesis,family):
         self.rpc,self.wallet,self.genesis,self.family=rpc,wallet_rpc,hex32(genesis),family
-        require(family in {'btc','btx'},'CHAIN','Unsupported UTXO chain')
+        require(family in {'btc','ltc','btx'},'CHAIN','Unsupported UTXO chain')
     def check_chain(self):
         require(self.rpc('getblockhash',0)==self.genesis,'GENESIS_MISMATCH','Wrong local chain')
         info=self.rpc('getblockchaininfo')
@@ -89,9 +114,9 @@ class BTXAdapter(UtxoAdapter):
     def __init__(self,rpc,wallet_rpc,genesis):super().__init__(rpc,wallet_rpc,genesis,'btx')
     def descriptor(self,hash_hex,claim_pubkey,refund_pubkey,refund_height):
         hex32(hash_hex);integer(refund_height,lo=1,hi=499999999)
-        # Initial profile is raw ML-DSA-44 public keys; other PQ schemes need an explicit profile.
+        # A BTX lock is a raw ML-DSA-44 public key. No other key profile is accepted.
         for key in (claim_pubkey,refund_pubkey):
-            require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected ML-DSA-44 public key, not secp256k1 or a seed')
+            require(type(key) is str and re.fullmatch(r'[0-9a-f]{2624}',key),'BTX_PQ_KEY','Expected an ML-DSA-44 public key. This leg cannot use secp256k1 or SLH-DSA')
         require(claim_pubkey!=refund_pubkey,'KEY_REUSE','Claim/refund keys must differ')
         raw=f'mr(htlc_sha256({hash_hex},{claim_pubkey}),refund({refund_height},{refund_pubkey}))'
         info=self.rpc('getdescriptorinfo',raw)
@@ -119,8 +144,9 @@ class BTXAdapter(UtxoAdapter):
     def verify_message(self,address,signature,message):return self.rpc('verifymessage',address,signature,message)
 
 class BitcoinAdapter(UtxoAdapter):
-    def __init__(self,rpc,wallet_rpc,genesis,hrp):
-        super().__init__(rpc,wallet_rpc,genesis,'btc');self.hrp=hrp
+    """Bitcoin-script chains with SegWit v0 (Bitcoin, Litecoin): P2WSH HTLC, BIP143 signing."""
+    def __init__(self,rpc,wallet_rpc,genesis,hrp,family='btc'):
+        super().__init__(rpc,wallet_rpc,genesis,family);self.hrp=hrp
     def contract(self,hash_hex,claim_pubkey,refund_pubkey,refund_height):
         script=htlc_script(hash_hex,claim_pubkey,refund_pubkey,refund_height)
         return {'script':script.hex(),'script_pubkey':p2wsh(script).hex(),'address':p2wsh_address(script,self.hrp)}

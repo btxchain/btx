@@ -12,14 +12,14 @@ class Asset:
     token: str = "native"
 
     def __post_init__(self):
-        require(self.family in {"btx", "btc", "evm"}, "ASSET_FAMILY", "Unsupported chain family")
+        require(self.family in {"btx", "btc", "ltc", "evm"}, "ASSET_FAMILY", "Unsupported chain family")
         hex32(self.genesis)
         integer(self.chain_id, lo=0)
         if self.family == "evm":
             require(self.chain_id > 0, "CHAIN_ID", "EVM chain ID required")
             require(self.token == "native" or re.fullmatch(r"0x[0-9a-f]{40}", self.token), "TOKEN", "Invalid ERC-20 address")
         else:
-            require(self.chain_id == 0 and self.token == "native", "ASSET_KIND", "Only native BTC/BTX supported")
+            require(self.chain_id == 0 and self.token == "native", "ASSET_KIND", "Only native BTC/LTC/BTX supported")
 
     @property
     def id(self):

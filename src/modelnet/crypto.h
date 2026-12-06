@@ -44,6 +44,11 @@ bool LooksLikeBtxEnc2(Span<const unsigned char> bytes);
 /** WrapBtxEnc2 still takes a full plaintext span; callers must refuse larger objects. */
 inline constexpr uint64_t RELEASE_WRAP_MAX_BYTES = 64ull * 1024 * 1024;
 inline bool ReleaseWrapAllowed(uint64_t plaintext_bytes) { return plaintext_bytes <= RELEASE_WRAP_MAX_BYTES; }
+/** BTXENC2 adds magic (8), nonce (24) and tag (16) bytes. */
+inline constexpr uint64_t BTXENC2_OVERHEAD_BYTES = 8 + 24 + 16;
+/** Largest plaintext whose BTXENC2 object can still be read back for unlock. */
+inline constexpr uint64_t RELEASE_PLAINTEXT_MAX_BYTES = RELEASE_WRAP_MAX_BYTES - BTXENC2_OVERHEAD_BYTES;
+inline bool ReleasePlaintextAllowed(uint64_t plaintext_bytes) { return plaintext_bytes <= RELEASE_PLAINTEXT_MAX_BYTES; }
 bool WrapBtxEnc2(Span<const unsigned char> secret32, Span<const unsigned char> plaintext,
                  std::vector<unsigned char>& wrapped, std::string& err);
 bool UnwrapBtxEnc2(Span<const unsigned char> secret32, Span<const unsigned char> wrapped,

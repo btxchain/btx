@@ -11,8 +11,8 @@ Default posture is **read-only**. These recipes host, search, share, load,
 and generate locally when the operator asked. They do **not** spend, mine,
 evaluate-execute, or start a **network** inference server.
 
-This tree is **0.35.0rc1**. The last shipping tag remains **v0.34.15**.
-The process map is [swarm/00_THIS_TREE.md](swarm/00_THIS_TREE.md).
+See [ModelNet release and evidence](README.md#release-and-evidence) for the
+build version, downloads and scope of the linked evidence.
 
 ## Hard stop
 

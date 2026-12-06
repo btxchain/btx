@@ -157,14 +157,48 @@ wallet::FrozenFundingQuote QuoteFromRequest(const std::string& release_id, const
         throw JSONRPCError(RPC_INVALID_PARAMETER, err);
     }
     if (!release_id.empty()) q.release_id = release_id;
+    // Ask for the campaign the quote names. The first argument is empty for an
+    // options object and for sign, submit and settlement, whose release_id is
+    // in the frozen quote. A quote without a release_id has no campaign.
+    if (q.release_id.empty()) return q;
     UniValue helper;
     std::string helper_err;
     UniValue params(UniValue::VARR);
-    if (!release_id.empty()) params.push_back(release_id);
+    params.push_back(q.release_id);
     if (HelperCall("getmodelrelease", params, helper, helper_err)) {
-        wallet::MergeHelperCampaign(helper, release_id, q);
+        if (!wallet::MergeHelperCampaign(helper, q.release_id, q)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "refund_height does not match the signed release campaign");
+        }
     }
     return q;
+}
+
+/** Refuse to fund a campaign whose secret this node already knows to be out:
+ *  the funding would buy nothing and could only be refunded after
+ *  refund_height. The helper's view may only refuse a funding here; it never
+ *  sets the amount, claimant, or refund key. A verified campaign may supply
+ *  only its signed refund_height. Without a helper answer nothing is refused. */
+void RefuseDisclosedCampaign(const std::string& release_id, const UniValue& options)
+{
+    if (release_id.empty()) return;
+    if (options.isObject() && options.exists("allow_disclosed") && options["allow_disclosed"].isTrue()) return;
+    UniValue params(UniValue::VARR);
+    params.push_back(release_id);
+    UniValue helper;
+    std::string err;
+    if (!HelperCall("getmodelrelease", params, helper, err)) return;
+    if (!helper.exists("campaigns") || !helper["campaigns"].isArray() || helper["campaigns"].empty()) return;
+    const UniValue& c = helper["campaigns"][0];
+    if (!c.isObject()) return;
+    const std::string state = c.exists("lifecycle_state") && c["lifecycle_state"].isStr() ? c["lifecycle_state"].get_str() : "";
+    const bool disclosed = (c.exists("secret_disclosed") && c["secret_disclosed"].isTrue()) ||
+                           (c.exists("plaintext_verified") && c["plaintext_verified"].isTrue()) ||
+                           state == "SECRET_DISCLOSED" || state == "UNLOCKING" || state == "PUBLIC_RELEASED";
+    if (!disclosed) return;
+    throw JSONRPCError(RPC_INVALID_PARAMETER,
+        "release " + release_id + " is " + (state.empty() ? std::string{"disclosed"} : state) +
+        ": its secret is public, so this funding buys nothing and can only be refunded after refund_height. "
+        "Pass allow_disclosed=true to fund it anyway.");
 }
 #endif
 
@@ -1252,6 +1286,7 @@ static RPCHelpMan preparemodelfunding()
                 {"fee_cap_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Maximum network fee in atoms; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                 {"max_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Alias of amount_atoms / approval ceiling; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                 {"auto_pay", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Must be false; automatic spend is zero"},
+                {"allow_disclosed", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Fund a campaign whose secret this node already knows to be disclosed (default: false)"},
             }},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
@@ -1279,6 +1314,7 @@ static RPCHelpMan preparemodelfunding()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "release_id string or options object required");
             }
             wallet::FrozenFundingQuote q = QuoteFromRequest(release_id, options);
+            RefuseDisclosedCampaign(q.release_id, options);
             if (q.amount_atoms == 0 && options.exists("max_atoms") && options["max_atoms"].isNum()) {
                 q.amount_atoms = options["max_atoms"].getInt<int64_t>();
             }
@@ -1410,6 +1446,7 @@ static RPCHelpMan submitmodelfunding()
                 {"output_script", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "HTLC scriptPubKey hex"},
                 {"amount_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Frozen HTLC output value; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                 {"auto_pay", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Must be false"},
+                {"allow_disclosed", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Broadcast although this node already knows the campaign's secret to be disclosed (default: false)"},
             }},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
@@ -1546,6 +1583,18 @@ static RPCHelpMan submitmodelfunding()
                 remember_funding();
                 return result_obj(false, true);
             }
+            // The secret may have come out between prepare and submit. Only a
+            // new broadcast is refused: a funding already on chain still has its
+            // refund terms remembered below.
+            bool on_chain{false};
+            {
+                LOCK(cs_main);
+                const CCoinsViewCache& coins = EnsureChainman(node).ActiveChainstate().CoinsTip();
+                for (uint32_t o = 0; o < mtx.vout.size() && !on_chain; ++o) {
+                    on_chain = coins.HaveCoin(COutPoint{Txid::FromUint256(txid), o});
+                }
+            }
+            if (!on_chain) RefuseDisclosedCampaign(frozen.release_id, options);
 
             CTransactionRef tx = MakeTransactionRef(std::move(mtx));
             std::string bcast_err;
@@ -1828,13 +1877,13 @@ static RPCHelpMan exportmodelrecovery()
                 options = request.params[1];
             }
             wallet::FrozenFundingQuote q = QuoteFromRequest(release_id, options);
-            // The helper (MergeHelperCampaign) carries no refund terms, so when
-            // neither the options nor a helper card supplied them, recover the
+            // MergeHelperCampaign may fill a signed refund_height. It never carries
+            // the claimant or the refund key, so when those are still absent, recover the
             // terms submitmodelfunding persisted on the funding transaction. This
             // lets a funder who kept only release_id/txid still reclaim a failed
             // campaign, instead of needing the preparemodelfunding JSON.
             bool ambiguous = false;
-            if (q.descriptor.empty() && !release_id.empty()) {
+            if (q.descriptor.empty() && !q.release_id.empty()) {
                 std::string found_descriptor;
                 wallet::mapValue_t terms;
                 for (const auto& w : WalletsForObservation(request)) {
@@ -1843,7 +1892,7 @@ static RPCHelpMan exportmodelrecovery()
                     for (const auto& [id, wtx] : w->mapWallet) {
                         (void)id;
                         const auto rit = wtx.mapValue.find("model_release_id");
-                        if (rit == wtx.mapValue.end() || rit->second != release_id) continue;
+                        if (rit == wtx.mapValue.end() || rit->second != q.release_id) continue;
                         const auto dit = wtx.mapValue.find("model_descriptor");
                         if (dit == wtx.mapValue.end() || dit->second.empty()) continue;
                         if (found_descriptor.empty()) {

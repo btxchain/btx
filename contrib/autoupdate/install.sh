@@ -58,6 +58,9 @@ BTX_TARGET_CHAIN_FLAG="${BTX_TARGET_CHAIN_FLAG:-}"
 BTX_PROBE_RPC_ARGS=()
 BTX_UPDATER_TEST_ALLOW_NON_BTXD_PID="${BTX_UPDATER_TEST_ALLOW_NON_BTXD_PID:-0}"
 BTX_STOP_TIMEOUT_SECONDS="${BTX_STOP_TIMEOUT_SECONDS:-120}"
+# After a rollback, node-launched runs leave that version and commit alone for this long, doubled
+# for each further rollback up to 6 h, the cap of btxd's own retries (update_backoff_active).
+BTX_UPDATE_BACKOFF_SECONDS="${BTX_UPDATE_BACKOFF_SECONDS:-3600}"
 # The node the last restart_node call started (pid and fingerprint), so a rollback can stop it.
 BTX_RESTARTED_NODE_PID=""
 BTX_RESTARTED_NODE_FINGERPRINT=""
@@ -395,14 +398,27 @@ resolve_btx_util_path() {
   return 1
 }
 
+# Map BTX_AUTOUPDATE_PUBKEY_ALGO to the name btx-util verifyupdatesig takes. The PQ aliases are the
+# ones btxd accepts (AutoUpdatePQAlgoFromName). secp256k1/ecdsa selects openssl only when it is
+# named. Any other name fails, so it can never fall through to the classical key.
+release_signature_scheme() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    ml-dsa-44|ml_dsa_44|mldsa44|ml-dsa) printf '%s\n' ml-dsa-44 ;;
+    slh-dsa-128s|slh_dsa_128s|slhdsa128s|slh-dsa) printf '%s\n' slh-dsa-128s ;;
+    secp256k1|ecdsa) printf '%s\n' secp256k1 ;;
+    *) return 1 ;;
+  esac
+}
+
 verify_detached_signature() {
   local file_path="$1"
   local sig_path="$2"
   local pub_path="$3"
   local algo
-  algo="$(printf '%s' "$BTX_AUTOUPDATE_PUBKEY_ALGO" | tr '[:upper:]' '[:lower:]')"
+  algo="$(release_signature_scheme "$BTX_AUTOUPDATE_PUBKEY_ALGO")" \
+    || die "unsupported release signature scheme '${BTX_AUTOUPDATE_PUBKEY_ALGO}' (expected ml-dsa-44 or slh-dsa-128s)"
   case "$algo" in
-    ml-dsa-44|mldsa44|slh-dsa-128s|slhdsa128s)
+    ml-dsa-44|slh-dsa-128s)
       [[ -n "$BTX_AUTOUPDATE_PUBKEY" ]] \
         || die "post-quantum signature verification requested ($algo) but BTX_AUTOUPDATE_PUBKEY is empty"
       local util
@@ -411,7 +427,7 @@ verify_detached_signature() {
       "$util" verifyupdatesig "$algo" "$BTX_AUTOUPDATE_PUBKEY" "$file_path" "$sig_path" >/dev/null 2>&1 \
         || die "post-quantum ($algo) signature verification failed for $(basename "$file_path")"
       ;;
-    *)
+    secp256k1)
       openssl dgst -sha256 -verify "$pub_path" -signature "$sig_path" "$file_path" >/dev/null 2>&1 \
         || die "signature verification failed for $(basename "$file_path")"
       ;;
@@ -423,15 +439,15 @@ verify_detached_signature() {
 # trusted) rather than aborting the whole update.
 verify_artifact_signature() {
   local file_path="$1" sig_path="$2" pub_path="$3" algo
-  algo="$(printf '%s' "$BTX_AUTOUPDATE_PUBKEY_ALGO" | tr '[:upper:]' '[:lower:]')"
+  algo="$(release_signature_scheme "$BTX_AUTOUPDATE_PUBKEY_ALGO")" || return 1
   case "$algo" in
-    ml-dsa-44|mldsa44|slh-dsa-128s|slhdsa128s)
+    ml-dsa-44|slh-dsa-128s)
       [[ -n "$BTX_AUTOUPDATE_PUBKEY" ]] || return 1
       local util
       util="$(resolve_btx_util_path)" || return 1
       "$util" verifyupdatesig "$algo" "$BTX_AUTOUPDATE_PUBKEY" "$file_path" "$sig_path" >/dev/null 2>&1
       ;;
-    *)
+    secp256k1)
       openssl dgst -sha256 -verify "$pub_path" -signature "$sig_path" "$file_path" >/dev/null 2>&1
       ;;
   esac
@@ -1706,6 +1722,76 @@ health_probe() {
   "$cli" ${a[@]+"${a[@]}"} -rpcwait -rpcwaittimeout="$timeout" uptime >/dev/null 2>&1
 }
 
+# The version and commit this host last rolled back, kept next to the release trees.
+update_backoff_file() {
+  printf '%s\n' "$BTX_INSTALL_ROOT/update-backoff.json"
+}
+
+# Count one more rollback of version/commit (another version or commit starts at 1). Never fails
+# the run: without the record the next check only tries again, as before.
+record_update_backoff() {
+  local version="$1" commit="$2" reason="$3" path
+  path="$(update_backoff_file)"
+  python3 -I - "$path" "$version" "$commit" "$reason" <<'PY' || warn "could not write $path"
+import json
+import os
+import sys
+import time
+
+path, version, commit, reason = sys.argv[1:5]
+count = 0
+try:
+    with open(path, encoding="utf8") as f:
+        old = json.load(f)
+    if old.get("version") == version and old.get("commit") == commit:
+        count = max(0, int(old.get("count", 0)))
+except (OSError, ValueError, TypeError, AttributeError):
+    pass
+now = int(time.time())
+record = {"version": version, "commit": commit, "count": count + 1, "reason": reason,
+          "failed_at": now, "failed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+tmp = f"{path}.tmp.{os.getpid()}"
+with open(tmp, "w", encoding="utf8") as f:
+    json.dump(record, f)
+    f.write("\n")
+os.replace(tmp, path)
+PY
+}
+
+# Exit 0, printing when the next attempt is due, while version/commit is inside its backoff:
+# BTX_UPDATE_BACKOFF_SECONDS after the last rollback, doubled per further rollback, up to 6 h.
+# A missing, unreadable or non-matching record means no backoff.
+update_backoff_active() {
+  python3 -I - "$(update_backoff_file)" "$1" "$2" "$BTX_UPDATE_BACKOFF_SECONDS" <<'PY'
+import json
+import sys
+import time
+
+path, version, commit, base = sys.argv[1:5]
+try:
+    with open(path, encoding="utf8") as f:
+        record = json.load(f)
+    if record.get("version") != version or record.get("commit") != commit:
+        raise SystemExit(1)
+    count = min(max(1, int(record["count"])), 32)
+    failed_at = int(record["failed_at"])
+    base = max(0, int(base))
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    raise SystemExit(1)
+now = time.time()
+until = failed_at + min(base * 2 ** (count - 1), max(base, 6 * 3600))
+if failed_at > now or now >= until:
+    raise SystemExit(1)
+
+
+def utc(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+print(f"{record.get('reason', 'rollback')} {count}x, last {utc(failed_at)}, next attempt after {utc(until)}")
+PY
+}
+
 # Re-activate and restart the previous release after a failed update, so a bad build/commit cannot
 # leave the fleet down. Best-effort: logs and dies with a clear message either way.
 rollback_release() {
@@ -1717,6 +1803,7 @@ rollback_release() {
   fi
   warn "updated node ($failed_label) failed its health probe; rolling back to $previous_current"
   status_event "rollback" "begin" "from $failed_label to $(basename "$previous_current")"
+  record_update_backoff "$BTX_STATUS_VERSION" "$BTX_STATUS_COMMIT" "rollback"
   stop_failed_restart
   # If the atomic switch failed, the prepared previous dispatch is already active.
   if [[ "$(cd -- "$BTX_INSTALL_ROOT/current" 2>/dev/null && pwd -P || true)" != "$previous_current" ]]; then
@@ -1998,6 +2085,19 @@ main() {
     return 0
   fi
 
+  # After a rollback the previous release's btxd launches the installer again on its next check.
+  # Without this, the version and commit it rolled back are stopped, swapped, probed and rolled
+  # back again on every check. A manual run clears the record; another version or commit does not
+  # match it.
+  local backoff=""
+  if [[ "$BTX_AUTOUPDATE" != "1" ]]; then
+    rm -f -- "$(update_backoff_file)"
+  elif backoff="$(update_backoff_active "$version" "$resolved_commit")"; then
+    status_event "update-backoff" "skipped" "$backoff"
+    note "Not retrying ${version} (${resolved_commit}) yet: ${backoff}. Run the installer by hand to retry now."
+    return 0
+  fi
+
   # Remember the release the running node was using, so a failed update can be rolled back to it.
   local previous_current=""
   previous_current="$(cd -- "$BTX_INSTALL_ROOT/current" 2>/dev/null && pwd -P || true)"
@@ -2020,20 +2120,20 @@ main() {
     die "could not activate prepared release"
   fi
 
-  if [[ -n "$detected_pid" && "$BTX_AUTO_RESTART" == "1" ]]; then
+  if [[ -n "$detected_pid" && "$BTX_AUTO_RESTART" == "1" ]] ||
+     [[ -z "$detected_pid" && "$BTX_START_IF_STOPPED" == "1" ]]; then
     stage "restart"
     restart_node "$BTX_LINK_DIR/btxd" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "$BTX_INSTALL_ROOT/logs" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
-    # The node was running before; verify the new binary is actually healthy (RPC reachable) and
-    # roll back to the previous release if it crash-loops, so a bad release cannot down the fleet.
     if [[ "${BTX_HEALTH_PROBE:-1}" == "1" ]]; then
       stage "health-probe"
       if ! health_probe "$BTX_LINK_DIR/btx-cli" "$datadir" "$conf_path" "$chain_flag" ${BTX_PROBE_RPC_ARGS[@]+"${BTX_PROBE_RPC_ARGS[@]}"}; then
+        if [[ -z "$detected_pid" ]]; then
+          die "newly started node failed its RPC health probe; inspect $BTX_INSTALL_ROOT/logs/restart.log"
+        fi
         rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
       fi
       status_event "health-probe" "healthy"
     fi
-  elif [[ -z "$detected_pid" && "$BTX_START_IF_STOPPED" == "1" ]]; then
-    restart_node "$BTX_LINK_DIR/btxd" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "$BTX_INSTALL_ROOT/logs" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
   else
     note "No running BTX node needed a restart"
   fi

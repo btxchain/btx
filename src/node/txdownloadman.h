@@ -40,8 +40,6 @@ static constexpr auto GETDATA_TX_INTERVAL{60s};
 struct TxDownloadOptions {
     /** Read-only reference to mempool. */
     const CTxMemPool& m_mempool;
-    /** RNG provided by caller. */
-    FastRandomContext& m_rng;
     /** Maximum number of transactions allowed in orphanage. */
     uint32_t m_max_orphan_txs;
     /** Instantiate TxRequestTracker as deterministic (used for tests). */

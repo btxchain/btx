@@ -40,6 +40,7 @@
 
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #else
 #include <io.h> /* For _get_osfhandle, _chsize */
@@ -469,5 +470,36 @@ bool IsSymlink(const fs::path& path, std::error_code& ec)
     return (file_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
     return fs::is_symlink(fs::symlink_status(path, ec));
+#endif
+}
+
+std::optional<fs::path> TrustedExecutablePath(const fs::path& path, std::optional<uint32_t> uid)
+{
+#ifdef WIN32
+    return std::nullopt;
+#else
+    const uid_t me{uid ? static_cast<uid_t>(*uid) : geteuid()};
+    const auto owned{[me](const struct stat& st) { return st.st_uid == me || st.st_uid == 0; }};
+    struct stat st;
+    std::error_code ec;
+    const fs::path absolute{std::filesystem::absolute(path, ec)};
+    if (ec) return std::nullopt;
+    for (fs::path prefix{absolute};; prefix = prefix.parent_path()) {
+        if (lstat(prefix.c_str(), &st) != 0 || (S_ISLNK(st.st_mode) && !owned(st))) return std::nullopt;
+        if (prefix == prefix.parent_path()) break;
+    }
+    const fs::path resolved{fs::canonical(absolute, ec)};
+    if (ec) return std::nullopt;
+    // A second link to a root-owned program would lend it the expected name.
+    if (stat(resolved.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || !owned(st) ||
+        (st.st_mode & S_IWOTH)) {
+        return std::nullopt;
+    }
+    for (fs::path dir{resolved.parent_path()};; dir = dir.parent_path()) {
+        if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || !owned(st)) return std::nullopt;
+        if ((st.st_mode & S_IWOTH) && !(st.st_mode & S_ISVTX)) return std::nullopt;
+        if (dir == dir.parent_path()) break;
+    }
+    return resolved;
 #endif
 }

@@ -156,25 +156,38 @@ def is_github_release_asset_api_url(source: str) -> bool:
     return source.startswith(f"{GITHUB_API_BASE}/repos/") and "/releases/assets/" in source
 
 
+def curl_header_config(headers: dict[str, str]) -> str:
+    # Headers go to curl on stdin so the token never appears in its command
+    # line, where other local users can read it.
+    lines = []
+    for header_name, header_value in headers.items():
+        header = f"{header_name}: {header_value}"
+        if any(character in header for character in ("\r", "\n", "\x00", '"', "\\")):
+            raise ValueError("HTTP header contains characters unsafe for curl config input")
+        lines.append(f'header = "{header}"\n')
+    return "".join(lines)
+
+
 def download_with_curl(source: str, destination: Path, headers: dict[str, str]) -> Path:
     curl_bin = shutil.which("curl")
     if curl_bin is None:
         raise RuntimeError(
             "curl is required to download GitHub release assets when the Python HTTP client cannot"
         )
+    config = curl_header_config(headers)
     command = [
         curl_bin,
+        "--config",
+        "-",
         "--fail",
         "--location",
         "--silent",
         "--show-error",
         "--output",
         str(destination),
+        source,
     ]
-    for header_name, header_value in headers.items():
-        command.extend(["--header", f"{header_name}: {header_value}"])
-    command.append(source)
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, input=config, text=True)
     return destination
 
 
@@ -342,9 +355,11 @@ def run_quiet(cmd: list[str], *, stdout=None, stderr=None) -> None:
     subprocess.run(cmd, check=True, stdout=stdout, stderr=stderr, text=True)
 
 
-def rpc_json(cmd: list[str], method: str, *params: str) -> dict[str, Any]:
+def rpc_json(cmd: list[str], method: str, *params: str, timeout: float | None = None) -> dict[str, Any]:
     try:
-        output = subprocess.check_output([*cmd, method, *params], stderr=subprocess.STDOUT, text=True)
+        output = subprocess.check_output(
+            [*cmd, method, *params], stderr=subprocess.STDOUT, text=True, timeout=timeout,
+        )
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"{method} failed:\n{exc.output}") from exc
     return json.loads(output)
@@ -603,24 +618,32 @@ def wait_for_snapshot_header(
     if expected_blockhash is None and expected_height is None:
         return
 
-    deadline = time.time() + timeout_secs
+    deadline = time.monotonic() + timeout_secs
     last_progress: str | None = None
-    while time.time() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         headers = None
         try:
-            blockchaininfo = rpc_json(cli_cmd, "getblockchaininfo")
+            blockchaininfo = rpc_json(cli_cmd, "getblockchaininfo", timeout=remaining)
             headers = blockchaininfo.get("headers")
         except RuntimeError:
             pass
+        except subprocess.TimeoutExpired:
+            break
 
+        if (remaining := deadline - time.monotonic()) <= 0:
+            break
         if expected_blockhash is not None:
-            proc = subprocess.run(
-                [*cli_cmd, "getblockheader", str(expected_blockhash)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            if proc.returncode == 0:
+            try:
+                proc = subprocess.run(
+                    [*cli_cmd, "getblockheader", str(expected_blockhash)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=remaining,
+                )
+            except subprocess.TimeoutExpired:
+                break
+            if proc.returncode == 0 and time.monotonic() < deadline:
                 return
         elif headers is not None and int(headers) >= int(expected_height):
             return
@@ -631,7 +654,7 @@ def wait_for_snapshot_header(
                 print(f"waiting for snapshot anchor header: {progress}")
                 last_progress = progress
 
-        time.sleep(1)
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
 
     details = []
     if expected_height is not None:
@@ -691,7 +714,8 @@ def format_chainstate(state: dict[str, Any], index: int) -> str:
 
 
 def is_complete(chainstates: list[dict[str, Any]]) -> bool:
-    return len(chainstates) == 1 and not chainstates[0].get("snapshot_blockhash")
+    # A fully validated snapshot keeps its base hash until the next restart.
+    return len(chainstates) == 1 and chainstates[0].get("validated") is True
 
 
 def monitor_chainstates(cli_cmd: list[str], poll_secs: int, follow: bool) -> None:
@@ -809,7 +833,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
-    datadir = Path(args.datadir).expanduser()
+    datadir = Path(args.datadir).expanduser().absolute()
     workdir = datadir / "faststart"
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -817,6 +841,13 @@ def main(argv: list[str]) -> int:
     if args.matmul_service_challenge_file:
         shared_path = Path(args.matmul_service_challenge_file).expanduser().resolve()
         extra_conf.append(f"matmulservicechallengefile={shared_path}")
+
+    snapshot_url, snapshot_sha256, snapshot_name, snapshot_entry = snapshot_from_args(args)
+    require_snapshot_sha256(
+        snapshot_url,
+        snapshot_sha256,
+        args.allow_missing_snapshot_sha256,
+    )
 
     operator_pubkeys = args.matmul_trusted_pubkeys or []
     try:
@@ -831,12 +862,6 @@ def main(argv: list[str]) -> int:
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    snapshot_url, snapshot_sha256, snapshot_name, snapshot_entry = snapshot_from_args(args)
-    require_snapshot_sha256(
-        snapshot_url,
-        snapshot_sha256,
-        args.allow_missing_snapshot_sha256,
-    )
     snapshot_path = workdir / snapshot_name
 
     cli_cmd = rpc_base_cmd(

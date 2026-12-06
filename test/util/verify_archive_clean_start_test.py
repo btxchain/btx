@@ -11,14 +11,17 @@ exercised without a container.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
 import os
 import pathlib
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -66,8 +69,15 @@ esac
 """
 
 
+START_NODE = (
+    'mkdir -p "$dir/regtest"; touch "$dir/up"; '
+    '(while [ -e "$dir/up" ]; do sleep 0.1; done; rm -f "$dir/regtest/btxd.pid") '
+    '> /dev/null 2>&1 & echo $! > "$dir/regtest/btxd.pid"; exit 0'
+)
+
+
 def make_archive(directory: pathlib.Path, *, version_action: str = 'echo "BTX daemon version v0.0.0"; exit 0',
-                 start_action: str = 'touch "$dir/up"; echo "BTX node starting"; exit 0',
+                 start_action: str = START_NODE,
                  chain: str = "regtest", stop_action: str = 'rm -f "$dir/up"; exit 0') -> pathlib.Path:
     files = {
         "btx-0.0.0/bin/btxd": FAKE_BTXD.format(version_action=version_action, start_action=start_action),
@@ -137,14 +147,65 @@ class StartScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 25)
         self.assertIn("step=stop", result.stdout)
 
+    def run_silent_rpc_stop(self, *, finishes: bool) -> subprocess.CompletedProcess[str]:
+        # The RPC facade goes quiet at once. The separate daemon process still
+        # owns its pid file until it completes shutdown.
+        worker = """
+import pathlib
+import sys
+import time
+
+quit_request, pidfile, finished = map(pathlib.Path, sys.argv[1:])
+while not quit_request.exists():
+    time.sleep(0.02)
+time.sleep(0.5)
+pidfile.unlink()
+finished.touch()
+"""
+        datadir = self.work / "datadir"
+        pidfile = datadir / "regtest" / "btxd.pid"
+        finished = self.work / "finished"
+        if finishes:
+            argv = [sys.executable, "-c", worker, str(datadir / "quit"), str(pidfile), str(finished)]
+        else:
+            argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+        with subprocess.Popen(argv) as node:
+            reaper = threading.Thread(target=node.wait)
+            reaper.start()
+            try:
+                # This pid belongs only to the disposable child created above.
+                start = f'mkdir -p "$dir/regtest"; echo {node.pid} > "$dir/regtest/btxd.pid"; touch "$dir/up"'
+                archive = make_archive(self.work, start_action=start,
+                                       stop_action='rm -f "$dir/up"; touch "$dir/quit"')
+                result = run_start_script(archive, self.work)
+                if finishes:
+                    self.assertTrue(finished.exists(), "gate returned before shutdown finished")
+                return result
+            finally:
+                if node.poll() is None:
+                    node.terminate()
+                reaper.join(timeout=5)
+
+    def test_rpc_silence_while_daemon_is_alive_fails(self) -> None:
+        result = self.run_silent_rpc_stop(finishes=False)
+        self.assertEqual(result.returncode, 25, result.stdout + result.stderr)
+        self.assertIn("step=stop", result.stdout)
+        self.assertNotIn("gate-ok", result.stdout)
+
+    def test_waits_for_daemon_after_rpc_stops_answering(self) -> None:
+        result = self.run_silent_rpc_stop(finishes=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("gate-ok", result.stdout)
+
     def test_extra_btxd_arguments_are_passed(self) -> None:
         record = self.work / "args.txt"
-        archive = make_archive(self.work, start_action=f'echo "$@" > {record}; touch "$dir/up"; exit 0')
+        archive = make_archive(self.work, start_action=f'echo "$@" > {record}; {START_NODE}')
         result = run_start_script(archive, self.work, BTX_GATE_ARGS="-swapnet=0 -foo=1", BTX_GATE_RPCPORT="19001")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         arguments = record.read_text(encoding="utf-8").split()
         for expected in ("-regtest=1", "-autoupdate=0", "-swapnet=0", "-foo=1", "-rpcport=19001", "-port=19002", "-daemon"):
             self.assertIn(expected, arguments)
+        self.assertIn(f"-pid={self.work / 'datadir/regtest/btxd.pid'}", arguments)
 
     def test_unwritable_prefix_fails_at_mkdir(self) -> None:
         result = run_start_script(make_archive(self.work), self.work, BTX_GATE_PREFIX="/dev/null/btx")
@@ -301,6 +362,32 @@ class RootfsTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.root / "tmp").iterdir()), [archive.name])
         archive_arg = next(a for a in run.call_args[0][0] if a.startswith("BTX_GATE_ARCHIVE="))
         self.assertNotEqual(archive_arg, f"BTX_GATE_ARCHIVE=/tmp/{archive.name}")
+
+    def test_failed_archive_copy_leaves_the_root_ready_for_retry(self) -> None:
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        archive = make_archive(tmp)
+        before = archive.read_bytes()
+        done = subprocess.CompletedProcess([], 0, stdout="gate-ok\n", stderr="")
+
+        def partial_copy(source, target):
+            pathlib.Path(target).write_bytes(b"partial archive")
+            raise OSError(errno.ENOSPC, "no space for release archive")
+
+        with mock.patch.object(gate, "rootfs_problem", return_value=None), \
+                mock.patch.object(gate.subprocess, "run", return_value=done) as run:
+            with mock.patch.object(gate.shutil, "copyfile", side_effect=partial_copy):
+                passed, reason = gate.run_image("proot", str(self.root), archive, 18943, [], 30)
+            self.assertFalse(passed)
+            self.assertIn("no space for release archive", reason)
+            run.assert_not_called()
+            self.assertEqual(list(tmp.iterdir()), [archive])
+            self.assertEqual(archive.read_bytes(), before)
+
+            passed, _ = gate.run_image("proot", str(self.root), archive, 18943, [], 30)
+            self.assertTrue(passed)
+        self.assertEqual(list(tmp.iterdir()), [archive])
+        self.assertEqual(archive.read_bytes(), before)
 
     def test_a_probe_that_hangs_is_a_refusal(self) -> None:
         (self.root / "tmp").mkdir()

@@ -1,6 +1,7 @@
 from dataclasses import asdict,replace
 import hashlib,hmac
 import pytest
+from swapnet import discovery
 from swapnet.discovery import Catalog
 from swapnet.canonical import digest
 from swapnet.service import Service,Context,METHODS
@@ -20,6 +21,36 @@ def test_catalog_replay_and_search(store):
     with pytest.raises(SwapError):c.ingest(provider(),NOW)
     c.ingest(provider(2),NOW)
     assert c.search(NOW+301)['providers']==[]
+def ad(identity,seq,issued,ttl=600):
+    b={'version':1,'network':NET,'identity':identity,'sequence':seq,'issued_at':issued,'expires_at':issued+ttl,
+       'pairs':[{'sell':BTX,'buy':BTC}],'settlement':['sha256-htlc-v1']}
+    return {'body':b,'signature':signature(identity,'BTX/SWAPNET/PROVIDER/1:'+digest('BTX/SWAPNET/PROVIDER/1',b))}
+def test_catalog_prunes_sequences(store,monkeypatch):
+    # Cap of 8 sequence rows and 2 cached providers, the production 4:1 ratio.
+    monkeypatch.setattr(discovery,'MAX_PROVIDERS',2)
+    c=Catalog(store,NET,verify)
+    for i in range(7):c.ingest(ad(f'sybil-{i}',1,NOW+10*i,ttl=10),NOW+10*i)
+    first=ad('maker',1,NOW+600);c.ingest(first,NOW+600);c.ingest(ad('maker',2,NOW+601),NOW+601)
+    # Every sybil ad has expired, but not yet for a full lifetime: the cap holds.
+    with pytest.raises(SwapError) as e:c.ingest(ad('fresh',1,NOW+601),NOW+601)
+    assert e.value.code=='IDENTITY_LIMIT'
+    later=NOW+671  # the last sybil ad expired at NOW+70, more than 600 s ago
+    with pytest.raises(SwapError) as e:c.ingest(first,later)
+    assert e.value.code=='REPLAY'
+    assert c.ingest(ad('fresh',1,later),later)=='fresh'
+    for table in ('peer_sequences','peer_sequence_expiry'):
+        assert [r[0] for r in store.db.execute(f'SELECT identity FROM {table} ORDER BY identity')]==['fresh','maker']
+def test_old_build_sequence_rows(store):
+    c=Catalog(store,NET,verify);c.ingest(ad('maker',1,NOW),NOW)
+    # The statement an older build runs still works on this database, and
+    # its rows carry no expiry.
+    with store.transaction() as db:
+        db.execute('INSERT INTO peer_sequences VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET sequence=excluded.sequence',('gone',1))
+    # The next ingest gives such a row the current time as its expiry.
+    c.ingest(ad('other',1,NOW+10),NOW+10)
+    with pytest.raises(SwapError) as e:c.ingest(ad('gone',1,NOW+610),NOW+610)
+    assert e.value.code=='REPLAY'
+    assert c.ingest(ad('gone',1,NOW+611),NOW+611)=='gone'
 def test_bad_identity_signature(store):
     c=Catalog(store,NET,verify);e=provider();e['signature']='wrong'
     with pytest.raises(SwapError):c.ingest(e,NOW)

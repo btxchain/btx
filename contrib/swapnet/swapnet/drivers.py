@@ -60,22 +60,43 @@ class Report:
     preimage:str|None=None
     blockhash:str=''
 
+def _single_address(info):
+    # Litecoin Core 0.21, like Bitcoin Core before v22, lists addresses instead of one address.
+    if info.get('address'):return info['address']
+    listed=info.get('addresses')
+    return listed[0] if isinstance(listed,list) and len(listed)==1 else None
+
 class UTXODriver:
     def __init__(self,asset,rpc,wallet,watch,journal,vault,*,network,hrp=None,fee_rate=2,
                  confirmations=None,clock=None):
-        self.asset=Asset.parse(asset);require(self.asset.family in {'btx','btc'},'CHAIN','UTXO chain required')
+        self.asset=Asset.parse(asset);require(self.asset.family in {'btx','btc','ltc'},'CHAIN','UTXO chain required')
         self.rpc,self.wallet,self.watch,self.journal,self.vault=rpc,wallet,watch,journal,vault
         self.network=network;self.now=clock or (lambda:int(time.time()))
         self.fee_rate=integer(fee_rate,lo=1,hi=10000)
-        self.confirmations=confirmations or (20 if self.asset.family=='btx' else 6)
+        self.confirmations=confirmations or {'btx':20,'btc':6,'ltc':12}[self.asset.family]
         self.adapter=(BTXAdapter(rpc,wallet,self.asset.genesis) if self.asset.family=='btx'
-                      else BitcoinAdapter(rpc,wallet,self.asset.genesis,hrp or 'bc'))
+                      else BitcoinAdapter(rpc,wallet,self.asset.genesis,hrp or 'bc',self.asset.family))
     @property
     def family(self):return self.asset.family
     def ready(self):
         self.adapter.check_chain();info=self.wallet('getwalletinfo')
         require(info.get('private_keys_enabled',True),'WALLET_READONLY','Funding wallet cannot sign')
         return True
+    def status_ready(self):
+        self.ready()
+        if self.family in ('btc', 'ltc') and self.watch is not self.wallet:
+            try:
+                self.watch('getwalletinfo')
+            except SwapError as error:
+                if error.code != 'CHAIN_RPC':
+                    raise
+                name = 'Bitcoin' if self.family == 'btc' else 'Litecoin'
+                raise SwapError('WATCH_WALLET', f'Cannot read the configured {name} watch wallet') from error
+        return True
+    def _watch_descriptors(self):
+        if not hasattr(self,'_watch_desc'):
+            self._watch_desc=self.watch('getwalletinfo').get('descriptors') is not False
+        return self._watch_desc
     def clock(self):
         now=self.now();self.adapter.check_chain();height=self.rpc('getblockcount');tip=self.rpc('getbestblockhash')
         header=self.rpc('getblockheader',tip)
@@ -83,7 +104,7 @@ class UTXODriver:
         # A stall must not shrink the long-leg height, and a one-second sample
         # must not demand hundreds of thousands of blocks. Half the target is
         # the fast bound; twice the target is the slow bound.
-        target=600 if self.family=='btc' else 90
+        target={'btc':600,'ltc':150}.get(self.family,90)
         fastest,slowest=target//2,target*2
         return ChainClock(self.family,height,header.get('mediantime',header['time']),now,
                           fastest,slowest,now-header['time']>max(7200,target*12))
@@ -98,8 +119,8 @@ class UTXODriver:
             pub=self.wallet('exportpqkey',address)['pubkey']
             require(len(pub)==2624,'BTX_KEY','Expected ML-DSA-44 key')
             return {'public':pub,'handle':address,'payout':self.wallet('getnewaddress','swapnet-payout','p2mr'),'role':role}
-        kid=self.vault.create_key('btc',self.asset.genesis,role)
-        pub=self.vault.public_key(kid,family='btc',genesis=self.asset.genesis,role=role).hex()
+        kid=self.vault.create_key(self.family,self.asset.genesis,role)
+        pub=self.vault.public_key(kid,family=self.family,genesis=self.asset.genesis,role=role).hex()
         return {'public':pub,'handle':kid,'payout':self.wallet('getnewaddress','swapnet-payout','bech32'),'role':role}
     def contract(self,terms):
         require(terms.asset==self.asset.id,'CHAIN','Terms for a different chain')
@@ -126,7 +147,12 @@ class UTXODriver:
             desc='addr('+c['address']+')'
             info=self.rpc('getdescriptorinfo',desc)
             checked=desc+'#'+info['checksum']
-            result=self.watch('importdescriptors',[{'desc':checked,'timestamp':'now','active':False}])
+            if self.family!='ltc' or self._watch_descriptors():
+                result=self.watch('importdescriptors',[{'desc':checked,'timestamp':'now','active':False}])
+            else:
+                # A legacy watch-only wallet (Litecoin Core 0.21 has no descriptor wallets).
+                result=self.watch('importmulti',[{'scriptPubKey':{'address':c['address']},'timestamp':'now',
+                                                  'watchonly':True}],{'rescan':False})
             require(result and result[0].get('success') is True,'WATCH_FAILED','HTLC watch import failed')
         return c
     def _owned(self,script,address=None):
@@ -134,14 +160,14 @@ class UTXODriver:
             info=self.wallet('getaddressinfo',address)
             return info.get('ismine') is True and info.get('scriptPubKey')==script
         # Native decode usually supplies an address. Fall back to decodescript.
-        info=self.rpc('decodescript',script);a=info.get('address')
+        info=self.rpc('decodescript',script);a=_single_address(info)
         return bool(a and self._owned(script,a))
     def prepare_funding(self,sid,terms,local_key,reservation_id,max_fee_atoms):
         c=self.watch_terms(terms,local_key);self.ready()
         result=create_funded_psbt(self.wallet,[],[{c['address']:coin_string(atoms(terms.amount_atoms))}],0,
                            {'lockUnspents':False,'replaceable':False,'include_unsafe':False,
                             'fee_rate':self.fee_rate,'minconf':self.confirmations},True,
-                           request_v0=self.family=='btc')
+                           request_v0=self.family!='btx',legacy_options=self.family=='ltc')
         fee=to_atoms(result['fee']);require(0<=fee<=atoms(max_fee_atoms),'FEE_CAP','Funding fee exceeds authorization')
         psbt=self.rpc('decodepsbt',result['psbt'])
         decoded=psbt.get('tx') if type(psbt) is dict else None
@@ -156,7 +182,7 @@ class UTXODriver:
             spk=o['scriptPubKey'];value=to_atoms(o['value'])
             if spk['hex']==terms.lock_commitment and value==atoms(terms.amount_atoms):role='htlc';match.append(i)
             else:
-                require(self._owned(spk['hex'],spk.get('address')),'CHANGE_AUTHORITY','Non-wallet output in funding transaction')
+                require(self._owned(spk['hex'],_single_address(spk)),'CHANGE_AUTHORITY','Non-wallet output in funding transaction')
                 role='change'
             expected.append((spk['hex'],str(value),role))
         require(len(match)==1,'FUNDING_OUTPUT','Expected exactly one exact HTLC output')
@@ -210,7 +236,7 @@ class UTXODriver:
             require(final.get('complete') is True,'REFUND_UNSIGNED','Native refund could not be presigned')
             raw=final['hex']
         else:
-            priv=self.vault.key(key['handle'],family='btc',genesis=self.asset.genesis,role='refund')
+            priv=self.vault.key(key['handle'],family=self.family,genesis=self.asset.genesis,role='refund')
             tx=build_spend(ref['txid'],ref['vout'],atoms(terms.amount_atoms),fee,bytes.fromhex(self._dest_script(terms.refund_payout)),
                            bytes.fromhex(c['script']),priv,refund_height=terms.lock_value,expected_pubkey=bytes.fromhex(terms.refund_key))
             raw=tx.encode().hex()
@@ -236,11 +262,11 @@ class UTXODriver:
                                                      'min_confirmations':self.confirmations,'finalize':False})
             require(not signed.get('complete'),'CLAIM_TEMPLATE','Unexpected finalized claim without secret')
             return {'family':'btx','psbt':signed['psbt'],'fee_atoms':str(fee)}
-        priv=self.vault.key(key['handle'],family='btc',genesis=self.asset.genesis,role='claim')
+        priv=self.vault.key(key['handle'],family=self.family,genesis=self.asset.genesis,role='claim')
         script=bytes.fromhex(c['script']);tx=Transaction([TxInput(ref['txid'],ref['vout'])],
               [TxOutput(atoms(terms.amount_atoms)-fee,bytes.fromhex(self._dest_script(terms.payout)))])
         signature=sign_digest(priv,tx.sighash_all(0,script,atoms(terms.amount_atoms)))+b'\x01'
-        return {'family':'btc','unsigned':tx.encode().hex(),'signature':signature.hex(),'script':script.hex(),'fee_atoms':str(fee)}
+        return {'family':self.family,'unsigned':tx.encode().hex(),'signature':signature.hex(),'script':script.hex(),'fee_atoms':str(fee)}
     def finish_claim(self,terms,ref,template,secret):
         require(hashlock(secret)==terms.hashlock,'PREIMAGE','Wrong contract secret')
         fee=atoms(template['fee_atoms']);require(fee<=atoms(terms.max_claim_fee_atoms),'FEE_CAP','Claim fee exceeds agreement')
@@ -265,7 +291,8 @@ class UTXODriver:
     def _policy(self):
         from .policy import SafetyPolicy
         return SafetyPolicy(btx_confirmations=self.confirmations if self.family=='btx' else 20,
-                            btc_confirmations=self.confirmations if self.family=='btc' else 6)
+                            btc_confirmations=self.confirmations if self.family=='btc' else 6,
+                            ltc_confirmations=self.confirmations if self.family=='ltc' else 12)
     def _read_tx(self,txid):
         for fn in (self.wallet,self.watch):
             try:
@@ -341,6 +368,23 @@ class UTXODriver:
     def broadcast(self,raw):
         # sendrawtransaction has its own fee-rate sanity check. Never bypass it.
         return self.rpc('sendrawtransaction',raw)
+    def _wallet_spend(self,ref,funding_height):
+        try:since=self.rpc('getblockhash',funding_height)
+        except SwapError:return None
+        for caller in (getattr(self,'watch',None),self.wallet):
+            if not caller:continue
+            try:page=caller('listsinceblock',since,1,True)
+            except SwapError:continue
+            rows=page.get('transactions') if isinstance(page,dict) else None
+            if not isinstance(rows,list):continue
+            for row in rows:
+                txid=row.get('txid') if isinstance(row,dict) else None
+                if not isinstance(txid,str):continue
+                try:tx=self._read_tx(txid)
+                except SwapError:continue
+                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
+                    return tx
+        return None
     def _spending(self,ref,terms,funding_height):
         key='spend:'+self.asset.id+':'+ref['txid']+':'+str(ref['vout'])
         cached=self.journal.setting(key,{})
@@ -359,24 +403,32 @@ class UTXODriver:
                 tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
+        # Wallet history from the funding block, before one block of full
+        # transactions. Never one RPC per transaction, and never 64 blocks
+        # on the worker that also has to refund.
+        seen=self._wallet_spend(ref,funding_height)
+        if seen:self.journal.set_setting(key,{'txid':seen['txid']});return seen
         tip=self.rpc('getblockcount')
-        start=max(0,funding_height,cached.get('height',funding_height)-20)
-        stop=min(tip,start+63)
-        for height in range(start,stop+1):
-            blockhash=self.rpc('getblockhash',height)
-            listed=self.rpc('getblock',blockhash,1)
-            txids=listed.get('tx') if isinstance(listed,dict) else None
-            require(isinstance(txids,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
-            for txid in txids:
-                if not isinstance(txid,str):continue
-                try:tx=self.rpc('getrawtransaction',txid,True,blockhash)
-                except SwapError:continue
-                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
-                    tx={**tx,'blockhash':blockhash,'confirmations':tip-height+1}
-                    self.journal.set_setting(key,{'txid':tx['txid'],'height':height});return tx
-        self.journal.set_setting(key,{'height':stop+1})
+        cursor=cached.get('height')
+        if type(cursor) is int and cursor>tip:return None
+        start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
+        if start>tip:return None
+        blockhash=self.rpc('getblockhash',start)
+        listed=self.rpc('getblock',blockhash,2)
+        txs=listed.get('tx') if isinstance(listed,dict) else None
+        require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
+        for tx in txs:
+            if not isinstance(tx,dict):continue
+            vins=tx.get('vin')
+            if not isinstance(vins,list):continue
+            if not any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):continue
+            txid=tx.get('txid')
+            if not isinstance(txid,str):continue
+            found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
+            self.journal.set_setting(key,{'txid':txid,'height':start});return found
+        self.journal.set_setting(key,{'height':start+1})
         return None
-    def observe(self,terms,ref):
+    def observe(self,terms,ref,*,seek_spend=True):
         clock=self.clock();now=self.now()
         if ref is None:return Report(LegObservation(observed_at=now),clock)
         hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff);self.verify_terms(terms)
@@ -397,6 +449,10 @@ class UTXODriver:
             conf=coin.get('confirmations',0)
             if coin.get('coinbase') and conf<100:exact=False
             return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        # A funding receipt is only a hint. Do not walk blocks for it, and do
+        # not call a missing coin a live fund.
+        if not seek_spend:
+            return Report(LegObservation(conflicting=True,observed_at=now),clock,None,blockhash)
         spending=self._spending(ref,terms,fund_height)
         if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
         preimage=None
@@ -414,6 +470,9 @@ class UTXODriver:
         refunded=not claimed and spending.get('locktime',0)>=terms.lock_value
         return Report(LegObservation(True,exact,canonical and scanonical,sconf,False,claimed,refunded,
                                      not exact or not(claimed or refunded),now),clock,preimage,sblock)
+    def observe_receipt(self,terms,ref):
+        """Counterparty funding hint. Never scans blocks on the worker thread."""
+        return self.observe(terms,ref,seek_spend=False)
     def _relock_resolved(self, coin):
         locked = self.wallet('listlockunspent')
         if type(locked) is not list:

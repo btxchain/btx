@@ -22,20 +22,29 @@ EXPECT_BYTES = 13888336427
 
 
 def rpc(sock: Path, method, params, timeout):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
-    s.connect(str(sock))
-    s.sendall(json.dumps({"jsonrpc": "1.0", "id": 1, "method": method, "params": params}).encode() + b"\n")
-    s.shutdown(socket.SHUT_WR)
-    data = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-        if b"\n" in data:
-            break
-    s.close()
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise socket.timeout("helper RPC timed out")
+        return seconds
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(remaining())
+        s.connect(str(sock))
+        s.settimeout(remaining())
+        s.sendall(json.dumps({"jsonrpc": "1.0", "id": 1, "method": method, "params": params}).encode() + b"\n")
+        s.shutdown(socket.SHUT_WR)
+        data = b""
+        while True:
+            s.settimeout(remaining())
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if b"\n" in data:
+                break
     reply = json.loads(data.decode())
     if reply.get("error"):
         raise RuntimeError("%s: %s" % (method, reply["error"]))
@@ -141,7 +150,7 @@ class DigestAwareStallTracker:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sock", required=True)
-    ap.add_argument("--timeout", type=float, default=28800)
+    ap.add_argument("--timeout", type=float, default=28800, help="Seconds to wait for the retrieval job to finish")
     ap.add_argument("--expect-bytes", type=int, default=EXPECT_BYTES)
     ap.add_argument("--job-id", default=os.environ.get("JOB_ID") or "", help="poll this job_id; else newest running")
     ap.add_argument(
@@ -159,11 +168,19 @@ def main() -> int:
         raise SystemExit("missing helper socket %s" % sock)
     job_id = args.job_id or None
     stall = DigestAwareStallTracker(args.stall_secs)
-    t0 = time.time()
+    t0 = time.monotonic()
+    deadline = t0 + args.timeout
     job = {}
-    while time.time() - t0 < args.timeout:
+    while (remaining := deadline - time.monotonic()) > 0:
         params = [job_id] if job_id else []
-        jobs = rpc(sock, "getmodeljob", params, 120)
+        try:
+            jobs = rpc(sock, "getmodeljob", params, min(120, remaining))
+        except socket.timeout:
+            if remaining > 120:
+                raise
+            raise SystemExit("getmodeljob timeout: %s" % job) from None
+        if time.monotonic() >= deadline:
+            raise SystemExit("getmodeljob timeout: %s" % job)
         job = pick_newest_running(jobs, job_id=job_id)
         if job:
             st = job.get("status")
@@ -172,7 +189,7 @@ def main() -> int:
                 job.get("job_id") or "",
                 st,
                 "elapsed",
-                int(time.time() - t0),
+                int(time.monotonic() - t0),
                 "used_bytes",
                 jobs.get("used_bytes") if isinstance(jobs, dict) else None,
                 "bytes_committed",
@@ -200,14 +217,19 @@ def main() -> int:
             if st == "done":
                 break
             stall.observe(job)
-        time.sleep(2)
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
     else:
         raise SystemExit("getmodeljob timeout: %s" % job)
     listed = rpc(sock, "listmodels", [], 30)
     models = listed.get("models") or []
     if not models:
         raise SystemExit("listmodels empty: %s" % listed)
-    m = models[0]
+    model_id = job.get("model_id")
+    if not model_id:
+        raise SystemExit("completed job did not report a model_id")
+    m = next((entry for entry in models if entry.get("model_id") == model_id), None)
+    if m is None:
+        raise SystemExit("completed model %s missing from catalog" % model_id)
     if int(m.get("bytes") or 0) != args.expect_bytes:
         raise SystemExit("bytes %s != %s" % (m.get("bytes"), args.expect_bytes))
     if m.get("seeded") is not True:
@@ -218,8 +240,9 @@ def main() -> int:
         "bytes": m.get("bytes"),
         "seeded": m.get("seeded"),
         "content_admission": m.get("content_admission"),
-        "elapsed_poll_s": int(time.time() - t0),
+        "elapsed_poll_s": int(time.monotonic() - t0),
         "job_id": job.get("job_id"),
+        "model_id": model_id,
     }))
     return 0
 

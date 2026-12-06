@@ -483,6 +483,37 @@ To tag the version (or release candidate) in git, use the `make-tag.py` script f
 
 This will perform a few last-minute consistency checks in the build system files, and if they pass, create a signed tag.
 
+## Release integrity audit
+
+Each release includes this audit so a financial partner can check that the release still follows the chain it names, that a check named here has not regressed, and that anything still open is still named. The audit does not move a tag, sign a checksum, or report ExactReplay for a commit that was not replayed.
+
+The release records:
+
+- The commit the binaries were built from, and whether the published tag and archives are that commit.
+- Whether ExactReplay of that commit was run.
+- Whether `SHA256SUMS` is signed.
+- That script, issuance, fork choice, and who qualifies are unchanged, unless the release notes name a change.
+
+A community operator who already has the majority chain supplies the snapshot. It is two files, `snapshot.dat` and `snapshot.manifest.json`, from `dumptxoutset` with `rollback` set to a height that is already compiled in `m_assumeutxo_data` and checkpointed to the same block hash. The height has to sit after the historical events a new node would otherwise walk, and more than park depth 6 below a settled tip. Do not pin the live tip band. Do not use a tip dump (`type=latest`) for this audit.
+
+For 0.34.18 that height is 201500.
+
+| Field | Value |
+|---|---|
+| Block hash | `3dd0fa677029f0b6869b64f09d8673edf3902460767bd6a1ecf6c633b0c6398c` |
+| Txoutset hash | `4743962b836a3ed1e541bb6da747fc28a7d98926b5d6bc8e23928ed3b1981d93` |
+| Chain transactions | 301211 |
+| Shielded state pin | `94343b766b39c0ea2d92d83323f77b5ccc5e775d99b34b01f5fa6400f2354541` |
+
+```
+btx-cli -rpcclienttimeout=0 -named dumptxoutset \
+  path=snapshot.dat rollback=201500
+```
+
+Do not send height 199299 (`f12a27d0…`) or 199300 (`ff80e629…`). Those are the withdrawn branch, and loading them strands a node. Do not send `dumptxoutsetattested`. That path can prefer an attested base over a heavier header chain. `loadtxoutset` is the call that stays on the compiled pin.
+
+A snapshot does not replace the walk from genesis. Background validation still connects every block up to the base, including 126979. The 0.34.18 branch restores the unshield-velocity rule so that walk can accept `358a3d278cc115bebe0454d12d1b3f16f2e6eb57d9971ea812d8e89d3e7b3b75`. The published archives at `12d49e6a` do not contain that restoration. `--preset miner` stays stopped until the release manifest names `snapshot_manifest`.
+
 ## BTX release-reference boundary
 
 The steps above are the BTX-specific release playbook for publishing

@@ -2344,6 +2344,54 @@ BOOST_AUTO_TEST_CASE(getdata_unknown_block_sends_notfound)
     BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
 }
 
+BOOST_AUTO_TEST_CASE(getdata_unknown_type_does_not_stall_queue)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    ConnmanTestMsg& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    PeerManager& peerman{*Assert(m_node.peerman)};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    CNode peer{/*id=*/91018, /*sock=*/nullptr, CAddress{},
+               /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
+               CAddress{}, /*addrNameIn=*/"unknown-getdata-peer",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false, /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        PeerManager& peerman;
+        ConnmanTestMsg& connman;
+        CNode& peer;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(peer);
+            connman.RemoveTestNode(peer);
+        }
+    } finalize{peerman, connman, peer};
+
+    // Two unknown types, then a block we do not have. The unknowns must be
+    // skipped in the same pass so the block is answered and a later PING is
+    // still read.
+    std::vector<CInv> inv{
+        {7u, uint256::ONE},
+        {9u, uint256::ONE},
+        {MSG_BLOCK | MSG_WITNESS_FLAG, uint256::ONE},
+    };
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::GETDATA, inv)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
+
+    connman.FlushSendBuffer(peer);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::PING, uint64_t{1})));
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::PONG));
+}
+
 BOOST_AUTO_TEST_CASE(catchup_requests_only_lowest_hole_and_fails_over_silent_peer)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);
@@ -16327,6 +16375,207 @@ BOOST_AUTO_TEST_CASE(dropped_deep_holes_stay_fetch_suppressed_across_tip_moves)
     BOOST_CHECK_MESSAGE(after_back == expected_released,
                         "after the tip moved back, released:" << describe(after_back)
                             << "; expected:" << describe(expected_released));
+}
+
+
+// A loose tx payload that cannot be accepted must not be decoded. Each case
+// appends one trailing byte: a decoded payload then trips the trailing-data
+// check and the inbound peer is disconnected, an undecoded one is ignored.
+static std::vector<unsigned char> LooseTxWithTrailingByte(size_t witness_item_bytes)
+{
+    CMutableTransaction mtx;
+    mtx.version = 2;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    mtx.vin[0].scriptWitness.stack.emplace_back(witness_item_bytes, 0x00);
+    mtx.vout.emplace_back(0, CScript{});
+    DataStream ss;
+    ss << TX_WITH_WITNESS(mtx);
+    std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+    out.push_back(0x00);
+    return out;
+}
+
+static bool LooseTxDisconnects(node::NodeContext& node, NodeId id, ServiceFlags their_services,
+                               const std::vector<std::vector<unsigned char>>& payloads)
+{
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*node.connman);
+    PeerManager& peerman = *node.peerman;
+    CNode peer{id,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1600007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/uint64_t(0x1600 + id),
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"loose-tx-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags ours{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, their_services, ours,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    for (const auto& payload : payloads) {
+        if (peer.fDisconnect) break;
+        CSerializedNetMsg msg;
+        msg.m_type = NetMsgType::TX;
+        msg.data = payload;
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+    }
+    const bool disconnected{peer.fDisconnect};
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+    return disconnected;
+}
+
+BOOST_AUTO_TEST_CASE(oversized_loose_tx_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    BOOST_REQUIRE(m_node.mempool->m_opts.require_standard);
+    const ServiceFlags plain{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    const ServiceFlags shielded{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_SHIELDED)};
+    const size_t standard{static_cast<size_t>(MAX_STANDARD_TX_WEIGHT)};
+    const size_t shielded_max{Params().GetConsensus().nMaxShieldedTxSize};
+
+    // A small payload is still decoded.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 820, plain, {LooseTxWithTrailingByte(1000)}));
+    // Over the standard weight from a peer without shielded relay: ignored.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 821, plain, {LooseTxWithTrailingByte(standard + 1000)}));
+    // A shielded relay peer may send a larger payload, up to the shielded cap.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 822, shielded, {LooseTxWithTrailingByte(2 * standard)}));
+    // Over the shielded cap: ignored even from a shielded relay peer.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 823, shielded, {LooseTxWithTrailingByte(shielded_max + 1000)}));
+
+    // Payloads over the standard weight spend the shielded relay budget before
+    // they are decoded. With the clock held, the burst of one full protocol
+    // message lets seven 2.1 MB payloads through and refuses the eighth.
+    std::vector<std::vector<unsigned char>> burst(7, LooseTxWithTrailingByte(2 * standard - 300'000));
+    for (auto& p : burst) p.pop_back(); // decodable: rejected by policy, not misbehaving
+    burst.push_back(LooseTxWithTrailingByte(2 * standard - 300'000));
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 824, shielded, burst));
+
+    // Without standardness the payload is decoded as before.
+    m_node.mempool->m_opts.require_standard = false;
+    const bool nonstd_decoded{LooseTxDisconnects(m_node, 825, plain, {LooseTxWithTrailingByte(standard + 1000)})};
+    m_node.mempool->m_opts.require_standard = true;
+    BOOST_CHECK(nonstd_decoded);
+}
+
+
+// An addr or addrv2 message announcing more than MAX_ADDR_TO_SEND entries is
+// rejected from its count, before the entries are decoded. The messages below
+// announce their count but carry only a few bytes, so a decoded message ends
+// in a deserialization error while an undecoded one is rejected by its count.
+BOOST_AUTO_TEST_CASE(oversized_addr_count_is_checked_before_decoding)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    const auto disconnects{[&](NodeId id, const std::string& type, std::vector<unsigned char> payload) {
+        CNode peer{id,
+                   /*sock=*/nullptr,
+                   CAddress{PeermanTestService(0x1700007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+                   /*nKeyedNetGroupIn=*/uint64_t(0x1700 + id),
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/"addr-sender",
+                   ConnectionType::INBOUND,
+                   /*inbound_onion=*/false,
+                   /*network_key=*/0};
+        const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+        connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                          PROTOCOL_VERSION, /*relay_txs=*/true);
+        connman.AddTestNode(peer);
+        connman.FlushSendBuffer(peer);
+        CSerializedNetMsg msg;
+        msg.m_type = type;
+        msg.data = std::move(payload);
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        const bool disconnected{peer.fDisconnect};
+        peerman.FinalizeNode(peer);
+        connman.RemoveTestNode(peer);
+        return disconnected;
+    }};
+    const auto truncated{[](uint64_t count) {
+        DataStream ss;
+        WriteCompactSize(ss, count);
+        std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+        out.insert(out.end(), 8, 0x00);
+        return out;
+    }};
+    const uint64_t max_addr{1000}; // MAX_ADDR_TO_SEND in net_processing.cpp
+    {
+        ASSERT_DEBUG_LOG("addrv2 message size = 1001");
+        BOOST_CHECK(disconnects(830, NetMsgType::ADDRV2, truncated(max_addr + 1)));
+    }
+    {
+        ASSERT_DEBUG_LOG("addr message size = 1001");
+        BOOST_CHECK(disconnects(831, NetMsgType::ADDR, truncated(max_addr + 1)));
+    }
+    // A count within the limit is decoded as before.
+    {
+        ASSERT_DEBUG_LOG("deserialization error while parsing addrv2");
+        BOOST_CHECK(disconnects(832, NetMsgType::ADDRV2, truncated(max_addr)));
+    }
+}
+
+// A blocktxn for a block that has no request in flight from this peer is
+// ignored without being decoded. The trailing byte makes a decoded message
+// trip the trailing-data check and disconnect the inbound peer.
+BOOST_AUTO_TEST_CASE(unexpected_blocktxn_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    CNode peer{/*id=*/840,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1800007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x18,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"blocktxn-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    BlockTransactions resp;
+    resp.blockhash = uint256::ONE;
+    CSerializedNetMsg msg{NetMsg::Make(NetMsgType::BLOCKTXN, resp)};
+    msg.data.push_back(0x00);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(!peer.fDisconnect);
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_relay_verify_budget_is_one_per_second)
+{
+    // The byte budget is not a CPU budget. Relay may start one full shielded
+    // proof check, then no another until a second has elapsed. A later second
+    // refills a single slot. Block validation does not use this bucket.
+    ShieldedRelayVerifyBucket bucket;
+    const std::chrono::microseconds start{1'000'000};
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::microseconds{500'000}));
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

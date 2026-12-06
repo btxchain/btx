@@ -387,15 +387,25 @@ QString FindInstallOsHandlerScript()
     if (!env.isEmpty()) {
         return QString::fromLocal8Bit(env);
     }
+    // The search climbs parent directories, and an unpacked archive may sit
+    // below a directory other users can write (/tmp/x/btx-*/bin). Skip any
+    // script that another user could have placed or swapped (see
+    // TrustedExecutablePath), and run the resolved path that was checked.
+    const QString names[] = {
+        QStringLiteral("contrib/modelnet/install-os-handler.sh"),
+        QStringLiteral("install-os-handler.sh"),
+    };
     QDir dir(QCoreApplication::applicationDirPath());
     for (int i = 0; i < 8; ++i) {
-        const QString cand = dir.filePath(QStringLiteral("contrib/modelnet/install-os-handler.sh"));
-        if (QFileInfo::exists(cand)) {
-            return cand;
-        }
-        const QString beside = dir.filePath(QStringLiteral("install-os-handler.sh"));
-        if (QFileInfo::exists(beside)) {
-            return beside;
+        for (const QString& name : names) {
+            const QString cand = dir.filePath(name);
+            if (!QFileInfo::exists(cand)) {
+                continue;
+            }
+            if (const auto trusted = TrustedExecutablePath(GUIUtil::QStringToPath(cand))) {
+                return GUIUtil::PathToQString(*trusted);
+            }
+            qWarning() << "install-os-handler.sh skipped: it, a directory above it or a link on the way is not owned by this user or root, is writable by others, or has more than one link:" << cand;
         }
         if (!dir.cdUp()) {
             break;

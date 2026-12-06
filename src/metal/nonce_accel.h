@@ -27,12 +27,22 @@ inline uint64_t MulDivU64ByU32(uint64_t lhs, uint32_t rhs, uint32_t divisor)
 #if defined(_MSC_VER) && !defined(__clang__)
     uint64_t high = 0;
     const uint64_t low = _umul128(lhs, static_cast<uint64_t>(rhs), &high);
+    // _udiv128 raises a hardware divide error when the quotient does not
+    // fit in 64 bits. A threshold step that large is already past the
+    // top of the range, so return the saturated value.
+    if (high >= static_cast<uint64_t>(divisor)) {
+        return std::numeric_limits<uint64_t>::max();
+    }
     uint64_t remainder = 0;
-    return _udiv128(high, low, divisor, &remainder);
+    return _udiv128(high, low, static_cast<uint64_t>(divisor), &remainder);
 #else
     const btx::U128 product =
         static_cast<btx::U128>(lhs) * static_cast<btx::U128>(rhs);
-    return static_cast<uint64_t>(product / divisor);
+    const btx::U128 quotient = product / static_cast<btx::U128>(divisor);
+    if (quotient > static_cast<btx::U128>(std::numeric_limits<uint64_t>::max())) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return static_cast<uint64_t>(quotient);
 #endif
 }
 
