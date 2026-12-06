@@ -2161,6 +2161,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
     };
 
     std::vector<P2MRTimelockedInput> p2mr_timelocked_inputs;
+    // P2MR signatures made by the probe, kept per input so the signing pass
+    // below does not compute a second PQ signature over the same sighash.
+    std::vector<decltype(SignatureData::p2mr_script_sigs)> probe_p2mr_sigs(mtx.vin.size());
     {
         const PrecomputedTransactionData probe_txdata = build_txdata(mtx);
         for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
@@ -2174,6 +2177,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
             MutableTransactionSignatureCreator probe_creator(mtx, i, coin->second.out.nValue, &probe_txdata, nHashType);
             probe_creator.SetSlhdsaFips205(slhdsa_fips205);
             ProduceSignature(*keystore, probe_creator, coin->second.out.scriptPubKey, probe_sigdata);
+            probe_p2mr_sigs[i] = std::move(probe_sigdata.p2mr_script_sigs);
             if (!probe_sigdata.p2mr_leaf_script.empty()) {
                 p2mr_timelocked_inputs.push_back({i, std::move(probe_sigdata.p2mr_leaf_script)});
             }
@@ -2193,6 +2197,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
             return false;
         }
         if (timelock_adjustment) RecordP2MRTimelockAdjustment(before, mtx, *timelock_adjustment);
+        // The adjusted fields are committed to by the sighash, so the probe
+        // signatures do not apply to the transaction signed below.
+        probe_p2mr_sigs.clear();
     }
 
     // Use CTransaction for the constant parts of the
@@ -2226,6 +2233,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
 
         SignatureData sigdata = DataFromTransaction(mtx, i, coin->second.out);
         sigdata.preferred_pq_signing_algo = preferred_pq_signing_algo;
+        // CreateP2MRScriptSig checks each reused signature against this
+        // transaction and signs again only if the check fails.
+        if (i < probe_p2mr_sigs.size()) sigdata.p2mr_script_sigs.merge(probe_p2mr_sigs[i]);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {
             MutableTransactionSignatureCreator creator(mtx, i, amount, &txdata, nHashType);
