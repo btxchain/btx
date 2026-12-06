@@ -78,12 +78,15 @@ uint64_t DefaultFreeSpaceReserve(uint64_t capacity, const AutoStorageParams& p)
     return capacity / 10;
 }
 
-AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p)
+AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p, uint64_t store_used_bytes)
 {
     AutoQuotaResult r;
     if (fs.capacity == 0) return r;
     r.reserve_bytes = DefaultFreeSpaceReserve(fs.capacity, p);
-    r.safe_available_bytes = fs.available > r.reserve_bytes ? fs.available - r.reserve_bytes : 0;
+    // The store's own pieces are on this filesystem, so free space no longer
+    // counts them. Add them back, or the quota shrinks as the store fills.
+    const uint64_t room = fs.available > UINT64_MAX - store_used_bytes ? UINT64_MAX : fs.available + store_used_bytes;
+    r.safe_available_bytes = room > r.reserve_bytes ? room - r.reserve_bytes : 0;
     const uint64_t max_auto = p.max_auto == 0 ? (512 * GIB) : p.max_auto;
     // Target stays about 10% of capacity, then no higher than space above the
     // reserve. Do not lift a smaller target up to min_useful.
@@ -98,7 +101,7 @@ AutoGrowResult GrowAutoQuotaForRequest(const FsStats& fs, const AutoStorageParam
 {
     AutoGrowResult g;
     g.required_bytes = need_bytes;
-    const AutoQuotaResult base = ComputeAutoQuota(fs, p);
+    const AutoQuotaResult base = ComputeAutoQuota(fs, p, used_bytes);
     g.allowance_bytes = current_effective ? current_effective : base.effective_bytes;
     g.safe_disk_bytes = base.safe_available_bytes;
     const uint64_t max_auto = p.max_auto == 0 ? (512 * GIB) : p.max_auto;

@@ -13436,7 +13436,7 @@ static void RefreshAutoStorage(HelperConfig& cfg, ModelCatalog* cat)
     if (!StatFilesystem(cfg.modeldir, fs, err)) {
         fs = {};
     }
-    const AutoQuotaResult q = ComputeAutoQuota(fs, p);
+    const AutoQuotaResult q = ComputeAutoQuota(fs, p, cat ? cat->UsedBytes() : 0);
     cfg.quota_bytes = q.effective_bytes;
     g_runtime.fs_capacity = fs.capacity;
     g_runtime.fs_available = fs.available;
