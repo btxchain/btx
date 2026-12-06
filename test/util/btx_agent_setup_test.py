@@ -268,6 +268,83 @@ class BTXAgentSetupTest(unittest.TestCase):
                 snapshot_manifest.read_text(encoding="utf-8"),
             )
 
+    def test_main_preserves_overlapping_data_on_forced_install(self):
+        layouts = ["nested", "equal", "case-alias"]
+        if os.name != "nt":
+            layouts.extend(["alias", "outward-link"])
+        for layout in layouts:
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                manifest = self._write_manifest(root, self._build_fake_archive(root))
+                install = root / "install"
+                datadir = install / "node-data"
+                if layout == "equal":
+                    datadir = install
+                if layout == "outward-link":
+                    datadir = root / "node-data"
+                install.mkdir(parents=True)
+                datadir.mkdir(exist_ok=True)
+                marker_file = datadir / "state.txt"
+                marker_file.write_text("persistent fixture state", encoding="utf-8")
+                old = install / "previous.txt"
+                old.write_text("old binaries", encoding="utf-8")
+                if layout in ("alias", "outward-link"):
+                    link = (install if layout == "outward-link" else root) / "data-link"
+                    link.symlink_to(datadir, target_is_directory=True)
+                    datadir = link
+                if layout == "case-alias":
+                    alternate = root / "INSTALL"
+                    if not alternate.is_dir():
+                        continue
+                    datadir = alternate / "node-data"
+                cache = root / "cache"
+                stderr = io.StringIO()
+                with mock.patch.object(self.module, "run_logged_subprocess") as boot, \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                    try:
+                        self.module.main([
+                            "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                            "--install-dir", str(install), "--datadir", str(datadir),
+                            "--cache-dir", str(cache), "--force", "--preset", "service",
+                            "--no-start-daemon",
+                        ])
+                    except SystemExit as error:
+                        self.assertEqual(error.code, 2)
+                    else:
+                        self.fail(f"overlap was accepted: old install={old.exists()}, data={marker_file.exists()}, selected path={datadir.exists()}")
+                self.assertIn("--datadir must be outside --install-dir", stderr.getvalue())
+                self.assertEqual(marker_file.read_text(encoding="utf-8"), "persistent fixture state")
+                self.assertEqual(old.read_text(encoding="utf-8"), "old binaries")
+                self.assertTrue(datadir.is_dir())
+                self.assertFalse(cache.exists())
+                boot.assert_not_called()
+
+    def test_main_forced_install_with_separate_data(self):
+        for install_inside_data in (False, True):
+            with self.subTest(install_inside_data=install_inside_data), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                archive = self._build_fake_archive(root)
+                manifest = self._write_manifest(root, archive)
+                datadir = root / "node-data"
+                install = (datadir if install_inside_data else root) / "install"
+                install.mkdir(parents=True)
+                old = install / "previous.txt"
+                old.write_text("old binaries", encoding="utf-8")
+                datadir.mkdir(exist_ok=True)
+                marker_file = datadir / "state.txt"
+                marker_file.write_text("persistent fixture state", encoding="utf-8")
+                with mock.patch.object(self.module, "run_logged_subprocess") as boot, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main([
+                        "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                        "--install-dir", str(install), "--datadir", str(datadir),
+                        "--force", "--preset", "service", "--no-start-daemon",
+                    ]), 0)
+                self.assertFalse(old.exists())
+                self.assertTrue((install / "btx-29.2/bin/btxd").is_file())
+                self.assertEqual(marker_file.read_text(encoding="utf-8"), "persistent fixture state")
+                boot.assert_called_once()
+
     def test_cache_dir_help_mentions_sibling_default(self):
         parser = self.module.build_parser()
         cache_action = next(action for action in parser._actions if action.dest == "cache_dir")
