@@ -9,6 +9,7 @@
 #include <span.h>
 #include <util/fs.h>
 
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -57,13 +58,20 @@ bool FileBytesMatchSha384(const fs::path& path, uint64_t file_size, const Digest
 /** Filesystem model store. Never under wallet/chainstate/blocks. */
 class ModelStore {
     fs::path m_root;
+    /**
+     * Guards m_quota. A put renames its piece into place and counts it under this lock, and
+     * DeletePiece, RemoveArtifact and RecountUsed hold it too, so those calls keep used_bytes
+     * exact when they overlap. RenameArtifact and RepairLocalImportPiece do not take it; the
+     * catalog calls them under its own lock. Nothing done under it takes another lock.
+     */
+    mutable std::mutex m_mu;
     StoreQuota m_quota;
     std::set<std::string> m_pinned;
 
 public:
     explicit ModelStore(fs::path root, uint64_t quota_bytes);
     const fs::path& Root() const { return m_root; }
-    uint64_t QuotaBytes() const { return m_quota.max_bytes; }
+    uint64_t QuotaBytes() const;
     bool PutVerifiedPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
                            Span<const unsigned char> bytes, const Digest48& expected_leaf, std::string& err);
     /** Replace a same-sized damaged piece using bytes from a verified local import. */
@@ -86,7 +94,12 @@ public:
     bool Pin(const Digest48& model_id, std::string& err);
     bool Unpin(const Digest48& model_id);
     bool IsPinned(const Digest48& model_id) const;
-    uint64_t UsedBytes() const { return m_quota.used_bytes; }
+    /**
+     * Size of the .piece files under artifacts/. Exact across overlapping puts, deletes,
+     * artifact removals and recounts made through this object; after changing that tree
+     * directly, call RecountUsed().
+     */
+    uint64_t UsedBytes() const;
     void SetQuotaBytes(uint64_t bytes);
     void RecountUsed();
     /** Bytes of the committed pieces of one artifact, as UsedBytes() counts them. */

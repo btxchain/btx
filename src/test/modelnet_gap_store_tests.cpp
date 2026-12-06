@@ -11,8 +11,12 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef WIN32
@@ -42,6 +46,23 @@ void WriteBytes(const fs::path& path, const std::vector<unsigned char>& bytes)
     }
     out.flush();
     BOOST_REQUIRE(out);
+}
+
+//! Runs fn(0) .. fn(n - 1) on n threads that start at the same moment, and
+//! waits for all of them.
+template <typename Fn>
+void RunAtOnce(int n, Fn fn)
+{
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < n; ++t) {
+        threads.emplace_back([&, t] {
+            while (!go.load()) std::this_thread::yield();
+            fn(t);
+        });
+    }
+    go = true;
+    for (auto& thread : threads) thread.join();
 }
 
 } // namespace
@@ -178,5 +199,195 @@ BOOST_AUTO_TEST_CASE(short_writes_preserve_piece_metadata_and_remove_staging)
     BOOST_CHECK(!read_proof());
 }
 #endif
+
+// Separate retrieve jobs, imports and file-stream copies put pieces into one
+// store from their own threads, while the catalog removes artifacts, recounts
+// the store and reads the count. The count and the quota must hold for all of
+// them together.
+
+BOOST_AUTO_TEST_CASE(concurrent_puts_stay_within_the_quota)
+{
+    const fs::path root = m_path_root / "quota-concurrent";
+    constexpr size_t SIZE{64 * 1024};
+    modelnet::ModelStore store{root, 5 * SIZE};
+    modelnet::Digest48 art{};
+    art.data[0] = 0x10;
+    std::vector<int> ok(16, 0);
+    std::vector<std::string> errs(16);
+    RunAtOnce(16, [&](int t) {
+        const std::vector<unsigned char> bytes(SIZE, static_cast<unsigned char>(t + 1));
+        ok[t] = store.PutVerifiedPiece(art, 0, t, bytes, modelnet::ChunkLeaf(t, bytes), errs[t]) ? 1 : 0;
+    });
+    // Room for five pieces: exactly five fit, the rest are refused for the
+    // quota, and the count says so.
+    BOOST_CHECK_EQUAL(std::count(ok.begin(), ok.end(), 1), 5);
+    for (int t = 0; t < 16; ++t) {
+        if (!ok[t]) BOOST_CHECK_EQUAL(errs[t], "disk quota");
+    }
+    BOOST_CHECK_EQUAL(store.UsedBytes(), 5 * SIZE);
+    BOOST_CHECK_EQUAL(modelnet::ModelStore(root, 5 * SIZE).UsedBytes(), 5 * SIZE);
+    BOOST_CHECK(fs::is_empty(root / "tmp"));
+}
+
+BOOST_AUTO_TEST_CASE(concurrent_puts_of_one_piece_count_it_once)
+{
+    const fs::path root = m_path_root / "same-piece-concurrent";
+    const std::vector<unsigned char> bytes(64 * 1024, 0x5a);
+    modelnet::ModelStore store{root, 1 << 20};
+    modelnet::Digest48 art{};
+    art.data[0] = 0x11;
+    const auto leaf = modelnet::ChunkLeaf(0, bytes);
+    std::vector<int> ok(8, 0);
+    RunAtOnce(8, [&](int t) {
+        std::string err;
+        ok[t] = store.PutVerifiedPiece(art, 0, 0, bytes, leaf, err) ? 1 : 0;
+    });
+    BOOST_CHECK_EQUAL(std::count(ok.begin(), ok.end(), 1), 8);
+    BOOST_CHECK_EQUAL(store.UsedBytes(), bytes.size());
+    BOOST_CHECK(fs::is_empty(root / "tmp"));
+}
+
+BOOST_AUTO_TEST_CASE(recount_during_puts_keeps_the_count)
+{
+    const fs::path root = m_path_root / "recount-concurrent";
+    constexpr size_t SIZE{16 * 1024};
+    constexpr uint32_t WRITERS{4}, PIECES{4}, ROUNDS{8};
+    modelnet::ModelStore store{root, 1 << 24};
+    modelnet::Digest48 art{};
+    art.data[0] = 0x12;
+    int recounts{0};
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        std::atomic<uint32_t> writing{WRITERS};
+        std::atomic<int> failed{0};
+        RunAtOnce(WRITERS + 1, [&](int t) {
+            if (static_cast<uint32_t>(t) == WRITERS) {
+                // Recount, and set and read the quota, while the puts run.
+                while (writing.load() > 0) {
+                    store.RecountUsed();
+                    store.SetQuotaBytes(1 << 24);
+                    (void)store.QuotaBytes();
+                    ++recounts;
+                    std::this_thread::sleep_for(std::chrono::microseconds{100});
+                }
+                return;
+            }
+            for (uint32_t i = 0; i < PIECES; ++i) {
+                const uint32_t index = (round * WRITERS + t) * PIECES + i;
+                const std::vector<unsigned char> bytes(SIZE, static_cast<unsigned char>(index));
+                std::string err;
+                if (!store.PutVerifiedPiece(art, 0, index, bytes, modelnet::ChunkLeaf(index, bytes), err)) ++failed;
+            }
+            --writing;
+        });
+        BOOST_REQUIRE_EQUAL(failed.load(), 0);
+        BOOST_REQUIRE_EQUAL(store.UsedBytes(), (round + 1) * WRITERS * PIECES * SIZE);
+    }
+    BOOST_CHECK(recounts > 0);
+    store.RecountUsed();
+    BOOST_CHECK_EQUAL(store.UsedBytes(), ROUNDS * WRITERS * PIECES * SIZE);
+}
+
+BOOST_AUTO_TEST_CASE(concurrent_deletes_of_one_piece_count_it_once)
+{
+    const fs::path root = m_path_root / "same-delete-concurrent";
+    constexpr size_t SIZE{16 * 1024};
+    modelnet::ModelStore store{root, 1 << 20};
+    modelnet::Digest48 art{};
+    art.data[0] = 0x14;
+    std::string err;
+    for (uint32_t i = 1; i <= 4; ++i) {
+        const std::vector<unsigned char> bytes(SIZE, static_cast<unsigned char>(i));
+        BOOST_REQUIRE_MESSAGE(store.PutVerifiedPiece(art, 0, i, bytes, modelnet::ChunkLeaf(i, bytes), err), err);
+    }
+    const std::vector<unsigned char> bytes(SIZE, 0x66);
+    const auto leaf = modelnet::ChunkLeaf(0, bytes);
+    for (int round = 0; round < 20; ++round) {
+        BOOST_REQUIRE_MESSAGE(store.PutVerifiedPiece(art, 0, 0, bytes, leaf, err), err);
+        RunAtOnce(8, [&](int) {
+            std::string derr;
+            store.DeletePiece(art, 0, 0, derr);
+        });
+        BOOST_REQUIRE(!store.HasPiece(art, 0, 0));
+        BOOST_REQUIRE_EQUAL(store.UsedBytes(), 4 * SIZE);
+    }
+    BOOST_CHECK_EQUAL(modelnet::ModelStore(root, 1 << 20).UsedBytes(), 4 * SIZE);
+}
+
+BOOST_AUTO_TEST_CASE(remove_artifact_during_puts_keeps_the_count)
+{
+    const fs::path root = m_path_root / "remove-concurrent";
+    constexpr size_t SIZE{16 * 1024};
+    constexpr int PUTTERS{4};
+    modelnet::ModelStore store{root, 1 << 24};
+    modelnet::Digest48 kept{}, removed{};
+    kept.data[0] = 0x16;
+    removed.data[0] = 0x17;
+    const auto piece = [&](uint32_t i) { return std::vector<unsigned char>(SIZE, static_cast<unsigned char>(i + 1)); };
+    std::string err;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const auto bytes = piece(i);
+        BOOST_REQUIRE_MESSAGE(store.PutVerifiedPiece(kept, 0, i, bytes, modelnet::ChunkLeaf(i, bytes), err), err);
+    }
+    int landed{0};
+    for (int round = 0; round < 20; ++round) {
+        // The artifact holds pieces when the removal starts, and new puts into it start with it.
+        for (uint32_t i = 0; i < 4; ++i) {
+            const auto bytes = piece(i);
+            BOOST_REQUIRE_MESSAGE(store.PutVerifiedPiece(removed, 0, i, bytes, modelnet::ChunkLeaf(i, bytes), err), err);
+        }
+        std::vector<int> ok(PUTTERS + 1, 0);
+        RunAtOnce(PUTTERS + 1, [&](int t) {
+            std::string terr;
+            if (t == 0) {
+                store.RemoveArtifact(removed, terr);
+                return;
+            }
+            const uint32_t i{3 + static_cast<uint32_t>(t)};
+            const auto bytes = piece(i);
+            try {
+                ok[t] = store.PutVerifiedPiece(removed, 0, i, bytes, modelnet::ChunkLeaf(i, bytes), terr) ? 1 : 0;
+            } catch (const fs::filesystem_error&) {
+                // Creating the piece's directory can lose to the removal; the put then fails.
+            }
+        });
+        landed += static_cast<int>(std::count(ok.begin(), ok.end(), 1));
+        BOOST_REQUIRE_EQUAL(store.UsedBytes(), modelnet::ModelStore(root, 1 << 24).UsedBytes());
+    }
+    BOOST_TEST_MESSAGE("puts that succeeded alongside a removal: " << landed << " of " << 20 * PUTTERS);
+    BOOST_CHECK(fs::is_empty(root / "tmp"));
+}
+
+// One thread: the quota edge that both checks in a put share.
+BOOST_AUTO_TEST_CASE(put_fills_the_quota_to_the_byte)
+{
+    const fs::path root = m_path_root / "quota-edge";
+    modelnet::ModelStore store{root, 4000};
+    modelnet::Digest48 art{};
+    art.data[0] = 0x13;
+    std::string err;
+    auto put = [&](uint32_t index, size_t size) {
+        const std::vector<unsigned char> bytes(size, static_cast<unsigned char>(index + 1));
+        err.clear();
+        return store.PutVerifiedPiece(art, 0, index, bytes, modelnet::ChunkLeaf(index, bytes), err);
+    };
+    BOOST_REQUIRE_MESSAGE(put(0, 3000), err);
+    BOOST_CHECK(!put(1, 1001));
+    BOOST_CHECK_EQUAL(err, "disk quota");
+    BOOST_CHECK(fs::is_empty(root / "tmp"));
+    BOOST_CHECK(!store.HasPiece(art, 0, 1));
+    BOOST_REQUIRE_MESSAGE(put(1, 1000), err);
+    BOOST_CHECK_EQUAL(store.UsedBytes(), 4000U);
+    BOOST_CHECK(!put(2, 1));
+    // A quota lowered below what is stored refuses every new piece.
+    store.SetQuotaBytes(2000);
+    BOOST_CHECK(!put(2, 1));
+    BOOST_CHECK_EQUAL(err, "disk quota");
+    BOOST_CHECK_EQUAL(store.UsedBytes(), 4000U);
+    // No quota at all refuses with its own reason.
+    store.SetQuotaBytes(0);
+    BOOST_CHECK(!put(2, 1));
+    BOOST_CHECK(err.rfind("payload storage is 0", 0) == 0);
+    BOOST_CHECK(fs::is_empty(root / "tmp"));
+}
 
 BOOST_AUTO_TEST_SUITE_END()

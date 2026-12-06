@@ -31,9 +31,15 @@ bool WriteBinaryFile(const fs::path &filename, const std::string &data);
 //! Sync and close the staged file before replacement, then attempt to sync the destination directory.
 //! A nonempty staging directory must be on the same filesystem as the destination.
 bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data);
-bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data, const fs::path& staging_dir);
+//! replace, when given, takes the place of the final rename. It gets the synced staged file and either
+//! moves it onto filename and returns true, or returns false, and the staged file is removed. If it
+//! throws, the staged file is removed and the exception propagates.
+bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data, const fs::path& staging_dir,
+                               const std::function<bool(const fs::path& staged)>& replace = {});
 
 //! Write to a staged binary file. The callback returns false on write failure and must not close it.
-bool WriteBinaryFileAtomically(const fs::path& filename, const std::function<bool(std::FILE*)>& write, const fs::path& staging_dir = {});
+//! replace: as above.
+bool WriteBinaryFileAtomically(const fs::path& filename, const std::function<bool(std::FILE*)>& write, const fs::path& staging_dir = {},
+                               const std::function<bool(const fs::path& staged)>& replace = {});
 
 #endif // BITCOIN_UTIL_READWRITEFILE_H
