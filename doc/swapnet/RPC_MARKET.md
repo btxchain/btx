@@ -31,9 +31,11 @@ All native RPCs take **one request object** as their first argument. Amounts are
 | `getswapexecutionpolicy` |  |  |
 | `setupswapbitcoin` | `policy` | `policy` |
 | `getsharedp2pinfo` |  |  |
-| `getswapdirectory` |  |  |
-| `getswappairreference` | `sell_asset`, `buy_asset` |  |
-| `publishswapdirectory` |  |  |
-| `setswappairreference` | `sell_asset`, `buy_asset`, `buy_atoms` | `sell_asset`, `buy_asset`, `buy_atoms` |
+| [`getswapdirectory`](../../contrib/swapnet/schemas/rpc-getswapdirectory.schema.json) |  |  |
+| [`getswappairreference`](../../contrib/swapnet/schemas/rpc-getswappairreference.schema.json) | `sell_asset`, `buy_asset` |  |
+| [`publishswapdirectory`](../../contrib/swapnet/schemas/rpc-publishswapdirectory.schema.json) |  |  |
+| [`setswappairreference`](../../contrib/swapnet/schemas/rpc-setswappairreference.schema.json) | `sell_asset`, `buy_asset`, `buy_atoms` | `sell_asset`, `buy_asset`, `buy_atoms` |
+
+`getswappairreference` accepts either filter independently, or neither. A reference must include a BTX leg. The node also requires distinct assets and enforces the supported chain-ID and atom ranges.
 
 Native mutation methods require review in Atlas. Read privileges are separately enumerated in the Rust allowlist. Preview is not confirmation; inspection is not connection; advertised firm capacity is not on-chain collateral. See the implementation authority map for exact scopes.
