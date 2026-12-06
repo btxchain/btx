@@ -59,6 +59,50 @@ void URITests::uriTests()
     QVERIFY(rv.address == addr);
     QVERIFY(rv.amount == 10000LL);
 
+    // A negative exponent that drops every digit truncates to zero.
+    uri.setUrl(QString("btx:%1?amount=5X-3").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 0);
+
+    uri.setUrl(QString("btx:%1?amount=x5x-3").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 0);
+
+    // Amounts outside the money range are refused.
+    uri.setUrl(QString("btx:%1?amount=-1").arg(addr));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    uri.setUrl(QString("btx:%1?amount=21000000.00000001").arg(addr));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    uri.setUrl(QString("btx:%1?amount=21000000").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 2100000000000000LL);
+
+    // An exponent past the digits of a qint64 is refused before any zeros
+    // are appended.
+    uri.setUrl(QString("btx:%1?amount=0X18").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 0);
+
+    uri.setUrl(QString("btx:%1?amount=0X19").arg(addr));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    uri.setUrl(QString("btx:%1?amount=x0xf").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 0);
+
+    uri.setUrl(QString("btx:%1?amount=x0x10").arg(addr));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    uri.setUrl(QString("btx:%1?amount=1X2147483647").arg(addr));
+    QVERIFY(!GUIUtil::parseBitcoinURI(uri, &rv));
+
+    // A fractional digit must not turn the lowest exponent into the highest.
+    uri.setUrl(QString("btx:%1?amount=1.5X-2147483648").arg(addr));
+    QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
+    QVERIFY(rv.amount == 0);
+
     uri.setUrl(QString("btx:%1?message=Example Address").arg(addr));
     QVERIFY(GUIUtil::parseBitcoinURI(uri, &rv));
     QVERIFY(rv.address == addr);
