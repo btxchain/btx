@@ -31,6 +31,7 @@
 #ifndef WIN32
 #include <csignal>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #endif
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_safety_tests, BasicTestingSetup)
@@ -585,7 +586,168 @@ BOOST_AUTO_TEST_CASE(import_requires_weights_and_cleans_failed_staging)
     }
     BOOST_CHECK_EQUAL(leftover, 0);
     BOOST_CHECK_EQUAL(cat.UsedBytes(), 0);
+    // The failed import's marker went with its staging.
+    size_t markers = 0;
+    if (fs::exists(tmp / "cat" / "import-staging")) {
+        for (const auto& ent : fs::directory_iterator(tmp / "cat" / "import-staging")) {
+            (void)ent;
+            ++markers;
+        }
+    }
+    BOOST_CHECK_EQUAL(markers, 0);
 }
+
+BOOST_AUTO_TEST_CASE(import_staging_left_by_a_killed_import_is_removed)
+{
+    // An import that dies mid-way (crash, kill) leaves its staging pieces in
+    // the store and its marker. Nothing removed them, so their bytes stayed on
+    // disk and counted against the quota on every start.
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "safety-import-killed";
+    std::string err;
+    modelnet::Digest48 dead, unmarked;
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(std::string(96, 'a'), dead, err));
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(std::string(96, 'b'), unmarked, err));
+    const std::vector<unsigned char> piece(1000, 0x5a);
+    modelnet::CatalogEntry model;
+    uint64_t model_bytes{0};
+    {
+        modelnet::ModelCatalog cat{dir, 1 << 20};
+        model = ImportTiny(cat);
+        model_bytes = cat.UsedBytes();
+        BOOST_REQUIRE(model_bytes > 0);
+        for (const auto& id : {dead, unmarked}) {
+            BOOST_REQUIRE(cat.Store().PutVerifiedPiece(id, 0, 0, piece, modelnet::ChunkLeaf(0, piece), err));
+        }
+        fs::create_directories(dir / "import-staging");
+        std::ofstream marker{dir / "import-staging" / dead.Hex().c_str()};
+        BOOST_REQUIRE_EQUAL(cat.UsedBytes(), model_bytes + 2 * piece.size());
+    }
+    modelnet::ModelCatalog restarted{dir, 1 << 20};
+    const fs::path arts = restarted.Store().Root() / "artifacts";
+    BOOST_CHECK(!fs::exists(arts / dead.Hex().c_str()));
+    BOOST_CHECK(!fs::exists(dir / "import-staging" / dead.Hex().c_str()));
+    // No marker, so no import staged it (a complete artifact kept for a
+    // verified retry looks the same): it stays.
+    BOOST_CHECK(fs::exists(arts / unmarked.Hex().c_str()));
+    BOOST_CHECK_EQUAL(restarted.UsedBytes(), model_bytes + piece.size());
+    modelnet::CatalogEntry found;
+    BOOST_CHECK(restarted.Find(model.model_id, found));
+    BOOST_CHECK_EQUAL(restarted.Store().ArtifactBytes(model.artifact_id), model_bytes);
+}
+
+BOOST_AUTO_TEST_CASE(import_staging_of_a_running_import_stays)
+{
+    // btx-capabilityd opens the catalog btx-modeld imports into. Its
+    // ModelCatalog must leave the staging of an import still running, in this
+    // process or in another one.
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "safety-import-running";
+    std::string err;
+    modelnet::Digest48 running;
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(std::string(96, 'c'), running, err));
+    const std::vector<unsigned char> piece(1000, 0x5a);
+    modelnet::ModelCatalog cat{dir, 1 << 20};
+    const fs::path staged = cat.Store().Root() / "artifacts" / running.Hex().c_str();
+    const fs::path marker = dir / "import-staging" / running.Hex().c_str();
+    {
+        const modelnet::ImportStagingMarker held{cat.Store(), running};
+        BOOST_REQUIRE(held.Held());
+        BOOST_REQUIRE(fs::exists(marker));
+        BOOST_REQUIRE(cat.Store().PutVerifiedPiece(running, 0, 0, piece, modelnet::ChunkLeaf(0, piece), err));
+        const modelnet::ImportStagingMarker twice{cat.Store(), running};
+        BOOST_CHECK(!twice.Held());
+        modelnet::ModelCatalog other{dir, 1 << 20};
+        BOOST_CHECK(fs::exists(staged));
+        BOOST_CHECK(fs::exists(marker));
+        BOOST_CHECK_EQUAL(other.UsedBytes(), piece.size());
+    }
+    // The staging is still there, as when its removal fails: the marker stays
+    // for the next start.
+    BOOST_CHECK(fs::exists(marker));
+#ifndef WIN32
+    int ready[2], done[2];
+    BOOST_REQUIRE(pipe(ready) == 0);
+    BOOST_REQUIRE(pipe(done) == 0);
+    const pid_t child = fork();
+    BOOST_REQUIRE(child >= 0);
+    if (child == 0) {
+        // The child holds the marker until the parent closes `done`.
+        close(ready[0]);
+        close(done[1]);
+        char c{'0'};
+        {
+            const modelnet::ImportStagingMarker held{cat.Store(), running};
+            if (held.Held()) c = '1';
+            (void)!write(ready[1], &c, 1);
+            (void)!read(done[0], &c, 1);
+        }
+        _exit(0);
+    }
+    close(ready[1]);
+    close(done[0]);
+    char c{0};
+    const bool child_ready{read(ready[0], &c, 1) == 1 && c == '1'};
+    BOOST_CHECK(child_ready);
+    if (child_ready) {
+        modelnet::ModelCatalog other{dir, 1 << 20};
+        BOOST_CHECK(fs::exists(staged));
+        BOOST_CHECK(fs::exists(marker));
+    }
+    close(done[1]);
+    close(ready[0]);
+    int status{0};
+    BOOST_CHECK_EQUAL(waitpid(child, &status, 0), child);
+    BOOST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+#endif
+    // Nobody holds it now: the next start removes the staging and its marker.
+    modelnet::ModelCatalog restarted{dir, 1 << 20};
+    BOOST_CHECK(!fs::exists(staged));
+    BOOST_CHECK(!fs::exists(marker));
+    BOOST_CHECK_EQUAL(restarted.UsedBytes(), 0);
+}
+
+#ifndef WIN32
+BOOST_AUTO_TEST_CASE(import_staging_removal_never_follows_a_link)
+{
+    SafetyReset reset;
+    const fs::path outside = m_path_root / "safety-import-outside";
+    fs::create_directories(outside / "dir");
+    for (const fs::path& p : {outside / "file.bin", outside / "dir" / "piece.bin"}) {
+        std::ofstream out{p};
+        out << "kept";
+    }
+    const std::string a(96, 'd'), b(96, 'e');
+    const fs::path dir = m_path_root / "safety-import-links";
+    {
+        modelnet::ModelCatalog cat{dir, 1 << 20};
+    }
+    fs::create_directories(dir / "import-staging");
+    // A link named like a marker, to a file outside the catalog.
+    fs::create_symlink(outside / "file.bin", dir / "import-staging" / a.c_str());
+    // A marker whose staging name is a link to a directory outside it.
+    {
+        std::ofstream marker{dir / "import-staging" / b.c_str()};
+    }
+    fs::create_directory_symlink(outside / "dir", dir / "store" / "artifacts" / b.c_str());
+    // An import-staging that is itself a link, to a directory with a
+    // marker-like file.
+    const fs::path linked = m_path_root / "safety-import-linked-root";
+    fs::create_directories(linked);
+    {
+        std::ofstream marker{outside / a.c_str()};
+    }
+    fs::create_directory_symlink(outside, linked / "import-staging");
+
+    modelnet::ModelCatalog restarted{dir, 1 << 20};
+    modelnet::ModelCatalog other{linked, 1 << 20};
+    BOOST_CHECK(fs::exists(outside / "file.bin"));
+    BOOST_CHECK(fs::exists(outside / "dir" / "piece.bin"));
+    BOOST_CHECK(fs::exists(outside / a.c_str()));
+    BOOST_CHECK(fs::is_symlink(dir / "import-staging" / a.c_str()));
+    BOOST_CHECK(fs::is_symlink(dir / "store" / "artifacts" / b.c_str()));
+}
+#endif
 
 #ifndef WIN32
 BOOST_AUTO_TEST_CASE(unpin_reports_a_failed_save)

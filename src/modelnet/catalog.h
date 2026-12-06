@@ -21,6 +21,7 @@
 #include <istream>
 #include <streambuf>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -87,6 +88,9 @@ class ModelCatalog {
     bool PersistLocked(std::string& err);
     bool LoadLocked(std::string& err);
     void DemandSeedLocked(CatalogEntry& e);
+    /** Remove the staging of imports that died (see ImportStagingMarker) and
+     *  recount the store when any was removed. Run by the constructor. */
+    void RemoveLeftoverImportStaging();
 
 public:
     ModelCatalog(fs::path dir, uint64_t quota_bytes);
@@ -195,6 +199,30 @@ bool GuessFileRole(const std::string& relpath, FileRole& role);
 bool ImportRegularFile(ModelStore& store, const Digest48& staging_artifact, uint32_t file_index,
                        const fs::path& src, const std::string& relpath, CoreFile& out,
                        QualReport* qual, std::string& err);
+
+/**
+ * Marks the staging artifact of one running import. The marker is the empty
+ * file import-staging/<staging id> next to the store, locked for the life of
+ * this object. A ModelCatalog constructed meanwhile on the same directory, in
+ * this process or another one (btx-capabilityd opens the catalog btx-modeld
+ * imports into), leaves that staging alone. A marker nobody holds was left by
+ * an import that died, and that constructor removes its staging.
+ */
+class ImportStagingMarker
+{
+    Digest48 m_staging;
+    fs::path m_path;
+    fs::path m_staging_dir;
+    std::unique_ptr<fsbridge::FileLock> m_lock;
+
+public:
+    ImportStagingMarker(const ModelStore& store, const Digest48& staging);
+    ~ImportStagingMarker();
+    ImportStagingMarker(const ImportStagingMarker&) = delete;
+    ImportStagingMarker& operator=(const ImportStagingMarker&) = delete;
+    /** False when the marker could not be written and locked. */
+    bool Held() const { return m_lock != nullptr; }
+};
 
 UniValue CapabilitiesObject();
 void SetAdvertisedCloudCaps(bool cloud_attached, bool direct_cloud_seed);

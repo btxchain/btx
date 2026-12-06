@@ -18,7 +18,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <random>
@@ -344,6 +346,72 @@ bool ImportRegularFile(ModelStore& store, const Digest48& staging_artifact, uint
     return store.SavePieceIndex(staging_artifact, file_index, idx, err);
 }
 
+namespace {
+fs::path ImportStagingRoot(const ModelStore& store)
+{
+    return store.Root().parent_path() / "import-staging";
+}
+
+fs::path StagingArtifactDir(const ModelStore& store, const Digest48& staging)
+{
+    return store.Root() / "artifacts" / staging.Hex().c_str();
+}
+
+//! Staging ids whose marker this process holds. The sweep looks here before it
+//! opens a marker: a POSIX lock does not keep out the process that holds it,
+//! and closing any descriptor of the file would release that lock.
+std::mutex g_held_staging_mu;
+std::set<Digest48> g_held_staging;
+
+bool StagingHeldHere(const Digest48& staging)
+{
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    return g_held_staging.count(staging) > 0;
+}
+} // namespace
+
+ImportStagingMarker::ImportStagingMarker(const ModelStore& store, const Digest48& staging)
+    : m_staging(staging),
+      m_path(ImportStagingRoot(store) / staging.Hex().c_str()),
+      m_staging_dir(StagingArtifactDir(store, staging))
+{
+    {
+        std::lock_guard<std::mutex> lock(g_held_staging_mu);
+        if (!g_held_staging.insert(m_staging).second) return;
+    }
+    try {
+        fs::create_directories(m_path.parent_path());
+        if (FILE* file = fsbridge::fopen(m_path, "a")) {
+            std::fclose(file);
+            auto lock = std::make_unique<fsbridge::FileLock>(m_path);
+            if (lock->TryLock()) {
+                m_lock = std::move(lock);
+                return;
+            }
+        }
+    } catch (const fs::filesystem_error&) {
+    }
+    std::error_code ec;
+    std::filesystem::remove(m_path, ec);
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    g_held_staging.erase(m_staging);
+}
+
+ImportStagingMarker::~ImportStagingMarker()
+{
+    if (!m_lock) return;
+    // Unlocked before it is removed: Windows does not remove a file still open.
+    m_lock.reset();
+    // A staging whose removal failed keeps its marker, so the next start
+    // removes it.
+    std::error_code ec;
+    if (std::filesystem::symlink_status(m_staging_dir, ec).type() == std::filesystem::file_type::not_found) {
+        std::filesystem::remove(m_path, ec);
+    }
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    g_held_staging.erase(m_staging);
+}
+
 ModelCatalog::ModelCatalog(fs::path dir, uint64_t quota_bytes)
     : m_dir(std::move(dir)), m_store(m_dir / "store", quota_bytes)
 {
@@ -354,6 +422,48 @@ ModelCatalog::ModelCatalog(fs::path dir, uint64_t quota_bytes)
     std::string err;
     // A catalog.json that loaded only in part is not saved over either.
     if (!LoadLocked(err)) m_unreadable = true;
+    RemoveLeftoverImportStaging();
+}
+
+void ModelCatalog::RemoveLeftoverImportStaging()
+{
+    const fs::path root = ImportStagingRoot(m_store);
+    std::error_code ec;
+    // A link here could lead the removal out of the catalog directory.
+    if (!std::filesystem::is_directory(std::filesystem::symlink_status(root, ec))) return;
+    std::vector<std::pair<fs::path, Digest48>> markers;
+    for (auto it = std::filesystem::directory_iterator(root, ec), end = std::filesystem::directory_iterator();
+         !ec && it != end; it.increment(ec)) {
+        // Markers only: regular files named by a staging id. Links and
+        // anything else stay as they are.
+        Digest48 staging;
+        std::string parse_err;
+        std::error_code file_ec;
+        if (!Digest48::FromHex(fs::PathToString(it->path().filename()), staging, parse_err) ||
+            !std::filesystem::is_regular_file(std::filesystem::symlink_status(it->path(), file_ec))) continue;
+        markers.emplace_back(it->path(), staging);
+    }
+    bool removed{false};
+    for (const auto& [marker, staging] : markers) {
+        if (StagingHeldHere(staging)) continue;
+        {
+            fsbridge::FileLock lock{marker};
+            // Another process holds it: that import is still running.
+            if (!lock.TryLock()) continue;
+            // The import made its staging as a directory. Anything else at
+            // that name is not its staging and stays.
+            std::error_code dir_ec;
+            if (std::filesystem::is_directory(std::filesystem::symlink_status(StagingArtifactDir(m_store, staging), dir_ec))) {
+                std::string err;
+                // The marker stays, so the next start tries again.
+                if (!m_store.RemoveArtifact(staging, err)) continue;
+                removed = true;
+            }
+        }
+        std::error_code remove_ec;
+        std::filesystem::remove(marker, remove_ec);
+    }
+    if (removed) m_store.RecountUsed();
 }
 
 void ModelCatalog::DemandSeedLocked(CatalogEntry& e)
@@ -845,6 +955,14 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
     std::ostringstream nonce;
     nonce << std::hex << std::random_device{}() << std::random_device{}();
     const Digest48 staging = StagingId(nonce.str());
+    // Declared before the cleanup below, so it is released after the staging
+    // is renamed or removed. If this process dies first, the next ModelCatalog
+    // on this directory removes the staging.
+    const ImportStagingMarker marker{m_store, staging};
+    if (!marker.Held()) {
+        err = "import staging marker failed";
+        return false;
+    }
     bool commit_staging = false;
     struct StagingCleanup {
         ModelStore& store;
