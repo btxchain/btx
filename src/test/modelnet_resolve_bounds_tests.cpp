@@ -8,7 +8,9 @@
 #include <crypto/common.h>
 #include <modelnet/catalog.h>
 #include <modelnet/helper.h>
+#include <modelnet/identity.h>
 #include <modelnet/safety.h>
+#include <modelnet/search.h>
 #include <modelnet/router.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -17,9 +19,51 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifndef WIN32
+#include <unistd.h>
+#endif
+
+namespace {
+
+/** Import `count` one-file models into `cat` and seed them. */
+void ImportSeededModels(modelnet::ModelCatalog& cat, const fs::path& dir, int count)
+{
+    fs::create_directories(dir);
+    for (int i = 0; i < count; ++i) {
+        std::string hdr = "{\"__metadata__\":{\"model\":\"" + std::to_string(i) + "\"}}";
+        while (hdr.size() % 8) hdr += ' ';
+        std::vector<unsigned char> st(8 + hdr.size());
+        WriteLE64(st.data(), hdr.size());
+        std::copy(hdr.begin(), hdr.end(), st.begin() + 8);
+        const fs::path file = dir / fs::PathFromString("model-" + std::to_string(i) + ".safetensors");
+        {
+            std::ofstream f(file, std::ios::binary);
+            f.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+        }
+        modelnet::CatalogEntry e;
+        std::string err;
+        BOOST_REQUIRE_MESSAGE(cat.ImportPath(fs::PathToString(file), true, e, err), err);
+        BOOST_REQUIRE(cat.Seed(e.model_id, true, err));
+    }
+}
+
+/** The bytes a PQ1 client reads for this reply must cover all of it. */
+void CheckClientReadsReply(const modelnet::NativeRequest& req, const modelnet::NativeResponse& resp)
+{
+    const size_t wire = modelnet::FormatHttpResponse(resp).size();
+    BOOST_TEST_MESSAGE(req.path + " reply: " + std::to_string(wire) + " bytes");
+    BOOST_CHECK_LE(wire, modelnet::NativeReplyReadCap(req));
+    BOOST_CHECK_LE(resp.body.size(), modelnet::NATIVE_JSON_BODY_MAX);
+}
+
+} // namespace
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_resolve_bounds_tests, BasicTestingSetup)
 
@@ -405,5 +449,198 @@ BOOST_AUTO_TEST_CASE(feed_http_hides_models_a_peer_may_not_list)
     BOOST_CHECK(nresp.body.find(held.artifact_id.Hex()) == std::string::npos);
     BOOST_CHECK(nresp.body.find(unseeded.model_id.Hex()) == std::string::npos);
 }
+
+// A signed search record carries an ML-DSA-44 key and signature, about 7.5 KB
+// of hex, and ext/search sends a card and the record for each hit. With the
+// default limit of 50 a page outgrew the 264 KiB a peer reads, so the peer got
+// nothing from this node. ext/feed sends an item and the record per event.
+BOOST_AUTO_TEST_CASE(search_and_feed_http_replies_fit_the_peer_read_cap)
+{
+    const fs::path tmp = m_path_root / "search-reply-cap";
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(pk, sk, err));
+    UniValue records(UniValue::VARR);
+    for (int i = 0; i < 60; ++i) {
+        modelnet::ModelSearchRecord r;
+        r.model_id.data[0] = 0xc3;
+        r.model_id.data[1] = static_cast<unsigned char>(i);
+        r.artifact_id.data[0] = 0xc4;
+        r.artifact_id.data[1] = static_cast<unsigned char>(i);
+        r.canonical_name = "reply cap model " + std::to_string(i);
+        r.display_name = r.canonical_name;
+        r.short_description = "a model for the reply cap test";
+        r.description = "A published model with a signed search record, as peers send them.";
+        r.tags = {"text-generation", "chat"};
+        r.object_kind = "MODEL";
+        r.size_bytes = 4'000'000'000;
+        r.file_count = 4;
+        r.published_at = 1'700'000'000'000 + i;
+        r.pubkey = pk;
+        BOOST_REQUIRE_MESSAGE(modelnet::SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err), err);
+        records.push_back(modelnet::SearchRecordToJson(r));
+    }
+    {
+        UniValue arg(UniValue::VOBJ);
+        arg.pushKV("records", records);
+        UniValue params(UniValue::VARR);
+        params.push_back(arg);
+        UniValue req(UniValue::VOBJ);
+        req.pushKV("method", "importmodelindex");
+        req.pushKV("params", params);
+        UniValue res;
+        std::string code;
+        BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, req, res, code, err), code + " " + err);
+        BOOST_REQUIRE_EQUAL(res["imported"].getInt<int>(), 60);
+    }
+
+    modelnet::NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/search";
+    nreq.body = "{}";
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    CheckClientReadsReply(nreq, nresp);
+    UniValue reply;
+    BOOST_REQUIRE(reply.read(nresp.body));
+    BOOST_CHECK_GT(reply["records"].size(), 0U);
+    BOOST_CHECK_EQUAL(reply["records"].size(), reply["results"].size());
+    BOOST_CHECK(reply["truncated"].get_bool());
+
+    nreq.path = "/btx-model/2/ext/feed";
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    CheckClientReadsReply(nreq, nresp);
+    BOOST_REQUIRE(reply.read(nresp.body));
+    BOOST_REQUIRE_GT(reply["items"].size(), 0U);
+    BOOST_CHECK_EQUAL(reply["records"].size(), reply["items"].size());
+    // The next page starts after the last item sent.
+    BOOST_CHECK_EQUAL(reply["next_cursor"].get_str(),
+                      reply["items"][reply["items"].size() - 1]["event_id"].get_str());
+}
+
+// The availability route listed every seeded model with its piece ranges. A
+// host with a few hundred models sent more than the 264 KiB a peer reads, so
+// the peer's same-chain check and its source lookups failed on that host.
+BOOST_AUTO_TEST_CASE(availability_http_reply_fits_the_peer_read_cap)
+{
+    const fs::path tmp = m_path_root / "availability-reply-cap";
+    modelnet::ModelCatalog cat{tmp, 64 << 20};
+    ImportSeededModels(cat, tmp / "src", 400);
+    modelnet::NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/availability";
+    nreq.body = "{}";
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    CheckClientReadsReply(nreq, nresp);
+    UniValue reply;
+    BOOST_REQUIRE(reply.read(nresp.body));
+    BOOST_CHECK(reply["network"].isStr());
+    BOOST_CHECK_GT(reply["local"]["models"].size(), 0U);
+    BOOST_CHECK_EQUAL(reply["local"]["local_count"].getInt<int>(), static_cast<int>(reply["local"]["models"].size()));
+    BOOST_CHECK(reply["local"]["truncated"].isTrue());
+}
+
+// A model core holds up to 1024 files with paths of up to 240 characters, and
+// its manifest lists all of them; the client read a manifest with the 264 KiB
+// cap of a JSON reply.
+BOOST_AUTO_TEST_CASE(manifest_http_reply_of_1024_files_fits_the_read_cap)
+{
+    const fs::path tmp = m_path_root / "manifest-reply-cap";
+    const fs::path src = tmp / "src";
+    fs::create_directories(src);
+    {
+        std::vector<unsigned char> st(10, 0);
+        WriteLE64(st.data(), 2);
+        st[8] = '{';
+        st[9] = '}';
+        std::ofstream f(src / "model.safetensors", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    for (int i = 0; i < 1023; ++i) {
+        std::string name = "config-" + std::to_string(i) + "-";
+        name += std::string(240 - name.size() - 5, 'x');
+        name += ".json";
+        BOOST_REQUIRE_EQUAL(name.size(), 240U);
+        std::ofstream f(src / fs::PathFromString(name), std::ios::binary);
+        f << "{}";
+    }
+    modelnet::ModelCatalog cat{tmp / "store", 64 << 20};
+    modelnet::CatalogEntry e;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(cat.ImportPath(fs::PathToString(src), true, e, err), err);
+    BOOST_REQUIRE_EQUAL(e.core.files.size(), 1024U);
+    BOOST_REQUIRE(cat.Seed(e.model_id, true, err));
+    modelnet::NativeRequest nreq;
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/manifests/" + e.model_id.Hex();
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    const size_t wire = modelnet::FormatHttpResponse(nresp).size();
+    BOOST_TEST_MESSAGE("manifest reply: " + std::to_string(wire) + " bytes");
+    BOOST_CHECK_LE(wire, modelnet::NativeReplyReadCap(nreq));
+}
+
+// ext/search may now cut a page of 16 rows short to fit MAX_RPC_BODY (16
+// records of SEARCH_RECORD_MAX alone fill it). The search-record pager
+// advanced by 16 whenever truncated was set, and so skipped the rows after
+// the cut.
+BOOST_AUTO_TEST_CASE(search_pager_continues_after_the_last_record_sent)
+{
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(32, 13, true), 45);
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(32, 16, true), 48);
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(0, 1, true), 1);
+    // No record: every row of the page was held back, none was cut.
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(32, 0, true), 48);
+    // The last page starts over, and so does a long index.
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(32, 5, false), 0);
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(9990, 13, true), 0);
+    BOOST_CHECK_EQUAL(modelnet::NextGossipSearchOffset(9980, 13, true), 9993);
+}
+
+#ifndef WIN32
+// btxd read at most 256 KiB of a helper reply. listmodels and
+// getmodeltransfers list every catalog model with its piece ranges, so with a
+// few hundred models the call failed with "helper reply json".
+BOOST_AUTO_TEST_CASE(unix_rpc_reads_a_long_listmodels_reply)
+{
+    const fs::path root = m_path_root / "unix-reply-cap";
+    modelnet::HelperConfig cfg;
+    cfg.modeldir = root / "helper";
+    cfg.storage_mode = modelnet::StorageMode::FIXED;
+    cfg.quota_bytes = 64 << 20;
+    {
+        modelnet::ModelCatalog cat{cfg.modeldir, cfg.quota_bytes};
+        ImportSeededModels(cat, root / "src", 400);
+    }
+    cfg.lan_discovery = false;
+    cfg.natpmp = false;
+    cfg.pwc_chain = "regtest";
+    char sock_dir[] = "/tmp/btx-sock-XXXXXX";
+    BOOST_REQUIRE(::mkdtemp(sock_dir) != nullptr);
+    cfg.rpc_socket = fs::PathFromString(sock_dir) / "modeld.sock";
+    std::atomic<bool> stop{false};
+    std::thread daemon([&] { modelnet::RunModelDaemon(cfg, &stop); });
+    const auto t0 = std::chrono::steady_clock::now();
+    while (!fs::exists(cfg.rpc_socket) && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(8)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    for (const std::string method : {"listmodels", "getmodeltransfers"}) {
+        UniValue res;
+        std::string err;
+        const bool ok = modelnet::CallUnixRpc(cfg.rpc_socket, method, UniValue(UniValue::VARR), res, err);
+        BOOST_CHECK_MESSAGE(ok, method + ": " + err);
+        if (!ok) continue;
+        BOOST_TEST_MESSAGE(method + " reply: " + std::to_string(res.write().size()) + " bytes");
+        BOOST_CHECK_EQUAL(res[method == "listmodels" ? "models" : "transfers"].size(), 400U);
+    }
+    stop.store(true);
+    daemon.join();
+    ::unlink(fs::PathToString(cfg.rpc_socket).c_str());
+    ::rmdir(sock_dir);
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
