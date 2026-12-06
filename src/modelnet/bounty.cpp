@@ -740,7 +740,8 @@ bool VerifySignedEnvelope(const SignedEnvelope& env, const NetworkId& expected_n
     }
     const auto pk = ParseHex(env.body["public_key_hex"].get_str());
     const Digest48 sid = ResearchIdentityId(Span<const unsigned char>{pk.data(), pk.size()});
-    if (!env.body.exists("signer_id") || sid.Hex() != env.body["signer_id"].get_str()) {
+    if (!env.body.exists("signer_id") || !env.body["signer_id"].isStr() ||
+        sid.Hex() != env.body["signer_id"].get_str()) {
         err = "wrong signer";
         return false;
     }
@@ -767,7 +768,13 @@ bool EnvelopeFromJson(const UniValue& o, SignedEnvelope& env, std::string& err)
         return false;
     }
     env.body = o["body"];
-    if (o.exists("signature")) env.signature = ParseHex(o["signature"].get_str());
+    if (o.exists("signature")) {
+        if (!o["signature"].isStr()) {
+            err = "signature";
+            return false;
+        }
+        env.signature = ParseHex(o["signature"].get_str());
+    }
     if (o.exists("record_id") && o["record_id"].isStr()) {
         if (!Digest48::FromHex(o["record_id"].get_str(), env.record_id, err)) return false;
     } else if (!EnvelopeDigest(env.body, env.record_id, err)) {
@@ -1175,68 +1182,84 @@ bool BountyStore::Load(std::string& err)
     // Read the chain facts once the file is repaired, or the next save drops them.
     if (m_unreadable) m_chain_dir.clear();
     if (!present || m_unreadable) return true;
-    if (o.exists("epoch")) m_epoch = o["epoch"].getInt<int64_t>();
-    if (o.exists("seq")) m_seq = o["seq"].getInt<int64_t>();
-    auto load_map = [&](const char* k, auto& dst) {
-        if (!o.exists(k) || !o[k].isObject()) return;
-        for (const auto& key : o[k].getKeys()) dst[key] = o[k][key];
-    };
-    load_map("drafts", m_drafts);
-    load_map("bounties", m_bounties);
-    load_map("rounds", m_rounds);
-    load_map("submissions", m_submissions);
-    load_map("eval_jobs", m_eval_jobs);
-    load_map("awards", m_awards);
-    load_map("watches", m_watches);
-    load_map("mandates", m_mandates);
-    // A mandate whose budget is missing or unreadable keeps no budget, so
-    // reservemandate refuses it rather than starting from zero.
-    if (o.exists("mandate_budgets") && o["mandate_budgets"].isObject()) {
-        for (const auto& id : o["mandate_budgets"].getKeys()) {
-            if (!m_mandates.count(id)) continue;
-            auto slot = std::make_unique<MandateBudget>();
-            std::string budget_err;
-            if (slot->LoadState(o["mandate_budgets"][id], budget_err)) m_budgets[id] = std::move(slot);
-        }
-    }
-    if (o.exists("terms") && o["terms"].isObject()) {
-        for (const auto& key : o["terms"].getKeys()) {
-            SignedEnvelope env;
-            if (EnvelopeFromJson(o["terms"][key], env, err)) m_terms[key] = env;
-        }
-    }
-    // The signed pledges, nominations, appointments, evaluation reports and
-    // challenges and the evaluation plans are loaded like the terms.
-    auto load_envelopes = [&](const char* k, std::map<std::string, SignedEnvelope>& dst) {
-        if (!o.exists(k) || !o[k].isObject()) return;
-        for (const auto& key : o[k].getKeys()) {
-            SignedEnvelope env;
-            if (EnvelopeFromJson(o[k][key], env, err)) dst[key] = env;
-        }
-    };
-    auto load_envelope_lists = [&](const char* k, std::map<std::string, std::vector<SignedEnvelope>>& dst) {
-        if (!o.exists(k) || !o[k].isObject()) return;
-        for (const auto& key : o[k].getKeys()) {
-            if (!o[k][key].isArray()) continue;
-            auto& list = dst[key];
-            list.clear();
-            for (const auto& j : o[k][key].getValues()) {
-                SignedEnvelope env;
-                if (EnvelopeFromJson(j, env, err)) list.push_back(env);
+    // A record of the wrong type, or a signed record that does not parse,
+    // makes the file unreadable like a file that is not JSON: keep it and
+    // refuse to save over it, rather than drop the record at the next save.
+    bool malformed{false};
+    try {
+        if (o.exists("epoch")) m_epoch = o["epoch"].getInt<int64_t>();
+        if (o.exists("seq")) m_seq = o["seq"].getInt<int64_t>();
+        auto load_map = [&](const char* k, auto& dst) {
+            if (!o.exists(k) || !o[k].isObject()) return;
+            for (const auto& key : o[k].getKeys()) dst[key] = o[k][key];
+        };
+        load_map("drafts", m_drafts);
+        load_map("bounties", m_bounties);
+        load_map("rounds", m_rounds);
+        load_map("submissions", m_submissions);
+        load_map("eval_jobs", m_eval_jobs);
+        load_map("awards", m_awards);
+        load_map("watches", m_watches);
+        load_map("mandates", m_mandates);
+        // A mandate whose budget is missing or unreadable keeps no budget, so
+        // reservemandate refuses it rather than starting from zero.
+        if (o.exists("mandate_budgets") && o["mandate_budgets"].isObject()) {
+            for (const auto& id : o["mandate_budgets"].getKeys()) {
+                if (!m_mandates.count(id)) continue;
+                auto slot = std::make_unique<MandateBudget>();
+                std::string budget_err;
+                if (slot->LoadState(o["mandate_budgets"][id], budget_err)) m_budgets[id] = std::move(slot);
             }
         }
-    };
-    load_envelopes("pledges", m_pledges);
-    load_envelope_lists("nominations", m_noms);
-    load_envelope_lists("appointments", m_appointments);
-    load_envelopes("eval_reports", m_eval_reports);
-    load_envelopes("challenges", m_challenges);
-    load_map("eval_plans", m_eval_plans);
-    // A store written before the chain facts were saved has no "chain" entry;
-    // an unreadable one leaves the facts empty, as before.
-    if (load_chain && o.exists("chain")) {
-        std::string chain_err;
-        (void)m_chain.LoadState(o["chain"], chain_err);
+        if (o.exists("terms") && o["terms"].isObject()) {
+            for (const auto& key : o["terms"].getKeys()) {
+                SignedEnvelope env;
+                if (EnvelopeFromJson(o["terms"][key], env, err)) m_terms[key] = env;
+                else malformed = true;
+            }
+        }
+        // The signed pledges, nominations, appointments, evaluation reports and
+        // challenges and the evaluation plans are loaded like the terms.
+        auto load_envelopes = [&](const char* k, std::map<std::string, SignedEnvelope>& dst) {
+            if (!o.exists(k) || !o[k].isObject()) return;
+            for (const auto& key : o[k].getKeys()) {
+                SignedEnvelope env;
+                if (EnvelopeFromJson(o[k][key], env, err)) dst[key] = env;
+                else malformed = true;
+            }
+        };
+        auto load_envelope_lists = [&](const char* k, std::map<std::string, std::vector<SignedEnvelope>>& dst) {
+            if (!o.exists(k) || !o[k].isObject()) return;
+            for (const auto& key : o[k].getKeys()) {
+                if (!o[k][key].isArray()) continue;
+                auto& list = dst[key];
+                list.clear();
+                for (const auto& j : o[k][key].getValues()) {
+                    SignedEnvelope env;
+                    if (EnvelopeFromJson(j, env, err)) list.push_back(env);
+                    else malformed = true;
+                }
+            }
+        };
+        load_envelopes("pledges", m_pledges);
+        load_envelope_lists("nominations", m_noms);
+        load_envelope_lists("appointments", m_appointments);
+        load_envelopes("eval_reports", m_eval_reports);
+        load_envelopes("challenges", m_challenges);
+        load_map("eval_plans", m_eval_plans);
+        // A store written before the chain facts were saved has no "chain" entry;
+        // an unreadable one leaves the facts empty, as before.
+        if (load_chain && o.exists("chain")) {
+            std::string chain_err;
+            (void)m_chain.LoadState(o["chain"], chain_err);
+        }
+    } catch (const std::exception& e) {
+        err = e.what();
+        malformed = true;
+    }
+    if (malformed) {
+        m_unreadable = true;
+        m_chain_dir.clear();
     }
     return true;
 }
