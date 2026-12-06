@@ -5,7 +5,11 @@
 """Test the generation of UTXO snapshots using `dumptxoutset`.
 """
 
-from test_framework.blocktools import COINBASE_MATURITY
+from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    REGTEST_INITIAL_SUBSIDY,
+)
+from test_framework.messages import COIN
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -61,7 +65,7 @@ class DumptxoutsetTest(BitcoinTestFramework):
 
         assert expected_path.is_file()
 
-        assert_equal(out['coins_written'], 100)
+        assert_equal(out['coins_written'], self.expected_coins)
         assert_equal(out['base_height'], 100)
         assert_equal(out['path'], str(expected_path))
         assert_equal(out['base_hash'], self.expected_base_hash)
@@ -115,9 +119,10 @@ class DumptxoutsetTest(BitcoinTestFramework):
                 first = content[0].rstrip().split(sep)
                 assert_equal(len(first), 6)
                 assert_equal(first[1], '0')
-                assert_equal(first[2], '5000000000')
+                assert_equal(first[2], str(REGTEST_INITIAL_SUBSIDY * COIN))
                 assert first[3] in {'0', '1'}
-                assert int(first[4]) >= 1
+                # The genesis coin (height 0) can sort first.
+                assert int(first[4]) >= (0 if first[0] == self.genesis_txid else 1)
                 assert len(first[5]) <= 68
 
     def run_test(self):
@@ -127,6 +132,12 @@ class DumptxoutsetTest(BitcoinTestFramework):
         node.setmocktime(mocktime)
         self.generate(node, COINBASE_MATURITY)
         self.expected_base_hash = node.getbestblockhash()
+
+        # BTX connects the genesis block (ConnectBlock in validation.cpp), so
+        # its coinbase output is in the UTXO set, unlike in Bitcoin Core.
+        self.genesis_txid = node.getblock(node.getblockhash(0))['tx'][0]
+        assert node.gettxout(self.genesis_txid, 0) is not None
+        self.expected_coins = COINBASE_MATURITY + 1
 
         self.test_dump_file('no_option',           {})
         self.test_dump_file('all_data',            {'format': ()})
