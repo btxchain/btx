@@ -4,6 +4,7 @@
 
 #include <addresstype.h>
 #include <chainparams.h>
+#include <common/signmessage.h>
 #include <consensus/tx_check.h>
 #include <consensus/amount.h>
 #include <consensus/validation.h>
@@ -1525,9 +1526,10 @@ BOOST_AUTO_TEST_CASE(wallet_lock_drops_pq_seeds_and_private_signing_cache)
 // =============================================================================
 
 // Helper: derive ML-DSA public key from a seed at a given position using a solo
-// descriptor.  Returns the raw 1312-byte ML-DSA pubkey.
+// descriptor.  Returns the raw 1312-byte ML-DSA pubkey, or the 32-byte SLH-DSA
+// pubkey of the same solo descriptor when pubkey_size asks for it.
 static std::vector<unsigned char> DerivePQPubkeyAtPos(
-    const std::array<unsigned char, 32>& seed, uint32_t branch, int pos)
+    const std::array<unsigned char, 32>& seed, uint32_t branch, int pos, size_t pubkey_size = MLDSA44_PUBKEY_SIZE)
 {
     const std::string key_expr = MakeP2MRKeyPathExprWithBranch(seed, branch, /*internal=*/false);
     const std::string desc_str = AddChecksum("mr(" + key_expr + ",pk_slh(" + key_expr + "))");
@@ -1542,9 +1544,9 @@ static std::vector<unsigned char> DerivePQPubkeyAtPos(
     parsed[0]->ExpandPrivate(pos, parse_keys, out_keys);
 
     for (const auto& [pub, key] : out_keys.pq_keys) {
-        if (pub.size() == MLDSA44_PUBKEY_SIZE) return pub;
+        if (pub.size() == pubkey_size) return pub;
     }
-    BOOST_FAIL("DerivePQPubkeyAtPos: no ML-DSA pubkey found");
+    BOOST_FAIL("DerivePQPubkeyAtPos: no pubkey of the requested size found");
     return {};
 }
 
@@ -1726,6 +1728,72 @@ BOOST_AUTO_TEST_CASE(cross_descriptor_merge_fails_without_enough_keys)
     coins.emplace(tx.vin[0].prevout, prev_coin);
     std::map<int, bilingual_str> input_errors;
     BOOST_CHECK(!wallet->SignTransaction(tx, coins, SIGHASH_DEFAULT, input_errors, /*inputs_amount_sum=*/nullptr));
+}
+
+// Regtest with C-002 active from block 1, so the next block requires FIPS-205
+// SLH-DSA signatures.
+struct C002WalletTestingSetup : public TestingSetup {
+    C002WalletTestingSetup()
+        : TestingSetup{ChainType::REGTEST, {.extra_args = {"-regtestshieldedc002activationheight=1"}}} {}
+};
+
+// Helper: add a descriptor to the wallet and return its destination at position 0.
+static CTxDestination AddDescriptorAtPosZero(CWallet& wallet, const std::string& desc_str, int32_t range_end)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    auto parsed = Parse(desc_str, keys, error, /*require_checksum=*/true);
+    BOOST_REQUIRE_MESSAGE(!parsed.empty(), "descriptor parse failed: " + error + " desc=" + desc_str);
+    FlatSigningProvider out_keys;
+    std::vector<CScript> scripts;
+    BOOST_REQUIRE(parsed[0]->Expand(0, DUMMY_SIGNING_PROVIDER, scripts, out_keys));
+    BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+    CTxDestination dest;
+    BOOST_REQUIRE(ExtractDestination(scripts[0], dest));
+    WalletDescriptor wd{std::move(parsed[0]), static_cast<uint64_t>(GetTime()),
+                        /*range_start=*/0, range_end, /*next_index=*/0};
+    BOOST_REQUIRE(wallet.AddWalletDescriptor(wd, keys, "", /*internal=*/false));
+    return dest;
+}
+
+BOOST_FIXTURE_TEST_CASE(signmessage_slhdsa_verifies_after_c002, C002WalletTestingSetup)
+{
+    // MessageVerify checks SLH-DSA without SCRIPT_VERIFY_SLHDSA_FIPS205 at any
+    // height. After C-002 both CWallet::SignMessage paths must still sign that
+    // way:
+    //  - per-descriptor: the descriptor that provides the script holds the key;
+    //  - wallet-wide fallback: a fixed watch-only mr(pk_slh(...)) provides the
+    //    script and a ranged descriptor holds the key (the contrib/otc refund
+    //    attestation shape).
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet->cs_wallet);
+    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet->m_keypool_size = P2MR_TEST_RANGE_END;
+    BOOST_REQUIRE(wallet->SlhdsaFips205ForNextBlock());
+
+    const auto seed_holder = MakePQSeed(0xD1);
+    const auto seed_direct = MakePQSeed(0xD2);
+    const std::string holder_key = MakeP2MRKeyPathExprWithBranch(seed_holder, /*branch=*/0, /*internal=*/false);
+    const std::string direct_key = MakeP2MRKeyPathExprWithBranch(seed_direct, /*branch=*/0, /*internal=*/false);
+    const auto slh_pubkey = DerivePQPubkeyAtPos(seed_holder, /*branch=*/0, /*pos=*/0, SLHDSA128S_PUBKEY_SIZE);
+    BOOST_REQUIRE_EQUAL(slh_pubkey.size(), SLHDSA128S_PUBKEY_SIZE);
+
+    AddDescriptorAtPosZero(*wallet, AddChecksum("mr(" + holder_key + ",pk_slh(" + holder_key + "))"), P2MR_TEST_RANGE_END);
+    const CTxDestination fallback_dest = AddDescriptorAtPosZero(*wallet, AddChecksum("mr(pk_slh(" + HexStr(slh_pubkey) + "))"), /*range_end=*/0);
+    const CTxDestination direct_dest = AddDescriptorAtPosZero(*wallet, AddChecksum("mr(pk_slh(" + direct_key + "))"), P2MR_TEST_RANGE_END);
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(fallback_dest));
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(direct_dest));
+
+    const std::string message{"SLH-DSA message proof after C-002"};
+    const std::vector<std::pair<std::string, CTxDestination>> paths{{"per-descriptor", direct_dest}, {"fallback", fallback_dest}};
+    for (const auto& [path, dest] : paths) {
+        std::string signature;
+        BOOST_REQUIRE_MESSAGE(wallet->SignMessage(MessageSignatureFormat::SIMPLE, message, dest, signature) == SigningResult::OK,
+                              "signmessage failed (" + path + " path)");
+        BOOST_CHECK_MESSAGE(MessageVerify(EncodeDestination(dest), signature, message) == MessageVerificationResult::OK,
+                            "signmessage output does not verify (" + path + " path) for " + EncodeDestination(dest));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(extract_pq_seed_returns_nullopt_for_fingerprint_only)
