@@ -22,6 +22,7 @@
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
+#include <support/lockedpool.h>
 #include <test/util/random.h>
 #include <test/util/net.h>
 #include <test/util/setup_common.h>
@@ -2064,6 +2065,121 @@ BOOST_AUTO_TEST_CASE(v2transport_pqonly_enforcement_test)
     }
 
     gArgs.ForceSetArg("-v2pqonly", "0"); // restore default for subsequent tests
+}
+
+BOOST_AUTO_TEST_CASE(v2transport_mlkem_key_lifetime_test)
+{
+    // A responder's ephemeral ML-KEM-768 key pair keeps its 2400-byte secret key in the locked
+    // pool (secure_allocator). It must exist only while a PQ negotiation is pending: never for an
+    // initiator, a v1 peer or -v2pqhybrid=0, and not once the negotiation has resolved.
+    const auto secure_used = [] { return LockedPoolManager::Instance().stats().used; };
+    // Each BIP324Cipher holds its X25519 CKey in the same pool until Initialize() drops it.
+    const size_t ckey_bytes = [&] {
+        const size_t before{secure_used()};
+        const CKey key{GenerateRandomTestKey(m_rng)};
+        return secure_used() - before;
+    }();
+    // Move the bytes src wants to send into dst; false if there were none.
+    const auto pump = [](V2Transport& src, V2Transport& dst) {
+        const auto& [data, _more, _mtype] = src.GetBytesToSend(/*have_next_message=*/false);
+        if (data.empty()) return false;
+        std::vector<uint8_t> bytes(UCharCast(data.data()), UCharCast(data.data()) + data.size());
+        src.MarkBytesSent(bytes.size());
+        Span<const uint8_t> span{bytes};
+        BOOST_REQUIRE(dst.ReceivedBytes(span));
+        BOOST_REQUIRE(span.empty());
+        return true;
+    };
+    const auto handshake = [&](V2Transport& init, V2Transport& resp) {
+        for (int i = 0; i < 256; ++i) {
+            const bool sent_init{pump(init, resp)};
+            const bool sent_resp{pump(resp, init)};
+            if (!sent_init && !sent_resp) break;
+        }
+    };
+    const size_t baseline{secure_used()};
+
+    // (1) PQ hybrid handshake between two real transports.
+    {
+        V2Transport init{/*nodeid=*/0, /*initiating=*/true};
+        V2Transport resp{/*nodeid=*/1, /*initiating=*/false};
+        // Before any byte is exchanged only the two X25519 keys are held.
+        BOOST_CHECK_EQUAL(secure_used(), baseline + 2 * ckey_bytes);
+        // Once the initiator's key arrives, the responder holds one ML-KEM key pair for its version
+        // packet (and has dropped its X25519 key); the initiator still holds its X25519 key.
+        BOOST_REQUIRE(pump(init, resp));
+        BOOST_CHECK_EQUAL(secure_used(), baseline + ckey_bytes + mlkem::SECRETKEYBYTES);
+        handshake(init, resp);
+        BOOST_CHECK(init.IsHybridActiveForTest());
+        BOOST_CHECK(resp.IsHybridActiveForTest());
+        // The responder released its key pair after decapsulation; both transports stay alive.
+        BOOST_CHECK_EQUAL(secure_used(), baseline);
+    }
+    BOOST_CHECK_EQUAL(secure_used(), baseline);
+
+    // (2) A responder that falls back to v1 never generates a key pair. Its cipher is never
+    //     initialized, so its X25519 key stays, as in BIP324.
+    {
+        V2Transport resp{/*nodeid=*/1, /*initiating=*/false};
+        CMessageHeader hdr(Params().MessageStart(), "version", 126);
+        DataStream ser{};
+        ser << hdr;
+        Span<const uint8_t> bytes{UCharCast(ser.data()), ser.size()};
+        while (!bytes.empty()) BOOST_REQUIRE(resp.ReceivedBytes(bytes));
+        BOOST_CHECK(resp.GetInfo().transport_type == TransportProtocolType::V1);
+        BOOST_CHECK_EQUAL(secure_used(), baseline + ckey_bytes);
+    }
+
+    // (3) A PQ-capable responder whose v2 peer does not support PQ releases its key pair when the
+    //     version packet arrives.
+    {
+        V2TransportTester tester(m_rng, /*test_initiator=*/false);
+        tester.SendKey();
+        tester.SendGarbage();
+        auto ret = tester.Interact();
+        BOOST_REQUIRE(ret && ret->empty());
+        tester.ReceiveKey();
+        tester.SendGarbageTerm();
+        tester.SendVersion(); // empty version contents == no PQ support
+        ret = tester.Interact();
+        BOOST_REQUIRE(ret && ret->empty());
+        tester.ReceiveGarbage();
+        tester.ReceiveVersion();
+        BOOST_CHECK_EQUAL(secure_used(), baseline);
+    }
+
+    // (4) The same peer rejected under -v2pqonly: the key pair is released before the error.
+    gArgs.ForceSetArg("-v2pqonly", "1");
+    {
+        V2TransportTester tester(m_rng, /*test_initiator=*/false);
+        tester.SendKey();
+        tester.SendGarbage();
+        auto ret = tester.Interact();
+        BOOST_REQUIRE(ret && ret->empty());
+        tester.ReceiveKey();
+        tester.SendGarbageTerm();
+        tester.SendVersion();
+        ret = tester.Interact();
+        BOOST_CHECK(!ret);
+        BOOST_CHECK_EQUAL(secure_used(), baseline);
+    }
+    gArgs.ForceSetArg("-v2pqonly", "0");
+
+    // (5) With -v2pqhybrid=0 neither side ever holds a key pair.
+    gArgs.ForceSetArg("-v2pqhybrid", "0");
+    {
+        V2Transport init{/*nodeid=*/0, /*initiating=*/true};
+        V2Transport resp{/*nodeid=*/1, /*initiating=*/false};
+        BOOST_CHECK_EQUAL(secure_used(), baseline + 2 * ckey_bytes);
+        handshake(init, resp);
+        BOOST_CHECK(init.GetInfo().session_id.has_value());
+        BOOST_CHECK(init.GetInfo().session_id == resp.GetInfo().session_id);
+        BOOST_CHECK(!init.IsHybridActiveForTest());
+        BOOST_CHECK_EQUAL(secure_used(), baseline);
+    }
+    gArgs.ForceSetArg("-v2pqhybrid", "1"); // restore default for subsequent tests
+
+    BOOST_CHECK_EQUAL(secure_used(), baseline);
 }
 
 namespace {

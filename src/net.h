@@ -680,9 +680,10 @@ private:
      *  is unchanged (still hybrid); this only refuses non-PQ peers. */
     const bool m_pq_only;
     /** (Responder only) our ephemeral ML-KEM-768 key pair, offered in the version packet and used
-     *  to decapsulate the initiator's ciphertext. Generated at construction for responders; the
-     *  secret key is wiped after decapsulation. Only meaningful while m_pq_capable. */
-    mlkem::KeyPair m_pq_keypair GUARDED_BY(m_recv_mutex);
+     *  to decapsulate the initiator's ciphertext. Only set for a PQ-capable responder, from the
+     *  moment the peer's v2 key arrives until the PQ negotiation resolves; reset() wipes and frees
+     *  the secret key. */
+    std::optional<mlkem::KeyPair> m_pq_keypair GUARDED_BY(m_recv_mutex);
 
     /** Lock for receiver-side fields. */
     mutable Mutex m_recv_mutex ACQUIRED_BEFORE(m_send_mutex);
