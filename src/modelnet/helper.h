@@ -163,6 +163,11 @@ inline constexpr int64_t SEARCH_GOSSIP_SAVE_INTERVAL_MS{60 * 1000};
 /** Store the records of a peer's ext/search reply as the participation tick
  *  does. Returns whether search-index.json was saved. */
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms);
+/** What a peer's ext/search reply adds to a network bounty search
+ *  (searchbounties or getmodelbounties with a scope other than LOCAL): its
+ *  signed BOUNTY records that verify at now_ms, as SearchRecordToJson renders
+ *  them. Unsigned result cards and malformed records are dropped. */
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms);
 /** Save what the tick stored and has not saved yet, once the interval is over
  *  or at once with `force` (at shutdown). Returns whether it saved. */
 bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force);

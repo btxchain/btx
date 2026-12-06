@@ -7326,18 +7326,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
                         ++responses;
                         if (is_index) ++index_queried;
-                        auto take = [&](const UniValue& arr) {
-                            if (!arr.isArray()) return;
-                            for (const auto& card : arr.getValues()) {
-                                if (!card.isObject()) continue;
-                                const std::string kind =
-                                    card.exists("object_kind") ? card["object_kind"].get_str() : std::string{};
-                                if (!kind.empty() && kind != "BOUNTY") continue;
-                                extra.push_back(card);
-                            }
-                        };
-                        if (reply.exists("results")) take(reply["results"]);
-                        if (reply.exists("records")) take(reply["records"]);
+                        for (const auto& card : PeerBountySearchCards(reply, ConnNowMs()).getValues()) {
+                            extra.push_back(card);
+                        }
                     } else if (to) {
                         ++timed;
                     }
@@ -13559,6 +13550,31 @@ bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force)
 {
     std::lock_guard<std::mutex> lock(g_search_mu);
     return SaveGossipSearchIndexLocked(cat, now_ms, force);
+}
+
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms)
+{
+    // A peer's reply carries each hit twice: as an unsigned result card and as
+    // its signed record. Take only records that parse, verify and are BOUNTY
+    // records, as searchmodels does with a peer's records. The raw cards used
+    // to be passed on as they came, and a card whose object_kind was not a
+    // string threw and failed the whole search. The signature does not cover
+    // bounty_id; publishbounty signs the record with model_id set from it, so a
+    // bounty_id that is not the signed model_id is not the publisher's.
+    UniValue cards(UniValue::VARR);
+    if (!reply.isObject() || !reply.exists("records") || !reply["records"].isArray()) return cards;
+    for (const auto& recj : reply["records"].getValues()) {
+        if (!recj.isObject()) continue;
+        ModelSearchRecord rec;
+        std::string err;
+        if (!SearchRecordFromJson(recj, rec, err) || rec.object_kind != "BOUNTY" ||
+            rec.bounty_id != rec.model_id.Hex() || !VerifySearchRecord(rec, now_ms, err)) {
+            continue;
+        }
+        rec.signed_ok = true;
+        cards.push_back(SearchRecordToJson(rec));
+    }
+    return cards;
 }
 
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms)
