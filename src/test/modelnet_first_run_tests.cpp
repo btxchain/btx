@@ -19,8 +19,11 @@
 #include <rpc/server.h>
 #include <univalue.h>
 #include <util/fs.h>
+#include <util/time.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <cstring>
 
 #include <algorithm>
 #include <atomic>
@@ -357,8 +360,21 @@ BOOST_AUTO_TEST_CASE(show_export_open_unhost_empty_search)
     BOOST_CHECK_EQUAL(unhosted["automatic_spend_atoms"].getInt<int>(), 0);
 }
 
+/** Mocks the steady clock the watch scan measures quiet time with. */
+struct WatchClock {
+    std::chrono::milliseconds t{MockableSteadyClock::INITIAL_MOCK_TIME};
+    WatchClock() { MockableSteadyClock::SetMockTime(t); }
+    ~WatchClock() { MockableSteadyClock::ClearMockTime(); }
+    void Elapse(std::chrono::seconds s)
+    {
+        t += s;
+        MockableSteadyClock::SetMockTime(t);
+    }
+};
+
 BOOST_AUTO_TEST_CASE(watch_dir_hosts_new_safetensors_once)
 {
+    WatchClock clock;
     const fs::path tmp = m_path_root / "first-run-watch";
     const fs::path watch = tmp / "inbox";
     fs::create_directories(watch / "qwen-watch");
@@ -376,6 +392,10 @@ BOOST_AUTO_TEST_CASE(watch_dir_hosts_new_safetensors_once)
 
     UniValue scanp(UniValue::VARR);
     scanp.push_back(fs::PathToString(watch));
+    // A model is taken once scans have seen it unchanged for 5 s.
+    const UniValue seen = Dispatch(cat, Rpc("scanmodelwatch", scanp));
+    BOOST_CHECK_EQUAL(seen["imported_count"].getInt<int>(), 0);
+    clock.Elapse(std::chrono::seconds{5});
     const UniValue first = Dispatch(cat, Rpc("scanmodelwatch", scanp));
     BOOST_REQUIRE_GE(first["imported_count"].getInt<int>(), 1);
     BOOST_CHECK_EQUAL(first["automatic_spend_atoms"].getInt<int>(), 0);
@@ -392,6 +412,74 @@ BOOST_AUTO_TEST_CASE(watch_dir_hosts_new_safetensors_once)
 
     const UniValue second = Dispatch(cat, Rpc("scanmodelwatch", scanp));
     BOOST_CHECK_EQUAL(second["imported_count"].getInt<int>(), 0);
+}
+
+// A .gguf copied into the watch folder has its final name while it is still
+// being written, and a GGUF header alone passes the structure check. The scan
+// imported, pinned and published the partial file and then skipped the path
+// as already imported, so the finished file was never imported.
+BOOST_AUTO_TEST_CASE(watch_dir_waits_for_a_file_to_settle_and_reimports_a_change)
+{
+    WatchClock clock;
+    const fs::path tmp = m_path_root / "first-run-watch-partial";
+    const fs::path watch = tmp / "inbox";
+    fs::create_directories(watch);
+    const fs::path model = watch / "copying.gguf";
+    std::vector<unsigned char> header(24, 0);
+    std::memcpy(header.data(), "GGUF", 4);
+    WriteLE32(header.data() + 4, 3);
+    auto write = [&](size_t body, unsigned char fill) {
+        std::vector<unsigned char> bytes = header;
+        bytes.resize(header.size() + body, fill);
+        std::ofstream out(model, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    (void)Dispatch(cat, Rpc("checkmodelsetup"));
+    UniValue scanp(UniValue::VARR);
+    scanp.push_back(fs::PathToString(watch));
+    auto scan = [&] { return Dispatch(cat, Rpc("scanmodelwatch", scanp))["imported_count"].getInt<int>(); };
+    auto models_of = [&](uint64_t bytes) {
+        UniValue listed;
+        cat.List(listed);
+        int n = 0;
+        for (const auto& m : listed["models"].getValues()) {
+            if (m["bytes"].getInt<uint64_t>() == bytes) ++n;
+        }
+        return n;
+    };
+
+    write(1000, 0x11); // the copy has started
+    BOOST_CHECK_EQUAL(scan(), 0);
+    clock.Elapse(std::chrono::seconds{5});
+    write(64000, 0x11); // the copy has finished
+    BOOST_CHECK_EQUAL(scan(), 0);
+    // A scan soon after does not count as quiet time.
+    clock.Elapse(std::chrono::seconds{1});
+    BOOST_CHECK_EQUAL(scan(), 0);
+    clock.Elapse(std::chrono::seconds{4});
+    BOOST_CHECK_EQUAL(scan(), 1);
+    BOOST_CHECK_EQUAL(models_of(24 + 1000), 0);
+    BOOST_CHECK_EQUAL(models_of(24 + 64000), 1);
+    BOOST_CHECK_EQUAL(scan(), 0);
+
+    // The file is replaced after it was imported: the new one is imported too.
+    write(80000, 0x22);
+    BOOST_CHECK_EQUAL(scan(), 0);
+    clock.Elapse(std::chrono::seconds{5});
+    BOOST_CHECK_EQUAL(scan(), 1);
+    BOOST_CHECK_EQUAL(models_of(24 + 80000), 1);
+    BOOST_CHECK_EQUAL(scan(), 0);
+
+    // Replaced by a file of the same size with a later time: imported too.
+    const auto written = fs::last_write_time(model);
+    write(80000, 0x33);
+    fs::last_write_time(model, written + std::chrono::seconds{10});
+    BOOST_CHECK_EQUAL(scan(), 0);
+    clock.Elapse(std::chrono::seconds{5});
+    BOOST_CHECK_EQUAL(scan(), 1);
+    BOOST_CHECK_EQUAL(models_of(24 + 80000), 2);
+    BOOST_CHECK_EQUAL(scan(), 0);
 }
 
 BOOST_AUTO_TEST_CASE(title_only_bounty_draft_is_incomplete)

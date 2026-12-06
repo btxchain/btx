@@ -73,6 +73,7 @@
 #ifndef _WIN32
 #include <util/subprocess.h>
 #endif
+#include <util/time.h>
 
 #include <openssl/bn.h>
 #include <openssl/evp.h>
@@ -5762,6 +5763,74 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     return true;
 }
 
+/** Size and modification time of a watched file, or of the files of a
+ *  watched folder (total size, newest time). A field is -1 when unknown. */
+struct WatchStamp {
+    int64_t size{-1};
+    //! The file clock's count. It is only compared, so its epoch, which can
+    //! make the count negative, does not matter.
+    std::optional<int64_t> mtime;
+    bool operator==(const WatchStamp& o) const { return size == o.size && mtime == o.mtime; }
+    //! Whether `now` is the state this stamp recorded. A record written
+    //! before the time was kept compares the size, or nothing.
+    bool Matches(const WatchStamp& now) const
+    {
+        if (mtime) return *this == now;
+        return size < 0 || size == now.size;
+    }
+};
+
+bool StampWatchPath(const fs::path& src, WatchStamp& out)
+{
+    out = {};
+    std::error_code ec;
+    auto add = [&](const fs::path& p) {
+        const auto n = fs::file_size(p, ec);
+        if (ec) return false;
+        const auto t = fs::last_write_time(p, ec);
+        if (ec) return false;
+        out.size = std::max<int64_t>(out.size, 0) + static_cast<int64_t>(n);
+        const auto count = static_cast<int64_t>(t.time_since_epoch().count());
+        out.mtime = out.mtime ? std::max(*out.mtime, count) : count;
+        return true;
+    };
+    if (fs::is_regular_file(src, ec)) return add(src);
+    std::vector<std::pair<fs::path, std::string>> files;
+    std::string perr;
+    if (!fs::is_directory(src, ec) || !CollectPreviewFiles(src, files, perr)) return false;
+    out.size = 0;
+    for (const auto& f : files) {
+        if (fs::is_regular_file(f.first, ec) && !add(f.first)) return false;
+    }
+    return true;
+}
+
+/** How long a watched path must keep its stamp: one scan interval of the
+ *  daemon, so a scanmodelwatch call right after a scan does not count. */
+constexpr std::chrono::milliseconds WATCH_SETTLE{5000};
+
+/** A file being copied into the watch folder already has its final name.
+ *  Take a path only when scans have seen the same stamp for WATCH_SETTLE. */
+bool WatchPathSettled(const std::string& key, const WatchStamp& now)
+{
+    struct Seen {
+        WatchStamp stamp;
+        MockableSteadyClock::time_point since;
+    };
+    static std::mutex mu;
+    static std::map<std::string, Seen> last;
+    const auto t = MockableSteadyClock::now();
+    std::lock_guard<std::mutex> lock(mu);
+    if (last.size() > 4096) last.clear();
+    auto [it, added] = last.try_emplace(key, Seen{now, t});
+    if (added) return false;
+    if (!(it->second.stamp == now)) {
+        it->second = Seen{now, t};
+        return false;
+    }
+    return t - it->second.since >= WATCH_SETTLE;
+}
+
 int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const std::string& dir_override = {},
                  std::atomic<bool>* stop = nullptr)
 {
@@ -5798,17 +5867,35 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
     }
     UniValue seen;
     ReadJsonFile(HelperDir(cat) / "watch-imported.json", seen);
-    std::set<std::string> already;
+    // Path -> stamp at import. Share cards and older records have no stamp.
+    std::map<std::string, WatchStamp> already;
     if (seen.exists("paths") && seen["paths"].isArray()) {
         for (const auto& p : seen["paths"].getValues()) {
-            if (p.isStr()) already.insert(p.get_str());
-            else if (p.isObject() && p.exists("path") && p["path"].isStr()) already.insert(p["path"].get_str());
+            if (p.isStr()) {
+                already.emplace(p.get_str(), WatchStamp{});
+            } else if (p.isObject() && p.exists("path") && p["path"].isStr()) {
+                WatchStamp st;
+                if (p.exists("size") && p["size"].isNum()) st.size = p["size"].getInt<int64_t>();
+                if (p.exists("mtime") && p["mtime"].isNum()) st.mtime = p["mtime"].getInt<int64_t>();
+                already.emplace(p["path"].get_str(), st);
+            }
         }
     }
     auto consider = [&](const fs::path& src) {
         const std::string key = fs::PathToString(src);
-        if (already.count(key)) {
+        WatchStamp stamp;
+        if (!StampWatchPath(src, stamp)) {
+            skip_obj(key, "unreadable");
+            return;
+        }
+        const auto done = already.find(key);
+        if (done != already.end() && done->second.Matches(stamp)) {
             skip_obj(key, "already imported");
+            return;
+        }
+        // New, or changed since it was imported: wait until it holds still.
+        if (!WatchPathSettled(key, stamp)) {
+            skip_obj(key, "still changing");
             return;
         }
         uint64_t nbytes = 0;
@@ -5835,7 +5922,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
             return;
         }
         imported.push_back(one);
-        already.insert(key);
+        already[key] = stamp;
     };
     for (const auto& ent : fs::directory_iterator(root)) {
         if (ent.is_regular_file()) {
@@ -5880,7 +5967,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                     one.pushKV("error", serr.empty() ? "not a share card" : serr);
                 }
                 opened.push_back(one);
-                already.insert(key);
+                already.emplace(key, WatchStamp{});
                 continue;
             }
             if (LooksLikeWatchTemp(lower)) {
@@ -5903,14 +5990,19 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
         }
     }
     UniValue paths(UniValue::VARR);
-    for (const auto& p : already) {
+    for (const auto& [p, stamp] : already) {
         UniValue o(UniValue::VOBJ);
         o.pushKV("path", p);
-        std::error_code ec;
-        const fs::path fp = fs::PathFromString(p);
-        if (fs::is_regular_file(fp, ec)) {
-            o.pushKV("size", static_cast<int64_t>(fs::file_size(fp, ec)));
+        if (stamp.size >= 0) {
+            o.pushKV("size", stamp.size);
+        } else {
+            std::error_code ec;
+            const fs::path fp = fs::PathFromString(p);
+            if (fs::is_regular_file(fp, ec)) {
+                o.pushKV("size", static_cast<int64_t>(fs::file_size(fp, ec)));
+            }
         }
+        if (stamp.mtime) o.pushKV("mtime", *stamp.mtime);
         paths.push_back(o);
     }
     UniValue store(UniValue::VOBJ);
