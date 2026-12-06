@@ -239,7 +239,6 @@ prune=4096
 # prune=0
 
 # Bootstrap peers
-minimumchainwork=0
 retainshieldedcommitmentindex=1
 dnsseed=1
 fixedseeds=1
