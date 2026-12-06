@@ -4432,10 +4432,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     node.autoupdate = node::MakeAutoUpdateManager(args, chainparams.GetChainType());
     if (node.autoupdate) node.autoupdate->Start();
 
-#if HAVE_SYSTEM
-    StartupNotify(args);
-#endif
-
     if (node.chainman->IsInitialBlockDownload()) {
         node.scheduler->scheduleFromNow([&node] {
             SyncCoinsTipAfterChainSync(node);
@@ -4654,6 +4650,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             "See debug.log, or start with -swapnet=0 to run the node without SwapNet (existing swaps then have no recovery worker).", swapnet_error)));
     }
     SetRPCWarmupFinished();
+
+    // Notify only once RPC is out of warmup and no startup step can still fail.
+#if HAVE_SYSTEM
+    StartupNotify(args);
+#endif
+
     return true;
 }
 
