@@ -35,11 +35,16 @@ def refunded_remote(p,finalized=True):
     state=p.state('bob');agr=state['agreement'];terms=agr['long_leg']
     assert terms['asset'].startswith('evm:') and terms['lock_domain']=='timestamp'
     ref={'txid':'aa'*32,'lock_id':p.sid,'salt':'bb'*32}
-    p.a.records[ref['txid']]={'terms':terms,'state':'refunded','confirmations':1,'preimage':None}
+    # The first funding reference is admitted while the agreed output is live.
+    # The same output becomes refunded later, before the maker's next tick.
+    record={'terms':terms,'state':'locked','confirmations':1,'preimage':None}
+    p.a.records[ref['txid']]=record
+    maker.receive_reference('alice',p.sid,{'agreement_id':state['agreement_id'],'leg':'a','reference':ref})
+    assert p.state('bob')['refs']['a']==ref
+    record['state']='refunded'
     p.a.finalized=finalized;p.time.n=terms['lock_value']+1
     p.b.height=agr['short_leg']['lock_value']+1
     p.market['market']['expires_at']=p.time()+10000
-    maker.receive_reference('alice',p.sid,{'agreement_id':state['agreement_id'],'leg':'a','reference':ref})
     return maker
 
 def accounting(p):
