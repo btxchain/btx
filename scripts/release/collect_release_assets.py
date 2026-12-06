@@ -613,7 +613,7 @@ def main(argv: list[str]) -> int:
     ensure_empty_dir(bundle_dir)
 
     source_assets = find_source_assets(args.source, args.required_platform)
-    # Keep rejected inputs out of the output directory so the caller can retry.
+    # Stage the complete bundle so the caller can retry a failed collection.
     with tempfile.TemporaryDirectory(prefix=".btx-release-stage-", dir=bundle_dir) as staging:
         staging_dir = Path(staging)
         # Reject a mismatched snapshot before copying any platform archives.
@@ -638,31 +638,30 @@ def main(argv: list[str]) -> int:
             args.required_platform,
         )
         verify_staged_primary_archives(staged_assets)
-        for _, asset in staged_assets:
+        (staging_dir / args.release_manifest_name).write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        write_checksum_file(staging_dir, args.checksum_name)
+        if args.sign_with:
+            sign_checksum_file(
+                staging_dir / args.checksum_name,
+                args.gpg,
+                args.sign_with,
+                gpg_passphrase_env=args.gpg_passphrase_env,
+            )
+        elif args.checksum_signature:
+            stage_file(Path(args.checksum_signature), staging_dir, dest_name="SHA256SUMS.asc")
+
+        for asset in staging_dir.iterdir():
             destination = bundle_dir / asset.name
             if destination.exists():
                 raise FileExistsError(f"Duplicate bundle asset name: {destination.name}")
             asset.rename(destination)
 
-    release_manifest_path = bundle_dir / args.release_manifest_name
-    release_manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-
-    checksum_path = bundle_dir / args.checksum_name
-    write_checksum_file(bundle_dir, args.checksum_name)
-    if args.sign_with:
-        sign_checksum_file(
-            checksum_path,
-            args.gpg,
-            args.sign_with,
-            gpg_passphrase_env=args.gpg_passphrase_env,
-        )
-    elif args.checksum_signature:
-        stage_file(Path(args.checksum_signature), bundle_dir, dest_name="SHA256SUMS.asc")
-
     bundle_summary = {
         "bundle_dir": str(bundle_dir),
-        "release_manifest": str(release_manifest_path),
-        "checksum_file": str(checksum_path),
+        "release_manifest": str(bundle_dir / args.release_manifest_name),
+        "checksum_file": str(bundle_dir / args.checksum_name),
         "assets": [path.name for _, path in sorted(staged_assets, key=lambda item: item[1].name)],
         "attestation_assets": [entry["asset_name"] for entry in attestation_assets],
     }
