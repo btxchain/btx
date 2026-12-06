@@ -42,6 +42,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1104,6 +1105,117 @@ BOOST_AUTO_TEST_CASE(decode_change_vout_not_wrapped)
         bcp1::Package out;
         BOOST_CHECK(!bcp1::Decode(json, out, err));
         BOOST_CHECK_EQUAL(err, bcp1::ERR_WRONG_CHANGE);
+    }
+}
+
+// Decode read a change entry's amount without looking at the parse result,
+// dropped an entry whose scriptPubKey was not hex and read a negative or
+// missing vout as 0. ValidateStructure compared the change script with the
+// output but not the amount, and did not bound the output values or the
+// input and output totals.
+BOOST_AUTO_TEST_CASE(change_entry_and_totals_are_checked)
+{
+    const auto seed = MasterSeedFromDerivation();
+    const Bcp1Spend spend = MakeSpend(seed);
+    bcp1::Package pkg = PackageFromSpend(spend);
+    pkg.change.clear();
+    bcp1::ChangeOutput change;
+    change.vout = 1;
+    change.amount = spend.change_amount;
+    change.script_pub_key = spend.change_spk;
+    pkg.change.push_back(change);
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(bcp1::ValidateStructure(pkg, err), err);
+    const UniValue encoded = bcp1::Encode(pkg);
+
+    // A change entry with the given fields, read from "change" or from
+    // "outputs" with role "change". Returns "ok" or the Decode error.
+    auto decode = [&](const UniValue& vout, const UniValue& amount, const std::string& spk, bool as_output) {
+        UniValue c(UniValue::VOBJ);
+        if (as_output) c.pushKV("role", "change");
+        if (!vout.isNull()) c.pushKV("vout", vout);
+        if (!amount.isNull()) c.pushKV("amount_atoms", amount);
+        c.pushKV("scriptPubKey", spk);
+        UniValue arr(UniValue::VARR);
+        arr.push_back(c);
+        UniValue json = encoded;
+        json.pushKV("change", as_output ? UniValue(UniValue::VARR) : arr);
+        if (as_output) json.pushKV("outputs", arr);
+        bcp1::Package out;
+        std::string derr;
+        if (!bcp1::Decode(json, out, derr)) return derr;
+        if (out.change.size() != 1) return std::string{"dropped"};
+        return std::string{"ok"};
+    };
+    const UniValue one{1};
+    const UniValue amount{spend.change_amount};
+    const std::string spk = HexStr(spend.change_spk);
+    for (const bool as_output : {false, true}) {
+        BOOST_TEST_MESSAGE("as_output=" << as_output);
+        BOOST_CHECK_EQUAL(decode(one, amount, spk, as_output), "ok");
+        BOOST_CHECK_EQUAL(decode(one, UniValue{MAX_MONEY + 1}, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(one, UniValue{-1}, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(one, UniValue{"1.5"}, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(one, UniValue{}, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(UniValue{-1}, amount, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(UniValue{}, amount, spk, as_output), bcp1::ERR_WRONG_CHANGE);
+        BOOST_CHECK_EQUAL(decode(one, amount, "zz", as_output), bcp1::ERR_WRONG_CHANGE);
+    }
+
+    // The largest vout Decode takes is encoded so that it decodes again.
+    {
+        bcp1::Package top = pkg;
+        top.inputs[0].vout = std::numeric_limits<uint32_t>::max();
+        top.change[0].vout = std::numeric_limits<uint32_t>::max();
+        const UniValue top_json = bcp1::Encode(top);
+        bcp1::Package back;
+        const bool decoded{bcp1::Decode(top_json, back, err)};
+        BOOST_CHECK_MESSAGE(decoded, err);
+        if (decoded && back.inputs.size() == 1 && back.change.size() == 1) {
+            BOOST_CHECK_EQUAL(back.inputs[0].vout, std::numeric_limits<uint32_t>::max());
+            BOOST_CHECK_EQUAL(back.change[0].vout, std::numeric_limits<uint32_t>::max());
+            BOOST_CHECK_EQUAL(bcp1::Encode(back).write(), top_json.write());
+        }
+    }
+
+    // The change amount must be the amount of the output it names.
+    {
+        bcp1::Package bad = pkg;
+        bad.change[0].amount = spend.change_amount - 1;
+        BOOST_CHECK(!bcp1::ValidateStructure(bad, err));
+        BOOST_CHECK_EQUAL(err, bcp1::ERR_WRONG_CHANGE);
+    }
+    // Each output and the outputs together stay within MoneyRange.
+    {
+        bcp1::Package bad = pkg;
+        bad.unsigned_tx.vout[0].nValue = MAX_MONEY + 1;
+        BOOST_CHECK(!bcp1::ValidateStructure(bad, err));
+        BOOST_CHECK_EQUAL(err, bcp1::ERR_INVALID_STRUCTURE);
+        bad = pkg;
+        bad.unsigned_tx.vout[1].nValue = -1;
+        bad.change[0].amount = -1;
+        BOOST_CHECK(!bcp1::ValidateStructure(bad, err));
+        BOOST_CHECK_EQUAL(err, bcp1::ERR_INVALID_STRUCTURE);
+        bad = pkg;
+        bad.unsigned_tx.vout[0].nValue = MAX_MONEY;
+        bad.unsigned_tx.vout[1].nValue = MAX_MONEY;
+        bad.change[0].amount = MAX_MONEY;
+        BOOST_CHECK(!bcp1::ValidateStructure(bad, err));
+        BOOST_CHECK_EQUAL(err, bcp1::ERR_INVALID_STRUCTURE);
+    }
+    // So do the inputs together.
+    {
+        bcp1::Package two = pkg;
+        bcp1::Input second = two.inputs[0];
+        second.txid = Txid::FromUint256(uint256{0x7c});
+        two.inputs.push_back(second);
+        two.unsigned_tx.vin.emplace_back(COutPoint{second.txid, second.vout});
+        BOOST_REQUIRE_MESSAGE(bcp1::ValidateStructure(two, err), err);
+        bcp1::Package bad = two;
+        bad.inputs[0].amount = MAX_MONEY;
+        bad.inputs[1].amount = MAX_MONEY;
+        BOOST_CHECK(!bcp1::ValidateStructure(bad, err));
+        BOOST_CHECK_EQUAL(err, bcp1::ERR_MISSING_AMOUNT);
     }
 }
 
