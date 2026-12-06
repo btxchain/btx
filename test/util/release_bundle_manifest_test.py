@@ -9,9 +9,11 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -495,12 +497,12 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             archive = source_dir / "btx-29.2-x86_64-linux-gnu.tar.gz"
             archive.write_bytes(b"archive")
             bundle_dir = root / "bundle"
-            signed: list[tuple[str, str, str]] = []
+            signed: list[tuple[str, str, str, str]] = []
 
             original_sign = self.module.sign_checksum_file
             try:
                 def fake_sign(checksum_path, gpg_bin, sign_with, gpg_passphrase_env=None):
-                    signed.append((str(checksum_path), gpg_bin, sign_with, gpg_passphrase_env))
+                    signed.append((checksum_path.name, gpg_bin, sign_with, gpg_passphrase_env))
                     signature_path = pathlib.Path(str(checksum_path) + ".asc")
                     signature_path.write_text("signed\n", encoding="utf-8")
                     return signature_path
@@ -530,9 +532,59 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertEqual(
                 signed,
-                [(str(bundle_dir / "SHA256SUMS"), "fake-gpg", "release-key", "BTX_GPG_PASSPHRASE")],
+                [("SHA256SUMS", "fake-gpg", "release-key", "BTX_GPG_PASSPHRASE")],
             )
             self.assertTrue((bundle_dir / "SHA256SUMS.asc").is_file())
+
+    def test_retry_collection_after_signer_failure(self):
+        self._bypass_archive_gate()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-29.2-x86_64-linux-gnu.tar.gz"
+            archive.write_bytes(b"archive fixture")
+            bundle = root / "bundle"
+            args = [
+                "--output-dir", str(bundle), "--source", str(archive),
+                "--required-platform", "linux-x86_64", "--sign-with", "test-key",
+            ]
+            sign_calls = []
+
+            def sign(command, **kwargs):
+                self.assertTrue(kwargs["check"])
+                checksum = pathlib.Path(command[-1])
+                sign_calls.append(checksum.read_text(encoding="utf-8").splitlines())
+                signature = pathlib.Path(command[command.index("--output") + 1])
+                if len(sign_calls) == 1:
+                    signature.write_bytes(b"incomplete signature")
+                    raise subprocess.CalledProcessError(2, command)
+                signature.write_bytes(b"complete signature")
+
+            with (
+                patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}),
+                patch.object(self.module.subprocess, "run", side_effect=sign),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.module.main(args)
+                with self.subTest("failed signing leaves the output directory empty"):
+                    self.assertEqual(sorted(path.name for path in bundle.iterdir()), [])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main(args), 0)
+
+            self.assertEqual(
+                set(path.name for path in bundle.iterdir()),
+                {archive.name, "btx-release-manifest.json", "SHA256SUMS", "SHA256SUMS.asc"},
+            )
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertEqual((bundle / "SHA256SUMS.asc").read_bytes(), b"complete signature")
+            manifest = bundle / "btx-release-manifest.json"
+            self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["signature_file"], "SHA256SUMS.asc")
+            expected = {
+                f"{self.module.sha256_file(archive)}  {archive.name}",
+                f"{self.module.sha256_file(manifest)}  {manifest.name}",
+            }
+            self.assertEqual(len(sign_calls), 2)
+            self.assertTrue(all(set(lines) == expected for lines in sign_calls))
+            self.assertEqual(set((bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines()), expected)
 
     def test_sign_checksum_file_uses_loopback_passphrase_when_requested(self):
         with tempfile.TemporaryDirectory() as tmpdir:
