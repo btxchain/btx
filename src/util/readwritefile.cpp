@@ -57,14 +57,16 @@ bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data)
     return WriteBinaryFileAtomically(filename, data, {});
 }
 
-bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data, const fs::path& staging_dir)
+bool WriteBinaryFileAtomically(const fs::path& filename, std::string_view data, const fs::path& staging_dir,
+                               const std::function<bool(const fs::path&)>& replace)
 {
     return WriteBinaryFileAtomically(filename, [data](std::FILE* file) {
         return data.empty() || std::fwrite(data.data(), 1, data.size(), file) == data.size();
-    }, staging_dir);
+    }, staging_dir, replace);
 }
 
-bool WriteBinaryFileAtomically(const fs::path& filename, const std::function<bool(std::FILE*)>& write, const fs::path& staging_dir)
+bool WriteBinaryFileAtomically(const fs::path& filename, const std::function<bool(std::FILE*)>& write, const fs::path& staging_dir,
+                               const std::function<bool(const fs::path&)>& replace)
 {
     std::error_code ec;
     const auto status = fs::symlink_status(filename, ec);
@@ -91,7 +93,16 @@ bool WriteBinaryFileAtomically(const fs::path& filename, const std::function<boo
         fs::permissions(tmp, status.permissions() & fs::perms::all, fs::perm_options::replace, ec);
     }
 #endif
-    if (committed && closed && !ec && RenameOver(tmp, filename)) {
+    bool replaced{false};
+    if (committed && closed && !ec) {
+        try {
+            replaced = replace ? replace(tmp) : RenameOver(tmp, filename);
+        } catch (...) {
+            fs::remove(tmp, ec);
+            throw;
+        }
+    }
+    if (replaced) {
         const auto parent = filename.parent_path();
         // Replacement has already happened. DirectoryCommit is best-effort.
         DirectoryCommit(parent.empty() ? fs::PathFromString(".") : parent);

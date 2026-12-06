@@ -9,6 +9,7 @@
 #include <crypto/sha384.h>
 #include <univalue.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
 
@@ -58,6 +59,19 @@ bool ReadBoundedPiece(const fs::path& path, std::vector<unsigned char>& out, std
     if (static_cast<uint64_t>(in.gcount()) != sz) {
         out.clear();
         err = "piece read failed";
+        return false;
+    }
+    return true;
+}
+
+bool QuotaAllows(const StoreQuota& quota, uint64_t bytes, std::string& err)
+{
+    if (!quota.max_bytes) {
+        err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
+        return false;
+    }
+    if (quota.used_bytes + bytes > quota.max_bytes) {
+        err = "disk quota";
         return false;
     }
     return true;
@@ -222,8 +236,21 @@ ModelStore::ModelStore(fs::path root, uint64_t quota_bytes) : m_root(std::move(r
     RecountUsed();
 }
 
+uint64_t ModelStore::QuotaBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return m_quota.max_bytes;
+}
+
+uint64_t ModelStore::UsedBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return m_quota.used_bytes;
+}
+
 void ModelStore::RecountUsed()
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     m_quota.used_bytes = 0;
     const fs::path arts = m_root / "artifacts";
     if (!fs::exists(arts)) return;
@@ -262,17 +289,20 @@ uint64_t ModelStore::ArtifactBytes(const Digest48& artifact) const
 bool ModelStore::RemoveArtifact(const Digest48& artifact, std::string& err)
 {
     const fs::path dir = ArtifactDir(m_root, artifact);
+    std::lock_guard<std::mutex> lock(m_mu);
     if (!fs::exists(dir)) return true;
-    const uint64_t drop = ArtifactBytes(artifact);
+    uint64_t drop = ArtifactBytes(artifact);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     if (ec) {
+        // A put that creates its directory meanwhile can make remove_all fail after it
+        // removed some pieces. Pieces are only committed under m_mu, so take off what is gone.
+        drop -= std::min(drop, ArtifactBytes(artifact));
         err = "artifact remove failed";
-        return false;
     }
     if (m_quota.used_bytes >= drop) m_quota.used_bytes -= drop;
     else m_quota.used_bytes = 0;
-    return true;
+    return !ec;
 }
 
 bool ModelStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
@@ -285,7 +315,7 @@ bool ModelStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_index,
     const fs::path dir = ArtifactDir(m_root, artifact) / std::to_string(file_index).c_str();
     fs::create_directories(dir);
     const fs::path final_path = dir / (std::to_string(piece_index) + ".piece").c_str();
-    if (fs::exists(final_path)) {
+    const auto existing_matches = [&] {
         std::vector<unsigned char> existing;
         if (!ReadBoundedPiece(final_path, existing, err)) {
             return false;
@@ -295,24 +325,42 @@ bool ModelStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_index,
             return false;
         }
         return true;
+    };
+    if (fs::exists(final_path)) return existing_matches();
+    {
+        // Refuse before writing the piece when it cannot fit.
+        std::lock_guard<std::mutex> lock(m_mu);
+        if (!QuotaAllows(m_quota, bytes.size(), err)) return false;
     }
-    if (!m_quota.max_bytes) {
-        err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
-        return false;
-    }
-    if (m_quota.used_bytes + bytes.size() > m_quota.max_bytes) {
-        err = "disk quota";
-        return false;
-    }
+    // Several puts can pass the checks above at once. Check again, rename and count under
+    // the lock, so the quota holds, a piece is counted once, and a recount never sees a
+    // piece whose bytes are not counted.
+    enum class Commit { FAILED, EXISTS, REFUSED };
+    Commit result{Commit::FAILED};
+    const auto commit = [&](const fs::path& staged) {
+        std::lock_guard<std::mutex> lock(m_mu);
+        std::error_code ec;
+        const auto status = fs::symlink_status(final_path, ec);
+        if (fs::exists(status)) {
+            result = Commit::EXISTS;
+            return false;
+        }
+        if (ec && ec != std::errc::no_such_file_or_directory) return false;
+        if (!QuotaAllows(m_quota, bytes.size(), err)) {
+            result = Commit::REFUSED;
+            return false;
+        }
+        if (!RenameOver(staged, final_path)) return false;
+        m_quota.used_bytes += bytes.size();
+        return true;
+    };
     const std::string_view contents = bytes.empty() ? std::string_view{} :
         std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     fs::create_directories(m_root / "tmp");
-    if (!WriteBinaryFileAtomically(final_path, contents, m_root / "tmp")) {
-        err = "piece write failed";
-        return false;
-    }
-    m_quota.used_bytes += bytes.size();
-    return true;
+    if (WriteBinaryFileAtomically(final_path, contents, m_root / "tmp", commit)) return true;
+    if (result == Commit::EXISTS) return existing_matches();
+    if (result != Commit::REFUSED) err = "piece write failed";
+    return false;
 }
 
 bool ModelStore::RepairLocalImportPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
@@ -362,17 +410,20 @@ bool ModelStore::DeletePiece(const Digest48& artifact, uint32_t file_index, uint
     const fs::path dir = ArtifactDir(m_root, artifact) / std::to_string(file_index).c_str();
     const fs::path path = dir / (std::to_string(piece_index) + ".piece").c_str();
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) || ec) return true;
-    const auto sz = std::filesystem::file_size(path, ec);
-    const uint64_t drop = (!ec && sz > 0) ? static_cast<uint64_t>(sz) : 0;
-    std::filesystem::remove(path, ec);
-    if (ec) {
-        err = "piece remove failed";
-        return false;
-    }
-    if (drop > 0) {
-        if (m_quota.used_bytes >= drop) m_quota.used_bytes -= drop;
-        else m_quota.used_bytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mu);
+        if (!std::filesystem::exists(path, ec) || ec) return true;
+        const auto sz = std::filesystem::file_size(path, ec);
+        const uint64_t drop = (!ec && sz > 0) ? static_cast<uint64_t>(sz) : 0;
+        std::filesystem::remove(path, ec);
+        if (ec) {
+            err = "piece remove failed";
+            return false;
+        }
+        if (drop > 0) {
+            if (m_quota.used_bytes >= drop) m_quota.used_bytes -= drop;
+            else m_quota.used_bytes = 0;
+        }
     }
     const fs::path proof = dir / (std::to_string(piece_index) + ".proof.json").c_str();
     std::filesystem::remove(proof, ec);
@@ -398,6 +449,7 @@ bool ModelStore::IsPinned(const Digest48& model_id) const
 
 void ModelStore::SetQuotaBytes(uint64_t bytes)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     m_quota.max_bytes = bytes;
 }
 

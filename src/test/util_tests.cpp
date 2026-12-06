@@ -2039,6 +2039,49 @@ BOOST_AUTO_TEST_CASE(atomic_writer_keeps_previous_contents_on_callback_failure)
     BOOST_CHECK(fs::is_empty(staging));
 }
 
+BOOST_AUTO_TEST_CASE(atomic_writer_replace_step)
+{
+    const fs::path target = m_path_root / "replace-target";
+    const fs::path staging = m_path_root / "replace-staging";
+    BOOST_REQUIRE(fs::create_directory(staging));
+    BOOST_REQUIRE(WriteBinaryFileAtomically(target, "previous"));
+    const auto check = [&](const std::string& expected) {
+        BOOST_CHECK_EQUAL(ReadBinaryFile(target).second, expected);
+        BOOST_CHECK(fs::is_empty(staging));
+    };
+
+    // Declined: the destination keeps its contents and the staged file is removed.
+    bool reached = false;
+    BOOST_CHECK(!WriteBinaryFileAtomically(target, "declined", staging, [&](const fs::path& staged) {
+        const auto [ok, bytes] = ReadBinaryFile(staged);
+        reached = ok && bytes == "declined" && staged.parent_path() == staging;
+        return false;
+    }));
+    BOOST_CHECK(reached);
+    check("previous");
+
+    // Not called when the write fails.
+    reached = false;
+    BOOST_CHECK(!WriteBinaryFileAtomically(target, [](std::FILE*) { return false; }, staging, [&](const fs::path&) {
+        reached = true;
+        return true;
+    }));
+    BOOST_CHECK(!reached);
+    check("previous");
+
+    // Throws: the staged file is removed and the exception propagates.
+    BOOST_CHECK_THROW(WriteBinaryFileAtomically(target, "thrown", staging, [](const fs::path&) -> bool {
+        throw std::runtime_error("replace aborted");
+    }), std::runtime_error);
+    check("previous");
+
+    // Accepted: the step does the rename.
+    BOOST_CHECK(WriteBinaryFileAtomically(target, "accepted", staging, [&](const fs::path& staged) {
+        return RenameOver(staged, target);
+    }));
+    check("accepted");
+}
+
 BOOST_AUTO_TEST_CASE(clearshrink_test)
 {
     {
