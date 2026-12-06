@@ -227,6 +227,33 @@ BOOST_AUTO_TEST_CASE(cache_03_quota_grows_when_safe)
     BOOST_CHECK_LT(a.effective_bytes, b.effective_bytes);
 }
 
+// Free space does not count the bytes the store already holds. Taking the
+// quota from free space alone made it shrink by what the store had stored,
+// and RefreshAutoStorage then evicted models to get under it.
+BOOST_AUTO_TEST_CASE(auto_quota_counts_the_store_s_own_pieces)
+{
+    using modelnet::GIB;
+    modelnet::AutoStorageParams p;
+    // 1 TiB disk with 150 GiB free and a 102.4 GiB reserve: 47.6 GiB to use.
+    const modelnet::FsStats before{1024 * GIB, 150 * GIB};
+    // The store then holds 40 GiB, and free space is 40 GiB lower.
+    const modelnet::FsStats after{1024 * GIB, 110 * GIB};
+    const auto a = modelnet::ComputeAutoQuota(before, p, 0);
+    const auto b = modelnet::ComputeAutoQuota(after, p, 40 * GIB);
+    BOOST_CHECK_EQUAL(b.effective_bytes, a.effective_bytes);
+    BOOST_CHECK_GE(b.effective_bytes, 40 * GIB);
+    // The same 40 GiB taken by something else still shrinks the quota.
+    const auto c = modelnet::ComputeAutoQuota(after, p, 0);
+    BOOST_CHECK_LT(c.effective_bytes, a.effective_bytes);
+
+    // Growing for a 5 GiB request on top of the 40 GiB fits the 47.6 GiB.
+    const auto g = modelnet::GrowAutoQuotaForRequest(after, p, 41 * GIB, 40 * GIB, 5 * GIB);
+    BOOST_CHECK_MESSAGE(g.ok, g.error);
+    BOOST_CHECK_EQUAL(g.effective_bytes, 45 * GIB);
+    // 10 GiB does not.
+    BOOST_CHECK(!modelnet::GrowAutoQuotaForRequest(after, p, 41 * GIB, 40 * GIB, 10 * GIB).ok);
+}
+
 BOOST_AUTO_TEST_CASE(parse_model_storage_auto_fixed_disabled)
 {
     modelnet::StorageMode mode;

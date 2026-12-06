@@ -57,8 +57,10 @@ bool ParseModelStorage(const std::string& in, StorageMode& mode, uint64_t& fixed
 
 uint64_t DefaultFreeSpaceReserve(uint64_t capacity, const AutoStorageParams& p);
 
-/** AUTO budget for the model-store filesystem. Never encoded as a magic quota. */
-AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p);
+/** AUTO budget for the model-store filesystem. Never encoded as a magic quota.
+ *  `store_used_bytes` is what the store already holds on that filesystem: it
+ *  is part of the budget, not taken from it. */
+AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p, uint64_t store_used_bytes = 0);
 
 /** Grow AUTO quota for an intentional import/getmodel. Never past max_auto. */
 AutoGrowResult GrowAutoQuotaForRequest(const FsStats& fs, const AutoStorageParams& p,
