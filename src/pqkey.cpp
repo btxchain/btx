@@ -11,6 +11,7 @@
 
 #include <array>
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -89,7 +90,8 @@ CPQKey::CPQKey() : m_secret_key(make_secure_unique<SecureByteVec>()) {}
 
 CPQKey::CPQKey(const CPQKey& other)
     : m_algo(other.m_algo),
-      m_secret_key(make_secure_unique<SecureByteVec>(*other.m_secret_key)),
+      m_secret_key(other.m_secret_key ? make_secure_unique<SecureByteVec>(*other.m_secret_key)
+                                      : make_secure_unique<SecureByteVec>()),
       m_pubkey(other.m_pubkey),
       m_valid(other.m_valid)
 {
@@ -101,10 +103,35 @@ CPQKey& CPQKey::operator=(const CPQKey& other)
         return *this;
     }
     ClearKeyData();
+    MakeKeyData();
     m_algo = other.m_algo;
     m_pubkey = other.m_pubkey;
-    *m_secret_key = *other.m_secret_key;
+    if (other.m_secret_key) *m_secret_key = *other.m_secret_key;
     m_valid = other.m_valid;
+    return *this;
+}
+
+CPQKey::CPQKey(CPQKey&& other) noexcept
+    : m_algo(other.m_algo),
+      m_secret_key(std::move(other.m_secret_key)),
+      m_pubkey(std::move(other.m_pubkey)),
+      m_valid(std::exchange(other.m_valid, false))
+{
+}
+
+CPQKey& CPQKey::operator=(CPQKey&& other) noexcept
+{
+    if (this == &other) {
+        return *this;
+    }
+    // Wipe and free our own secret key first. The secure_unique_ptr deleter
+    // releases the vector object without running its destructor, so a buffer
+    // still held here would stay in the locked pool unwiped.
+    ClearKeyData();
+    m_algo = other.m_algo;
+    m_secret_key = std::move(other.m_secret_key);
+    m_pubkey = std::move(other.m_pubkey);
+    m_valid = std::exchange(other.m_valid, false);
     return *this;
 }
 
@@ -116,6 +143,7 @@ CPQKey::~CPQKey()
 void CPQKey::MakeNewKey(PQAlgorithm algo)
 {
     ClearKeyData();
+    MakeKeyData();
 
     std::array<unsigned char, 128> entropy{};
     for (size_t offset = 0; offset < entropy.size(); offset += 32) {
@@ -152,6 +180,7 @@ void CPQKey::MakeNewKey(PQAlgorithm algo)
 bool CPQKey::MakeDeterministicKey(PQAlgorithm algo, Span<const unsigned char> seed_material)
 {
     ClearKeyData();
+    MakeKeyData();
     if (seed_material.empty()) {
         return false;
     }
