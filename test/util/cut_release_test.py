@@ -18,6 +18,17 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "release" / "cut_release.py"
+REQUIRED_OUTPUTS = (
+    "x86_64-linux-gnu",
+    "x86_64-linux-gnu-cuda12",
+    "aarch64-linux-gnu",
+    "arm64-apple-darwin",
+)
+OPTIONAL_OUTPUTS = (
+    "x86_64-linux-gnu-cuda13",
+    "x86_64-w64-mingw32",
+    "x86_64-apple-darwin",
+)
 
 
 def load_module():
@@ -38,6 +49,7 @@ class CutReleaseTest(unittest.TestCase):
         self,
         repo_root: pathlib.Path,
         tag: str,
+        hosts: tuple[str, ...] | None = None,
     ) -> tuple[pathlib.Path, dict[str, pathlib.Path]]:
         version = self.module.derive_version_from_tag(tag)
         output_dir = repo_root / f"guix-build-{self.module.derive_version_from_tag(tag)}" / "output"
@@ -51,23 +63,36 @@ class CutReleaseTest(unittest.TestCase):
             "x86_64-apple-darwin": f"bitcoin-{version}-x86_64-apple-darwin-unsigned.tar.gz",
             "arm64-apple-darwin": f"bitcoin-{version}-arm64-apple-darwin-unsigned.tar.gz",
         }
-        for host in self.module.PRIMARY_GUIX_OUTPUTS:
+        if hosts is None:
+            hosts = self.module.PRIMARY_GUIX_OUTPUTS
+        for host in hosts:
             host_dir = output_dir / host
             host_dir.mkdir(parents=True, exist_ok=True)
             asset_path = host_dir / file_names[host]
             asset_path.write_text(f"{host}\n", encoding="utf-8")
             primary_assets[host] = asset_path
 
-        # Extra Guix artifacts should not become primary platform assets.
-        (output_dir / "x86_64-linux-gnu" / f"bitcoin-{version}-x86_64-linux-gnu-debug.tar.gz").write_text(
-            "debug\n",
-            encoding="utf-8",
-        )
-        (output_dir / "x86_64-apple-darwin" / f"bitcoin-{version}-x86_64-apple-darwin-unsigned.zip").write_text(
-            "zip\n",
-            encoding="utf-8",
-        )
         return output_dir, primary_assets
+
+    def _cut_args(self, repo_root: pathlib.Path) -> list[str]:
+        return [
+            "--repo-root", str(repo_root),
+            "--tag", "v29.2",
+            "--bundle-dir", str(repo_root.parent / "bundle"),
+        ]
+
+    def _assert_archive_handoff(self, calls, assets):
+        verify, collect, dry_run = (call.args[0] for call in calls)
+        for command, script, flag in (
+            (verify, "verify_release_btxd.py", "--archive"),
+            (collect, "collect_release_assets.py", "--source"),
+        ):
+            self.assertEqual(pathlib.Path(command[1]).name, script)
+            values = [command[index + 1] for index, value in enumerate(command) if value == flag]
+            self.assertCountEqual(values, [str(asset.resolve()) for asset in assets])
+        self.assertEqual(pathlib.Path(dry_run[1]).name, "publish_github_release.py")
+        self.assertIn("--dry-run", dry_run)
+        self.assertNotIn("--publish", dry_run)
 
     def test_default_guix_output_dir_follows_release_tag(self):
         repo_root = pathlib.Path("/tmp/btx-node")
@@ -96,6 +121,9 @@ class CutReleaseTest(unittest.TestCase):
             repo_root = root / "btx-node"
             repo_root.mkdir()
             output_dir, primary_assets = self._create_primary_guix_outputs(repo_root, "v29.2")
+            # Extra Guix artifacts must be excluded from the primary archive set.
+            (output_dir / "x86_64-linux-gnu" / "bitcoin-29.2-x86_64-linux-gnu-debug.tar.gz").touch()
+            (output_dir / "x86_64-apple-darwin" / "bitcoin-29.2-x86_64-apple-darwin-unsigned.zip").touch()
             attestations_dir = root / "guix.sigs" / "29.2" / "alice"
             attestations_dir.mkdir(parents=True)
             (attestations_dir / "noncodesigned.SHA256SUMS").write_text("attest\n", encoding="utf-8")
@@ -156,6 +184,91 @@ class CutReleaseTest(unittest.TestCase):
             )
             self.assertEqual(summary["attestations_dir"], [str((root / "guix.sigs" / "29.2").resolve())])
             self.assertEqual(summary["published"], False)
+
+    def test_main_stages_required_outputs_and_available_optional_outputs(self):
+        for optional in ((), *((host,) for host in OPTIONAL_OUTPUTS)):
+            with self.subTest(optional=optional), tempfile.TemporaryDirectory() as tmpdir:
+                repo_root = pathlib.Path(tmpdir) / "checkout"
+                _, assets = self._create_primary_guix_outputs(repo_root, "v29.2", REQUIRED_OUTPUTS + optional)
+                output = io.StringIO()
+                with mock.patch.object(self.module, "run_checked") as run, contextlib.redirect_stdout(output):
+                    self.assertEqual(self.module.main(self._cut_args(repo_root)), 0)
+                self._assert_archive_handoff(run.call_args_list, assets.values())
+                self.assertCountEqual(
+                    json.loads(output.getvalue())["primary_archives"],
+                    [str(asset.resolve()) for asset in assets.values()],
+                )
+
+    def test_main_rejects_any_missing_required_output_before_verification(self):
+        for missing in REQUIRED_OUTPUTS:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmpdir:
+                repo_root = pathlib.Path(tmpdir) / "checkout"
+                hosts = tuple(host for host in REQUIRED_OUTPUTS + OPTIONAL_OUTPUTS if host != missing)
+                output_dir, _ = self._create_primary_guix_outputs(repo_root, "v29.2", hosts)
+                with mock.patch.object(self.module, "run_checked") as run:
+                    with self.assertRaises(FileNotFoundError) as error:
+                        self.module.main(self._cut_args(repo_root))
+                    self.assertEqual(
+                        str(error.exception),
+                        f"Missing required Guix output directories: {output_dir.resolve() / missing}",
+                    )
+                    run.assert_not_called()
+
+    def test_main_requires_and_stages_only_explicitly_selected_outputs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = pathlib.Path(tmpdir) / "checkout"
+            selected = OPTIONAL_OUTPUTS[0]
+            args = [*self._cut_args(repo_root), "--guix-host", selected]
+            output_dir, _ = self._create_primary_guix_outputs(repo_root, "v29.2", REQUIRED_OUTPUTS)
+            with mock.patch.object(self.module, "run_checked") as run:
+                with self.assertRaises(FileNotFoundError) as error:
+                    self.module.main(args)
+                self.assertEqual(
+                    str(error.exception),
+                    f"Missing required Guix output directories: {output_dir.resolve() / selected}",
+                )
+                run.assert_not_called()
+
+                _, assets = self._create_primary_guix_outputs(repo_root, "v29.2", OPTIONAL_OUTPUTS)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main(args), 0)
+                self._assert_archive_handoff(run.call_args_list, [assets[selected]])
+
+    def test_main_rejects_invalid_archive_in_present_optional_output(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = pathlib.Path(tmpdir) / "checkout"
+            _, assets = self._create_primary_guix_outputs(repo_root, "v29.2")
+            assets[OPTIONAL_OUTPUTS[0]].unlink()
+            with mock.patch.object(self.module, "run_checked") as run:
+                with self.assertRaisesRegex(FileNotFoundError, "canonical primary archive for x86_64-linux-gnu-cuda13"):
+                    self.module.main(self._cut_args(repo_root))
+                run.assert_not_called()
+
+    def test_main_selects_available_outputs_after_default_guix_build(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_root = pathlib.Path(tmpdir) / "checkout"
+            repo_root.mkdir()
+            staged_hosts = REQUIRED_OUTPUTS + (OPTIONAL_OUTPUTS[0],)
+            assets = {}
+
+            def fake_run(command, *, cwd, env=None):
+                if pathlib.Path(command[0]).name == "guix-build":
+                    self.assertEqual(cwd, repo_root.resolve())
+                    self.assertEqual(
+                        env["HOSTS"].split(),
+                        ["x86_64-linux-gnu", "aarch64-linux-gnu", "x86_64-w64-mingw32",
+                         "x86_64-apple-darwin", "arm64-apple-darwin"],
+                    )
+                    _, built_assets = self._create_primary_guix_outputs(repo_root, "v29.2", staged_hosts)
+                    assets.update(built_assets)
+
+            with (
+                mock.patch.object(self.module, "run_checked", side_effect=fake_run) as run,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(self.module.main([*self._cut_args(repo_root), "--build-with-guix"]), 0)
+            self.assertEqual(pathlib.Path(run.call_args_list[0].args[0][0]).name, "guix-build")
+            self._assert_archive_handoff(run.call_args_list[1:], assets.values())
 
     def test_main_generates_snapshot_and_publishes_release(self):
         with tempfile.TemporaryDirectory() as tmpdir:

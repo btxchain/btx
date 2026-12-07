@@ -39,6 +39,12 @@ PRIMARY_HOST_PATTERNS = {
     "x86_64-apple-darwin": ("*-x86_64-apple-darwin.tar.gz", "*-x86_64-apple-darwin-unsigned.tar.gz"),
     "arm64-apple-darwin": ("*-arm64-apple-darwin.tar.gz", "*-arm64-apple-darwin-unsigned.tar.gz"),
 }
+REQUIRED_GUIX_OUTPUTS = (
+    "x86_64-linux-gnu",
+    "x86_64-linux-gnu-cuda12",
+    "aarch64-linux-gnu",
+    "arm64-apple-darwin",
+)
 # A single x86_64 Linux Guix host build may emit CPU, CUDA 12, and CUDA 13
 # flavor directories. Stage all three outputs when they exist; the final
 # collector requires the stable production matrix by default and includes
@@ -126,8 +132,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="append",
         default=[],
         help=(
-            "Guix host triple to require and stage. Defaults to the BTX primary release set: "
+            "Guix host to build or output to require and stage. By default, stage the required "
+            "release outputs and any available optional outputs. The default Guix build hosts are "
             + ", ".join(PRIMARY_GUIX_HOSTS)
+            + "."
         ),
     )
     parser.add_argument(
@@ -259,8 +267,14 @@ def resolve_guix_hosts(args: argparse.Namespace) -> list[str]:
     return list(args.guix_host) if args.guix_host else list(PRIMARY_GUIX_HOSTS)
 
 
-def resolve_guix_outputs(args: argparse.Namespace) -> list[str]:
-    return list(args.guix_host) if args.guix_host else list(PRIMARY_GUIX_OUTPUTS)
+def resolve_guix_outputs(args: argparse.Namespace, guix_output_dir: Path) -> list[str]:
+    if args.guix_host:
+        return list(args.guix_host)
+    return [
+        output
+        for output in PRIMARY_GUIX_OUTPUTS
+        if output in REQUIRED_GUIX_OUTPUTS or (guix_output_dir / output).is_dir()
+    ]
 
 
 def resolve_guix_output_dir(args: argparse.Namespace, repo_root: Path) -> Path:
@@ -505,10 +519,10 @@ def main(argv: list[str]) -> int:
     bundle_dir = Path(args.bundle_dir).resolve()
     args.bundle_dir = str(bundle_dir)
     hosts = resolve_guix_hosts(args)
-    guix_outputs = resolve_guix_outputs(args)
 
     maybe_run_guix_build(args, repo_root, hosts)
     guix_output_dir = resolve_guix_output_dir(args, repo_root)
+    guix_outputs = resolve_guix_outputs(args, guix_output_dir)
     source_dirs = ensure_source_dirs(guix_output_dir, guix_outputs)
     primary_archives = resolve_primary_archives(source_dirs, guix_outputs)
     attestation_dirs = resolve_attestation_dirs(args, repo_root)
