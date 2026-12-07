@@ -27,6 +27,16 @@ MAX_PER_PROVIDER = 64
 MAX_IDENTITIES = 8192
 MAX_TIERS = 8
 MAX_SLOTS = 64
+# A standing indicative offer is replaced by a new one from the node until
+# renew_until. Each offer lives STANDING_TTL seconds; a new one is signed when
+# the current one has at most STANDING_LEAD_SECONDS left and only if it lasts
+# STANDING_MIN_EXTENSION longer. Renewal therefore keeps at most three local
+# rows per pair, counting the rows close_expired keeps for MAX_TTL after expiry.
+STANDING_TTL = MAX_TTL
+STANDING_LEAD_SECONDS = 60
+STANDING_MIN_EXTENSION = 120
+STANDING_MAX_SECONDS = 86400
+STANDING_RETRY_SECONDS = 30
 OFFER_FIELDS = {'version','network','provider','offer_id','sequence','issued_at',
                 'expires_at','kind','sell_asset','buy_asset','tiers','withdrawn'}
 TIER_FIELDS = {'sell_atoms','buy_atoms','maker_fee_atoms',
@@ -56,6 +66,12 @@ CREATE TABLE IF NOT EXISTS sn_public_requests(
  request_id TEXT PRIMARY KEY, principal TEXT NOT NULL, provider TEXT NOT NULL,
  body BLOB NOT NULL, expires INTEGER NOT NULL, next_try INTEGER NOT NULL,
  attempts INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sn_public_standing(
+ principal TEXT NOT NULL, sell_asset TEXT NOT NULL, buy_asset TEXT NOT NULL,
+ sizes BLOB NOT NULL, slots INTEGER NOT NULL, ttl INTEGER NOT NULL, until INTEGER NOT NULL,
+ offer_id TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL,
+ reason TEXT, next_try INTEGER NOT NULL DEFAULT 0, previous_offer_id TEXT,
+ PRIMARY KEY(principal,sell_asset,buy_asset));
 CREATE TABLE IF NOT EXISTS sn_market_refusals(
  request_id TEXT NOT NULL, provider TEXT NOT NULL, envelope BLOB NOT NULL,
  observed INTEGER NOT NULL, PRIMARY KEY(request_id,provider));
@@ -383,6 +399,77 @@ class PublicMarket:
             # A watermark outlives every record it can reject. Removing it only
             # after the maximum valid lifetime cannot resurrect an old record.
             db.execute('DELETE FROM sn_public_sequences WHERE expires<?',(now-MAX_TTL,))
+
+    def set_standing(self, policy: dict, sizes: list[str], slots: int, ttl: int, until: int,
+                     envelope: dict) -> None:
+        """Keep this indicative offer standing for one owner policy and pair."""
+        b = envelope['body']
+        require(b['kind'] == 'indicative', 'RENEW_KIND', 'Only an indicative offer can stand')
+        with self.store.transaction() as db:
+            db.execute('INSERT INTO sn_public_standing VALUES(?,?,?,?,?,?,?,?,?,?,NULL,0,NULL) '
+                       'ON CONFLICT(principal,sell_asset,buy_asset) DO UPDATE SET sizes=excluded.sizes,'
+                       'slots=excluded.slots,ttl=excluded.ttl,until=excluded.until,offer_id=excluded.offer_id,'
+                       "expires=excluded.expires,state='active',reason=NULL,next_try=0,"
+                       "previous_offer_id=CASE WHEN sn_public_standing.state='active' THEN sn_public_standing.offer_id END",
+                       (policy['principal'], b['sell_asset'], b['buy_asset'], dumps(sizes), slots, ttl, until,
+                        b['offer_id'], b['expires_at'], 'active'))
+
+    def standing_due(self, now: int) -> list[dict]:
+        """Active entries whose current offer has STANDING_LEAD_SECONDS or less left."""
+        with self.store.lock:
+            rows = self.store.db.execute(
+                "SELECT principal,sell_asset,buy_asset,sizes,slots,ttl,until,offer_id,expires,reason FROM sn_public_standing "
+                "WHERE state='active' AND next_try<=? AND expires-?<=? ORDER BY principal,sell_asset,buy_asset",
+                (now, now, STANDING_LEAD_SECONDS)).fetchall()
+        keys = ('principal','sell_asset','buy_asset','sizes','slots','ttl','until','offer_id','expires','reason')
+        return [dict(zip(keys, row), sizes=loads(row[3])) for row in rows]
+
+    def standing_renewed(self, entry: dict, envelope: dict) -> None:
+        b = envelope['body']
+        with self.store.transaction() as db:
+            db.execute('UPDATE sn_public_standing SET previous_offer_id=offer_id,offer_id=?,expires=?,reason=NULL,next_try=0 '
+                       "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active'",
+                       (b['offer_id'], b['expires_at'], entry['principal'], entry['sell_asset'], entry['buy_asset']))
+
+    def standing_held(self, entry: dict, reason: str, now: int) -> None:
+        with self.store.transaction() as db:
+            db.execute('UPDATE sn_public_standing SET reason=?,next_try=? '
+                       "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active'",
+                       (reason, now + STANDING_RETRY_SECONDS, entry['principal'], entry['sell_asset'], entry['buy_asset']))
+
+    def standing_stopped(self, entry: dict, reason: str) -> None:
+        with self.store.transaction() as db:
+            db.execute("UPDATE sn_public_standing SET state='stopped',reason=? "
+                       'WHERE principal=? AND sell_asset=? AND buy_asset=?',
+                       (reason, entry['principal'], entry['sell_asset'], entry['buy_asset']))
+
+    def stop_standing_offer(self, offer_id: str, reason: str) -> list[str]:
+        """Withdrawing the current or the previous offer of a standing entry ends
+        its renewal. Returns the entry's other offer, which the caller withdraws
+        too, so no standing offer of that pair stays quotable."""
+        with self.store.transaction() as db:
+            # Also read a stopped entry: a withdrawal repeated after a crash
+            # between this stop and the first withdrawal still finds the other offer.
+            rows = db.execute("SELECT offer_id,previous_offer_id FROM sn_public_standing "
+                              "WHERE offer_id=? OR previous_offer_id=?",
+                              (offer_id, offer_id)).fetchall()
+            db.execute("UPDATE sn_public_standing SET state='stopped',reason=? "
+                       "WHERE state='active' AND (offer_id=? OR previous_offer_id=?)", (reason, offer_id, offer_id))
+        return sorted({o for row in rows for o in row if o and o != offer_id})
+
+    def mandate_live(self, mandate_id: str, now: int) -> bool:
+        """Local store read only: the mandate exists, is not revoked and has not expired."""
+        with self.store.lock:
+            row = self.store.db.execute('SELECT body,revoked FROM mandates WHERE id=?', (mandate_id,)).fetchone()
+        return bool(row) and not row[1] and loads(row[0])['expires_at'] > now
+
+    def standing_info(self) -> list[dict]:
+        with self.store.lock:
+            rows = self.store.db.execute(
+                'SELECT principal,sell_asset,buy_asset,offer_id,expires,until,state,reason,next_try '
+                'FROM sn_public_standing ORDER BY principal,sell_asset,buy_asset').fetchall()
+        return [{'principal':p,'sell_asset':s,'buy_asset':b,'offer_id':o,'offer_expires_at':e,
+                 'renew_until':u,'state':st,'last_reason':r,'next_try':n} for p,s,b,o,e,u,st,r,n in rows]
 
     def local_capacity(self, now: int) -> dict:
         with self.store.lock:

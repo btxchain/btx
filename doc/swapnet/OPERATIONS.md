@@ -51,6 +51,10 @@ the wallet before SwapNet can use it for an offer. A separately configured
 reverse pair can still quote when it has its own funded payout asset and valid
 mandate.
 
+To keep an indicative offer listed without republishing it by hand, publish it
+once with `renew_until` (see
+[standing indicative offers](PUBLIC_MARKET.md#standing-indicative-offers)).
+
 Once a top-up qualifies, explicitly publish any missing firm offer. An existing
 market policy can be reused within its remaining mandate and available capacity.
 Check your [existing offers](PUBLIC_MARKET.md#publication-and-withdrawal-results)

@@ -12,7 +12,7 @@ All native RPCs take **one request object** as their first argument. Amounts are
 | `getswapcapabilities` |  |  |
 | `getswapreadiness` |  |  |
 | `listswappublicoffers` | `after`, `limit`, `sell_asset`, `buy_asset` |  |
-| `publishswapoffer` | `sell_asset`, `buy_asset`, `sizes`, `kind`, `slots`, `ttl`, `offer_id` | `sell_asset`, `buy_asset`, `sizes` |
+| `publishswapoffer` | `sell_asset`, `buy_asset`, `sizes`, `kind`, `slots`, `ttl`, `offer_id`, `renew_until` | `sell_asset`, `buy_asset`, `sizes` |
 | `withdrawswapoffer` | `offer_id` | `offer_id` |
 | `getswapmakercapacity` |  |  |
 | `requestpublicswapquote` | `provider`, `offer_id`, `tier` | `provider`, `offer_id` |
