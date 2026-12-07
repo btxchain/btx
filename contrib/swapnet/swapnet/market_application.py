@@ -615,7 +615,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 b=env['body'];key=b['provider']+'|'+b['offer_id']
                 require(key>last,'PAGE','Page is not strictly ordered');last=key
                 try:
-                    self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
+                    self.public.ingest(env,self.now(),source=self._source_for(peer));self._learn_route(b['provider'],peer,b['expires_at'])
                 except SwapError:
                     continue
             cursor=p['next_cursor']
@@ -625,7 +625,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             return
         if command=='swoffer':
             env=loads(raw)
-            added=self.public.ingest(env,self.now());b=env['body']
+            added=self.public.ingest(env,self.now(),source=self._source_for(peer));b=env['body']
             self._learn_route(b['provider'],peer,b['expires_at'])
             if added:self._publish_offer(env,exclude=peer)
             return

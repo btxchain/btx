@@ -10,7 +10,7 @@ An offer is `{body, signature}` signed by the native provider identity under `BT
 
 Each tier specifies exact taker input, gross output, maker fee, maximum receive-network fee and a finite slot count. The minimum net output is gross minus the two disclosed output-side deductions. Outgoing fees remain separately authorized in the paying asset. Public offers do not add an unbounded spend grant.
 
-Limits in the implementation are authoritative: a record is at most 24 KiB, maximum offer TTL 300 seconds, at most eight tiers, at most 64 slots, 2,048 live records and a bounded persistent replay ledger. The parser rejects unknown fields, invalid signatures, noncanonical amounts, duplicate tiers, invalid chains, expired/future records and sequence equivocation.
+Limits in the implementation are authoritative: a record is at most 24 KiB, maximum offer TTL 300 seconds, at most eight tiers, at most 64 slots, 2,048 live remote records and a bounded persistent replay ledger. Remote records are also bounded per peer group that first delivered them: at most 512 live offers and 2,048 replay rows from one group. When the catalog is full, the offer that expires first in the most crowded group is dropped, choosing the group as directory eviction does; a dropped offer that arrives again through another peer is admitted under that peer's group. Replay rows are never dropped early. The node's own offers do not count against these remote bounds. The parser rejects unknown fields, invalid signatures, noncanonical amounts, duplicate tiers, invalid chains, expired/future records and sequence equivocation.
 
 ## Indicative versus firm
 
