@@ -420,6 +420,9 @@ class UTXODriver:
         start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
         if start>tip:return None
         blockhash=self.rpc('getblockhash',start)
+        # Verbose JSON can exceed the 4 MiB RPC cap. That is not an empty block:
+        # verbosity 1 has no inputs. Leave the error raised so this height is
+        # not stored as empty and a required observation retries.
         listed=self.rpc('getblock',blockhash,2)
         txs=listed.get('tx') if isinstance(listed,dict) else None
         require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')

@@ -817,6 +817,38 @@ public:
         return true;
     }
 
+    /** Hashes whose retained body still has the eviction pin. The caller
+     *  decides which of these are still the followed tip-child or the
+     *  root-first hole; this does not allocate another store. */
+    std::vector<uint256> RetainedPinProgressHashes() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<uint256> hashes;
+        for (const auto& [hash, entry] : m_entries) {
+            if (entry.body && entry.body->pin_progress) {
+                hashes.push_back(hash);
+            }
+        }
+        return hashes;
+    }
+
+    /** Drop the eviction pin without releasing the body. A live replay
+     *  (ADMISSION_PENDING through COMPLETING) keeps the pin: OldestEvictable
+     *  already skips IsActive, and clearing here would let a tip flicker
+     *  during that replay make the body evictable the moment Retry() lands.
+     *  Inactive stale pins become ordinary eviction candidates. */
+    bool ClearRetainedPinProgress(const uint256& hash)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it{m_entries.find(hash)};
+        if (it == m_entries.end() || !it->second.body ||
+            !it->second.body->pin_progress || IsActive(it->second.state)) {
+            return false;
+        }
+        it->second.body->pin_progress = false;
+        return true;
+    }
+
     /** Terminal acceptance/invalidity atomically releases every resource. */
     /** Clear only inactive retained state; never erase a live generation. */
     void TerminalRetained(const uint256& hash)

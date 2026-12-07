@@ -2315,6 +2315,12 @@ private:
     void UnmarkMatMulAsyncVerification(
         const node::MatMulBlockLifecycle::Token& token) NO_THREAD_SAFETY_ANALYSIS;
     void UnmarkMatMulAsyncVerification(const uint256& hash) NO_THREAD_SAFETY_ANALYSIS;
+    /** Drop pin_progress when `hash` is neither the followed tip-child nor
+     *  the root-first lowest missing body. A live replay keeps its pin. */
+    bool ClearStaleMatMulProgressPin(const uint256& hash)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Tip moved: clear inactive pins that no longer mark progress. */
+    void ClearStaleMatMulProgressPins() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     bool IsMatMulAsyncVerificationPending(const uint256& hash) const NO_THREAD_SAFETY_ANALYSIS;
     /** Competing ticketless RC bodies deferred to HEADER_ONLY. Followed-chain
      *  ticketless deliveries persist or retain instead; this cooldown is the
@@ -3629,17 +3635,105 @@ PeerManagerImpl::MarkMatMulAsyncVerification(const uint256& hash)
     return m_matmul_block_lifecycle.Begin(hash);
 }
 
+/** Root-first hole used by the retained-body pin. Same selection as the
+ *  store-time and async pin sites: ClampLastCommonToRootFirst(tip,
+ *  best_header, tip). Empty when there is no tip or no best header. */
+static uint256 MatMulRootFirstLowestMissing(const ChainstateManager& chainman)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    if (tip == nullptr || chainman.m_best_header == nullptr) return uint256{};
+    const LastCommonRootFirstResult root_first{ClampLastCommonToRootFirst(
+        tip, chainman.m_best_header, tip, &chainman.ActiveChain())};
+    if (root_first.lowest_missing == nullptr) return uint256{};
+    return root_first.lowest_missing->GetBlockHash();
+}
+
+/** Keep pin_progress only for the followed tip-child or the root-first
+ *  lowest missing body. hashPrevBlock == tip at queue time is not enough:
+ *  that pin is what a no-verdict replay used to hold until the 45-minute
+ *  age prune. */
+static bool MatMulRetainedBodyStillPinsProgress(
+    const ChainstateManager& chainman, const uint256& hash,
+    const uint256& root_first_hole) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    const CBlockIndex* const idx{chainman.m_blockman.LookupBlockIndex(hash)};
+    if (tip != nullptr && idx != nullptr &&
+        chainman.IndexIsFollowedTipChild(tip, idx)) {
+        return true;
+    }
+    return !root_first_hole.IsNull() && hash == root_first_hole;
+}
+
+static bool ClearStaleMatMulProgressPinWithHole(
+    node::MatMulBlockLifecycle& lifecycle, const ChainstateManager& chainman,
+    const uint256& hash, const uint256& root_first_hole)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (!lifecycle.IsRetainedPinProgress(hash)) return false;
+    if (MatMulRetainedBodyStillPinsProgress(chainman, hash, root_first_hole)) {
+        return false;
+    }
+    // ClearRetainedPinProgress refuses a live replay. OldestEvictable skips
+    // IsActive either way, so the body being replayed is not evicted.
+    if (!lifecycle.ClearRetainedPinProgress(hash)) return false;
+    LogDebug(BCLog::NET,
+             "Cleared retained progress pin %s: no longer followed tip-child "
+             "or root-first hole\n",
+             hash.ToString());
+    return true;
+}
+
+bool PeerManagerImpl::ClearStaleMatMulProgressPin(const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    return ClearStaleMatMulProgressPinWithHole(
+        m_matmul_block_lifecycle, m_chainman, hash,
+        MatMulRootFirstLowestMissing(m_chainman));
+}
+
+void PeerManagerImpl::ClearStaleMatMulProgressPins()
+{
+    AssertLockHeld(cs_main);
+    const uint256 root_first_hole{MatMulRootFirstLowestMissing(m_chainman)};
+    const std::vector<uint256> pinned{
+        m_matmul_block_lifecycle.RetainedPinProgressHashes()};
+    for (const uint256& hash : pinned) {
+        (void)ClearStaleMatMulProgressPinWithHole(
+            m_matmul_block_lifecycle, m_chainman, hash, root_first_hole);
+    }
+}
+
 void PeerManagerImpl::UnmarkMatMulAsyncVerification(
     const node::MatMulBlockLifecycle::Token& token)
 {
-    // pin_progress is the followed tip-child. Refresh already schedules it
-    // on the short cadence; Retry() must not put that body back on the 60s
-    // budget backstop or catch-up stays at one block per minute while
-    // mapBlocksInFlight is empty (wallet_basic economic CPU-diagnostic IBD).
-    const auto delay{m_matmul_block_lifecycle.IsRetainedPinProgress(token.hash)
-                         ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                         : MATMUL_BUDGET_DEFER_COOLDOWN};
+    // pin_progress is the followed tip-child or the root-first hole. Refresh
+    // already schedules that body on the short cadence; Retry() must not put
+    // it back on the 60s budget backstop or catch-up stays at one block per
+    // minute while mapBlocksInFlight is empty (wallet_basic economic
+    // CPU-diagnostic IBD). A pin whose replay ends with no verdict, and which
+    // is no longer either of those blocks, must not keep the short cadence
+    // or the eviction exemption.
+    bool pin_progress{false};
+    {
+        LOCK(cs_main);
+        const uint256 root_first_hole{MatMulRootFirstLowestMissing(m_chainman)};
+        pin_progress =
+            m_matmul_block_lifecycle.IsRetainedPinProgress(token.hash) &&
+            MatMulRetainedBodyStillPinsProgress(m_chainman, token.hash,
+                                                root_first_hole);
+    }
+    const auto delay{pin_progress ? MATMUL_PIN_PROGRESS_RETRY_DELAY
+                                  : MATMUL_BUDGET_DEFER_COOLDOWN};
     (void)m_matmul_block_lifecycle.Retry(token, delay);
+    // Retry() ends the live generation. The tip may have moved during the
+    // replay, when ClearRetainedPinProgress refused to touch an active body.
+    LOCK(cs_main);
+    (void)ClearStaleMatMulProgressPin(token.hash);
 }
 
 void PeerManagerImpl::UnmarkMatMulAsyncVerification(const uint256& hash)
@@ -3651,6 +3745,8 @@ void PeerManagerImpl::UnmarkMatMulAsyncVerification(const uint256& hash)
     if (m_matmul_block_lifecycle.ExpireActiveWithoutBody(hash)) return;
     (void)m_matmul_block_lifecycle.RetryInactive(
         hash, MATMUL_BUDGET_DEFER_COOLDOWN);
+    LOCK(cs_main);
+    (void)ClearStaleMatMulProgressPin(hash);
 }
 
 bool PeerManagerImpl::IsMatMulAsyncVerificationPending(const uint256& hash) const
@@ -3742,6 +3838,13 @@ bool PeerManagerImpl::StoreMatMulDeferredBody(const uint256& hash,
              hash.ToString(),
              static_cast<unsigned>(m_matmul_block_lifecycle.RetainedCountForTest()),
              static_cast<unsigned>(m_matmul_block_lifecycle.RetainedBytesForTest() >> 20));
+    // The pin was sampled before Retain. If the tip moved in that window, or
+    // the body is not actually the followed tip-child / root-first hole, drop
+    // it now. A live replay keeps the pin until Unmark.
+    {
+        LOCK(cs_main);
+        (void)ClearStaleMatMulProgressPin(hash);
+    }
     return true;
 }
 
@@ -4311,11 +4414,7 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
                     hash, "disconnected source retryable accelerator failure");
                 if (auto pin{source_pin_weak.lock()}) pin->Release();
                 if (token) {
-                    const auto delay{
-                        m_matmul_block_lifecycle.IsRetainedPinProgress(hash)
-                            ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                            : MATMUL_BUDGET_DEFER_COOLDOWN};
-                    (void)m_matmul_block_lifecycle.Retry(*token, delay);
+                    UnmarkMatMulAsyncVerification(*token);
                 } else {
                     UnmarkMatMulAsyncVerification(hash);
                 }
@@ -9828,6 +9927,11 @@ void PeerManagerImpl::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
     ReleaseHeaderOnlySkipOnTipMove(m_header_only_competing, m_chainman, new_tip);
     m_header_only_followed_skip.clear();
     g_configured_claimed_tip_child.SetNull();
+    // A retained body pinned because hashPrevBlock equaled the previous tip
+    // stays eviction-protected until this runs. Inactive bodies that are no
+    // longer the followed tip-child and no longer the root-first hole lose
+    // the pin; the live replay is left untouched.
+    ClearStaleMatMulProgressPins();
 
     // Tip-first trusted-mirror ranking: keep the verify worker's tip cache in
     // lockstep with ActivateBestChain (same sync delivery as SetBestBlock).
@@ -16415,12 +16519,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                             source_pin->Release();
                         }
                         if (lifecycle_token) {
-                            const auto delay{
-                                m_matmul_block_lifecycle.IsRetainedPinProgress(hash)
-                                    ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                                    : MATMUL_BUDGET_DEFER_COOLDOWN};
-                            (void)m_matmul_block_lifecycle.Retry(
-                                *lifecycle_token, delay);
+                            UnmarkMatMulAsyncVerification(*lifecycle_token);
                         } else {
                             UnmarkMatMulAsyncVerification(hash);
                         }
