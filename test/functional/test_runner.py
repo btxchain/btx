@@ -821,6 +821,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_watch_card_retrieve.py',
     'feature_modelnet_release_search_sync.py',
     'feature_modelnet_watch_bad_header.py',
+    'feature_modelnet_watch_partial_copy.py',
     'feature_modelnet_hcp.py',
     'feature_modelnet_hcp_journeys.py',
     'feature_modelnet_hcpd_slow_client.py',

@@ -70,6 +70,7 @@
 #include <util/fs.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 #ifndef _WIN32
 #include <util/subprocess.h>
 #endif
@@ -5764,8 +5765,81 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
 
 std::mutex g_watch_scan_mu;
 
+/** How long the background scan must see a watched path unchanged before it
+ *  takes it: two scans at least this far apart. A file being copied into the watch
+ *  folder already has its final name, and a model header alone can pass the
+ *  structure check, so the first scan would otherwise import a partial copy. */
+constexpr std::chrono::milliseconds WATCH_SETTLE{5000};
+
+/** Total size and newest modification time of a watched path (a file, or the
+ *  files of a model folder). Only compared, so the clock epoch does not matter. */
+std::pair<int64_t, int64_t> WatchSettleStamp(const fs::path& src)
+{
+    int64_t size = 0;
+    int64_t newest = -1;
+    std::error_code ec;
+    auto add = [&](const fs::path& f) {
+        const auto n = fs::file_size(f, ec);
+        if (ec) return;
+        const auto t = fs::last_write_time(f, ec);
+        if (ec) return;
+        size += static_cast<int64_t>(n);
+        newest = std::max<int64_t>(newest, static_cast<int64_t>(t.time_since_epoch().count()));
+    };
+    if (fs::is_regular_file(src, ec)) {
+        add(src);
+    } else if (fs::is_directory(src, ec)) {
+        std::vector<std::pair<fs::path, std::string>> files;
+        std::string perr;
+        if (CollectPreviewFiles(src, files, perr)) {
+            for (const auto& f : files) {
+                if (fs::is_regular_file(f.first, ec)) add(f.first);
+            }
+        }
+    }
+    return {size, newest};
+}
+
+/** What the background scan last saw of a watched path that is not taken yet. */
+struct WatchSeen {
+    std::pair<int64_t, int64_t> stamp;
+    MockableSteadyClock::time_point since;
+    MockableSteadyClock::time_point last_seen;
+};
+std::mutex g_watch_seen_mu;
+std::map<std::string, WatchSeen> g_watch_seen;
+
+/** Whether background scans at least WATCH_SETTLE apart have seen the same
+ *  `stamp` for `key`. Paths not seen for a while are dropped, so a folder
+ *  with many candidates cannot push out the ones still waiting. */
+bool WatchPathSettled(const std::string& key, const std::pair<int64_t, int64_t>& stamp)
+{
+    const auto now = MockableSteadyClock::now();
+    std::lock_guard<std::mutex> lock(g_watch_seen_mu);
+    if (g_watch_seen.size() > 4096) {
+        for (auto it = g_watch_seen.begin(); it != g_watch_seen.end();) {
+            it = now - it->second.last_seen > 4 * WATCH_SETTLE ? g_watch_seen.erase(it) : std::next(it);
+        }
+    }
+    auto [it, added] = g_watch_seen.try_emplace(key, WatchSeen{stamp, now, now});
+    if (added) return false;
+    it->second.last_seen = now;
+    if (it->second.stamp != stamp) {
+        it->second.stamp = stamp;
+        it->second.since = now;
+        return false;
+    }
+    return now - it->second.since >= WATCH_SETTLE;
+}
+
+void WatchPathTaken(const std::string& key)
+{
+    std::lock_guard<std::mutex> lock(g_watch_seen_mu);
+    g_watch_seen.erase(key);
+}
+
 int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const std::string& dir_override = {},
-                 std::atomic<bool>* stop = nullptr)
+                 std::atomic<bool>* stop = nullptr, bool require_settled = false)
 {
     std::lock_guard<std::mutex> scan_lock(g_watch_scan_mu);
     result.setObject();
@@ -5833,6 +5907,22 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
             skip_obj(key, "already imported");
             return;
         }
+        // The background scan takes a new or changed path only once it has
+        // held still for one scan interval. An explicit scanmodelwatch call
+        // still takes it at once: the caller says the file is ready.
+        if (require_settled) {
+            // aria2 writes the final name at full size and keeps its control
+            // file next to it until the download is complete.
+            std::error_code aria_ec;
+            if (std::filesystem::exists(fs::PathFromString(key + ".aria2"), aria_ec)) {
+                skip_obj(key, "still downloading");
+                return;
+            }
+            if (!WatchPathSettled(key, WatchSettleStamp(src))) {
+                skip_obj(key, "still changing");
+                return;
+            }
+        }
         uint64_t nbytes = 0;
         std::error_code ec;
         if (fs::is_regular_file(src)) {
@@ -5858,6 +5948,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
         }
         imported.push_back(one);
         already[key] = WatchRow{seen_size, seen_mtime};
+        if (require_settled) WatchPathTaken(key);
     };
     for (const auto& ent : fs::directory_iterator(root)) {
         if (ent.is_regular_file()) {
@@ -14147,7 +14238,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
             try {
                 UniValue wres;
                 std::string werr;
-                ScanWatchDir(cat, wres, werr, {}, stop);
+                ScanWatchDir(cat, wres, werr, {}, stop, /*require_settled=*/true);
             } catch (const std::exception& e) {
                 LogPrintf("btx-modeld: watch folder scan failed: %s\n", e.what());
             }
