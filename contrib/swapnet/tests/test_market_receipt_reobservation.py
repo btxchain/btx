@@ -1,7 +1,11 @@
 import json
+import runpy
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from jsonschema import Draft202012Validator
 
 from swapnet.authorization import Principal
@@ -11,7 +15,11 @@ from swapnet.market_application import Application
 from test_execution_v2 import A, B, NETWORK, pair
 
 
-def test_reobserve_same_receipt_across_verifier_outage(pair, monkeypatch):
+MARKET_CLI = Path(__file__).resolve().parents[1] / 'tools' / 'btx_market.py'
+
+
+@pytest.fixture
+def completed_receipt_app(pair):
     pair.start()
     for _ in range(18):
         pair.step()
@@ -19,6 +27,11 @@ def test_reobserve_same_receipt_across_verifier_outage(pair, monkeypatch):
     store, _, _, coordinator = pair.nodes['alice']
     app = Application(store, NETWORK, coordinator.identity, coordinator.vault, coordinator.drivers,
                       lambda *args: True, clock=pair.time, policy=coordinator.policy)
+    return app, coordinator
+
+
+def test_reobserve_same_receipt_across_verifier_outage(pair, monkeypatch, completed_receipt_app):
+    app, coordinator = completed_receipt_app
     owner = Principal('alice', True)
     receipt = app.rpc(owner, 'exportswapreceipt', {'swap_id': pair.sid})
     original = dumps(receipt)
@@ -59,3 +72,77 @@ def test_reobserve_same_receipt_across_verifier_outage(pair, monkeypatch):
             control.setattr(driver, 'observe', incomplete)
             assert verify()['independently_claimed_htlcs'] is False
     assert healthy['independently_claimed_htlcs'] is True
+
+
+def invoke_market_cli(monkeypatch, capsys, *args):
+    monkeypatch.setattr(sys, 'argv', [str(MARKET_CLI), '--cli', 'fixture-btx-cli', '--regtest', *args])
+    with pytest.raises(SystemExit) as exit_status:
+        runpy.run_path(str(MARKET_CLI), run_name='__main__')
+    return exit_status.value.code, capsys.readouterr()
+
+
+def test_cli_verifies_unchanged_export_file(tmp_path, monkeypatch, capsys, pair, completed_receipt_app):
+    app, _ = completed_receipt_app
+    owner = Principal('alice', True)
+    calls = []
+
+    def dispatch(command, *, input, **_kwargs):
+        assert command[:-1] == ['fixture-btx-cli', '-regtest=1', '-stdin']
+        method = command[-1]
+        params = json.loads(input)
+        calls.append((method, params))
+        try:
+            result = app.rpc(owner, method, params)
+        except SwapError as error:
+            return subprocess.CompletedProcess(command, 1, '', str(error))
+        return subprocess.CompletedProcess(command, 0, json.dumps(result) + '\n', '')
+
+    monkeypatch.setattr(subprocess, 'run', dispatch)
+    request = tmp_path / 'export-request.json'
+    request.write_text(json.dumps({'swap_id': pair.sid}), encoding='utf-8')
+    exported = tmp_path / 'settlement receipt.json'
+    status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-export', '--request', str(request),
+                                       '--output', str(exported))
+    assert status == 0 and not output.err, output.err
+    assert calls[-1] == ('exportswapreceipt', {'swap_id': pair.sid})
+    original = exported.read_bytes()
+    receipt = json.loads(original)
+    assert receipt == app.rpc(owner, 'exportswapreceipt', {'swap_id': pair.sid})
+
+    status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-verify', '--request', str(exported))
+    assert status == 1 and 'Unexpected or missing named field' in output.err, output.err
+    assert calls[-1] == ('verifyswapreceipt', receipt)
+
+    wrapped = tmp_path / 'verify-request.json'
+    wrapped.write_text(json.dumps({'receipt': receipt}), encoding='utf-8')
+    status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-verify', '--request', str(wrapped))
+    assert status == 0 and not output.err, output.err
+    wrapped_verdict = json.loads(output.out)
+    assert wrapped_verdict['receipt_signature_verified'] and wrapped_verdict['bilateral_terms_verified']
+    assert not wrapped_verdict['wallet_delivery_verified']
+
+    status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-verify', '--receipt-file', str(exported))
+    assert status == 0 and not output.err, output.err
+    assert calls[-1] == ('verifyswapreceipt', {'receipt': receipt})
+    assert json.loads(output.out) == wrapped_verdict
+    assert exported.read_bytes() == original
+
+
+def test_cli_receipt_file_refuses_invalid_inputs_before_rpc(tmp_path, monkeypatch, capsys):
+    def unexpected_dispatch(*_args, **_kwargs):
+        pytest.fail('invalid receipt file must not dispatch RPC')
+
+    monkeypatch.setattr(subprocess, 'run', unexpected_dispatch)
+    receipt = tmp_path / 'receipt.json'
+    receipt.write_text('{}', encoding='utf-8')
+    for args, diagnostic in (
+        (('status', '--receipt-file', str(receipt)), 'requires receipt-verify'),
+        (('receipt-verify', '--receipt-file', str(receipt), '--request', str(receipt)), 'not allowed with'),
+    ):
+        status, output = invoke_market_cli(monkeypatch, capsys, *args)
+        assert status == 2 and diagnostic in output.err, output.err
+
+    for value, diagnostic in ((b'[]', 'one JSON object'), (b' ' * 65537, 'exceeds 64 KiB')):
+        receipt.write_bytes(value)
+        status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-verify', '--receipt-file', str(receipt))
+        assert status == 2 and diagnostic in output.err, output.err
