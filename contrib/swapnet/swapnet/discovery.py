@@ -60,6 +60,15 @@ class Catalog:
             db.execute('INSERT INTO providers VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET expires=excluded.expires,body=excluded.body',(b['identity'],b['expires_at'],raw))
         return b['identity']
 
+    def page(self, now, after, limit):
+        integer(limit, lo=1, hi=100)
+        with self.store.lock:
+            rows = self.store.db.execute(
+                'SELECT body FROM providers WHERE expires>? AND identity>? ORDER BY identity LIMIT ?',
+                (now, after, limit),
+            ).fetchall()
+        return [loads(row[0]) for row in rows]
+
     def search(self,now,sell=None,buy=None,after='',limit=50):
         integer(limit,lo=1,hi=100)
         if sell is not None: Asset.parse(sell)

@@ -34,6 +34,21 @@ Pagination binds each reply to a pending random request token and checks orderin
 
 A direct public-tier request is not broadcast to every node when a maker route is known. This reduces information exposure; it is not end-to-end encryption and does not establish anonymity. The private RFQ protocol remains available, with its existing disclosure properties.
 
+### Provider catalog catch-up
+
+Provider adverts use their own signed catalog. Upgraded peers negotiate provider
+pages separately after SwapNet admission. A page reply identifies the requested
+cursor and ends with an explicit continuation or end-of-catalog indicator.
+The receiver checks the page and each existing provider signature before
+advancing. Requests are paced, and an unanswered page is retried from the same
+cursor with a new request token. Replies remain bounded in size and validation
+work.
+
+When the other peer does not negotiate provider pages, discovery falls back to
+the original bounded `swget` request and signed `swprov` replies. This older
+path offers a single page. Ordinary signed provider gossip uses the same
+signatures and continues on either path.
+
 ## Failure records
 
 A signed explicit refusal is retained with its signer and request binding. Silence is a local timeout, not proof of maker malice. No automatic collateral penalty or global reputation ban is imposed. A provider can charge a wide spread; the recipient can decline. No official oracle, price floor, affiliated token or market-maker whitelist is required.
