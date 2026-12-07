@@ -19,8 +19,8 @@ from .market_lifecycle import Participation
 from .public_market import PublicMarket,MAX_RECORD
 from .store import apply_script
 from . import node_invites,market_receipts
-from .directory import (DirectoryBook, ReferenceBook, UNIT, agreeing_cluster, dial_endpoint,
-                        dialable_endpoint, directory_message, https_contact, mark_sequence,
+from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
+                        dial_endpoint, dialable_endpoint, directory_message, https_contact, mark_sequence,
                         reference_cursor, reference_message, representative_rate)
 
 MARKET_METHODS={
@@ -41,20 +41,21 @@ REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
 READINESS_PAIR_LIMIT = 100
 
 class Application(BaseApplication):
-    def __init__(self,*args,startup_mode=None,connect_peer=None,setup_bitcoin=None,
+    def __init__(self,*args,startup_mode=None,connect_peer=None,note_candidate=None,peer_group=None,
+                 setup_bitcoin=None,
                  shared_core=None,directory_bootstrap=True,directory_url='',directory_endpoint='',**kwargs):
         super().__init__(*args,**kwargs)
         self.directory_bootstrap=directory_bootstrap is True or directory_bootstrap is None
         self.directory_url=https_contact(directory_url) if directory_url else ''
         self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
-        self.directory_book=DirectoryBook(self._watermark('directory_watermarks'))
-        self.reference_book=ReferenceBook(self._watermark('reference_watermarks'))
-        self._directory_dials=[];self._directory_dialed={};self._directory_follow={};self._reference_follow={}
+        self._verify_budget=VerificationBudget()
+        self._directory_follow={};self._reference_follow={}
         self._directory_pulls={};self._directory_pending={};self._directory_relay_at={}
         self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
         self.public=PublicMarket(self.store,self.journal,self.network,self.identity)
-        self.connect_peer=connect_peer;self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
+        self.connect_peer=connect_peer;self.note_candidate=note_candidate;self.peer_group=peer_group
+        self._peer_groups={};self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
         self.market_peers=set();self.offer_pages={};self.alternatives={};self.route_attempts={}
         self._incoming_envelope=None;self._next_offer_refresh=0
         with self.store.lock:
@@ -65,7 +66,15 @@ CREATE TABLE IF NOT EXISTS sn_trade_previews(
 CREATE TABLE IF NOT EXISTS sn_invite_connections(
  id TEXT PRIMARY KEY, principal TEXT NOT NULL, provider TEXT NOT NULL,
  endpoint TEXT NOT NULL, expires INTEGER NOT NULL, requested INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sn_directory_rows(
+ book TEXT NOT NULL, rkey TEXT NOT NULL, envelope BLOB,
+ source TEXT NOT NULL, is_local INTEGER NOT NULL, sequence INTEGER NOT NULL,
+ expires INTEGER NOT NULL, rank TEXT NOT NULL, PRIMARY KEY(book, rkey));
+CREATE TABLE IF NOT EXISTS sn_directory_sequences(
+ book TEXT NOT NULL, rkey TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(book, rkey));
 ''')
+        self.directory_book=self._load_directory_book('directory', DirectoryBook)
+        self.reference_book=self._load_directory_book('reference', ReferenceBook)
 
     def rpc(self,ctx,method,params=None):
         require(type(ctx) is Principal,'AUTH','Native authenticated context required')
@@ -140,7 +149,9 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                 for envelope in page['offers']:
                     body=envelope['body']
                     if body.get('withdrawn'):continue
-                    rate=representative_rate(body['tiers'])
+                    try:coin=coin_atoms(body['sell_asset'])
+                    except SwapError:continue
+                    rate=representative_rate(body['tiers'],coin)
                     if rate is None:continue
                     pair=(body['sell_asset'],body['buy_asset'])
                     votes.setdefault(pair,{}).setdefault(body['provider'],rate)
@@ -173,6 +184,79 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         stored=self.journal.setting(key,{})
         return stored if type(stored) is dict else {}
 
+    def _reserve_publication_sequence(self,name,rkey):
+        """Burn the next local sequence before signing, so a crash cannot reuse it."""
+        book=self.directory_book if name=='directory' else self.reference_book
+        with self.store.transaction() as db:
+            row=db.execute('SELECT n FROM sn_directory_sequences WHERE book=? AND rkey=?',(name,rkey)).fetchone()
+            sequence=max(row[0] if row else 0, mark_sequence(book.watermarks.get(rkey,0)))+1
+            db.execute(
+                'INSERT INTO sn_directory_sequences(book,rkey,n) VALUES(?,?,?) '
+                'ON CONFLICT(book,rkey) DO UPDATE SET n=excluded.n',
+                (name,rkey,sequence))
+        return sequence
+
+    def _directory_snapshot(self,book):
+        return {key: row.get('sequence') for key, row in book.records.items()}
+
+    def _directory_rkey(self,name,key):
+        if name=='directory':return key
+        return key[0]+'\n'+key[1]+'\n'+key[2]
+
+    def _save_directory_delta(self,name,book,before):
+        """Persist the admitted envelope and any watermark left by an eviction.
+        Restoring a row later does not dial, relay, or extend its lifetime."""
+        with self.store.transaction() as db:
+            for key,sequence in before.items():
+                if key in book.records and book.records[key].get('sequence')==sequence:continue
+                if key in book.records:continue
+                rkey=self._directory_rkey(name,key)
+                mark=book.watermarks.get(rkey)
+                if type(mark) is not dict:continue
+                db.execute(
+                    'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
+                    'VALUES(?,?,NULL,?,0,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
+                    'envelope=NULL,source=excluded.source,is_local=0,sequence=excluded.sequence,expires=excluded.expires',
+                    (name,rkey,mark.get('source') or 'unattributed',mark['sequence'],mark['expires_at'],''))
+            for key,row in book.records.items():
+                if before.get(key)==row.get('sequence'):continue
+                db.execute(
+                    'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
+                    'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
+                    'envelope=excluded.envelope,source=excluded.source,is_local=excluded.is_local,'
+                    'sequence=excluded.sequence,expires=excluded.expires,rank=excluded.rank',
+                    (name,self._directory_rkey(name,key),dumps(row['envelope']),row.get('source') or 'unattributed',
+                     1 if row.get('local') else 0,row['sequence'],row['expires_at'],row.get('rank') or ''))
+
+    def _load_directory_book(self,name,cls):
+        blob_key='directory_watermarks' if name=='directory' else 'reference_watermarks'
+        blob=self._watermark(blob_key)
+        with self.store.lock:
+            stored=list(self.store.db.execute(
+                'SELECT rkey,envelope,source,is_local,sequence,expires FROM sn_directory_rows WHERE book=?',(name,)))
+        rows={item[0]: item for item in stored}
+        marks={}
+        for key,mark in blob.items():
+            row=rows.get(key)
+            sequence=mark_sequence(mark)
+            if row and row[1] is not None and row[4] >= sequence:continue
+            if row and row[4] >= sequence:
+                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
+                continue
+            marks[key]=mark
+        for key,row in rows.items():
+            if key not in marks and row[1] is None:
+                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
+        book=cls(marks)
+        now=self.now()
+        for key,row in rows.items():
+            if row[1] is None:continue
+            try:envelope=loads(row[1])
+            except SwapError:continue
+            try:book.ingest(envelope,self.network,now,self.identity.verify,source=row[2],local=bool(row[3]))
+            except SwapError:continue
+        return book
+
     def _refresh_own_directory(self):
         if not self.directory_bootstrap or self.participation.mode=='recovery':return
         if not (self.directory_url or self.directory_endpoint):return
@@ -185,26 +269,28 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
     def _sign_directory(self):
         require(self.directory_url or self.directory_endpoint,'DIRECTORY_CONTACT','Set -swapneturl or -swapnetendpoint before publishing')
         now=self.now();ident=self.identity.address()
-        sequence=mark_sequence(self.directory_book.watermarks.get(ident,0))+1
+        sequence=self._reserve_publication_sequence('directory',ident)
         body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
               'issued_at':now,'expires_at':now+600,'endpoint':self.directory_endpoint,'url':self.directory_url}
         envelope={'body':body,'signature':self.identity.sign(directory_message(body))}
-        self.directory_book.ingest(envelope,self.network,now,self.identity.verify)
-        self.journal.set_setting('directory_watermarks',self.directory_book.watermarks)
+        before=self._directory_snapshot(self.directory_book)
+        self.directory_book.ingest(envelope,self.network,now,self.identity.verify,source='local',local=True)
+        self._save_directory_delta('directory',self.directory_book,before)
         self._own_directory=envelope
         return envelope
 
     def _sign_reference(self,sell_asset,buy_asset,buy_atoms):
         now=self.now();ident=self.identity.address()
         sell_asset,buy_asset=Asset.parse(sell_asset).id,Asset.parse(buy_asset).id
-        sequence=mark_sequence(self.reference_book.watermarks.get(ident+'\n'+sell_asset+'\n'+buy_asset,0))+1
+        sequence=self._reserve_publication_sequence('reference',ident+'\n'+sell_asset+'\n'+buy_asset)
         body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
               'issued_at':now,'expires_at':now+600,'sell_asset':sell_asset,'buy_asset':buy_asset,
-              'sell_atoms':UNIT,'buy_atoms':buy_atoms}
+              'sell_atoms':str(coin_atoms(sell_asset)),'buy_atoms':buy_atoms}
         atoms(buy_atoms,positive=True)
         envelope={'body':body,'signature':self.identity.sign(reference_message(body))}
-        self.reference_book.ingest(envelope,self.network,now,self.identity.verify)
-        self.journal.set_setting('reference_watermarks',self.reference_book.watermarks)
+        before=self._directory_snapshot(self.reference_book)
+        self.reference_book.ingest(envelope,self.network,now,self.identity.verify,source='local',local=True)
+        self._save_directory_delta('reference',self.reference_book,before)
         return envelope
 
     def rpc_publishswapdirectory(self,ctx):
@@ -229,19 +315,25 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         for peer in sorted(self.peers):
             if peer!=exclude:self.send(peer,command,raw)
 
+    def _source_for(self,peer):
+        cached=self._peer_groups.get(peer)
+        if cached:return cached
+        group='unattributed'
+        if self.peer_group:
+            try:
+                found=self.peer_group(peer)
+                if type(found) is str and found and found!='local':group=found
+                elif type(found) is dict and type(found.get('group')) is str and found['group'] and found['group']!='local':
+                    group=found['group']
+            except SwapError:group='unattributed'
+        self._peer_groups[peer]=group
+        return group
+
     def _maybe_dial(self,endpoint):
-        if not dialable_endpoint(endpoint) or not self.connect_peer or len(self.peers)>=8:return
-        now=self.now()
-        self._directory_dials=[stamp for stamp in self._directory_dials if now-stamp<600]
-        if len(self._directory_dials)>=4:return
-        previous=self._directory_dialed.get(endpoint)
-        if previous is not None and now-previous<600:return
-        if len(self._directory_dialed)>=256:
-            oldest=min(self._directory_dialed,key=self._directory_dialed.get)
-            self._directory_dialed.pop(oldest,None)
-        self._directory_dialed[endpoint]=now
-        self._directory_dials.append(now)
-        try:self.connect_peer(endpoint)
+        # A signed directory record is not authority to open a manual connection.
+        # The candidate queue records the endpoint. It does not dial.
+        if not dialable_endpoint(endpoint) or not self.note_candidate:return
+        try:self.note_candidate(endpoint)
         except SwapError:pass
 
     def _directory_pull_ok(self,peer,command):
@@ -308,17 +400,21 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         book=self.directory_book if command=='swdir' else self.reference_book
         fresh=False;last=None;accepted_tail=None
         for envelope in payload['envelopes']:
-            try:body=book.ingest(envelope,self.network,self.now(),self.identity.verify)
+            source=self._source_for(peer)
+            def verify(identity,signature,message,source=source):
+                self._verify_budget.charge(source,self.now())
+                return self.identity.verify(identity,signature,message)
+            before=self._directory_snapshot(book)
+            try:body=book.ingest(envelope,self.network,self.now(),verify,source=source)
             except SwapError as error:
                 last=error;continue
             accepted_tail=envelope['body']['identity'] if command=='swdir' else reference_cursor(envelope['body'])
             if body is None:continue
             fresh=True
+            self._save_directory_delta('directory' if command=='swdir' else 'reference',book,before)
             if command=='swdir' and dialable_endpoint(body['endpoint']):self._maybe_dial(body['endpoint'])
             self._queue_directory_relay(command,accepted_tail,envelope,body['expires_at'])
-        if fresh:
-            self.journal.set_setting('directory_watermarks' if command=='swdir' else 'reference_watermarks',book.watermarks)
-        elif last and accepted_tail is None:raise last
+        if not fresh and last and accepted_tail is None:raise last
         self._flush_directory_relays()
         if len(payload['envelopes'])==8 and type(accepted_tail) is str and accepted_tail:
             follows=self._directory_follow if command=='swdir' else self._reference_follow

@@ -1,8 +1,9 @@
 """Directory contacts and pair references. No daemon and no executable quote."""
 import unittest
 from swapnet.canonical import digest
-from swapnet.directory import (DIRECTORY_DOMAIN, MAX_REFERENCES, UNIT, DirectoryBook, ReferenceBook,
-                               agreeing_median, dial_endpoint, dialable_endpoint, https_contact,
+from swapnet.directory import (DIRECTORY_DOMAIN, MAX_DIRECTORY, MAX_PER_SOURCE, MAX_REFERENCES, UNIT,
+                               DirectoryBook, ReferenceBook, VerificationBudget, agreeing_median,
+                               coin_atoms, dial_endpoint, dialable_endpoint, https_contact,
                                rate_for_unit, reference_cursor, representative_rate)
 from swapnet.errors import SwapError
 
@@ -116,6 +117,112 @@ class DirectoryReferenceTests(unittest.TestCase):
         wedged.ingest(record('fresh', '100'), NETWORK, NOW, verify)
         self.assertIn('fresh', {identity for identity, _, _ in wedged.records})
         self.assertEqual(digest(DIRECTORY_DOMAIN, {'version': 1}), digest(DIRECTORY_DOMAIN, {'version': 1}))
+
+ETH = 'evm:' + 'ab' * 32 + ':1:native'
+TOKEN = 'evm:' + 'ab' * 32 + ':1:0x' + '11' * 20
+BTX = 'btx:' + NETWORK + ':0:native'
+LTC = 'ltc:' + 'cd' * 32 + ':0:native'
+
+
+class DirectoryPolicyTest(unittest.TestCase):
+    def test_whole_coin_units_and_old_evm_reference_rejected(self):
+        self.assertEqual(coin_atoms(BTX), 10 ** 8)
+        self.assertEqual(coin_atoms('btc:' + '2' * 64 + ':0:native'), 10 ** 8)
+        self.assertEqual(coin_atoms(LTC), 10 ** 8)
+        self.assertEqual(coin_atoms(ETH), 10 ** 18)
+        with self.assertRaises(SwapError):
+            coin_atoms(TOKEN)
+        book = ReferenceBook()
+        old = {'version': 1, 'network': NETWORK, 'identity': 'eth-maker', 'sequence': 1,
+               'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': ETH, 'buy_asset': BTX,
+               'sell_atoms': UNIT, 'buy_atoms': '100'}
+        with self.assertRaises(SwapError) as raised:
+            book.ingest(envelope(old, 'eth-maker'), NETWORK, NOW, verify)
+        self.assertEqual(raised.exception.code, 'REFERENCE_UNIT')
+        self.assertEqual(book.watermarks, {})
+        current = {**old, 'sell_atoms': str(10 ** 18)}
+        body = book.ingest(envelope(current, 'eth-maker'), NETWORK, NOW, verify)
+        self.assertEqual(book.records[('eth-maker', ETH, BTX)]['rate'], 100)
+        self.assertEqual(body['sell_atoms'], str(10 ** 18))
+        btx = {'version': 1, 'network': NETWORK, 'identity': 'btx-maker', 'sequence': 1,
+               'issued_at': NOW, 'expires_at': NOW + 100, 'sell_asset': BTX,
+               'buy_asset': 'btc:' + '2' * 64 + ':0:native', 'sell_atoms': UNIT, 'buy_atoms': '100'}
+        self.assertEqual(book.ingest(envelope(btx, 'btx-maker'), NETWORK, NOW, verify)['sell_atoms'], UNIT)
+
+    def test_source_share_survives_reconnect_and_keeps_watermark(self):
+        book = DirectoryBook()
+        for index in range(MAX_PER_SOURCE):
+            book.ingest(directory(f'a{index}', endpoint=f'a{index}.example:8333'), NETWORK, NOW, verify, source='group-a')
+        with self.assertRaises(SwapError):
+            book.ingest(directory('a-extra', endpoint='extra.example:8333'), NETWORK, NOW, verify, source='group-a')
+        book.ingest(directory('from-b', endpoint='b.example:8333'), NETWORK, NOW, verify, source='group-b')
+        self.assertIn('from-b', book.records)
+        calls = []
+        def counting(identity, signature, message):
+            calls.append(identity)
+            return verify(identity, signature, message)
+        self.assertIsNone(book.ingest(directory('a0', endpoint='a0.example:8333'), NETWORK, NOW, counting, source='group-a'))
+        self.assertEqual(calls, [])
+
+    def test_full_cache_evicts_a_remote_share_and_reserves_local(self):
+        book = DirectoryBook()
+        for source in ('a', 'b', 'c', 'd'):
+            for index in range(MAX_PER_SOURCE):
+                book.ingest(directory(source + str(index), endpoint=f'{source}{index}.example:8333'),
+                            NETWORK, NOW, verify, source='group-' + source)
+        self.assertEqual(len(book.records), MAX_DIRECTORY)
+        before = set(book.records)
+        book.ingest(directory('newcomer', endpoint='new.example:8333'), NETWORK, NOW, verify, source='group-e')
+        gone = before - set(book.records)
+        self.assertEqual(len(gone), 1)
+        victim = gone.pop()
+        self.assertTrue(victim.startswith('a'))
+        self.assertEqual(book.watermarks[victim]['sequence'], 1)
+        self.assertNotIn(victim, book.records)
+        self.assertIsNone(book.ingest(directory(victim, endpoint=victim + '.example:8333'), NETWORK, NOW, verify, source='group-a'))
+        book.ingest(directory('self', endpoint='self.example:8333'), NETWORK, NOW, verify, source='local', local=True)
+        self.assertTrue(book.records['self']['local'])
+        with self.assertRaises(SwapError):
+            book.ingest(directory('self-2', sequence=1, endpoint='self2.example:8333'), NETWORK, NOW, verify, local=True)
+
+    def test_invalid_higher_sequence_does_not_poison_the_watermark(self):
+        book = DirectoryBook()
+        book.ingest(directory('node-a'), NETWORK, NOW, verify)
+        bad = directory('node-a', sequence=2)
+        bad['signature'] = 'bad'
+        with self.assertRaises(SwapError):
+            book.ingest(bad, NETWORK, NOW, verify)
+        self.assertEqual(book.watermarks['node-a']['sequence'], 1)
+        self.assertEqual(book.ingest(directory('node-a', sequence=2), NETWORK, NOW, verify)['sequence'], 2)
+
+    def test_equal_sequence_migration_stays_rejected(self):
+        book = DirectoryBook({'node-a': {'sequence': 1, 'expires_at': NOW + 100}})
+        self.assertIsNone(book.ingest(directory('node-a'), NETWORK, NOW, verify))
+        self.assertNotIn('node-a', book.records)
+        self.assertEqual(book.ingest(directory('node-a', sequence=2), NETWORK, NOW, verify)['sequence'], 2)
+
+    def test_verification_budget(self):
+        budget = VerificationBudget()
+        for _ in range(32):
+            budget.charge('source-a', NOW)
+        with self.assertRaises(SwapError):
+            budget.charge('source-a', NOW)
+        for step in range(1, 4):
+            for _ in range(32):
+                budget.charge('source-a', NOW + 15 * step)
+        with self.assertRaises(SwapError):
+            budget.charge('source-a', NOW + 45)
+        other = VerificationBudget()
+        for source in range(4):
+            for _ in range(32):
+                other.charge(f's{source}', NOW)
+        with self.assertRaises(SwapError):
+            other.charge('overflow', NOW)
+        wide = VerificationBudget()
+        wide.sources = {f'g{source}': [NOW] for source in range(1024)}
+        with self.assertRaises(SwapError):
+            wide.charge('g-extra', NOW)
+        wide.charge('later', NOW + 60)
 
 if __name__ == '__main__':
     unittest.main()

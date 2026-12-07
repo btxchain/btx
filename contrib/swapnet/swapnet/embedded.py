@@ -33,7 +33,7 @@ NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','ge
  'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
  'decodescript','decodepsbt','decoderawtransaction','createpsbt','finalizepsbt','sendrawtransaction','testmempoolaccept',
  'listwallets','getwalletinfo','getnewaddress','getaddressinfo','listunspent','listlockunspent','lockunspent','gettransaction','listtransactions',
- 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_import_htlc','_swapnet_connect_peer','_shared_p2p'})
+ 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
 
 class Host:
     def __init__(self,config_json,core_call,send):
@@ -88,6 +88,8 @@ class Host:
                              directory_url=directory_url,
                              directory_endpoint=directory_endpoint,
                              connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
+                             note_candidate=lambda endpoint:self.native('_swapnet_note_candidate',endpoint),
+                             peer_group=lambda peer:self.native('_swapnet_peer_group',str(peer)),
                              setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
                              shared_core=lambda op,body:self.native('_shared_p2p',op,body))
         # btxd refuses native RPC until this host is built (RPC warmup), so

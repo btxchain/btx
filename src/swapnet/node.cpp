@@ -18,9 +18,12 @@
 #include <logging.h>
 #include <random.h>
 #include <banman.h>
+#include <hash.h>
 #include <net.h>
 #include <netbase.h>
+#include <netgroup.h>
 #include <shared_p2p/runtime.h>
+#include <swapnet/directory_candidates.h>
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -96,7 +99,8 @@ const std::set<std::string> NATIVE_METHODS={
  "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress",
  "decodescript","decodepsbt","decoderawtransaction","createpsbt","finalizepsbt","sendrawtransaction","testmempoolaccept",
  "listwallets","getwalletinfo","getnewaddress","getaddressinfo","listunspent","listlockunspent","lockunspent","gettransaction","listtransactions",
- "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_shared_p2p"};
+ "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_swapnet_note_candidate","_swapnet_peer_group","_shared_p2p"};
+swapnet::DirectoryCandidates g_directory_candidates;
 std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std::string& method,const std::string& params) {
     if (!NATIVE_METHODS.count(method)||params.size()>4*1024*1024) throw std::runtime_error("Native request rejected");
     JSONRPCRequest r; r.context=&node; r.strMethod=method; r.authUser="__swapnet_internal__";
@@ -121,15 +125,7 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         if (node.banman && (node.banman->IsBanned(*addr) || node.banman->IsDiscouraged(*addr))) {
             throw std::runtime_error("Endpoint is not dialable");
         }
-        if (node.connman) {
-            std::vector<CNodeStats> stats;
-            node.connman->GetNodeStats(stats);
-            int manual = 0;
-            for (const auto& one : stats) {
-                if (one.m_conn_type == ConnectionType::MANUAL) ++manual;
-            }
-            if (manual >= 8) throw std::runtime_error("Directory connection limit");
-        }
+        // Owner invitations only. Directory discovery does not call this.
         r.strMethod="addnode";
         r.params=UniValue(UniValue::VARR);
         r.params.push_back(endpoint);
@@ -137,6 +133,47 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         auto text=tableRPC.execute(r).write();
         if (text.size()>4*1024*1024) throw std::runtime_error("Native result exceeds bound");
         return text;
+    }
+    if (method=="_swapnet_note_candidate") {
+        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid candidate");
+        const std::string endpoint=r.params[0].get_str();
+        std::string host;
+        uint16_t port{0};
+        if (!SplitHostPort(endpoint, port, host) || port == 0 || port != Params().GetDefaultPort())
+            throw std::runtime_error("Endpoint is not dialable");
+        const auto addr = LookupHost(host, /*fAllowLookup=*/false);
+        if (!addr || !addr->IsRoutable()) throw std::runtime_error("Endpoint is not dialable");
+        if (node.banman && (node.banman->IsBanned(*addr) || node.banman->IsDiscouraged(*addr)))
+            throw std::runtime_error("Endpoint is not dialable");
+        std::vector<unsigned char> group = node.connman ? node.connman->GetGroup(*addr) : std::vector<unsigned char>{};
+        HashWriter writer{};
+        writer << std::string("BTX/SWAPNET/DEST-GROUP/1");
+        writer << group;
+        const bool queued = g_directory_candidates.Admit(endpoint, writer.GetHash().ToString(), "directory",
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+        UniValue out(UniValue::VOBJ);
+        out.pushKV("queued", queued);
+        out.pushKV("dialed", false);
+        return out.write();
+    }
+    if (method=="_swapnet_peer_group") {
+        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid peer");
+        std::int64_t id{0};
+        if (!ParseInt64(r.params[0].get_str(), &id)) throw std::runtime_error("Invalid peer");
+        std::string group = "unattributed";
+        if (node.connman) {
+            node.connman->ForNode(static_cast<NodeId>(id), [&](CNode* peer) {
+                const auto bytes = node.connman->GetGroup(peer->addr);
+                HashWriter writer{};
+                writer << std::string("BTX/SWAPNET/SOURCE-GROUP/1");
+                writer << bytes;
+                group = writer.GetHash().ToString();
+                return true;
+            });
+        }
+        UniValue out(UniValue::VOBJ);
+        out.pushKV("group", group);
+        return out.write();
     }
     if (method=="_shared_p2p") {
         if (!wallet.empty() || r.params.size()!=2 || !r.params[0].isStr() || !r.params[1].isObject())

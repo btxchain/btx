@@ -78,3 +78,53 @@ def test_filtered_pair_reference_keeps_distinct_provider_and_directory_rules(mar
     assert reference(market, **query) == [expected_pair(BTX, BTC, 3, '101')]
     assert reference(market) == [expected_pair(BTX, BTC, 3, '101')]
     assert reference(market, sell_asset=BTC, buy_asset=BTX) == []
+
+
+def test_token_sell_offer_does_not_vote(market):
+    token = 'evm:' + 'ab' * 32 + ':1:0x' + '11' * 20
+    add_offers(market, token, BTX, [('token-1', 1, 100), ('token-2', 1, 100), ('token-3', 1, 100)])
+    assert reference(market, sell_asset=token, buy_asset=BTX) == []
+    assert reference(market) == []
+
+
+def test_restored_directory_row_does_not_dial(tmp_path):
+    from swapnet.directory import directory_message
+    identity = Identity('dir-keeper')
+    noted = []
+    endpoint = '8.8.8.8:8333'
+
+    def open_app():
+        return Application(
+            Store(tmp_path / 'state.sqlite'), NETWORK, identity, None, {},
+            lambda *args: pytest.fail('restore must not send'),
+            clock=lambda: NOW,
+            connect_peer=lambda value: pytest.fail('directory must not open a manual connection'),
+            note_candidate=lambda value: noted.append(value),
+        )
+
+    app = open_app()
+    try:
+        body = {'version': 1, 'network': NETWORK, 'identity': identity.address(), 'sequence': 1,
+                'issued_at': NOW, 'expires_at': NOW + 100, 'endpoint': endpoint, 'url': ''}
+        envelope = {'body': body, 'signature': identity.sign(directory_message(body))}
+        before = app._directory_snapshot(app.directory_book)
+        assert app.directory_book.ingest(envelope, NETWORK, NOW, identity.verify, source='group-a')['endpoint'] == endpoint
+        app._save_directory_delta('directory', app.directory_book, before)
+        app._maybe_dial(endpoint)
+        assert noted == [endpoint]
+    finally:
+        app.close()
+    noted.clear()
+    restored = open_app()
+    try:
+        assert noted == []
+        assert restored.directory_book.records[identity.address()]['endpoint'] == endpoint
+        assert restored.directory_book.records[identity.address()]['source'] == 'group-a'
+        assert restored._reserve_publication_sequence('directory', identity.address()) == 2
+    finally:
+        restored.close()
+    reopened = open_app()
+    try:
+        assert reopened._reserve_publication_sequence('directory', identity.address()) == 3
+    finally:
+        reopened.close()

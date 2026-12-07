@@ -6,6 +6,7 @@ the median of at least three live rates that sit within a factor of two of
 that median. One identity has one vote. The number is not an executable quote
 and it does not spend.
 """
+import hashlib
 import ipaddress
 from .assets import Asset
 from .canonical import atoms, digest, exact_fields, integer
@@ -144,10 +145,19 @@ def _signed_body(envelope, network, now, domain, fields, verify):
     require(verify(body['identity'], signature, message) is True, 'BAD_SIGNATURE', 'Directory signature rejected')
     return body
 
-def rate_for_unit(sell_atoms, buy_atoms):
+def coin_atoms(asset_id):
+    """Atoms in one coin. BTX, BTC and LTC use 10**8. Native EVM uses 10**18 wei.
+    An ERC-20 id does not state its decimals, so it has no per-coin unit."""
+    asset = Asset.parse(asset_id)
+    if asset.family != 'evm':
+        return int(UNIT)
+    require(asset.token == 'native', 'REFERENCE_UNIT', 'An ERC-20 asset id does not state its decimals')
+    return 10 ** 18
+
+def rate_for_unit(sell_atoms, buy_atoms, coin=int(UNIT)):
     sell = atoms(sell_atoms, positive=True)
     buy = atoms(buy_atoms, positive=True)
-    return buy * int(UNIT) // sell
+    return buy * coin // sell
 
 def agreeing_cluster(values):
     """Rates within a factor of two of their lower median. Empty when fewer than three remain."""
@@ -169,11 +179,10 @@ def agreeing_median(values):
         return None
     return kept[(len(kept) - 1) // 2]
 
-def representative_rate(tiers):
+def representative_rate(tiers, coin=int(UNIT)):
     """Rate of the tier closest to one coin, when that tier is within a factor of two of one coin."""
     if type(tiers) is not list or not tiers:
         return None
-    unit = int(UNIT)
     chosen = None
     distance = None
     for tier in tiers:
@@ -181,16 +190,89 @@ def representative_rate(tiers):
             continue
         try:
             sell = atoms(tier.get('sell_atoms'), positive=True)
-            rate = rate_for_unit(tier.get('sell_atoms'), tier.get('buy_atoms'))
+            rate = rate_for_unit(tier.get('sell_atoms'), tier.get('buy_atoms'), coin)
         except SwapError:
             continue
-        if sell * 2 < unit or unit * 2 < sell:
+        if sell * 2 < coin or coin * 2 < sell:
             continue
-        gap = abs(sell - unit)
+        gap = abs(sell - coin)
         if distance is None or gap < distance:
             distance = gap
             chosen = rate
     return chosen
+
+MAX_PER_SOURCE = 512
+MAX_WATERMARKS = 8192
+LOCAL_SOURCE = 'local'
+
+def admission_rank(key):
+    raw = key if type(key) is str else '\n'.join(str(part) for part in key)
+    return hashlib.sha256(b'BTX/SWAPNET/DIRECTORY-RANK/1\x00' + raw.encode('utf-8')).hexdigest()
+
+def evict_key(records, incoming_source):
+    """Replace a remote row from the most crowded source. None when only local rows remain."""
+    counts = {}
+    for row in records.values():
+        if row.get('local'):
+            continue
+        source = row.get('source') or 'unattributed'
+        counts[source] = counts.get(source, 0) + 1
+    if not counts:
+        return None
+    largest = max(counts.values())
+    incoming = counts.get(incoming_source, 0)
+    crowded = [source for source, count in counts.items() if count == largest and count > incoming]
+    if not crowded:
+        crowded = [source for source, count in counts.items() if count == largest]
+    source = sorted(crowded)[0]
+    ranked = sorted(
+        ((row.get('rank', ''), key) for key, row in records.items()
+         if not row.get('local') and (row.get('source') or 'unattributed') == source))
+    return ranked[0][1]
+
+def make_room(records, watermarks, key, source, local, limit, local_limit, code):
+    if key in records:
+        return
+    require(key in watermarks or len(watermarks) < MAX_WATERMARKS, code, 'Watermark cache is full')
+    if local:
+        owned = sum(1 for row in records.values() if row.get('local'))
+        require(owned < local_limit, code, 'Local directory capacity is full')
+    else:
+        require(_source_live(records, source) < MAX_PER_SOURCE, code, 'Source capacity is full')
+    if len(records) < limit:
+        return
+    victim = evict_key(records, source)
+    require(victim is not None, code, 'Directory cache is full')
+    del records[victim]
+
+def _source_live(records, source):
+    return sum(1 for row in records.values() if not row.get('local') and (row.get('source') or 'unattributed') == source)
+
+class VerificationBudget:
+    """Shared signature budget. Stale and duplicate envelopes never reach it."""
+
+    def __init__(self):
+        self.sources = {}
+        self.global_stamps = []
+
+    def charge(self, source, now):
+        if type(source) is not str or not source or source == LOCAL_SOURCE:
+            source = 'unattributed'
+        self.sources = {key: [stamp for stamp in stamps if now - stamp < 60]
+                        for key, stamps in self.sources.items()}
+        self.sources = {key: stamps for key, stamps in self.sources.items() if stamps}
+        self.global_stamps = [stamp for stamp in self.global_stamps if now - stamp < 60]
+        if source not in self.sources and len(self.sources) >= 1024:
+            require(False, 'VERIFY_BUDGET', 'Verification source table is full')
+        stamps = self.sources.get(source, [])
+        burst = [stamp for stamp in stamps if now - stamp < 15]
+        require(len(stamps) < 128 and len(burst) < 32, 'VERIFY_BUDGET', 'Directory verification budget is spent')
+        global_burst = [stamp for stamp in self.global_stamps if now - stamp < 15]
+        require(len(self.global_stamps) < 512 and len(global_burst) < 128,
+                'VERIFY_BUDGET', 'Directory verification budget is spent')
+        stamps.append(now)
+        self.sources[source] = stamps
+        self.global_stamps.append(now)
 
 class DirectoryBook:
     def __init__(self, watermarks=None):
@@ -203,7 +285,14 @@ class DirectoryBook:
             del self.records[identity]
         _prune_marks(self.watermarks, now)
 
-    def ingest(self, envelope, network, now, verify):
+    def ingest(self, envelope, network, now, verify, source=None, local=False):
+        peeked = envelope.get('body') if type(envelope) is dict else None
+        if type(peeked) is dict and type(peeked.get('identity')) is str and type(peeked.get('sequence')) is int:
+            if peeked['sequence'] <= mark_sequence(self.watermarks.get(peeked['identity'], 0)):
+                return None
+            held = self.records.get(peeked['identity'])
+            if held and held.get('envelope') == envelope:
+                return None
         body = _signed_body(envelope, network, now, DIRECTORY_DOMAIN,
                             {'version', 'network', 'identity', 'sequence', 'issued_at', 'expires_at', 'endpoint', 'url'},
                             verify)
@@ -215,13 +304,26 @@ class DirectoryBook:
         self._prune(now)
         identity = body['identity']
         previous = self.records.get(identity)
-        if body['sequence'] <= mark_sequence(self.watermarks.get(identity, 0)) or (previous and body['sequence'] <= previous['sequence']):
+        if previous and body['sequence'] <= previous['sequence']:
             return None
-        require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
-        require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
-        self.records[identity] = {**body, 'envelope': envelope}
-        self.watermarks[identity] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
+        if source is None and not local:
+            require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
+            require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
+        else:
+            self._make_room(identity, LOCAL_SOURCE if local else source, local, MAX_DIRECTORY, 1)
+        stored = {**body, 'envelope': envelope, 'rank': admission_rank(identity)}
+        if source is not None or local:
+            stored['source'] = LOCAL_SOURCE if local else source
+            stored['local'] = bool(local)
+        self.records[identity] = stored
+        mark = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
+        if source is not None or local:
+            mark['source'] = LOCAL_SOURCE if local else source
+        self.watermarks[identity] = mark
         return body
+
+    def _make_room(self, key, source, local, limit, local_limit):
+        make_room(self.records, self.watermarks, key, source, local, limit, local_limit, 'DIRECTORY_FULL')
 
     def live(self, now, after='', limit=8):
         integer(limit, lo=1, hi=8)
@@ -245,29 +347,45 @@ class ReferenceBook:
             del self.records[key]
         _prune_marks(self.watermarks, now)
 
-    def ingest(self, envelope, network, now, verify):
+    def ingest(self, envelope, network, now, verify, source=None, local=False):
+        peeked = envelope.get('body') if type(envelope) is dict else None
+        if type(peeked) is dict and type(peeked.get('identity')) is str and type(peeked.get('sequence')) is int and type(peeked.get('sell_asset')) is str and type(peeked.get('buy_asset')) is str:
+            mark_key = peeked['identity'] + '\n' + peeked['sell_asset'] + '\n' + peeked['buy_asset']
+            if peeked['sequence'] <= mark_sequence(self.watermarks.get(mark_key, 0)):
+                return None
         body = _signed_body(envelope, network, now, REFERENCE_DOMAIN,
                             {'version', 'network', 'identity', 'sequence', 'issued_at', 'expires_at',
                              'sell_asset', 'buy_asset', 'sell_atoms', 'buy_atoms'},
                             verify)
         sell, buy = Asset.parse(body['sell_asset']), Asset.parse(body['buy_asset'])
         require(sell.id != buy.id and 'btx' in (sell.family, buy.family), 'PAIR', 'Native BTX pair required')
-        require(body['sell_atoms'] == UNIT, 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
+        coin = coin_atoms(sell.id)
+        require(body['sell_atoms'] == str(coin), 'REFERENCE_UNIT', 'A pair reference prices one coin of the sell asset')
         atoms(body['buy_atoms'], positive=True)
         key = (body['identity'], sell.id, buy.id)
         mark_key = body['identity'] + '\n' + sell.id + '\n' + buy.id
         self._prune(now)
         previous = self.records.get(key)
-        if body['sequence'] <= mark_sequence(self.watermarks.get(mark_key, 0)) or (previous and body['sequence'] <= previous['sequence']):
+        if previous and body['sequence'] <= previous['sequence']:
             return None
-        require(previous or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
+        prefix = body['identity'] + '\n'
+        own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
         if mark_key not in self.watermarks:
-            prefix = body['identity'] + '\n'
-            own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
             require(own < MAX_REFERENCES_PER_IDENTITY, 'REFERENCE_FULL', 'Reference cache is full for this identity')
-            require(len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
-        self.records[key] = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms']), 'envelope': envelope}
-        self.watermarks[mark_key] = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
+        if source is None and not local:
+            require(previous or len(self.records) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference cache is full')
+            require(mark_key in self.watermarks or len(self.watermarks) < MAX_REFERENCES, 'REFERENCE_FULL', 'Reference watermark cache is full')
+        else:
+            make_room(self.records, self.watermarks, key, LOCAL_SOURCE if local else source, local, MAX_REFERENCES, 8, 'REFERENCE_FULL')
+        stored = {**body, 'rate': rate_for_unit(body['sell_atoms'], body['buy_atoms'], coin), 'envelope': envelope, 'rank': admission_rank(mark_key)}
+        if source is not None or local:
+            stored['source'] = LOCAL_SOURCE if local else source
+            stored['local'] = bool(local)
+        self.records[key] = stored
+        mark = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
+        if source is not None or local:
+            mark['source'] = LOCAL_SOURCE if local else source
+        self.watermarks[mark_key] = mark
         return body
 
     def live(self, now, after='', limit=8):
