@@ -968,13 +968,20 @@ def cmd_generate(sock: str, args: list[str]) -> None:
     opts: dict[str, Any] = {"max_new_tokens": 32}
     rest = args[1:]
     if rest and not rest[0].startswith("--"):
-        maybe = _loads_maybe(rest[0])
-        if isinstance(maybe, dict):
-            opts.update(maybe)
-            rest = rest[1:]
+        operand = rest[0]
+        stripped = operand.strip()
+        options = None
+        if stripped.startswith("{"):
+            try:
+                options = json.loads(stripped)
+            except json.JSONDecodeError:
+                # A positional prompt can start with a literal brace.
+                pass
+        if isinstance(options, dict):
+            opts.update(options)
         else:
-            opts["prompt"] = rest[0]
-            rest = rest[1:]
+            opts["prompt"] = operand
+        rest = rest[1:]
     i = 0
     while i < len(rest):
         if rest[i] == "--max-new-tokens" and i + 1 < len(rest):
