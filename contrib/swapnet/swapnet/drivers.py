@@ -109,7 +109,8 @@ class UTXODriver:
         target={'btc':600,'ltc':150}.get(self.family,90)
         fastest,slowest=target//2,target*2
         return ChainClock(self.family,height,header.get('mediantime',header['time']),now,
-                          fastest,slowest,now-header['time']>max(7200,target*12),behind)
+                          fastest,slowest,now-header['time']>max(7200,target*12),behind,
+                          tip_time=header['time'])
     def inventory(self):
         self.adapter.check_chain()
         coins=self.wallet('listunspent',self.confirmations,9999999)
