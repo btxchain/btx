@@ -1874,7 +1874,7 @@ def cmd_bounty_draft(sock: str, args: list[str]) -> None:
 def cmd_watch_scan(sock: str, args: list[str]) -> None:
     params: list[Any] = []
     if args:
-        params = [args[0]]
+        params = [_caller_path(args[0])]
     _print(rpc(sock, "scanmodelwatch", params), "scanmodelwatch")
 
 
