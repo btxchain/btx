@@ -26,7 +26,7 @@ def chain_read(method, *params):
         return {'transactionHash': TX_HASH, 'status': '0x1', 'blockNumber': '0x1',
                 'blockHash': BLOCK, 'contractAddress': CONTRACT}
     if method == 'eth_getStorageAt':
-        assert params == (CONTRACT, '0x0', '0x1')
+        assert params == (CONTRACT, '0x2', '0x1')
         return '0x' + '00' * 32
     assert method == 'eth_getBlockByNumber' and params in [('0x1', False), ('finalized', False)]
     return {'number': '0x1', 'hash': BLOCK}

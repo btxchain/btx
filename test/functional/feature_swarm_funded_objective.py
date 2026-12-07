@@ -136,6 +136,8 @@ class SwarmFundedObjectiveTest(BitcoinTestFramework):
         pending = funder.getmodelfundingsettlement(txid, expectation, claim_txid)
         assert_equal(pending["settled"], False)
         assert_equal(pending["paid_atoms"], "0")
+        # The broadcast claim already reveals the preimage.
+        assert_equal(pending["claim_preimage"], secret.hex())
         expectation["settlement_blockhash"] = mine()
         receipt = funder.getmodelfundingsettlement(txid, expectation, claim_txid)
         assert_equal(receipt["state"], "CLAIMED")
@@ -144,6 +146,7 @@ class SwarmFundedObjectiveTest(BitcoinTestFramework):
         assert_equal(receipt["fee_atoms"], str(settlement_fee))
         assert_equal(Decimal(str(worker.getreceivedbyaddress(destination))), Decimal(amount - settlement_fee) / 100_000_000)
         assert_equal(receipt["release_qualified"], False)
+        assert_equal(receipt["claim_preimage"], secret.hex())
         receipts.append(receipt)
         assert_raises_rpc_error(-8, "SETTLEMENT_MISMATCH", funder.getmodelfundingsettlement, txid,
                                 dict(expectation, destination=funder.getnewaddress()), claim_txid)
@@ -197,6 +200,7 @@ class SwarmFundedObjectiveTest(BitcoinTestFramework):
             refund_receipt = funder.getmodelfundingsettlement(rtxid,
                 dict(refund_quote, destination=refund_destination, max_settlement_fee_atoms=str(settlement_fee)), refund_txid)
             assert_equal(refund_receipt["state"], "REFUNDED")
+            assert "claim_preimage" not in refund_receipt
             assert_equal(refund_receipt["paid_atoms"], str(amount - settlement_fee))
             assert_equal(Decimal(str(funder.getreceivedbyaddress(refund_destination))), Decimal(amount - settlement_fee) / 100_000_000)
             receipts.append(refund_receipt)

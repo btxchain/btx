@@ -39,3 +39,27 @@ def test_restored_btx_unspent_lock_needs_no_history(pair):
  c,d,h=restored_btx(pair,'missing');h.add(TXID,0);c.tick_one(pair.sid);c.tick_one(pair.sid)
  assert d.funding_calls==0 and h.history_calls==0
  assert pair.state('alice')['refs']['a']=={'txid':TXID,'vout':0}
+
+def _revoke_mandate(p):
+ journal=p.nodes['alice'][1];s=journal.load(p.sid)[1]
+ with journal.store.lock:mid=journal.store.db.execute('SELECT mandate_id FROM reservations WHERE id=?',(s['reservation_id'],)).fetchone()[0]
+ from swapnet.authorization import Principal
+ p.nodes['alice'][2].revoke(Principal('alice',True),mid)
+
+def _expire_authority(p):
+ auth=p.nodes['alice'][2];clock=auth.clock;auth.clock=lambda:clock()+10**7
+
+@pytest.mark.parametrize('lapse',[_revoke_mandate,_expire_authority])
+def test_restored_btx_adopts_its_lock_after_authority_lapses(pair,lapse):
+ c,d,h=restored_btx(pair,'unique');lapse(pair);c.tick_one(pair.sid);c.tick_one(pair.sid)
+ s=pair.state('alice')
+ assert d.funding_calls==0 and s['refs']['a']=={'txid':TXID,'vout':0}
+ assert s['recovery_ready'] and s['funding_broadcast'] and s.get('refund_op')
+ assert not [o for o in pair.nodes['alice'][1].operations(pair.sid) if o['kind']=='fund']
+
+@pytest.mark.parametrize('lapse',[_revoke_mandate,_expire_authority])
+def test_lapsed_authority_still_blocks_new_funding(pair,lapse):
+ c,d,h=restored_btx(pair,'missing',False);lapse(pair)
+ with pytest.raises(SwapError) as error:c.tick_one(pair.sid)
+ assert error.value.code in ('GRANT_REVOKED','MANDATE_REVOKED')
+ assert d.funding_calls==0 and not pair.state('alice')['funding_broadcast']
