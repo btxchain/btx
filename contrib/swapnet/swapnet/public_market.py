@@ -25,6 +25,11 @@ MAX_RECORD = 24576
 MAX_OFFERS = 2048
 MAX_PER_PROVIDER = 64
 MAX_IDENTITIES = 8192
+# Remote shares per source group, as for directory records (MAX_PER_SOURCE).
+# Provider identities are free, so these bound one peer group, not one key.
+MAX_OFFERS_PER_SOURCE = 512
+MAX_IDENTITIES_PER_SOURCE = 2048
+LOCAL_SOURCE = 'local'
 MAX_TIERS = 8
 MAX_SLOTS = 64
 OFFER_FIELDS = {'version','network','provider','offer_id','sequence','issued_at',
@@ -41,6 +46,10 @@ CREATE TABLE IF NOT EXISTS sn_public_sequences(
  provider TEXT NOT NULL, offer_id TEXT NOT NULL, sequence INTEGER NOT NULL,
  record_hash TEXT NOT NULL, expires INTEGER NOT NULL,
  PRIMARY KEY(provider,offer_id));
+CREATE TABLE IF NOT EXISTS sn_public_sources(
+ provider TEXT NOT NULL, offer_id TEXT NOT NULL, source TEXT NOT NULL,
+ PRIMARY KEY(provider,offer_id));
+CREATE INDEX IF NOT EXISTS sn_public_source_group ON sn_public_sources(source);
 CREATE TABLE IF NOT EXISTS sn_public_slots(
  slot_id TEXT PRIMARY KEY, offer_id TEXT NOT NULL, sequence INTEGER NOT NULL,
  tier INTEGER NOT NULL, mandate_id TEXT NOT NULL, principal TEXT NOT NULL,
@@ -164,33 +173,87 @@ def reserved_inventory(db: Any, asset: str, now: int, credit_slot: str | None = 
     return sum(atoms(amount) for slot,amount in rows if slot != credit_slot)
 
 
+def _source_rows(db, table: str, source: str, *, remote_only: bool = False) -> int:
+    sql = (f'SELECT count(*) FROM {table} t JOIN sn_public_sources s '
+           'ON s.provider=t.provider AND s.offer_id=t.offer_id WHERE s.source=?')
+    if remote_only:
+        sql += ' AND t.local=0'
+    return db.execute(sql, (source,)).fetchone()[0]
+
+
+def _evict_offer(db, incoming: str):
+    """Pick a remote offer from the most crowded source, as directory eviction
+    (evict_key) does: a group larger than the incoming one first, otherwise
+    one of the largest. Within the group, the offer that expires first. Local
+    offers are never chosen. None when no remote offer remains."""
+    rows = db.execute("SELECT COALESCE(s.source,'unattributed'),count(*) FROM sn_public_offers o "
+                      'LEFT JOIN sn_public_sources s ON s.provider=o.provider AND s.offer_id=o.offer_id '
+                      "WHERE o.local=0 GROUP BY COALESCE(s.source,'unattributed')").fetchall()
+    if not rows:
+        return None
+    counts = dict(rows)
+    largest = max(counts.values())
+    crowded = [g for g, n in counts.items() if n == largest and n > counts.get(incoming, 0)]
+    if not crowded:
+        crowded = [g for g, n in counts.items() if n == largest]
+    group = sorted(crowded)[0]
+    return db.execute("SELECT o.provider,o.offer_id FROM sn_public_offers o "
+                      'LEFT JOIN sn_public_sources s ON s.provider=o.provider AND s.offer_id=o.offer_id '
+                      "WHERE o.local=0 AND COALESCE(s.source,'unattributed')=? "
+                      'ORDER BY o.expires,o.provider,o.offer_id LIMIT 1', (group,)).fetchone()
+
+
 class PublicMarket:
     def __init__(self, store: Any, journal: Any, network: str, identity: Any):
         self.store, self.journal, self.network, self.identity = store,journal,hex32(network),identity
         with store.lock:
             apply_script(store.db, SCHEMA)
 
-    def ingest(self, envelope: dict, now: int, *, local: bool = False) -> bool:
+    def ingest(self, envelope: dict, now: int, *, local: bool = False, source: str | None = None) -> bool:
         body = validate_offer(envelope,self.network,now,self.identity.verify)
         raw = dumps(envelope); key = (body['provider'],body['offer_id'])
+        if local:
+            source = LOCAL_SOURCE
+        elif type(source) is not str or not source or source == LOCAL_SOURCE:
+            source = 'unattributed'
         fingerprint = digest(DOMAIN+'/RECORD',envelope)
+        readmit = False
         with self.store.transaction() as db:
             old = db.execute('SELECT sequence,record_hash FROM sn_public_sequences WHERE provider=? AND offer_id=?',key).fetchone()
             if old:
                 require(body['sequence'] >= old[0], 'OFFER_REPLAY', 'Older public offer revision')
                 if body['sequence'] == old[0]:
                     require(fingerprint == old[1], 'OFFER_EQUIVOCATION', 'Conflicting equal-sequence offer')
-                    return False
-            else:
+                    if local or db.execute('SELECT 1 FROM sn_public_offers WHERE provider=? AND offer_id=?',key).fetchone():
+                        return False
+                    # A live revision that was dropped from a full catalog may
+                    # return through another peer. Admit it under that peer's
+                    # share, without relaying it again.
+                    readmit = True
+            elif not local:
+                # The node's own offers are bounded by its owner, as the firm
+                # publish path already is. A remote source keeps its own share.
+                require(_source_rows(db,'sn_public_sequences',source) < MAX_IDENTITIES_PER_SOURCE,
+                        'OFFER_SOURCE_LIMIT', 'Public-offer replay share of this source is full')
                 require(db.execute('SELECT count(*) FROM sn_public_sequences').fetchone()[0] < MAX_IDENTITIES,
                         'OFFER_IDENTITY_LIMIT', 'Public-offer replay ledger is full')
             db.execute('DELETE FROM sn_public_offers WHERE expires<=? AND local=0',(now,))
             exists = db.execute('SELECT 1 FROM sn_public_offers WHERE provider=? AND offer_id=?',key).fetchone()
             if not exists:
-                require(db.execute('SELECT count(*) FROM sn_public_offers').fetchone()[0] < MAX_OFFERS,
-                        'OFFER_LIMIT','Public offer catalog is full')
                 require(db.execute('SELECT count(*) FROM sn_public_offers WHERE provider=?',(body['provider'],)).fetchone()[0] < MAX_PER_PROVIDER,
                         'PROVIDER_OFFER_LIMIT','Provider offer quota is full')
+                if not local:
+                    require(_source_rows(db,'sn_public_offers',source,remote_only=True) < MAX_OFFERS_PER_SOURCE,
+                            'OFFER_SOURCE_LIMIT','Public offer share of this source is full')
+                    if db.execute('SELECT count(*) FROM sn_public_offers').fetchone()[0] >= MAX_OFFERS:
+                        victim = _evict_offer(db, source)
+                        require(victim is not None,'OFFER_LIMIT','Public offer catalog is full')
+                        db.execute('DELETE FROM sn_public_offers WHERE provider=? AND offer_id=?',victim)
+            if old is None:
+                db.execute('INSERT OR IGNORE INTO sn_public_sources VALUES(?,?,?)',(*key,source))
+            elif readmit:
+                db.execute('INSERT INTO sn_public_sources VALUES(?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET source=excluded.source',
+                           (*key,source))
             db.execute('INSERT INTO sn_public_sequences VALUES(?,?,?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET sequence=excluded.sequence,record_hash=excluded.record_hash,expires=excluded.expires',
                        (*key,body['sequence'],fingerprint,body['expires_at']))
             db.execute('INSERT INTO sn_public_offers VALUES(?,?,?,?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET sequence=excluded.sequence,expires=excluded.expires,body=excluded.body,local=MAX(local,excluded.local)',
@@ -200,7 +263,7 @@ class PublicMarket:
                 # already bound to a requester keep their original commitments.
                 db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",
                            (body['offer_id'],))
-        return True
+        return not readmit
 
     def publish(self, policy: dict, sizes: list[str], kind: str, slots: int, ttl: int,
                 inventory_atoms: str, now: int, *, offer_id: str | None = None) -> dict:
@@ -261,6 +324,7 @@ class PublicMarket:
                            (provider,oid,seq,digest(DOMAIN+'/RECORD',envelope),body['expires_at']))
                 db.execute('INSERT INTO sn_public_offers VALUES(?,?,?,?,?,1)',
                            (provider,oid,seq,body['expires_at'],dumps(envelope)))
+                db.execute('INSERT OR IGNORE INTO sn_public_sources VALUES(?,?,?)',(provider,oid,LOCAL_SOURCE))
         else:
             self.ingest(envelope,now,local=True)
         return envelope
@@ -383,6 +447,8 @@ class PublicMarket:
             # A watermark outlives every record it can reject. Removing it only
             # after the maximum valid lifetime cannot resurrect an old record.
             db.execute('DELETE FROM sn_public_sequences WHERE expires<?',(now-MAX_TTL,))
+            db.execute('DELETE FROM sn_public_sources WHERE NOT EXISTS (SELECT 1 FROM sn_public_sequences q '
+                       'WHERE q.provider=sn_public_sources.provider AND q.offer_id=sn_public_sources.offer_id)')
 
     def local_capacity(self, now: int) -> dict:
         with self.store.lock:
