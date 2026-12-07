@@ -651,7 +651,9 @@ def _share_token(source: str, where: str) -> str:
     """
     if source == "-":
         text = sys.stdin.read()
-    elif source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source:
+    elif _BTX_URI_PREFIX not in source and (
+        source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source
+    ):
         if not os.path.isfile(_resolve_path(source)):
             _die(f"{where}: no such share card: {source}", 2)
         if not source.lower().endswith(_SHARE_FILE_SUFFIXES):
