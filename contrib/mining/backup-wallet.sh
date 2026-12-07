@@ -49,7 +49,10 @@ esac
 mkdir -p "${BACKUP_DIR}"
 
 timestamp="$(date +%Y%m%d-%H%M%S)"
-stem="${BACKUP_DIR}/${WALLET}-${timestamp}"
+# Keep the wallet's full path for RPC selection and use its final component
+# to name backups within the selected destination.
+wallet_label="${WALLET##*[\\/]}"
+stem="${BACKUP_DIR}/${wallet_label}-${timestamp}"
 # Reserve the name before opening any backup file. The reservation directory
 # sits beside the outputs, so ordinary backups keep their original flat layout.
 base="${stem}"

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -132,6 +133,38 @@ class BackupWalletTest(unittest.TestCase):
                     self.assertTrue(artifact.is_relative_to(output))
                     self.assertEqual(artifact.read_text(), "fixture")
                     self.assertFalse((daemon_cwd / "save here").exists())
+
+    def test_nested_wallet_names_keep_the_exact_rpc_wallet(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            fake = work / "fake-cli"
+            fake.write_text(CLI)
+            fake.chmod(0o755)
+            cli = work / "cli"
+            cli.write_text('#!/bin/sh\n'
+                           '[ "$1" = "-rpcwallet=$EXPECTED_WALLET" ] || exit 65\n'
+                           f'exec {shlex.quote(str(fake))} "$@"\n')
+            cli.chmod(0o755)
+            for wallet in ("teams/miner one", str(work / "external/miner one")):
+                for fmt in ("bundle", "legacy"):
+                    with self.subTest(wallet=wallet, format=fmt), tempfile.TemporaryDirectory(dir=work) as target:
+                        output = Path(target) / "backups"
+                        env = dict(os.environ, EXPECTED_WALLET=wallet, RECORD="selected wallet")
+                        result = subprocess.run(
+                            ["bash", str(SCRIPT), f"--cli={cli}", f"--wallet={wallet}",
+                             f"--backup-dir={output}", f"--format={fmt}"],
+                            env=env, capture_output=True, text=True, timeout=10,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        fields = dict(line.split("=", 1) for line in result.stdout.splitlines())
+                        backup = Path(fields["bundle_dir" if fmt == "bundle" else "wallet_backup"])
+                        self.assertEqual(backup.parent, output)
+                        self.assertTrue(backup.name.startswith("miner one-"), backup)
+                        artifact = backup / "fixture" if fmt == "bundle" else backup
+                        self.assertEqual(artifact.read_text(), "selected wallet")
+                        receipt = Path(fields["bundle_result" if fmt == "bundle" else "checksum"])
+                        self.assertEqual(receipt.parent, output)
+                        self.assertTrue(receipt.read_bytes())
 
     def test_repeated_backups(self):
         for fmt in ("bundle", "legacy"):
