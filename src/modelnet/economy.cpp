@@ -466,7 +466,10 @@ UniValue EconomyReleaseJson(const ModelEconomyEntry& e)
     rel.pushKV("target_atoms", e.campaign.target_atoms);
     rel.pushKV("pledged_atoms", e.campaign.pledged_atoms);
     rel.pushKV("funded_atoms", e.fund.confirmed_known ? e.fund.confirmed_funded_atoms : e.campaign.funded_atoms);
-    rel.pushKV("confirmed_funded_atoms", e.fund.confirmed_funded_atoms);
+    // Without a chain observation the confirmed total is unknown, not zero.
+    // Leave it out instead of printing 0, and say which it is.
+    rel.pushKV("confirmed_known", e.fund.confirmed_known);
+    if (e.fund.confirmed_known) rel.pushKV("confirmed_funded_atoms", e.fund.confirmed_funded_atoms);
     rel.pushKV("pending_funded_atoms", e.fund.pending_funded_atoms);
     rel.pushKV("remaining_atoms", e.remaining_atoms);
     rel.pushKV("value_known", e.value_known);
@@ -633,6 +636,7 @@ void ApplyChainObservationJson(UniValue& card, const UniValue& obs)
                 // Do not paint a miss, or a zero total, as chain-backed funding.
                 rel.pushKV("value_known", false);
             } else {
+            rel.pushKV("confirmed_known", true);
             rel.pushKV("confirmed_funded_atoms", confirmed);
             rel.pushKV("pending_funded_atoms", pending);
             rel.pushKV("funded_atoms", confirmed);

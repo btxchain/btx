@@ -1320,4 +1320,49 @@ BOOST_AUTO_TEST_CASE(release_lists_respect_local_hide_without_changing_campaigns
     check(false);
 }
 
+BOOST_AUTO_TEST_CASE(econ_unknown_funding_is_not_printed_as_zero)
+{
+    // A campaign card without a chain observation must not show a confirmed
+    // total of 0: the helper has no observation, so the total is unknown.
+    using namespace modelnet;
+    SearchHit h;
+    h.rec.display_name = "Unobserved";
+    ReleaseCampaign c;
+    c.release_id.data[0] = 7;
+    c.model_id.data[0] = 8;
+    c.target_atoms = 500 * COIN_ATOMS;
+    FundingObservation f; // confirmed_known stays false
+    UniValue j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_REQUIRE(j.exists("confirmed_known"));
+    BOOST_CHECK(!j["confirmed_known"].get_bool());
+    BOOST_CHECK(!j.exists("confirmed_funded_atoms"));
+    BOOST_CHECK(!j["value_known"].get_bool());
+
+    f.confirmed_known = true;
+    f.confirmed_funded_atoms = 0;
+    f.funding_source = "CHAIN_OBSERVATION";
+    j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_CHECK(j["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(j["confirmed_funded_atoms"].getInt<int64_t>(), 0);
+
+    f.confirmed_funded_atoms = 200 * COIN_ATOMS;
+    j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_CHECK(j["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(j["confirmed_funded_atoms"].getInt<int64_t>(), 200 * COIN_ATOMS);
+
+    // A chain observation joined onto a card from a peer marks it known.
+    UniValue card(UniValue::VOBJ);
+    UniValue rel(UniValue::VOBJ);
+    rel.pushKV("target_atoms", 500 * COIN_ATOMS);
+    rel.pushKV("confirmed_known", false);
+    card.pushKV("release", rel);
+    UniValue obs(UniValue::VOBJ);
+    obs.pushKV("funding_source", "CHAIN_OBSERVATION");
+    obs.pushKV("confirmed_known", true);
+    obs.pushKV("confirmed_funded_atoms", 100 * COIN_ATOMS);
+    ApplyChainObservationJson(card, obs);
+    BOOST_CHECK(card["release"]["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(card["release"]["confirmed_funded_atoms"].getInt<int64_t>(), 100 * COIN_ATOMS);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
