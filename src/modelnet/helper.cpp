@@ -4127,6 +4127,10 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         q.scope = SearchScope::LOCAL;
         auto hits = g_search_idx.Search(q, ConnNowMs());
+        // Search() applied offset and limit to every row. Whether more follow is
+        // decided before rows are hidden below: the peer's next offset counts the
+        // unfiltered rows, and a short page would stop its pager on this page.
+        const bool truncated = static_cast<int>(hits.size()) >= q.limit;
         // IngestCatalogIntoSearch adds every local catalog row to the index
         // with no peer filter. A peer may only see the rows PeerMayListModel
         // allows, as the availability and ext/resolve routes already enforce.
@@ -4153,8 +4157,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                            }),
                        hits.end());
         }
-        UniValue o = SearchResponseJson(qid.empty() ? NewSearchQueryId() : qid, "local", hits,
-                                         static_cast<int>(hits.size()) >= q.limit);
+        UniValue o = SearchResponseJson(qid.empty() ? NewSearchQueryId() : qid, "local", hits, truncated);
         o.pushKV("ttl_remaining", std::max(0, ttl - 1));
         o.pushKV("forward", ShouldForwardSearch(ttl - 1, 1));
         o.pushKV("authoritative", false);
