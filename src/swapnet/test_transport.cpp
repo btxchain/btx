@@ -121,7 +121,54 @@ static void test_full_peer_queue_leaves_shared_budget() {
     assert(transport.Receive(4, "swprov", frame, 1000));
 }
 
+static void test_hello_reminders_until_peer_progress()
+{
+    const std::string network(64, 'a');
+    const std::string hello = "2:" + network;
+    Transport transport(network);
+
+    // Wait for ordinary application traffic before assuming the other side is ready.
+    transport.PeerReady(1, 1000);
+    assert(transport.TakeOutbound()->command == "swhello");
+    assert(transport.Receive(1, "swhello", hello, 1100));
+    assert(transport.TakeOutbound()->command == "swhello");
+    transport.RetryHellos(6099);
+    assert(!transport.TakeOutbound());
+    transport.RetryHellos(6100);
+    const auto reminder = transport.TakeOutbound();
+    assert(reminder && reminder->command == "swhello" && reminder->payload == hello);
+
+    assert(transport.Receive(1, "swget", R"({"after":"","limit":2})", 6300));
+    assert(transport.TakeInbound()->command == "swget");
+    assert(!transport.Receive(1, "swhello", hello, 7000));
+    transport.RetryHellos(11100);
+    assert(!transport.TakeOutbound());
+    assert(transport.GetStats().admitted == 1);
+
+    transport.PeerReady(2, 12000);
+    assert(transport.TakeOutbound());
+    assert(transport.Receive(2, "swhello", hello, 12100));
+    assert(transport.TakeOutbound());
+    for (std::int64_t now : {17100, 22100}) {
+        transport.RetryHellos(now);
+        const auto frame = transport.TakeOutbound();
+        assert(frame && frame->peer == 2 && frame->command == "swhello");
+    }
+    transport.RetryHellos(27100);
+    assert(!transport.TakeOutbound());
+
+    transport.PeerClosed(2);
+    transport.PeerReady(3, 28000);
+    assert(transport.TakeOutbound());
+    assert(transport.Receive(3, "swhello", hello, 28100));
+    assert(transport.TakeOutbound());
+    transport.PeerClosed(3);
+    transport.RetryHellos(33100);
+    assert(!transport.TakeOutbound());
+}
+
 int main() {
+    test_hello_reminders_until_peer_progress();
     const std::string network(64,'a');Transport t(network);
     assert(t.GetStats().enabled);t.PeerReady(1,1000);
     assert(t.TakeOutbound()->payload=="2:"+network);
