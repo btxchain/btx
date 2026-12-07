@@ -4,9 +4,11 @@ inventory only. No successful result here is labelled a funded-chain test.
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from swapnet.store import Store
 from swapnet.market_application import Application
 from swapnet.authorization import Principal
+from swapnet.canonical import dumps
 from swapnet.policy import Mandate
 from swapnet.errors import SwapError
 from test_public_market import Identity,NETWORK,BTX,BTC,NOW
@@ -75,5 +77,80 @@ class ApplicationTest(unittest.TestCase):
         result=self.apps[1].rpc(self.owner,'getswapquotes',{'request_id':r['request_id']})
         self.assertEqual(result['quotes'],[]);self.assertEqual(result['declined']['code'],'MODE_DISABLED')
         self.assertTrue(self.apps[0].participation.info()['existing_obligations_recovery_enabled'])
+
+    def test_firm_slot_verifier_refusal_releases_unquoted_capacity(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        params = {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0}
+        slot_query = 'SELECT slot_id,state,rfq_id,requester,quote_id FROM sn_public_slots WHERE offer_id=?'
+        slot_params = (offer['offer_id'],)
+        original, = maker.store.db.execute(slot_query, slot_params).fetchall()
+        self.assertEqual(original[1:], ('available', None, None, None))
+
+        with patch.object(maker.drivers[BTC], 'ready', side_effect=SwapError('CHAIN_SYNC', 'Verifier is syncing')):
+            first = taker.rpc(self.owner, 'requestpublicswapquote', params)['request_id']
+            self.pump()
+        refused = taker.rpc(self.owner, 'getswapquotes', {'request_id': first})
+        self.assertEqual(refused['quotes'], [])
+        self.assertEqual(refused['declined']['code'], 'CHAIN_SYNC')
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 0)
+        after_refusal, = maker.store.db.execute(slot_query, slot_params).fetchall()
+
+        state_path = Path(self.tmp.name) / '0' / 'state.sqlite'
+        maker.close()
+        maker = self.apps[0] = Application(Store(state_path), NETWORK, maker.identity, None,
+                                           maker.drivers, maker.send, clock=lambda: self.now)
+        self.assertEqual(maker.store.db.execute(slot_query, slot_params).fetchall(), [after_refusal])
+        maker.peer_connected(1)
+        maker.on_message(1, 'swcap', dumps({'version': 1, 'network': NETWORK, 'public_offers': 1}).decode())
+        self.messages.clear()  # The taker already has the offer; omit unrelated catch-up traffic.
+        second = taker.rpc(self.owner, 'requestpublicswapquote', params)['request_id']
+        self.assertNotEqual(second, first)
+        _, _, command, raw = next(message for message in self.messages if message[2] == 'sworeq')
+        self.pump()
+        accepted = taker.rpc(self.owner, 'getswapquotes', {'request_id': second})
+        self.assertNotIn('declined', accepted, f'After reopen: {accepted}, previous slot={after_refusal}')
+        quote, = accepted['quotes']
+        self.assertEqual(quote['minimum_receive_atoms'], '197')
+        self.assertEqual(after_refusal, original)
+        held, = maker.store.db.execute(slot_query, slot_params).fetchall()
+        self.assertEqual((held[0], held[1], held[2], held[4]), (original[0], 'quoted', second, quote['id']))
+
+        with patch.object(maker.drivers[BTC], 'ready', side_effect=SwapError('CHAIN_SYNC', 'Verifier is syncing')):
+            maker.on_message(1, command, raw)
+        self.assertEqual(maker.store.db.execute(slot_query, slot_params).fetchall(), [held])
+        self.assertEqual(maker.store.db.execute('SELECT rfq FROM maker_quotes').fetchall(), [(second,)])
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM sn_operations').fetchone()[0], 0)
+
+    def test_firm_slot_verifier_refusal_preserves_durable_unsigned_quote(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        params = {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0}
+        request = taker.rpc(self.owner, 'requestpublicswapquote', params)['request_id']
+        _, _, command, raw = next(message for message in self.messages if message[2] == 'sworeq')
+        self.messages.clear()
+        with patch.object(maker.maker, 'sign', side_effect=RuntimeError('fixture signing interruption')):
+            with self.assertRaisesRegex(RuntimeError, 'fixture signing interruption'):
+                maker.on_message(1, command, raw)
+
+        slot_query = 'SELECT slot_id,state,rfq_id,quote_id FROM sn_public_slots WHERE rfq_id=?'
+        allocated, = maker.store.db.execute(slot_query, (request,)).fetchall()
+        self.assertEqual(allocated[1:], ('allocating', request, None))
+        quote_query = 'SELECT body,signature FROM maker_quotes WHERE rfq=?'
+        unsigned, = maker.store.db.execute(quote_query, (request,)).fetchall()
+        self.assertIsNone(unsigned[1])
+        with patch.object(maker.drivers[BTC], 'ready', side_effect=SwapError('CHAIN_SYNC', 'Verifier is syncing')):
+            maker.on_message(1, command, raw)
+        self.assertEqual(maker.store.db.execute(slot_query, (request,)).fetchall(), [allocated])
+        self.assertEqual(maker.store.db.execute(quote_query, (request,)).fetchall(), [unsigned])
+
+        maker.on_message(1, command, raw)
+        self.pump()
+        recovered, = taker.rpc(self.owner, 'getswapquotes', {'request_id': request})['quotes']
+        signed, = maker.store.db.execute(quote_query, (request,)).fetchall()
+        self.assertEqual(signed[0], unsigned[0])
+        self.assertIsNotNone(signed[1])
+        self.assertEqual(maker.store.db.execute(slot_query, (request,)).fetchall(),
+                         [(allocated[0], 'quoted', request, recovered['id'])])
 
 if __name__=='__main__':unittest.main()
