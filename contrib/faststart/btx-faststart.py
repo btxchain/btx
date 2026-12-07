@@ -427,6 +427,16 @@ def download_snapshot(url: str, destination: Path, expected_sha256: str | None) 
         raise ValueError(
             f"Snapshot destination must not contain parent-directory components: {destination}"
         )
+    if expected_sha256 and not destination.is_symlink() and destination.is_file():
+        try:
+            cached_sha256 = sha256_file(destination)
+        except OSError:
+            cached_sha256 = None
+        if cached_sha256 == expected_sha256.lower():
+            print(f"reusing verified snapshot: {destination}")
+            return destination
+
+    print(f"downloading snapshot: {url}")
     ensure_parent(destination)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=destination.name + ".", suffix=".partial", dir=str(destination.parent))
     tmp_path = Path(tmp_name)
@@ -454,6 +464,7 @@ def download_snapshot(url: str, destination: Path, expected_sha256: str | None) 
                 f"Snapshot SHA256 mismatch for {url}: expected {expected_sha256}, got {actual_sha256}"
             )
         tmp_path.replace(destination)
+        print(f"snapshot saved to: {destination}")
         return destination
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -889,9 +900,7 @@ def main(argv: list[str]) -> int:
         )
         verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
 
-    print(f"downloading snapshot: {snapshot_url}")
     download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
-    print(f"snapshot saved to: {snapshot_path}")
 
     if args.snapshot_url:
         wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)
