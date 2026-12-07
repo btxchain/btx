@@ -1,8 +1,10 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import pytest
 from swapnet.journal import Journal
 from swapnet.recovery import export_bundle
 from swapnet.store import Store
@@ -21,13 +23,42 @@ def bundle(tmp_path):
 def run(*args,stdin=PASSWORD+'\n'):
     return subprocess.run([sys.executable,str(TOOL),*args],input=stdin,capture_output=True,text=True,timeout=120)
 
-def test_documented_restore_command(tmp_path):
+@pytest.mark.parametrize('precreated', [False, True])
+def test_documented_restore_command(tmp_path, precreated):
     dest=tmp_path/'node'/'swapnet'
+    if precreated:
+        dest.mkdir(mode=0o700,parents=True)
     r=run('--bundle',bundle(tmp_path),'--destination',str(dest),'--genesis',NET,'--confirm-node-stopped')
     assert r.returncode==0,r.stderr
     assert json.loads(r.stdout)=={'restored':True,'network':NET,'native_wallet_backup_also_required':True}
     assert sorted(p.name for p in dest.iterdir())==['foreign-vault.json','state.sqlite','vault.key']
-    assert Journal(Store(dest/'state.sqlite')).setting('missing',1)==1
+    store=Store(dest/'state.sqlite')
+    try:
+        assert store.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+        assert Journal(store).setting('missing',1)==1
+    finally:
+        store.close()
+
+@pytest.mark.skipif(os.name=='nt', reason='POSIX directory modes')
+def test_restore_command_explains_nonprivate_destination(tmp_path):
+    b=bundle(tmp_path);dest=tmp_path/'swapnet'
+    dest.mkdir();dest.chmod(0o755)
+    r=run('--bundle',b,'--destination',str(dest),'--genesis',NET,'--confirm-node-stopped')
+    assert stat.S_IMODE(dest.stat().st_mode)==0o755 and not list(dest.iterdir())
+    assert r.returncode==1 and not r.stdout
+    error=json.loads(r.stderr)['error']
+    assert error['code']=='VAULT_PERMISSIONS'
+    assert 'new path' in error['message'] and 'mkdir -m 700' in error['message']
+
+def test_restore_command_explains_file_destination(tmp_path):
+    b=bundle(tmp_path);dest=tmp_path/'swapnet'
+    dest.write_bytes(b'keep this existing file')
+    mode=stat.S_IMODE(dest.stat().st_mode)
+    r=run('--bundle',b,'--destination',str(dest),'--genesis',NET,'--confirm-node-stopped')
+    assert dest.read_bytes()==b'keep this existing file' and stat.S_IMODE(dest.stat().st_mode)==mode
+    assert r.returncode==1 and not r.stdout and 'Traceback' not in r.stderr, r.stderr
+    error=json.loads(r.stderr)['error']
+    assert error['code']=='RESTORE_NONEMPTY' and 'choose a new path' in error['message']
 
 def test_restore_command_refuses_before_writing(tmp_path):
     b=bundle(tmp_path);dest=tmp_path/'node'/'swapnet'
@@ -37,3 +68,9 @@ def test_restore_command_refuses_before_writing(tmp_path):
     r=run('--bundle',b,'--destination',str(dest),'--genesis',NET,'--confirm-node-stopped',stdin='wrong but long enough passphrase\n')
     assert r.returncode==1 and 'BACKUP_AUTHENTICATION' in r.stderr
     assert not dest.exists() or not any(dest.iterdir())
+
+    truncated=tmp_path/'truncated.snr'
+    truncated.write_bytes(Path(b).read_bytes()[:32])
+    r=run('--bundle',str(truncated),'--destination',str(dest),'--genesis',NET,'--confirm-node-stopped')
+    assert r.returncode==1 and json.loads(r.stderr)['error']['code']=='BACKUP_AUTHENTICATION'
+    assert not dest.exists()
