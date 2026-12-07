@@ -1,9 +1,12 @@
 """The lab builder writes a lab.json the live market runner accepts, for every pair it offers.
 No node is started here; qualification/lab.py up does that."""
+import errno
 import json
 import os
 import runpy
+import socket
 import sys
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,7 +56,9 @@ def test_btc_lab_distinguishes_btx_alias_before_startup(tmp_path, monkeypatch, p
         launches.append(argv)
         raise RuntimeError('reached first BTX launch')
 
-    monkeypatch.setitem(LAB['up'].__globals__, 'run', record_launch)
+    globals_ = LAB['up'].__globals__
+    monkeypatch.setitem(globals_, 'require_available_ports', lambda _port_map: None)
+    monkeypatch.setitem(globals_, 'run', record_launch)
     if pair == 'btc' and selection == 'path-alias':
         with pytest.raises(SystemExit, match='--bitcoind'):
             LAB['main'](args)
@@ -141,6 +146,7 @@ def test_down_reports_completed_shutdown(tmp_path, stop_fixture, capsys):
 @pytest.mark.parametrize('completes', [True, False])
 def test_quiet_cleanup_preserves_setup_error(tmp_path, stop_fixture, monkeypatch, capsys, completes):
     globals_ = LAB['main'].__globals__
+    monkeypatch.setitem(globals_, 'require_available_ports', lambda _port_map: None)
     lab = tmp_path / 'lab'
     cookie = lab / 'a' / 'regtest' / '.cookie'
 
@@ -203,6 +209,68 @@ def test_ports_are_distinct_and_follow_the_base(tmp_path):
     cfg = config('btc', tmp_path, 40000)
     assert cfg['a']['url'].endswith(':40010') and cfg['miners']['btc']['url'].endswith(':40030')
     assert '-rpcport=40020' in cfg['restart']['b'] and '-wallet=w' in cfg['restart']['b']
+
+
+@contextmanager
+def occupied_lab_port(offset):
+    in_use = (errno.EADDRINUSE, getattr(errno, 'WSAEADDRINUSE', errno.EADDRINUSE))
+    for _ in range(16):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            occupied = listener.getsockname()[1]
+            base = occupied - offset
+            neighbors = set(LAB['ports'](base).values()) - {occupied}
+            if min(neighbors) < 1 or max(neighbors) > 65535:
+                continue
+            try:
+                with ExitStack() as sockets:
+                    for port in sorted(neighbors):
+                        probe = sockets.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                        probe.bind(('127.0.0.1', port))
+            except OSError as error:
+                if error.errno not in in_use:
+                    raise
+                continue
+            yield base, occupied
+            return
+    pytest.fail('Could not find an available loopback port group for the lab fixture')
+
+
+@pytest.mark.parametrize('pair,offset,occupied_role', [
+    ('eth', 30, 'x_rpc'),
+    ('btc', 21, 'b_p2p'),
+    ('bsc', 31, None),
+    ('ltc', 31, None),
+])
+def test_lab_up_checks_only_ports_it_will_bind(pair, offset, occupied_role, tmp_path, monkeypatch):
+    directory = tmp_path / 'lab'
+    launches = []
+
+    def record_launch(_args, destination, ports, **_startup_options):
+        launches.append((destination, ports))
+        raise RuntimeError('reached first BTX launch')
+
+    globals_ = LAB['up'].__globals__
+    monkeypatch.setitem(globals_, 'supports_modelnet', lambda _: False)
+    monkeypatch.setitem(globals_, 'start_btx', record_launch)
+    with occupied_lab_port(offset) as (base, occupied):
+        args = ['up', '--pair', pair, '--dir', str(directory), '--port-base', str(base)]
+        if occupied_role is None:
+            with pytest.raises(RuntimeError, match='first BTX launch'):
+                LAB['main'](args)
+        else:
+            with pytest.raises(SystemExit, match=rf'{occupied_role} .*127\.0\.0\.1:{occupied}.*--port-base'):
+                LAB['main'](args)
+            assert launches == []
+            assert not directory.exists()
+
+    if occupied_role is not None:
+        with pytest.raises(RuntimeError, match='first BTX launch'):
+            LAB['main'](args)
+    assert launches == [(directory.resolve(), LAB['ports'](base))]
+    assert json.loads((directory / 'pair.json').read_text())['port_base'] == base
+
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='a shell script is not an executable there')
 def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
