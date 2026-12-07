@@ -1731,7 +1731,9 @@ static RPCHelpMan getmodelfundingsettlement()
             {"settlement_txid", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "Exact claim/refund transaction to observe"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "Chain-tip-bound settlement observation", {
-            {RPCResult::Type::ELISION, "", "Exact funding, branch, principal, fees, confirmations and chain tip"},
+            {RPCResult::Type::ELISION, "", "Exact funding, branch, principal, fees, confirmations and chain tip. "
+                "On the CLAIM branch, claim_preimage is the 32-byte preimage the claim revealed, "
+                "present only when its SHA-256 equals the hashlock of the rebuilt claim leaf"},
         }},
         RPCExamples{HelpExampleCli("getmodelfundingsettlement", "\"<funding_txid>\" '<frozen quote>'")},
         [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
@@ -1792,16 +1794,34 @@ static RPCHelpMan getmodelfundingsettlement()
                 !expanded.GetP2MRSpendData(WitnessV2P2MR{uint256{program}}, spend)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid rebuilt funding script");
             }
+            std::vector<unsigned char> claim_hash;
             for (const auto& entry : spend.scripts) {
                 std::vector<unsigned char> hash, key;
                 PQAlgorithm algorithm;
                 int64_t height = 0;
-                if (ParseP2MRHTLCSha256Leaf(entry.first, hash, algorithm, key)) terms.claim_leaf = CScript(entry.first.begin(), entry.first.end());
-                else if (ParseP2MRRefundLeaf(entry.first, height, algorithm, key)) terms.refund_leaf = CScript(entry.first.begin(), entry.first.end());
+                if (ParseP2MRHTLCSha256Leaf(entry.first, hash, algorithm, key)) {
+                    terms.claim_leaf = CScript(entry.first.begin(), entry.first.end());
+                    claim_hash = hash;
+                } else if (ParseP2MRRefundLeaf(entry.first, height, algorithm, key)) {
+                    terms.refund_leaf = CScript(entry.first.begin(), entry.first.end());
+                }
             }
             modelnet::Pay02 observer;
             if (!observer.ObserveNative(chain, terms, settlement, err)) throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             const auto& receipt = observer.native_receipt();
+            // A claim reveals the preimage in its witness (sig, preimage, leaf,
+            // control). Report it, checked against the claim leaf's hashlock,
+            // so a funder does not need it from elsewhere to unlock a release.
+            std::optional<std::string> claim_preimage;
+            if (settlement && receipt.branch == "CLAIM") {
+                modelnet::NativePaymentTransaction spent;
+                std::string lookup_err;
+                if (chain.Lookup(*settlement, spent, lookup_err) && spent.tx && spent.tx->vin.size() == 1) {
+                    if (const auto preimage = modelnet::ClaimPreimageFromWitness(spent.tx->vin[0].scriptWitness.stack, claim_hash)) {
+                        claim_preimage = HexStr(*preimage);
+                    }
+                }
+            }
             UniValue result(UniValue::VOBJ);
             result.pushKV("schema_version", 1);
             result.pushKV("objective", receipt.objective);
@@ -1815,6 +1835,7 @@ static RPCHelpMan getmodelfundingsettlement()
             result.pushKV("funding_confirmations", receipt.funding_confirmations);
             result.pushKV("settlement_confirmations", receipt.settlement_confirmations);
             if (settlement) result.pushKV("settlement_txid", settlement->GetHex());
+            if (claim_preimage) result.pushKV("claim_preimage", *claim_preimage);
             result.pushKV("chain_tip", receipt.chain_tip.GetHex());
             result.pushKV("chain_height", receipt.chain_height);
             result.pushKV("principal_atoms", std::to_string(receipt.principal_atoms));
