@@ -1192,12 +1192,26 @@ def cmd_search(sock: str, args: list[str]) -> None:
 def cmd_get(sock: str, args: list[str]) -> None:
     if not args:
         _die("get requires a btx:// URI or model id", 2)
-    uri = args[0]
+    ref = args[0]
     mode: Any = "FREE_ONLY"
     if len(args) > 1:
         mode = _loads_maybe(args[1])
         _refuse_spend_options(mode, "get")
-    _print(rpc(sock, "getmodel", [uri, mode], timeout=GET_TIMEOUT_S), "getmodel")
+    # A caller-local .btx card needs an absolute path for the helper to open it.
+    # Only probe for the share marker. The helper still parses the card.
+    if (
+        ref.lower().endswith(".btx")
+        and not os.path.isabs(ref)
+        and not _first_btx_token(ref)
+        and os.path.isfile(ref)
+    ):
+        try:
+            with open(ref, "rb") as card:
+                if _BTX_URI_PREFIX.encode("ascii") in card.read(MAX_SHARE_FILE_BYTES):
+                    ref = _caller_path(ref)
+        except OSError:
+            pass
+    _print(rpc(sock, "getmodel", [ref, mode], timeout=GET_TIMEOUT_S), "getmodel")
 
 
 def cmd_share(sock: str, args: list[str]) -> None:
