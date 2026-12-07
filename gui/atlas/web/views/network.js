@@ -23,6 +23,8 @@ export function networkView(app) {
   let blockGeneration = 0;
   let shownTip = null;
   let shownTipHash = null;
+  let lastChainObservation = null;
+  let recentBlocksIncomplete = false;
   root.append(
     el('div', {class:'row'},
       button('Open a BTX link', () => app.openResource()),
@@ -50,7 +52,8 @@ export function networkView(app) {
       warningNote.remove();
       warningNote = null;
     }
-    const chain = sources.getblockchaininfo?.result || {};
+    const chainObservation = sources.getblockchaininfo;
+    const chain = chainObservation?.result || {};
     const network = sources.getnetworkinfo?.result || {};
     const modelnet = sources.getmodelnetworkinfo?.result || {};
     const totals = sources.getnettotals?.result || {};
@@ -118,18 +121,23 @@ export function networkView(app) {
     mempoolHost.replaceChildren(samples.length ? el('div', {class:'mempool-bars', role:'img', 'aria-label':`${samples.length} mempool samples this session`}, ...samples.map(sample => el('span', {style:`height:${Math.max(4, Math.round(sample.size / peak * 48))}px`, title:`${sample.size} transactions`}))) : note('No mempool sample yet.'));
     const tip = chain.blocks;
     const tipHash = chain.bestblockhash;
-    if (tip !== shownTip || tipHash !== shownTipHash) {
+    const tipChanged = tip !== shownTip || tipHash !== shownTipHash;
+    const newObservation = chainObservation !== lastChainObservation;
+    lastChainObservation = chainObservation;
+    if (tipChanged || (newObservation && recentBlocksIncomplete)) {
       shownTip = tip;
       shownTipHash = tipHash;
-      loadBlocks(tip);
+      recentBlocksIncomplete = false;
+      loadBlocks(tip, tipChanged);
     }
   }
-  async function loadBlocks(tip) {
+  async function loadBlocks(tip, tipChanged) {
     const generation = ++blockGeneration;
     const heights = blockHeights(tip, 8);
     if (!heights.length) { blocksHost.replaceChildren(note('Block height is not available from this node.')); return; }
-    blocksHost.replaceChildren(note('Reading recent block headers from this node.'));
+    if (tipChanged) blocksHost.replaceChildren(note('Reading recent block headers from this node.'));
     const rows = [];
+    let incomplete = false;
     for (const height of heights) {
       if (generation !== blockGeneration) return;
       try {
@@ -137,12 +145,15 @@ export function networkView(app) {
         const id = typeof hash.result === 'string' ? hash.result : '';
         const block = id ? await app.bridge.read('getblock', [id, new JsonNumber('1')]) : null;
         const body = block?.result || {};
+        if (!id || !block?.result) incomplete = true;
         rows.push({height, time: body.time ?? '', transactions: body.nTx ?? '', hash: body.hash || id});
       } catch (error) {
+        incomplete = true;
         rows.push({height, time:'', transactions:'', hash: error.message || 'Unreadable'});
       }
     }
     if (generation !== blockGeneration) return;
+    recentBlocksIncomplete = incomplete;
     if (!rows.some(row => row.hash)) { blocksHost.replaceChildren(note('This node did not return recent block hashes.')); return; }
     const bars = headerBars(rows);
     const peak = bars.reduce((max, bar) => Math.max(max, bar.transactions), 1);
