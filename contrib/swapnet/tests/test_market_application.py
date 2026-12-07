@@ -2,11 +2,14 @@
 inventory only. No successful result here is labelled a funded-chain test.
 """
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from swapnet.store import Store
 from swapnet.market_application import Application
 from swapnet.authorization import Principal
+from swapnet.canonical import digest, dumps, loads
 from swapnet.policy import Mandate
 from swapnet.errors import SwapError
 from test_public_market import Identity,NETWORK,BTX,BTC,NOW
@@ -75,5 +78,79 @@ class ApplicationTest(unittest.TestCase):
         result=self.apps[1].rpc(self.owner,'getswapquotes',{'request_id':r['request_id']})
         self.assertEqual(result['quotes'],[]);self.assertEqual(result['declined']['code'],'MODE_DISABLED')
         self.assertTrue(self.apps[0].participation.info()['existing_obligations_recovery_enabled'])
+
+    def test_provider_withdrawal_removes_only_local_advertisement(self):
+        maker, taker = self.apps
+        local_advert = maker.journal.setting('own_advertisement')
+        other_body = {**local_advert['body'], 'identity': taker.identity.address()}
+        message = 'BTX/SWAPNET/PROVIDER/1:' + digest('BTX/SWAPNET/PROVIDER/1', other_body)
+        other_advert = {'body': other_body, 'signature': taker.identity.sign(message)}
+        maker.service.catalog.ingest(other_advert, self.now)
+        self.assertEqual(maker.rpc(self.owner, 'listswapproviders')['providers'], [local_advert, other_advert])
+
+        offer = self.offer()['body']
+        request = taker.rpc(self.owner, 'requestpublicswapquote',
+                            {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        quote, = taker.rpc(self.owner, 'getswapquotes', {'request_id': request['request_id']})['quotes']
+        held = maker.store.db.execute('SELECT * FROM sn_public_slots WHERE quote_id=?', (quote['id'],)).fetchall()
+        self.assertTrue(held)
+
+        result = maker.rpc(self.owner, 'withdrawswapprovider')
+        self.assertEqual(result, {'withdrawn': True, 'remote_expiry_seconds': 600})
+        self.assertEqual(maker.markets(), [])
+        self.assertIsNone(maker.journal.setting('own_advertisement'))
+        local = maker.rpc(self.owner, 'listswapproviders')['providers']
+        network_count = maker.rpc(self.owner, 'getswapnetworkinfo')['providers']
+        with self.assertRaisesRegex(SwapError, 'REPLAY'):
+            maker.service.catalog.ingest(local_advert, self.now)
+
+        state_path = Path(self.tmp.name) / '0' / 'state.sqlite'
+        maker.close()
+        maker = self.apps[0] = Application(Store(state_path), NETWORK, maker.identity, None,
+                                           maker.drivers, maker.send, clock=lambda: self.now)
+        reopened = maker.rpc(self.owner, 'listswapproviders')['providers']
+        self.assertEqual(maker.store.db.execute('SELECT * FROM sn_public_slots WHERE quote_id=?',
+                                               (quote['id'],)).fetchall(), held)
+        with self.assertRaisesRegex(SwapError, 'REPLAY'):
+            maker.service.catalog.ingest(local_advert, self.now)
+
+        self.messages.clear()
+        maker.peer_connected(1)
+        maker.on_message(1, 'swget', dumps({'after': '', 'limit': 8}).decode())
+        replies = [loads(raw) for _, _, command, raw in self.messages if command == 'swprov']
+        self.assertEqual(maker.rpc(self.owner, 'withdrawswapprovider'), result)
+        repeated = maker.rpc(self.owner, 'listswapproviders')['providers']
+        observations = {'local': local, 'reopened': reopened, 'peer reply': replies, 'repeated': repeated}
+        for adverts in observations.values():
+            self.assertIn(other_advert, adverts)
+        identities = {stage: [env['body']['identity'] for env in adverts]
+                      for stage, adverts in observations.items()}
+        self.assertEqual(identities, dict.fromkeys(observations, [other_body['identity']]))
+        self.assertEqual(network_count, 1)
+
+    def test_provider_withdrawal_after_pausing_maker(self):
+        maker = self.apps[0]
+        maker.rpc(self.owner, 'setswapmode', {'mode': 'observe'})
+        self.assertIsNone(maker.journal.setting('own_advertisement'))
+        self.assertTrue(maker.rpc(self.owner, 'listswapproviders')['providers'])
+        with patch.object(maker.identity, 'address', side_effect=AssertionError('wallet access')):
+            self.assertTrue(maker.rpc(self.owner, 'withdrawswapprovider')['withdrawn'])
+        self.assertEqual(maker.rpc(self.owner, 'listswapproviders')['providers'], [])
+
+    def test_provider_withdrawal_save_failure_rolls_back(self):
+        maker = self.apps[0]
+        old_markets = maker.markets()
+        old_advert = maker.journal.setting('own_advertisement')
+        maker.store.db.execute('''CREATE TEMP TRIGGER fail_provider_save BEFORE INSERT ON sn_settings
+            WHEN NEW.k='own_advertisement' BEGIN SELECT RAISE(ABORT, 'withdraw save failed'); END''')
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'withdraw save failed'):
+            maker.rpc(self.owner, 'withdrawswapprovider')
+        self.assertEqual(maker.markets(), old_markets)
+        self.assertEqual(maker.journal.setting('own_advertisement'), old_advert)
+        self.assertEqual(maker.rpc(self.owner, 'listswapproviders')['providers'], [old_advert])
+        maker.store.db.execute('DROP TRIGGER fail_provider_save')
+        self.assertTrue(maker.rpc(self.owner, 'withdrawswapprovider')['withdrawn'])
+        self.assertEqual(maker.rpc(self.owner, 'listswapproviders')['providers'], [])
 
 if __name__=='__main__':unittest.main()
