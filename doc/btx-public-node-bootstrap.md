@@ -109,9 +109,9 @@ Notes:
 - Use strict deterministic troubleshooting mode only when needed:
   `./contrib/devtools/gen-btx-node-conf.sh archival strict-connect`.
 - If you operate a private archival set, pin those peers instead of the public
-  bootstrap set. `./contrib/devtools/gen-btx-node-conf.sh archival managed-direct`
-  emits RFC 5737 example addresses (`local` / `fra` / `nyc` / `sfo` are slot
-  names); substitute your own.
+  bootstrap set. `./contrib/devtools/gen-btx-node-conf.sh archival managed-direct local`
+  emits RFC 5737 example addresses. Choose a required slot (`local`, `fra`,
+  `nyc` or `sfo`), then substitute your own addresses.
 
 ## 3. Start and Verify
 
