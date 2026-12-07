@@ -525,6 +525,24 @@ def absolute_path(value: str | Path) -> Path:
     return Path(os.path.abspath(Path(value).expanduser()))
 
 
+def path_is_within(path: Path, parent: Path) -> bool:
+    if path.is_relative_to(parent):
+        return True
+    # Compare existing ancestors by filesystem identity. Their spelling can
+    # differ on a case-insensitive volume even after resolving symlinks.
+    try:
+        parent_state = parent.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    for candidate in (path, *path.parents):
+        try:
+            if os.path.samestat(candidate.stat(), parent_state):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return False
+
+
 def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
     """Find btx-faststart.py for --preset.
 
@@ -811,6 +829,10 @@ def main(argv: list[str]) -> int:
         if args.install_dir
         else Path.home() / ".local" / "btx" / str(release_tag) / platform_id
     )
+    datadir = absolute_path(args.datadir)
+    if args.force and (path_is_within(datadir, install_dir)
+                       or path_is_within(datadir.resolve(), install_dir.resolve())):
+        parser.error("--datadir must be outside --install-dir when using --force")
     cache_dir = absolute_path(
         Path(args.cache_dir).expanduser()
         if args.cache_dir
@@ -899,7 +921,6 @@ def main(argv: list[str]) -> int:
     if args.preset:
         if snapshot_manifest_path is None:
             raise KeyError("verified snapshot manifest is required to bootstrap")
-        datadir = absolute_path(args.datadir)
         faststart_conf = datadir / "faststart" / "faststart.conf"
         faststart_script = find_faststart_script(install_dir, btxd_path)
         faststart_cmd = [
