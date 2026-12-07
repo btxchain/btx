@@ -195,7 +195,7 @@ class Application:
             self.service.ingest_quote(p['quote'],p['request_id'])
         elif kind=='decline':
             exact_fields(p,{'request_id','code','message'})
-            self.journal.set_setting('decline:'+p['request_id'],{'code':p['code'],'message':p['message']})
+            self.journal.remember_decline(p['request_id'],{'code':p['code'],'message':p['message']})
             self.coordinator.receive_decline(sender,sid,p)
         elif kind=='proposal':
             try:

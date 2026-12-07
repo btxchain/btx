@@ -1069,7 +1069,7 @@ constexpr int kPublisherQuota = 64;
 
 } // namespace
 
-bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& err, const std::string& transport_endpoint)
+bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& err, const std::string& transport_endpoint, bool hosted)
 {
     const bool has_sig = !r.sig.empty();
     bool verified = false;
@@ -1132,9 +1132,21 @@ bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& e
                 err = "unsigned cannot override signed";
                 return false;
             }
-            if (r.signer_id != it->second.signer_id) {
+            // A model this node hosts may take back a peer signer. An unsigned
+            // record still cannot, and a model this node does not host keeps
+            // the signer already stored.
+            const bool hosted_replacement = hosted && verified && r.local_catalog && !it->second.local_catalog;
+            if (r.signer_id != it->second.signer_id && !hosted_replacement) {
                 err = "wrong signer";
                 return false;
+            }
+            if (hosted_replacement) {
+                const auto charge = m_pub_charge.find(key);
+                if (charge != m_pub_charge.end()) {
+                    const auto window = m_pub_window.find(charge->second);
+                    if (window != m_pub_window.end() && window->second > 0) window->second -= 1;
+                    m_pub_charge.erase(charge);
+                }
             }
             if (r.metadata_sequence < it->second.metadata_sequence) {
                 err = "sequence rollback";

@@ -20,6 +20,11 @@ def test_responder_requires_confirmed_funding():
     assert act(s)=='wait_for_chain'
     assert act(s,replace(FUNDED_A,confirmations=19))=='wait_for_chain'
     assert act(s,FUNDED_A)=='prepare_short_funding_and_recovery'
+def test_reveal_waits_while_headers_are_ahead():
+    s=Session('1'*64,'initiator',recovery_ready=True)
+    behind=replace(B,headers_behind=3)
+    assert act(s,FUNDED_A,FUNDED_B,cb=behind)=='wait_or_refund_without_revealing'
+    assert act(s,FUNDED_A,FUNDED_B,cb=replace(B,headers_behind=2))=='persist_secret_exposure_then_claim_short_leg'
 def test_recovery_before_reveal():
     s=Session('1'*64,'initiator')
     with pytest.raises(SwapError):act(s,FUNDED_A,FUNDED_B)

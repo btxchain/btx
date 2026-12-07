@@ -318,7 +318,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             self._queue_directory_relay(command,accepted_tail,envelope,body['expires_at'])
         if fresh:
             self.journal.set_setting('directory_watermarks' if command=='swdir' else 'reference_watermarks',book.watermarks)
-        elif last:raise last
+        elif last and accepted_tail is None:raise last
         self._flush_directory_relays()
         if len(payload['envelopes'])==8 and type(accepted_tail) is str and accepted_tail:
             follows=self._directory_follow if command=='swdir' else self._reference_follow
@@ -518,7 +518,10 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             for env in p['offers']:
                 b=env['body'];key=b['provider']+'|'+b['offer_id']
                 require(key>last,'PAGE','Page is not strictly ordered');last=key
-                self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
+                try:
+                    self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
+                except SwapError:
+                    continue
             cursor=p['next_cursor']
             require(cursor is None or (p['offers'] and cursor==last),'PAGE','Invalid continuation cursor')
             if cursor:self._start_offer_page(peer,cursor,pending['pages']+1)

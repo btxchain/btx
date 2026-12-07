@@ -1440,6 +1440,34 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             }
         }
 
+        // A bundle restored before encryption stores the PQ master seed in
+        // plaintext. Encrypt that record in this same transaction. A blank
+        // wallet never reaches the later descriptor setup that would do it.
+        {
+            std::vector<unsigned char> plain_seed;
+            if (encrypted_batch->ReadPQMasterSeed(plain_seed) && !plain_seed.empty()) {
+                uint256 iv = GetRandHash();
+                std::vector<unsigned char> encrypted_seed;
+                constexpr std::string_view kPQMasterSeedPurpose{"pqmasterseed"};
+                const bool encrypted = plain_seed.size() == 32 &&
+                    EncryptAuthenticatedSecret(_vMasterKey,
+                                                std::span<const unsigned char>{plain_seed.data(), plain_seed.size()},
+                                                iv,
+                                                encrypted_seed,
+                                                kPQMasterSeedPurpose) &&
+                    !encrypted_seed.empty() &&
+                    encrypted_batch->WriteCryptedPQMasterSeed(iv, encrypted_seed) &&
+                    encrypted_batch->ErasePQMasterSeed();
+                memory_cleanse(plain_seed.data(), plain_seed.size());
+                if (!encrypted) {
+                    encrypted_batch->TxnAbort();
+                    delete encrypted_batch;
+                    encrypted_batch = nullptr;
+                    assert(false);
+                }
+            }
+        }
+
         // Encryption was introduced in version 0.4.0
         SetMinVersion(FEATURE_WALLETCRYPT, encrypted_batch);
 

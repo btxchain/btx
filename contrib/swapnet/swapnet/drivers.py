@@ -98,8 +98,10 @@ class UTXODriver:
             self._watch_desc=self.watch('getwalletinfo').get('descriptors') is not False
         return self._watch_desc
     def clock(self):
-        now=self.now();self.adapter.check_chain();height=self.rpc('getblockcount');tip=self.rpc('getbestblockhash')
+        now=self.now();info=self.adapter.check_chain();height=self.rpc('getblockcount');tip=self.rpc('getbestblockhash')
         header=self.rpc('getblockheader',tip)
+        blocks, headers = info.get('blocks'), info.get('headers')
+        behind = headers - blocks if type(blocks) is int and type(headers) is int and headers >= blocks else 0
         # Planning uses the chain's target spacing, not the last 24 headers.
         # A stall must not shrink the long-leg height, and a one-second sample
         # must not demand hundreds of thousands of blocks. Half the target is
@@ -107,7 +109,7 @@ class UTXODriver:
         target={'btc':600,'ltc':150}.get(self.family,90)
         fastest,slowest=target//2,target*2
         return ChainClock(self.family,height,header.get('mediantime',header['time']),now,
-                          fastest,slowest,now-header['time']>max(7200,target*12))
+                          fastest,slowest,now-header['time']>max(7200,target*12),behind)
     def inventory(self):
         self.adapter.check_chain()
         coins=self.wallet('listunspent',self.confirmations,9999999)
@@ -380,6 +382,10 @@ class UTXODriver:
             for row in rows:
                 txid=row.get('txid') if isinstance(row,dict) else None
                 if not isinstance(txid,str):continue
+                # A conflicted wallet row stays listed after a claim replaces it.
+                # Skipping it lets the block walk see the claim.
+                confirmations=row.get('confirmations')
+                if type(confirmations) is int and confirmations < 0:continue
                 try:tx=self._read_tx(txid)
                 except SwapError:continue
                 if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):

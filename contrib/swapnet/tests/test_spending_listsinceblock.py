@@ -43,4 +43,31 @@ class SpendingHistoryTests(unittest.TestCase):
         self.assertNotIn('getblock',calls)
         self.assertEqual(saved['spend:'+d.asset.id+':'+REF['txid']+':1'],{'txid':SPEND})
 
+    def test_conflicted_wallet_row_does_not_hide_the_claim(self):
+        d=UTXODriver.__new__(UTXODriver)
+        d.asset=SimpleNamespace(id='btc:'+'11'*32)
+        saved={}
+        d.journal=SimpleNamespace(setting=lambda key,default=None:{},
+                                  set_setting=lambda key,value:saved.__setitem__(key,value))
+        claim={'txid':SPEND,'vin':[{'txid':REF['txid'],'vout':REF['vout']}],'vout':[]}
+        calls=[]
+        def rpc(method,*args):
+            calls.append(method)
+            if method=='gettxspendingprevout':return []
+            if method=='getblockhash':return BLOCK
+            if method=='getblockcount':return 100
+            if method=='getblock':
+                return {'tx':[{'txid':SPEND,'vin':[{'txid':REF['txid'],'vout':REF['vout']}]}]}
+            if method=='getrawtransaction':return claim
+            self.fail(method)
+        def watch(method,*args):
+            if method=='listsinceblock':
+                return {'transactions':[{'txid':'99'*32,'confirmations':-1}]}
+            raise SwapError('CHAIN_RPC','unavailable')
+        def wallet(*args):raise SwapError('CHAIN_RPC','funding wallet has no history')
+        d.rpc,d.watch,d.wallet=rpc,watch,wallet
+        found=d._spending(REF,None,100)
+        self.assertEqual(found['txid'],SPEND)
+        self.assertIn('getblock',calls)
+
 if __name__=='__main__':unittest.main(verbosity=2)

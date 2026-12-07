@@ -5731,7 +5731,7 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
         bool published = false;
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
-            published = g_search_idx.Put(rec, ConnNowMs(), err);
+            published = g_search_idx.Put(rec, ConnNowMs(), err, {}, true);
             if (published) AfterIndexPut(rec, ConnNowMs());
         }
         PersistEconomy(cat);
@@ -8521,8 +8521,10 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             }
         }
         if (rec.canonical_name.empty()) rec.canonical_name = rec.display_name;
+        bool hosted_model = false;
         CatalogEntry local;
         if (cat.Find(rec.model_id, local)) {
+            hosted_model = true;
             if (rec.artifact_id.IsNull()) rec.artifact_id = local.artifact_id;
             if (rec.size_bytes == 0) {
                 for (const auto& f : local.core.files) rec.size_bytes += f.size;
@@ -8544,7 +8546,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         MarkOwnSearchRecord(rec);
         std::lock_guard<std::mutex> lock(g_search_mu);
-        if (!g_search_idx.Put(rec, ConnNowMs(), err)) {
+        if (!g_search_idx.Put(rec, ConnNowMs(), err, {}, hosted_model)) {
             err_code = "REJECTED";
             return false;
         }
@@ -8567,6 +8569,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "INVALID_PARAMETER";
             return false;
         }
+        CatalogEntry hosted;
+        const bool hosted_model = cat.Find(id, hosted);
         std::lock_guard<std::mutex> lock(g_search_mu);
         const auto* existing = g_search_idx.Get(id);
         if (!existing) {
@@ -8593,7 +8597,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "REJECTED";
             return false;
         }
-        if (t.signer_id != sid) {
+        const bool replace_peer = t.signer_id != sid;
+        if (replace_peer && !hosted_model) {
             err_code = "REJECTED";
             err = "wrong signer";
             return false;
@@ -8603,7 +8608,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         MarkOwnSearchRecord(t);
-        if (!g_search_idx.Put(t, ConnNowMs(), err)) {
+        if (!g_search_idx.Put(t, ConnNowMs(), err, {}, replace_peer && hosted_model)) {
             err_code = "REJECTED";
             return false;
         }

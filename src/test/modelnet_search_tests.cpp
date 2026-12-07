@@ -1398,6 +1398,18 @@ BOOST_AUTO_TEST_CASE(search_cap_and_local_records)
     BOOST_CHECK(idx.Get(stub.model_id)->signed_ok);
     BOOST_CHECK(!idx.Get(stub.model_id)->local_catalog);
 
+    // Without the hosted bit, this node's own signature cannot replace that peer.
+    auto hosted = MakeRec("hosted", own_pk, own_sk, 3);
+    hosted.local_catalog = true;
+    hosted.metadata_sequence = idx.Get(stub.model_id)->metadata_sequence + 1;
+    BOOST_REQUIRE(SignSearchRecord(hosted, Span<const unsigned char>{own_sk.data(), own_sk.size()}, err));
+    hosted.signed_ok = true;
+    BOOST_CHECK(!idx.Put(hosted, 1, err));
+    BOOST_CHECK_EQUAL(err, "wrong signer");
+    BOOST_REQUIRE_MESSAGE(idx.Put(hosted, 1, err, {}, true), err);
+    BOOST_CHECK(idx.Get(stub.model_id)->local_catalog);
+    BOOST_CHECK(idx.Get(stub.model_id)->signer_id == hosted.signer_id);
+
     // A record this node signed for its own model, then its next version.
     auto own = MakeRec("own", own_pk, own_sk, 4);
     own.local_catalog = true;

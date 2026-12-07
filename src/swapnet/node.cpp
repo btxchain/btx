@@ -17,6 +17,9 @@
 #include <util/strencodings.h>
 #include <logging.h>
 #include <random.h>
+#include <banman.h>
+#include <net.h>
+#include <netbase.h>
 #include <shared_p2p/runtime.h>
 #include <algorithm>
 #include <chrono>
@@ -110,6 +113,23 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         if (endpoint.empty() || endpoint.size()>300 || std::any_of(endpoint.begin(),endpoint.end(),
             [](unsigned char c){return c<=32||c=='/'||c=='?'||c=='#'||c=='@'||c=='%'||c=='\\';}))
             throw std::runtime_error("Unsafe endpoint");
+        std::string host;
+        uint16_t port{0};
+        if (!SplitHostPort(endpoint, port, host) || port == 0) throw std::runtime_error("Unsafe endpoint");
+        const auto addr = LookupHost(host, /*fAllowLookup=*/false);
+        if (!addr) throw std::runtime_error("Unsafe endpoint");
+        if (node.banman && (node.banman->IsBanned(*addr) || node.banman->IsDiscouraged(*addr))) {
+            throw std::runtime_error("Endpoint is not dialable");
+        }
+        if (node.connman) {
+            std::vector<CNodeStats> stats;
+            node.connman->GetNodeStats(stats);
+            int manual = 0;
+            for (const auto& one : stats) {
+                if (one.m_conn_type == ConnectionType::MANUAL) ++manual;
+            }
+            if (manual >= 8) throw std::runtime_error("Directory connection limit");
+        }
         r.strMethod="addnode";
         r.params=UniValue(UniValue::VARR);
         r.params.push_back(endpoint);

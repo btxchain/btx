@@ -13,6 +13,9 @@ class ChainClock:
     fastest_block_seconds: int
     slowest_block_seconds: int
     stalled: bool = False
+    # Blocks this node already has headers for and has not connected yet.
+    # A reveal waits while that gap is more than a couple of blocks.
+    headers_behind: int = 0
 
     def __post_init__(self):
         require(self.family in {"btx", "btc", "ltc", "evm"}, "CHAIN_CLOCK", "Unknown chain")
@@ -20,6 +23,7 @@ class ChainClock:
         integer(self.fastest_block_seconds, lo=1)
         integer(self.slowest_block_seconds, lo=self.fastest_block_seconds)
         require(type(self.stalled) is bool, "CHAIN_CLOCK", "stalled must be boolean")
+        integer(self.headers_behind)
 
 @dataclass(frozen=True)
 class Deadline:

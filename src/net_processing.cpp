@@ -1238,6 +1238,10 @@ struct Peer {
      * reorgs) **/
     std::unique_ptr<HeadersSyncState> m_headers_sync PT_GUARDED_BY(m_headers_sync_mutex) GUARDED_BY(m_headers_sync_mutex) {};
 
+    /** Last time this peer's low-work presync window advanced. A window that
+     *  stays quiet is released without a ban or a disconnect. */
+    std::chrono::microseconds m_headers_sync_progress GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
+
     /** Whether we've sent our peer a sendheaders message. **/
     std::atomic<bool> m_sent_sendheaders{false};
 
@@ -11535,6 +11539,7 @@ bool PeerManagerImpl::IsContinuationOfLowWorkHeadersSync(Peer& peer, CNode& pfro
         // HeadersSyncState is one-request-per-batch by design: also clear
         // the send clock so IBD presync is not stalled for 2 minutes.
         if (result.success) {
+            peer.m_headers_sync_progress = GetTime<std::chrono::microseconds>();
             peer.m_last_getheaders_timestamp = {};
             peer.m_last_getheaders_sent = {};
             peer.m_unknown_attested_header_requests.clear();
@@ -25398,6 +25403,18 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 // disconnect later.
                 peer->m_headers_sync_timeout = std::chrono::microseconds::max();
             }
+        }
+        // Eight low-work windows can be open at once. One that stops advancing
+        // keeps its slot until the peer leaves. Release only the window.
+        if (peer->m_headers_sync && peer->m_headers_sync_progress > 0us &&
+            current_time > peer->m_headers_sync_progress + 10min) {
+            LogDebug(BCLog::NET, "Releasing idle headers presync window for peer=%d\n", pto->GetId());
+            {
+                LOCK(peer->m_headers_sync_mutex);
+                peer->m_headers_sync.reset();
+            }
+            LOCK(m_headers_presync_mutex);
+            m_headers_presync_stats.erase(pto->GetId());
         }
 
         // Check that outbound peers have reasonable chains
