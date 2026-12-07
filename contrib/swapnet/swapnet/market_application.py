@@ -13,7 +13,7 @@ from .authorization import Principal
 from .assets import Asset
 from .canonical import atoms,digest,dumps,loads,exact_fields,hex32,integer
 from .errors import require,SwapError
-from .marketmaker import Market
+from .marketmaker import Market,rfq_time_is_valid
 from .quote import Quote,SignedQuote
 from .market_lifecycle import Participation
 from .public_market import PublicMarket,MAX_RECORD
@@ -539,7 +539,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             exact_fields(b,{'version','network','sender','recipient','sequence','issued_at','expires_at','request_id','payload'})
             require(b['version']==1 and b['network']==self.network,'NETWORK','Wrong public RFQ network')
             integer(b['sequence'],lo=1);integer(b['issued_at']);integer(b['expires_at']);hex32(b['request_id'])
-            require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+120,'QUOTE_EXPIRED','Public RFQ expired')
+            require(rfq_time_is_valid(b['issued_at'], b['expires_at'], self.now()), 'QUOTE_EXPIRED', 'Public RFQ expired')
             require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,'IDENTITY','Invalid identity')
             require(type(p['signature']) is str and 0<len(p['signature'])<=16384,'SIGNATURE','Invalid signature')
             require(self.identity.verify(b['sender'],p['signature'],REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,b)) is True,'BAD_SIGNATURE','Public RFQ signature rejected')

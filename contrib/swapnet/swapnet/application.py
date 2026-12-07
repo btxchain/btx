@@ -13,7 +13,7 @@ from .authorization import Principal,Authority
 from .coordinator import Coordinator
 from .journal import Journal
 from .service import Service,Context,METHODS as LEGACY_METHODS
-from .marketmaker import Maker,Market
+from .marketmaker import Maker,Market,rfq_time_is_valid
 from .quote import Quote
 from .policy import SafetyPolicy
 from .errors import require,SwapError
@@ -106,7 +106,13 @@ class Application:
         require(b['version']==2 and type(b['version']) is int and b['network']==self.network,'NETWORK','Wrong protocol/network')
         require(PACKET_COMMANDS.get(b['kind'])==command,'MESSAGE_KIND','Command/body mismatch')
         hex32(b['swap_id']);integer(b['sequence'],lo=1);integer(b['issued_at']);integer(b['expires_at'])
-        require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+600,'MESSAGE_EXPIRED','Expired or future packet')
+        now = self.now()
+        issued_at, expires_at = b['issued_at'], b['expires_at']
+        if b['kind'] == 'rfq':
+            live = rfq_time_is_valid(issued_at, expires_at, now, max_lifetime=600)
+        else:
+            live = issued_at <= now < expires_at <= issued_at + 600
+        require(live, 'MESSAGE_EXPIRED', 'Expired or future packet')
         require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,
                 'IDENTITY','Malformed routing identity')
         require(type(packet['signature']) is str and 0<len(packet['signature'])<=16384,'SIGNATURE','Invalid signature length')

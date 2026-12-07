@@ -9,6 +9,14 @@ from .assets import Asset
 from .quote import Quote,SignedQuote
 from .errors import require
 
+RFQ_CLOCK_SKEW_SECONDS = 2
+
+
+def rfq_time_is_valid(issued_at, expires_at, now, *, max_lifetime=120):
+    # Allow small clock differences in issuance only. Expiry stays strict.
+    return issued_at <= now + RFQ_CLOCK_SKEW_SECONDS and max(issued_at, now) < expires_at <= issued_at + max_lifetime
+
+
 @dataclass(frozen=True)
 class Market:
     sell_asset:str
@@ -42,7 +50,8 @@ class Maker:
             db.execute('INSERT INTO maker_inventory VALUES(?,?,?) ON CONFLICT(asset) DO UPDATE SET amount=excluded.amount,observed=excluded.observed',(asset,amount_atoms,observed_at))
     def quote(self,rfq,market,now,*,public_slot=None):
         exact_fields(rfq,{'network','requester','sell_asset','buy_asset','sell_atoms','nonce','issued_at','expires_at'})
-        require(rfq['network']==self.network and rfq['issued_at']<=now<rfq['expires_at']<=rfq['issued_at']+120,'RFQ','Invalid RFQ lifetime/network')
+        require(rfq['network'] == self.network and rfq_time_is_valid(rfq['issued_at'], rfq['expires_at'], now),
+                'RFQ', 'Invalid RFQ lifetime/network')
         require((rfq['sell_asset'],rfq['buy_asset'])==(market.sell_asset,market.buy_asset) and now<market.expires_at,'MARKET','Market unavailable')
         amount=market.output(rfq['sell_atoms']);expires=min(now+60,rfq['expires_at'],market.expires_at)
         rid=digest('BTX/SWAPNET/RFQ/1',rfq)
