@@ -58,6 +58,18 @@ EOF
   esac
 }
 
+# Resolve the requested slot before printing any of the template.
+if [[ "${BOOTSTRAP_MODE}" == "managed-direct" ]]; then
+  if [[ -z "${MANAGED_NODE_NAME}" ]]; then
+    echo "managed-direct requires a managed node name: local|fra|nyc|sfo" >&2
+    exit 1
+  fi
+  if ! MANAGED_PEERS="$(managed_direct_peers "${MANAGED_NODE_NAME}")"; then
+    echo "unknown managed node name for managed-direct: ${MANAGED_NODE_NAME}" >&2
+    exit 1
+  fi
+fi
+
 cat <<'EOF'
 # BTX mainnet baseline
 server=1
@@ -136,14 +148,6 @@ connect=146.190.179.86:19335
 connect=164.90.246.229:19335
 EOF
 else
-  if [[ -z "${MANAGED_NODE_NAME}" ]]; then
-    echo "managed-direct requires a managed node name: local|fra|nyc|sfo" >&2
-    exit 1
-  fi
-  if ! MANAGED_PEERS="$(managed_direct_peers "${MANAGED_NODE_NAME}")"; then
-    echo "unknown managed node name for managed-direct: ${MANAGED_NODE_NAME}" >&2
-    exit 1
-  fi
   cat <<EOF
 
 # Private-set direct-peer mode:
