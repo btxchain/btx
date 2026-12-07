@@ -7,6 +7,7 @@ import unittest
 from swapnet.store import Store
 from swapnet.market_application import Application
 from swapnet.authorization import Principal
+from swapnet.canonical import loads
 from swapnet.policy import Mandate
 from swapnet.errors import SwapError
 from test_public_market import Identity,NETWORK,BTX,BTC,NOW
@@ -75,5 +76,112 @@ class ApplicationTest(unittest.TestCase):
         result=self.apps[1].rpc(self.owner,'getswapquotes',{'request_id':r['request_id']})
         self.assertEqual(result['quotes'],[]);self.assertEqual(result['declined']['code'],'MODE_DISABLED')
         self.assertTrue(self.apps[0].participation.info()['existing_obligations_recovery_enabled'])
+
+
+    def start_offer_paging(self, *, miss_reply=False, refuse_enqueue=False):
+        maker, taker = self.apps
+        maker.peer_disconnected(1)
+        taker.peer_disconnected(0)
+        for _ in range(9):
+            maker.rpc(self.owner, 'publishswapoffer', {
+                'sell_asset': BTX, 'buy_asset': BTC, 'sizes': ['100'],
+                'kind': 'indicative', 'ttl': 240,
+            })
+        expected = maker.rpc(self.owner, 'listswappublicoffers', {})['offers']
+        self.assertEqual(len(expected), 9)
+        requests = []
+        deferred = []
+        maker_send, taker_send = maker.send, taker.send
+
+        def capture_request(peer, command, raw):
+            if command == 'swoget':
+                request = loads(raw)
+                requests.append((self.now, request))
+                if refuse_enqueue and request['after'] and len(requests) == 2:
+                    return False
+            return taker_send(peer, command, raw)
+
+        def deliver_reply(peer, command, raw):
+            if command == 'swopage' and requests[-1][1]['after'] and miss_reply:
+                deferred.append(raw)
+                if len(deferred) == 1 or miss_reply == 'all':
+                    return True
+            return maker_send(peer, command, raw)
+
+        maker.send = deliver_reply
+        taker.send = capture_request
+        maker.peer_connected(1)
+        taker.peer_connected(0)
+        self.pump()
+        return expected, requests, deferred
+
+    def advance_offer_clock(self, seconds):
+        for _ in range(seconds):
+            self.now += 1
+            self.pump()
+
+    def test_offer_paging_retries_the_same_cursor_before_full_refresh(self):
+        expected, requests, deferred = self.start_offer_paging(miss_reply=True)
+        self.assertEqual(len(self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers']), 8)
+        self.advance_offer_clock(52)
+        actual = self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers']
+        self.assertEqual(len(actual), 9, 'Continuation must recover before the full refresh')
+        self.assertEqual(actual, expected)
+        first, continuation, retry = requests
+        self.assertEqual(first[1]['after'], '')
+        self.assertTrue(continuation[1]['after'])
+        self.assertEqual(retry[1]['after'], continuation[1]['after'])
+        self.assertNotEqual(retry[1]['token'], continuation[1]['token'])
+        with self.assertRaisesRegex(SwapError, 'PAGE'):
+            self.apps[1].on_message(0, 'swopage', deferred[0])
+        self.assertEqual(self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers'], expected)
+
+    def test_offer_paging_spaces_healthy_pages(self):
+        expected, requests, _ = self.start_offer_paging()
+        self.assertEqual(len(requests), 1, 'Continuation must wait for a later tick')
+        self.advance_offer_clock(20)
+        self.assertEqual(self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers'], expected)
+        first, continuation = requests
+        self.assertGreater(continuation[0], first[0])
+
+    def test_offer_paging_recovers_after_a_local_queue_refusal(self):
+        expected, requests, _ = self.start_offer_paging(refuse_enqueue=True)
+        self.advance_offer_clock(29)
+        self.assertEqual(len(self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers']), 9)
+        self.assertEqual(self.apps[1].rpc(self.owner, 'listswappublicoffers', {})['offers'], expected)
+        first, refused, retry = requests
+        self.assertEqual(refused[1]['after'], retry[1]['after'])
+        self.assertGreater(retry[0], refused[0])
+
+    def test_offer_paging_limits_retries_and_allows_periodic_refresh(self):
+        _, requests, _ = self.start_offer_paging(miss_reply='all')
+        self.advance_offer_clock(119)
+        # A failed sweep has one initial page and at most three continuation
+        # attempts. It must not loop while waiting for the normal refresh.
+        self.assertEqual(len(requests), 4)
+        cursor = requests[1][1]['after']
+        self.assertTrue(cursor)
+        self.assertTrue(all(request['after'] == cursor for _, request in requests[1:]))
+        self.advance_offer_clock(62)
+        self.assertTrue(any(request['after'] == '' for _, request in requests[4:]))
+
+    def test_offer_paging_clears_pending_work_on_mode_change_or_disconnect(self):
+        _, requests, _ = self.start_offer_paging(miss_reply='all')
+        maker, taker = self.apps
+        self.advance_offer_clock(12)
+        taker.rpc(self.owner, 'setswapmode', {'mode': 'recovery'})
+        count = len(requests)
+        self.advance_offer_clock(35)
+        self.assertEqual(len(requests), count)
+        self.assertEqual(taker.offer_pages, {})
+        taker.rpc(self.owner, 'setswapmode', {'mode': 'observe'})
+        self.advance_offer_clock(16)
+        self.assertGreater(len(requests), count)
+        maker.peer_disconnected(1)
+        taker.peer_disconnected(0)
+        count = len(requests)
+        self.advance_offer_clock(35)
+        self.assertEqual(len(requests), count)
+        self.assertEqual(taker.offer_pages, {})
 
 if __name__=='__main__':unittest.main()
