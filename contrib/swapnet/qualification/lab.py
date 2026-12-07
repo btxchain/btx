@@ -33,10 +33,11 @@ PAIRS={
 def ports(base):
     return {'a_rpc':base+10,'a_p2p':base+11,'b_rpc':base+20,'b_p2p':base+21,'x_rpc':base+30,'x_p2p':base+31}
 
-def btxd_argv(btxd,datadir,rpc,p2p,peer,wallet=False):
+def btxd_argv(btxd,datadir,rpc,p2p,peer,wallet=False,*,modelnet):
     argv=[str(btxd),'-regtest','-datadir='+str(datadir),'-rpcport=%d'%rpc,'-port=%d'%p2p,'-bind=127.0.0.1',
           '-rpcbind=127.0.0.1','-rpcallowip=127.0.0.1','-addnode=127.0.0.1:%d'%peer,'-dnsseed=0','-autoupdate=0',
-          '-modelnet=0','-txindex=1','-fallbackfee=0.0002',*MATMUL,'-daemon']
+          '-txindex=1','-fallbackfee=0.0002',*MATMUL,'-daemon']
+    if modelnet:argv.append('-modelnet=0')
     return argv+(['-wallet=w'] if wallet else [])
 
 def fees(pair,taker_sells_foreign):
@@ -63,7 +64,7 @@ def cases(pair,foreign,btx):
     return [sell,buy,dict(sell,name=pair+'_to_btx_restart_both',scenario='restart'),
             dict(sell,name=pair+'_to_btx_public_offer',public=True)]
 
-def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port_base):
+def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port_base,*,modelnet):
     """The runner's lab.json. miners: {'btx':{address,wallet}, '<family>':{...}}."""
     directory=Path(directory);p=ports(port_base);family=PAIRS[pair]['family']
     foreign='%s:%s:%d:native'%(family,foreign_genesis,PAIRS[pair]['chain_id'])
@@ -75,8 +76,8 @@ def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port
     return {'a':node('a',p['a_rpc']),'b':node('b',p['b_rpc']),
             'miners':{family:foreign_miner,'btx':dict(node('a',p['a_rpc']),**miners['btx'])},
             'candidate_build':build,
-            'restart':{'a':btxd_argv(btxd,directory/'a',p['a_rpc'],p['a_p2p'],p['b_p2p'],True),
-                       'b':btxd_argv(btxd,directory/'b',p['b_rpc'],p['b_p2p'],p['a_p2p'],True)},
+            'restart':{'a':btxd_argv(btxd,directory/'a',p['a_rpc'],p['a_p2p'],p['b_p2p'],True,modelnet=modelnet),
+                       'b':btxd_argv(btxd,directory/'b',p['b_rpc'],p['b_p2p'],p['a_p2p'],True,modelnet=modelnet)},
             'cases':cases(pair,foreign,btx),'pair':pair,'port_base':port_base}
 
 # ------------------------------------------------------------------ processes
@@ -93,6 +94,12 @@ def run(argv):
     if r.returncode:raise RuntimeError('%s failed: %s'%(argv[0],r.stdout.strip()[-400:]))
     return r.stdout
 
+def supports_modelnet(btxd):
+    # Builds without ModelNet reject the option instead of ignoring it.
+    options = (line.split(maxsplit=1) for line in run([str(btxd), '-help']).splitlines())
+    return any(parts and parts[0] == '-modelnet' for parts in options)
+
+
 def build_evidence(btxd,directory):
     """The runner refuses to start without the candidate binary hash and a build receipt."""
     digest=hashlib.sha256(Path(btxd).read_bytes()).hexdigest()
@@ -108,9 +115,9 @@ def build_evidence(btxd,directory):
     path=Path(directory)/'build_receipt.json';path.write_text(json.dumps(receipt,indent=1))
     return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path)}
 
-def start_btx(args,d,p):
+def start_btx(args,d,p,*,modelnet):
     for n,rpc,p2p,peer in (('a',p['a_rpc'],p['a_p2p'],p['b_p2p']),('b',p['b_rpc'],p['b_p2p'],p['a_p2p'])):
-        (d/n).mkdir(parents=True,exist_ok=True);run(btxd_argv(args.btxd,d/n,rpc,p2p,peer))
+        (d/n).mkdir(parents=True,exist_ok=True);run(btxd_argv(args.btxd,d/n,rpc,p2p,peer,modelnet=modelnet))
     a=live_market.RPC({'url':'http://127.0.0.1:%d'%p['a_rpc'],'cookie':str(d/'a/regtest/.cookie')})
     b=live_market.RPC({'url':'http://127.0.0.1:%d'%p['b_rpc'],'cookie':str(d/'b/regtest/.cookie')})
     for node in (a,b):wait_rpc(node)
@@ -198,10 +205,11 @@ def up(args):
         bitcoin = shutil.which(args.bitcoind)
         if bitcoin and Path(args.btxd).is_file() and Path(bitcoin).samefile(args.btxd):
             raise SystemExit('The selected bitcoind is btxd. Pass --bitcoind /path/to/Bitcoin-Core/bitcoind.')
+    modelnet = supports_modelnet(args.btxd)
     d.mkdir(parents=True,exist_ok=True);p=ports(args.port_base);family=PAIRS[args.pair]['family']
     (d/'pair.json').write_text(json.dumps({'pair':args.pair,'port_base':args.port_base}))
     try:
-        a,b,aa=start_btx(args,d,p);btx_genesis=a.call('getblockhash',[0])
+        a,b,aa=start_btx(args,d,p,modelnet=modelnet);btx_genesis=a.call('getblockhash',[0])
         if family=='evm':
             x,manifest=start_evm(args,d,p,args.pair)
             genesis=x.call('eth_getBlockByNumber',['0x0',False])['hash'][2:]
@@ -219,7 +227,7 @@ def up(args):
             miners={'btx':{'address':aa,'wallet':'w'},family:{'address':m,'wallet':'miner'}}
         ready=[e for e in a.call('listswapassets',[{}],'w')['assets'] if e['ready']]
         if len(ready)!=2:raise RuntimeError('Assets not ready: %s'%ready)
-        cfg=lab_config(args.pair,d,args.btxd,genesis,btx_genesis,miners,build_evidence(args.btxd,d),args.port_base)
+        cfg=lab_config(args.pair,d,args.btxd,genesis,btx_genesis,miners,build_evidence(args.btxd,d),args.port_base,modelnet=modelnet)
         (d/'lab.json').write_text(json.dumps(cfg,indent=1))
     except BaseException:
         down(argparse.Namespace(dir=str(d),quiet=True));raise
