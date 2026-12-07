@@ -229,7 +229,7 @@ def test_initial_storage_must_be_empty_and_is_noted():
             return {'transactionHash': txid, 'status': '0x1', 'blockNumber': '0x1',
                     'blockHash': block, 'contractAddress': contract}
         if method == 'eth_getStorageAt':
-            assert params == (contract, '0x0', '0x1')
+            assert params == (contract, '0x2', '0x1')
             return stored['word']
         if method == 'eth_getBlockByNumber':
             return {'number': '0x1', 'hash': block}
@@ -237,7 +237,7 @@ def test_initial_storage_must_be_empty_and_is_noted():
 
     manifest = {'kind': 'create', 'transaction_id': txid, 'creation_hash': keccak256(init).hex()}
     noted = verify_deployment(rpc, contract, manifest)
-    assert noted['initial_storage'] == {'0x0': '0x' + '00' * 32}
+    assert noted['initial_storage'] == {'0x2': '0x' + '00' * 32}
     stored['word'] = '0x1'
     with pytest.raises(SwapError, match='DEPLOYMENT_STORAGE'):
         verify_deployment(rpc, contract, manifest)

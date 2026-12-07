@@ -9,6 +9,9 @@ from .canonical import exact_fields,hex32
 from .errors import require,SwapError
 from .evm import keccak256,address_bytes
 
+# Storage slot of SwapNetHTLC.entered (forge inspect SwapNetHTLC storageLayout).
+REENTRANCY_GUARD_SLOT='0x2'
+
 
 def _hex(value):
     require(type(value) is str and value.startswith('0x') and len(value)%2==0,
@@ -53,9 +56,11 @@ def verify_deployment(rpc,contract,manifest):
         predicted='0x'+keccak256(b'\xff'+address_bytes(factory)+salt+keccak256(init))[-20:].hex()
         require(predicted.lower()==contract.lower(),'DEPLOYMENT_BINDING','CREATE2 address does not match exact init code')
     require(init and keccak256(init).hex()==expected,'DEPLOYMENT_CREATION','Creation bytecode differs from release manifest')
-    # The pinned init code has no constructor writes. Slot 0 is the reentrancy
-    # guard and must still be zero at the creation block. This is a local read.
-    stored=rpc('eth_getStorageAt',contract,'0x0',receipt['blockNumber'])
+    # The pinned init code has no constructor writes. In SwapNetHTLC slot 0 is
+    # the base of the swaps mapping and slot 1 of credits; Solidity never writes
+    # a mapping's base slot. The reentrancy guard `entered` is slot 2 and must
+    # still be zero at the creation block. This is a local read.
+    stored=rpc('eth_getStorageAt',contract,REENTRANCY_GUARD_SLOT,receipt['blockNumber'])
     require(type(stored) is str and stored.startswith('0x') and 3<=len(stored)<=66,
             'DEPLOYMENT_STORAGE','Initial storage is unavailable')
     try:word=int(stored,16)
@@ -66,5 +71,5 @@ def verify_deployment(rpc,contract,manifest):
     require(rpc('eth_getBlockByNumber',receipt['blockNumber'],False)['hash']==receipt['blockHash'],
             'DEPLOYMENT_REORG','Deployment changed during verification')
     return {'verified':True,'transaction_id':txid,'block_hash':receipt['blockHash'],
-            'creation_hash':expected,'initial_storage':{'0x0':'0x'+'00'*32},
+            'creation_hash':expected,'initial_storage':{REENTRANCY_GUARD_SLOT:'0x'+'00'*32},
             'source':'independently configured local EVM client'}
