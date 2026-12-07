@@ -12,7 +12,7 @@ Two btxd nodes (A takes, B makes) and one node of the other chain run on loopbac
 or anvil only. Nothing here touches a public network or real funds. Standard library only.
 """
 from __future__ import annotations
-import argparse,hashlib,json,os,shutil,signal,subprocess,sys,time
+import argparse,hashlib,json,os,shutil,signal,socket,subprocess,sys,time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE))
@@ -29,6 +29,21 @@ PAIRS={
  'bsc':{'family':'evm','coin':10**18,'chain_id':56},
  'eth':{'family':'evm','coin':10**18,'chain_id':31337},
 }
+
+def require_available_ports(port_map):
+    # Anvil has no P2P listener, and the foreign UTXO node starts with -listen=0.
+    for role in ('a_rpc', 'a_p2p', 'b_rpc', 'b_p2p', 'x_rpc'):
+        port = port_map[role]
+        if not 1 <= port <= 65535:
+            raise SystemExit(f'Invalid lab port {role} ({port}). Choose another --port-base.')
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if os.name != 'nt':
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(('127.0.0.1', port))
+        except OSError as error:
+            raise SystemExit(f'Cannot bind lab port {role} (127.0.0.1:{port}): {error}. '
+                             'Choose another --port-base.') from error
 
 def ports(base):
     return {'a_rpc':base+10,'a_p2p':base+11,'b_rpc':base+20,'b_p2p':base+21,'x_rpc':base+30,'x_p2p':base+31}
@@ -194,6 +209,7 @@ def start_evm(args,d,p,pair):
 def up(args):
     d=Path(args.dir).resolve()
     if d.exists() and any(d.iterdir()):raise SystemExit('%s is not empty; use a new directory or run down first'%d)
+    require_available_ports(ports(args.port_base))
     if args.pair == 'btc':
         bitcoin = shutil.which(args.bitcoind)
         if bitcoin and Path(args.btxd).is_file() and Path(bitcoin).samefile(args.btxd):
