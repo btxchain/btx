@@ -50,6 +50,8 @@ def test_btc_lab_distinguishes_btx_alias_before_startup(tmp_path, monkeypatch, p
 
     launches = []
     def record_launch(argv):
+        if argv[1:] == ['-help']:
+            return '  -modelnet\n'
         launches.append(argv)
         raise RuntimeError('reached first BTX launch')
 
@@ -64,14 +66,40 @@ def test_btc_lab_distinguishes_btx_alias_before_startup(tmp_path, monkeypatch, p
             LAB['main'](args)
         assert len(launches) == 1
         assert launches[0][0] == str(btxd)
+        assert '-modelnet=0' in launches[0]
 
 
-def config(pair, tmp_path, base=30000):
+def config(pair, tmp_path, base=30000, *, modelnet=True):
     family = LAB['PAIRS'][pair]['family']
     miners = {'btx': {'address': 'bx', 'wallet': 'w'}}
     if family != 'evm':
         miners[family] = {'address': 'fx', 'wallet': 'miner'}
-    return LAB['lab_config'](pair, tmp_path, sys.executable, GENESIS, 'cd' * 32, miners, BUILD, base)
+    return LAB['lab_config'](pair, tmp_path, sys.executable, GENESIS, 'cd' * 32, miners, BUILD, base, modelnet=modelnet)
+
+
+@pytest.mark.parametrize('option,enabled', [
+    ('  -modelnet\n    Enable the Native Model Network\n', True),
+    ('  -modelnetdir=<dir>\n  -swapnet\n', False),
+])
+def test_lab_uses_modelnet_flag_only_when_supported(tmp_path, monkeypatch, option, enabled):
+    calls = []
+
+    def help_output(argv):
+        calls.append(argv)
+        return option
+
+    monkeypatch.setitem(LAB['supports_modelnet'].__globals__, 'run', help_output)
+    has_modelnet = LAB['supports_modelnet'](sys.executable)
+    assert has_modelnet is enabled
+    assert calls == [[sys.executable, '-help']]
+    start = LAB['btxd_argv'](sys.executable, tmp_path/'a', 30010, 30011, 30021, modelnet=has_modelnet)
+    restart = config('btc', tmp_path, modelnet=has_modelnet)['restart']
+    for argv in (start, *restart.values()):
+        assert ('-modelnet=0' in argv) is enabled
+        assert '-regtest' in argv
+        assert '-bind=127.0.0.1' in argv
+    assert '-wallet=w' in restart['a']
+    assert '-wallet=w' in restart['b']
 
 
 @pytest.fixture
@@ -153,11 +181,12 @@ def test_quiet_cleanup_preserves_setup_error(tmp_path, stop_fixture, monkeypatch
             if completes:
                 cookie.unlink()
 
-    def fail_after_start(args, directory, ports):
+    def fail_after_start(args, directory, ports, *, modelnet):
         cookie.parent.mkdir(parents=True)
         cookie.touch()
         raise RuntimeError('fixture startup failed')
 
+    monkeypatch.setitem(globals_, 'supports_modelnet', lambda _: False)
     monkeypatch.setitem(globals_, 'start_btx', fail_after_start)
     monkeypatch.setattr(globals_['live_market'], 'RPC', FakeRPC)
     with pytest.raises(RuntimeError, match='fixture startup failed'):
