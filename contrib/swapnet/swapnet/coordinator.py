@@ -334,6 +334,19 @@ class Coordinator:
         self.journal.close_unfunded_terminal(sid,s,rev)
         self.emit(s['peer'],'cancel',sid,{'quote_id':s['quote_id']})
         return self._safe_view(sid,s)
+    @staticmethod
+    def _unfundable(s):
+        return s['stage']=='committed' and not s['funding_prepared'] and not s['funding_broadcast']
+    def _may_close_unfunded(self,sid,s):
+        # A restored initiator has lost its local funding flags; its lock may
+        # already be on chain. Leave it to the restore and adoption path
+        # instead of cancelling it and losing track of the refund. (A restored
+        # responder past its short lock is already in the discovery path.)
+        return self._unfundable(s) and not self.journal.setting('restored_session:'+sid,False)
+    def _close_unfunded(self,sid,s,rev,reason):
+        # cancel() keeps last_error, so the funding error that led here stays visible.
+        s['last_action']=reason;s['updated_at']=self.now();self._save(sid,s,rev)
+        self.cancel(Principal(s['principal'],False,s.get('wallet','')),sid)
     def receive_cancel(self,sender,sid,body):
         rev,s=self.journal.load(sid);require(s['peer']==sender,'SESSION_BINDING','Wrong cancelling peer')
         if not s['funding_prepared'] and s['stage'] not in TERMINAL:self.cancel(Principal(s['principal']),sid)
@@ -539,6 +552,10 @@ class Coordinator:
         agr=Agreement.parse(s['agreement'])
         if self._observation_only(sid,s):
             self._discover_only(sid,s,rev,agr);return
+        if s['role']=='initiator' and self._may_close_unfunded(sid,s) and self.authority.funding_closed(s['grant_id']):
+            # The initiator funds first. Without a valid grant it never will, and a grant is
+            # never renewed. Close and tell the responder, which then releases its budget.
+            return self._close_unfunded(sid,s,rev,'funding_authorization_expired')
         a,b=self._driver(agr.long_leg.asset),self._driver(agr.short_leg.asset)
         # The counterparty leg must not block a mature local refund or claim.
         ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=s['role']=='initiator')
@@ -566,6 +583,14 @@ class Coordinator:
                         self.vault.entries.pop(key,None)
                         raise
                 if not s['secret_exposed']:s['secret_exposed']=True;s['stage']='secret_exposed';rev=self._save(sid,s,rev)
+        short=agr.short_leg
+        if (s['role']=='responder' and self._unfundable(s) and not s['refs'].get('a')
+                and not rb.observation.present and
+                (rb.clock.height>=short.lock_value if short.lock_domain=='height' else rb.clock.timestamp>=short.lock_value)):
+            # The initiator committed and never reported funding, and past its short lock the
+            # responder would not fund anyway. Close instead of holding the budget for good.
+            # A reported long leg still waits for its verified refund, as before.
+            return self._close_unfunded(sid,s,rev,'short_lock_passed_unfunded')
         state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'])
         action=decide(state,ra.observation,rb.observation,ra.clock,rb.clock,
                       Deadline(agr.long_leg.lock_domain,agr.long_leg.lock_value),Deadline(agr.short_leg.lock_domain,agr.short_leg.lock_value),self.policy,self.now())

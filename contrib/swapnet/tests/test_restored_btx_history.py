@@ -60,6 +60,8 @@ def test_restored_btx_adopts_its_lock_after_authority_lapses(pair,lapse):
 @pytest.mark.parametrize('lapse',[_revoke_mandate,_expire_authority])
 def test_lapsed_authority_still_blocks_new_funding(pair,lapse):
  c,d,h=restored_btx(pair,'missing',False);lapse(pair)
- with pytest.raises(SwapError) as error:c.tick_one(pair.sid)
- assert error.value.code in ('GRANT_REVOKED','MANDATE_REVOKED')
- assert d.funding_calls==0 and not pair.state('alice')['funding_broadcast']
+ c.tick_one(pair.sid)
+ s=pair.state('alice')
+ # Nothing is on chain, so the lapsed grant closes the session instead of funding.
+ assert s['stage']=='cancelled' and s['last_action']=='funding_authorization_expired'
+ assert d.funding_calls==0 and not s['funding_broadcast']
