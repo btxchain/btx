@@ -30,15 +30,20 @@ def main(argv=None):
  p.add_argument('command',choices=COMMANDS);p.add_argument('--cli',default='btx-cli')
  p.add_argument('--datadir',type=Path);p.add_argument('--wallet');p.add_argument('--regtest',action='store_true')
  p.add_argument('--rpcport',type=int,help='RPC port of the selected local node (default: native CLI configuration)')
- p.add_argument('--request',type=Path,help='JSON file containing exactly one request object')
+ inputs=p.add_mutually_exclusive_group()
+ inputs.add_argument('--request',type=Path,help='JSON file containing exactly one request object')
+ inputs.add_argument('--receipt-file',type=Path,help='Unchanged JSON from receipt-export (receipt-verify only)')
  p.add_argument('--output',type=Path,help='Write the result to a new owner-private file')
  args=p.parse_args(argv)
  if args.rpcport is not None and not 1<=args.rpcport<=65535:p.error('--rpcport must be between 1 and 65535')
+ if args.receipt_file and args.command!='receipt-verify':p.error('--receipt-file requires receipt-verify')
  request={}
- if args.request:
-  if args.request.stat().st_size>65536:p.error('request exceeds 64 KiB')
-  request=json.loads(args.request.read_text(encoding='utf-8'))
+ input_path=args.receipt_file or args.request
+ if input_path:
+  if input_path.stat().st_size>65536:p.error('request exceeds 64 KiB')
+  request=json.loads(input_path.read_text(encoding='utf-8'))
   if not isinstance(request,dict):p.error('request must contain one JSON object')
+  if args.receipt_file:request={'receipt':request}
  if args.command=='recovery-export':
   if request:p.error('recovery passphrases are entered interactively, never read from a JSON file')
   first=getpass.getpass('Independent recovery passphrase: ');second=getpass.getpass('Confirm passphrase: ')

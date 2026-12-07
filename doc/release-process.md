@@ -494,7 +494,12 @@ The release records:
 - Whether `SHA256SUMS` is signed.
 - That script, issuance, fork choice, and who qualifies are unchanged, unless the release notes name a change.
 
-A community operator who already has the majority chain supplies the snapshot. It is two files, `snapshot.dat` and `snapshot.manifest.json`, from `dumptxoutset` with `rollback` set to a height that is already compiled in `m_assumeutxo_data` and checkpointed to the same block hash. The height has to sit after the historical events a new node would otherwise walk, and more than park depth 6 below a settled tip. Do not pin the live tip band. Do not use a tip dump (`type=latest`) for this audit.
+A community operator who already has the majority chain supplies `snapshot.dat`
+and the raw `dumptxoutset` result for the audit. Set `rollback` to a height that
+is already compiled in `m_assumeutxo_data` and checkpointed to the same block
+hash. The height has to sit after the historical events a new node would
+otherwise walk, and more than park depth 6 below a settled tip. Do not pin the
+live tip band. Do not use a tip dump (`type=latest`) for this audit.
 
 For 0.34.18 that height is 201500.
 
@@ -505,10 +510,26 @@ For 0.34.18 that height is 201500.
 | Chain transactions | 301211 |
 | Shielded state pin | `94343b766b39c0ea2d92d83323f77b5ccc5e775d99b34b01f5fa6400f2354541` |
 
+For an audit handoff, generate the snapshot and retain its raw RPC result.
+
 ```
 btx-cli -rpcclienttimeout=0 -named dumptxoutset \
   path=snapshot.dat rollback=201500
 ```
+
+For a release that advertises `snapshot_manifest`, use the following command
+to generate the snapshot and its FastStart manifest together. Run it from
+the repository root on the snapshot-producing node with unused output paths.
+
+```sh
+python3 contrib/devtools/generate_assumeutxo.py \
+  --chain main --snapshot snapshot.dat --rollback 201500 \
+  --manifest-out snapshot.manifest.json
+```
+
+The generator runs a fresh rollback dump and records the chain, filename and
+SHA-256 that FastStart needs. Keep the generated pair together when staging
+the release.
 
 Do not send height 199299 (`f12a27d0…`) or 199300 (`ff80e629…`). Those are the withdrawn branch, and loading them strands a node. Do not send `dumptxoutsetattested`. That path can prefer an attested base over a heavier header chain. `loadtxoutset` is the call that stays on the compiled pin.
 

@@ -52,7 +52,8 @@ def export_bundle(journal,directory,passphrase,network):
 def restore_bundle(bundle,destination,passphrase,expected_network):
     source=Path(bundle);dest=Path(destination)
     require(source.is_file() and not source.is_symlink() and source.stat().st_size<=MAX_BUNDLE*2,'BACKUP_SOURCE','Invalid recovery bundle')
-    require(not dest.is_symlink() and (not dest.exists() or not any(dest.iterdir())),'RESTORE_NONEMPTY','Restore requires an empty, offline data directory')
+    require(not dest.is_symlink() and (not dest.exists() or (dest.is_dir() and not any(dest.iterdir()))),
+            'RESTORE_NONEMPTY','Restore requires an empty, offline directory; choose a new path or an empty directory')
     try:
         env=json.loads(source.read_bytes());require(set(env)=={'version','salt','nonce','ciphertext'} and env['version']==2,'BACKUP_VERSION','Unsupported recovery format')
         salt=bytes.fromhex(env['salt']);nonce=bytes.fromhex(env['nonce']);require(len(salt)==16 and len(nonce)==12,'BACKUP_FORMAT','Invalid encryption parameters')

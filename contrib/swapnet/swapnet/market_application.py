@@ -666,9 +666,15 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             else:
                 policies=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])==(rfq['sell_asset'],rfq['buy_asset'])]
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
-            self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
-            driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
-            maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(driver.inventory()),self.now())
+            try:
+                self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
+                driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
+                inventory=driver.inventory()
+            except SwapError:
+                if slot:
+                    self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
+                raise
+            maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
             market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
             signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot)
             if slot:self.public.bind_quote(slot,signed.quote,self.now())

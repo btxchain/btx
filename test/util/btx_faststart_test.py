@@ -639,6 +639,99 @@ class BTXFaststartTest(unittest.TestCase):
             self.assertTrue(config.is_file())
             self.assertEqual(snapshot.read_bytes(), source.read_bytes())
 
+    def test_main_reuses_verified_download_after_header_timeout(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            source = root / "snapshot.dat"
+            contents = b"snapshot fixture"
+            source.write_bytes(contents)
+            snapshot = root / "node" / "faststart" / source.name
+            anchor = "11" * 32
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "url": source.as_uri(),
+                "sha256": hashlib.sha256(contents).hexdigest(),
+                "height": 20,
+                "blockhash": anchor,
+            }), encoding="utf-8")
+            args = [
+                "service", "--chain=regtest", "--no-start-daemon",
+                f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                "--header-wait-secs=1",
+            ]
+            header_ready = False
+
+            def cli(command, **_kwargs):
+                if command[-1] == "getblockcount":
+                    return mock.Mock(returncode=0, stdout="1\n")
+                if command[-2:] == ["getblockheader", anchor]:
+                    return mock.Mock(returncode=0 if header_ready else 1)
+                if command[-2:] == ["getblockhash", "20"]:
+                    return mock.Mock(returncode=1)
+                self.fail(f"unexpected CLI call: {command[-2:]}")
+
+            def rpc_json(_command, method, *params, **_kwargs):
+                if method == "getblockchaininfo":
+                    return {"headers": 20 if header_ready else 1}
+                if method == "loadtxoutset":
+                    self.assertTrue(header_ready)
+                    self.assertEqual(params, (str(snapshot),))
+                    self.assertEqual(snapshot.read_bytes(), contents)
+                    return {"base_height": 20}
+                self.assertEqual(method, "getchainstates")
+                return {"chainstates": [
+                    {"blocks": 20, "snapshot_blockhash": anchor, "validated": True}
+                ]}
+
+            output = io.StringIO()
+            with (
+                mock.patch.object(self.module.subprocess, "run", side_effect=cli),
+                mock.patch.object(self.module, "rpc_json", side_effect=rpc_json) as rpc,
+                mock.patch.object(self.module, "open_url", wraps=self.module.open_url) as open_url,
+                contextlib.redirect_stdout(output),
+            ):
+                with self.assertRaisesRegex(TimeoutError, "waiting for snapshot anchor header"):
+                    self.module.main(args)
+                self.assertEqual(snapshot.read_bytes(), contents)
+                open_url.assert_called_once()
+                self.assertEqual([call.args[1] for call in rpc.call_args_list], ["getblockchaininfo"])
+
+                source.rename(root / "unavailable.dat")
+                header_ready = True
+                self.assertEqual(self.module.main(args), 0)
+                self.assertEqual(open_url.call_count, 1)
+
+            self.assertEqual(snapshot.read_bytes(), contents)
+            self.assertEqual([call.args[1] for call in rpc.call_args_list].count("loadtxoutset"), 1)
+            self.assertIn("reusing verified snapshot:", output.getvalue())
+            self.assertIn("chainstate bootstrap complete", output.getvalue())
+
+    def test_download_snapshot_does_not_reuse_invalid_or_unpinned_bytes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            source = root / "source.dat"
+            destination = root / "snapshot.dat"
+            source_bytes = b"new snapshot"
+            previous_bytes = b"old snapshot"
+            source.write_bytes(source_bytes)
+            source_digest = hashlib.sha256(source_bytes).hexdigest()
+            for expected_digest in (source_digest, None):
+                with self.subTest(expected_digest=expected_digest):
+                    destination.write_bytes(previous_bytes)
+                    self.assertEqual(
+                        self.module.download_snapshot(source.as_uri(), destination, expected_digest),
+                        destination,
+                    )
+                    self.assertEqual(destination.read_bytes(), source_bytes)
+
+            destination.write_bytes(previous_bytes)
+            with self.assertRaisesRegex(ValueError, "Snapshot SHA256 mismatch"):
+                self.module.download_snapshot(source.as_uri(), destination, "ab" * 32)
+            self.assertEqual(destination.read_bytes(), previous_bytes)
+            self.assertEqual(list(root.glob("*.partial")), [])
+
     def test_main_skips_loadtxoutset_when_snapshot_is_already_superseded(self):
         original_run = self.module.subprocess.run
         original_snapshot_from_args = self.module.snapshot_from_args

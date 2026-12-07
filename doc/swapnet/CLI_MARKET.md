@@ -20,4 +20,13 @@ Use `--rpcport` when the selected local node uses a custom RPC port. Without tha
 
 Use `--help` for the exact command spelling and fields shipped by the wrapper. The request files are ordinary method objects, not positional lists; the wrapper supplies one object to the RPC. Never put real keys or a passphrase into a shared example. An inspect call has no network side effects; an explicit connect call requests one peer connection; neither grants spend authority.
 
+To verify a saved receipt on regtest, put `{"swap_id":"YOUR_SWAP_ID"}` in `export.json` and run both commands from the matching source checkout.
+
+```sh
+python3 contrib/swapnet/tools/btx_market.py --regtest --request export.json --output receipt.json receipt-export
+python3 contrib/swapnet/tools/btx_market.py --regtest --receipt-file receipt.json receipt-verify
+```
+
+`--receipt-file` supplies the unchanged export as the RPC's `receipt` field. A file already containing `{"receipt": {...}}` still uses `--request`.
+
 The reviewed Atlas UI is preferable for interactive monetary consent. CLI confirmation is an explicit operator action and must use a preview generated for the same authenticated principal and wallet.

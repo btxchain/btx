@@ -332,6 +332,19 @@ class PublicMarket:
             db.execute("UPDATE sn_public_slots SET state='allocating',rfq_id=?,requester=? WHERE slot_id=?",(rid,sender,row[0]))
         return env,row[0]
 
+    def release_unquoted(self, slot_id: str, rfq_id: str, requester: str, provider: str, now: int) -> None:
+        """Release this request's allocation only before a durable quote exists."""
+        with self.store.transaction() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maker_quotes'").fetchone() is None:
+                return
+            db.execute('''UPDATE sn_public_slots SET state='available',rfq_id=NULL,requester=NULL
+                          WHERE slot_id=? AND rfq_id=? AND requester=? AND state='allocating' AND expires>?
+                            AND quote_id IS NULL AND reservation_id IS NULL
+                            AND NOT EXISTS (SELECT 1 FROM maker_quotes WHERE rfq=sn_public_slots.rfq_id)
+                            AND EXISTS (SELECT 1 FROM sn_public_offers WHERE provider=? AND local=1 AND expires>?
+                                        AND offer_id=sn_public_slots.offer_id AND sequence=sn_public_slots.sequence)''',
+                       (slot_id,rfq_id,requester,now,provider,now))
+
     def bind_quote(self, slot_id: str, quote: Quote, now: int) -> None:
         with self.store.transaction() as db:
             row=db.execute('SELECT state,quote_id,sell_asset,buy_asset,sell_atoms,buy_atoms,maker_fee_atoms FROM sn_public_slots WHERE slot_id=?',(slot_id,)).fetchone()

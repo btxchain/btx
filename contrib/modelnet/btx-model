@@ -651,7 +651,9 @@ def _share_token(source: str, where: str) -> str:
     """
     if source == "-":
         text = sys.stdin.read()
-    elif source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source:
+    elif _BTX_URI_PREFIX not in source and (
+        source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source
+    ):
         if not os.path.isfile(_resolve_path(source)):
             _die(f"{where}: no such share card: {source}", 2)
         if not source.lower().endswith(_SHARE_FILE_SUFFIXES):
@@ -968,13 +970,20 @@ def cmd_generate(sock: str, args: list[str]) -> None:
     opts: dict[str, Any] = {"max_new_tokens": 32}
     rest = args[1:]
     if rest and not rest[0].startswith("--"):
-        maybe = _loads_maybe(rest[0])
-        if isinstance(maybe, dict):
-            opts.update(maybe)
-            rest = rest[1:]
+        operand = rest[0]
+        stripped = operand.strip()
+        options = None
+        if stripped.startswith("{"):
+            try:
+                options = json.loads(stripped)
+            except json.JSONDecodeError:
+                # A positional prompt can start with a literal brace.
+                pass
+        if isinstance(options, dict):
+            opts.update(options)
         else:
-            opts["prompt"] = rest[0]
-            rest = rest[1:]
+            opts["prompt"] = operand
+        rest = rest[1:]
     i = 0
     while i < len(rest):
         if rest[i] == "--max-new-tokens" and i + 1 < len(rest):
@@ -1192,12 +1201,26 @@ def cmd_search(sock: str, args: list[str]) -> None:
 def cmd_get(sock: str, args: list[str]) -> None:
     if not args:
         _die("get requires a btx:// URI or model id", 2)
-    uri = args[0]
+    ref = args[0]
     mode: Any = "FREE_ONLY"
     if len(args) > 1:
         mode = _loads_maybe(args[1])
         _refuse_spend_options(mode, "get")
-    _print(rpc(sock, "getmodel", [uri, mode], timeout=GET_TIMEOUT_S), "getmodel")
+    # A caller-local .btx card needs an absolute path for the helper to open it.
+    # Only probe for the share marker. The helper still parses the card.
+    if (
+        ref.lower().endswith(".btx")
+        and not os.path.isabs(ref)
+        and not _first_btx_token(ref)
+        and os.path.isfile(ref)
+    ):
+        try:
+            with open(ref, "rb") as card:
+                if _BTX_URI_PREFIX.encode("ascii") in card.read(MAX_SHARE_FILE_BYTES):
+                    ref = _caller_path(ref)
+        except OSError:
+            pass
+    _print(rpc(sock, "getmodel", [ref, mode], timeout=GET_TIMEOUT_S), "getmodel")
 
 
 def cmd_share(sock: str, args: list[str]) -> None:
@@ -1874,7 +1897,7 @@ def cmd_bounty_draft(sock: str, args: list[str]) -> None:
 def cmd_watch_scan(sock: str, args: list[str]) -> None:
     params: list[Any] = []
     if args:
-        params = [args[0]]
+        params = [_caller_path(args[0])]
     _print(rpc(sock, "scanmodelwatch", params), "scanmodelwatch")
 
 

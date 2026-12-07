@@ -74,8 +74,8 @@ class Journal:
         with self.store.lock:
             r=self.store.db.execute('SELECT body FROM sn_settings WHERE k=?',(key,)).fetchone()
         return local_load(r[0]) if r else default
-    def set_setting(self,key,value):
-        with self.store.transaction() as db:
+    def set_setting(self,key,value,*,db=None):
+        with (self.store.transaction() if db is None else nullcontext(db)) as db:
             db.execute('INSERT INTO sn_settings VALUES(?,?) ON CONFLICT(k) DO UPDATE SET body=excluded.body',(key,local_dump(value)))
     def remember_decline(self,request_id,value):
         """Keep a bounded number of decline rows. Older ones are dropped."""

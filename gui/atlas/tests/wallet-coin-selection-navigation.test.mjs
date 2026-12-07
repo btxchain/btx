@@ -22,7 +22,7 @@ async function mount({delayAlpha = false} = {}) {
   app.bridge.execute = () => assert.fail('wallet coin selection must not execute an operation');
   let releaseAlpha;
   app.bridge.read = async (method, _params, wallet) => {
-    if (method === 'listwallets') return {result: ['alpha', 'beta']};
+    if (method === 'listwallets') return {result: ['alpha', 'beta'], epoch: app.bridge.epoch};
     if (method === 'listunspent') {
       assert.ok(wallet === 'alpha' || wallet === 'beta');
       if (wallet === 'alpha' && delayAlpha) {

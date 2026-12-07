@@ -17,7 +17,7 @@ python3 contrib/swapnet/tools/btx_market.py recovery-export \
 
 ## Restore
 
-Stop the native node first, preserve the failed directory, and restore only into a new empty SwapNet directory. Do not merge financial journals or copy the same EVM account into two concurrently active nodes.
+Stop the native node first and preserve the failed directory. Choose a new `swapnet/` path and let the restore tool create it. On POSIX, you can also use a directory you already own if it is empty and private. Create that directory with `mkdir -m 700`. Do not merge financial journals or copy the same EVM account into two concurrently active nodes.
 
 For the 0.34.17 Linux CPU archive at `d442b682`, obtain the [matching BTX source tree](https://github.com/btxchain/btx/tree/d442b6829da24f51bc3f58d360f3447abacbee94). Run the following from its root using Python 3.11 or later with `cryptography>=42` installed. Verify the saved bundle against the SHA-256 recorded at export.
 

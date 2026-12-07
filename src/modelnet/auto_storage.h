@@ -63,7 +63,7 @@ AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p, 
 /** Grow AUTO quota for an intentional import/getmodel. Never past max_auto. */
 AutoGrowResult GrowAutoQuotaForRequest(const FsStats& fs, const AutoStorageParams& p,
                                        uint64_t current_effective, uint64_t used_bytes,
-                                       uint64_t need_bytes);
+                                       uint64_t need_bytes, uint64_t owned_bytes = 0);
 
 bool StatFilesystem(const fs::path& path, FsStats& out, std::string& err);
 

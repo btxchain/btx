@@ -14,6 +14,12 @@ def port():
 def spend_allowed(height):
  return type(height) is int and height>=101
 
+def modelnet_options(btxd, datadir):
+ result = subprocess.run([str(btxd), f'-datadir={datadir}', '-chain=regtest', '-help'],
+                         capture_output=True, text=True, check=True, timeout=10)
+ options = (line.split(maxsplit=1) for line in result.stdout.splitlines())
+ return ['-modelnet=0'] if any(parts and parts[0] == '-modelnet' for parts in options) else []
+
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--btxd',type=Path,required=True);p.add_argument('--cli',type=Path,required=True);p.add_argument('--repo',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--accept-disposable-regtest',action='store_true');a=p.parse_args()
  if not a.accept_disposable_regtest:p.error('Explicit disposable-regtest consent required')
@@ -21,8 +27,13 @@ def main():
  if a.out.exists():p.error('Refusing existing report path')
  if not (a.repo/'gui/atlas/Cargo.lock').is_file():p.error('Reviewed committed Cargo.lock required')
  with tempfile.TemporaryDirectory(prefix='atlas-regtest-') as temp:
-  data=Path(temp);rpcport=port();log=(data/'node.log').open('wb')
-  node=subprocess.Popen([str(binaries[0]),f'-datadir={data}','-chain=regtest','-server=1','-listen=0','-connect=0','-dnsseed=0','-discover=0','-modelnet=0',f'-rpcport={rpcport}','-rpcbind=127.0.0.1','-rpcallowip=127.0.0.1'],stdin=subprocess.DEVNULL,stdout=log,stderr=log)
+  data = Path(temp)
+  try:
+   optional_args = modelnet_options(binaries[0], data)
+  except (OSError, subprocess.SubprocessError) as error:
+   p.error(f'Could not read options from the selected btxd: {error}')
+  rpcport=port();log=(data/'node.log').open('wb')
+  node=subprocess.Popen([str(binaries[0]),f'-datadir={data}','-chain=regtest','-server=1','-listen=0','-connect=0','-dnsseed=0','-discover=0',*optional_args,f'-rpcport={rpcport}','-rpcbind=127.0.0.1','-rpcallowip=127.0.0.1'],stdin=subprocess.DEVNULL,stdout=log,stderr=log)
   def cli(method,*params,wallet=None,timeout=180):
    command=[str(binaries[1]),f'-datadir={data}','-chain=regtest',f'-rpcport={rpcport}']
    if wallet:command += [f'-rpcwallet={wallet}']

@@ -9,7 +9,7 @@ const FIRST_TIP = '1'.repeat(64);
 const REPLACEMENT = '2'.repeat(64);
 const NEXT_TIP = '3'.repeat(64);
 
-function networkFixture() {
+function networkFixture({rejectOnce} = {}) {
   const doc = installDom();
   const create = doc.createElement;
   doc.createElement = tag => {
@@ -26,6 +26,10 @@ function networkFixture() {
     bridge: {
       async read(method, [argument]) {
         calls.push(method);
+        if (method === rejectOnce) {
+          rejectOnce = null;
+          throw new Error('Temporary block lookup failure');
+        }
         if (method === 'getblockhash') return {result: hashes[Number(String(argument))]};
         assert.equal(method, 'getblock');
         return {result: {hash: argument, time: '1', nTx: '2'}};
@@ -38,6 +42,7 @@ function networkFixture() {
   assert.ok(blocks);
   return {
     calls, blocks,
+    redraw() { app.state.update({privacy: false}); },
     observe(height, hash) {
       hashes[height] = hash;
       app.state.update({sources: chain(String(height), hash)});
@@ -77,3 +82,28 @@ test('Recent blocks still updates when the height advances', async () => {
   assert.ok(blocks.textContent.includes(NEXT_TIP));
   assert.ok(blocks.textContent.includes(FIRST_TIP));
 });
+
+
+for (const method of ['getblockhash', 'getblock']) {
+  test(`Recent blocks recovers a temporary ${method} failure on the next unchanged tip observation`, async () => {
+    const {blocks, calls, observe, redraw} = networkFixture({rejectOnce: method});
+    await settle();
+    assert.match(blocks.textContent, /Temporary block lookup failure/);
+    assert.ok(blocks.textContent.includes(GENESIS), 'healthy rows stay visible');
+    const failedReads = calls.length;
+
+    redraw();
+    await settle();
+    assert.equal(calls.length, failedReads, 'a non-poll redraw does not retry');
+
+    observe(1, FIRST_TIP);
+    await settle();
+    assert.ok(blocks.textContent.includes(FIRST_TIP), 'the unchanged tip row recovers');
+    assert.doesNotMatch(blocks.textContent, /Temporary block lookup failure/);
+
+    const recoveredReads = calls.length;
+    observe(1, FIRST_TIP);
+    await settle();
+    assert.equal(calls.length, recoveredReads, 'successful recovery is cached');
+  });
+}

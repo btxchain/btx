@@ -74,12 +74,33 @@ if (( rc == 0 )); then
   exit 1
 fi
 
-set +e
-"${SCRIPT}" archival managed-direct unknown >/dev/null 2>&1
-rc=$?
-set -e
-if (( rc == 0 )); then
-  echo "expected unknown managed node name to fail" >&2
+# The documented command must generate the complete local sample.
+failures=0
+example="$(sed -n 's|.*`\./contrib/devtools/gen-btx-node-conf\.sh \(archival managed-direct[^`]*\)`.*|\1|p' "$ROOT_DIR/doc/btx-public-node-bootstrap.md")"
+read -r -a example_args <<< "$example"
+if "$SCRIPT" "${example_args[@]}" > "$TMP_DIR/documented.conf" 2> "$TMP_DIR/documented.err" &&
+    cmp -s "$TMP_DIR/documented.conf" "$MANAGED_CONF"; then
+  echo "documented managed-direct template: PASS"
+else
+  echo "documented managed-direct template: FAIL" >&2
+  cat "$TMP_DIR/documented.err" >&2
+  failures=$((failures + 1))
+fi
+
+check_invalid_slot() {
+  local label="$1"
+  shift
+  if "$SCRIPT" archival managed-direct "$@" > "$TMP_DIR/invalid.conf" 2> "$TMP_DIR/invalid.err" ||
+      [[ -s "$TMP_DIR/invalid.conf" || ! -s "$TMP_DIR/invalid.err" ]]; then
+    echo "$label slot: FAIL (expected a diagnostic and no config output)" >&2
+    failures=$((failures + 1))
+  else
+    echo "$label slot: PASS"
+  fi
+}
+check_invalid_slot missing
+check_invalid_slot unknown unknown
+if (( failures != 0 )); then
   exit 1
 fi
 

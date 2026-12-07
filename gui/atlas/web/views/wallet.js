@@ -11,7 +11,8 @@ import {createWalletDraft,coinSelectionSummary,receivingAddressArgs,historyWalk,
 export function walletView(app,{tab}={}){
  const root=el('div',{class:'page wallet-page'},heading('Wallet','Self-custody remains in btxd. Signing and broadcasting have independent native reviews.'));
  const wallet=el('select',{'aria-label':'Select wallet'}),summary=el('div',{class:'metrics'}),content=el('div'),selected=app.state.state.wallet||'';
- root.append(el('div',{class:'row'},field('Loaded wallet',wallet),button('Create',()=>{current='Manage';show();}),button('Open',()=>operationDialog(app,'loadwallet')),button('Restore',()=>operationDialog(app,'restorewallet'))),summary);
+ const walletListStatus=el('div',{role:'status'});
+ root.append(el('div',{class:'row'},field('Loaded wallet',wallet),button('Create',()=>{current='Manage';show();}),button('Open',()=>operationDialog(app,'loadwallet')),button('Restore',()=>operationDialog(app,'restorewallet'))),walletListStatus,summary);
  const tabs=['Overview','Send','Receive','History','Coins','Address book','Addresses','Sign / Verify','PSBT','Manage'];let current=tabs.includes(tab)?tab:'Overview';
  let viewRevision=0,summaryWallet='';
  const tabBar=el('nav',{class:'tabs','aria-label':'Wallet sections'});for(const name of tabs)tabBar.append(button(name,()=>{current=name;show();},'',{dataset:{walletTab:name}}));root.append(tabBar,content);
@@ -29,7 +30,16 @@ export function walletView(app,{tab}={}){
   if(!target){content.append(note('No loaded wallet selected. Models, node observation, and Atlas do not require a wallet.'));if(current==='Manage')content.append(createWalletPanel());return;}
   app.state.update({wallet:target});
   try{
-   if(current==='Overview'){const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);if(!isCurrent())return;summary.replaceChildren(metric('Available',mask(denomination(balances.mine?.trusted)),'Spendable on this node'),metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+   if(current==='Overview'){
+    const [info,balances,recent]=await Promise.all([read('getwalletinfo'),read('getbalances'),read('listtransactions',['*',8,0,true])]);
+    if(!isCurrent())return;
+    let signingDetail='';
+    if(info.external_signer===true)signingDetail='External signer required';
+    else if(info.private_keys_enabled===false)signingDetail='Watch-only wallet';
+    summary.replaceChildren(
+      metric('Trusted balance',mask(denomination(balances.mine?.trusted)),signingDetail),
+      metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),
+      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,wallet.value));
@@ -253,8 +263,42 @@ export function walletView(app,{tab}={}){
    button('Close every loaded wallet',async()=>{try{const names=await read('listwallets');const list=Array.isArray(names)?names:[];dialog('Close wallets',el('div',{class:'surface-stack'},note('Each wallet closes through its own native review.'),...list.map(name=>button(`Close ${name}`,()=>operationDialog(app,'unloadwallet',[name],name))),list.length?null:note('No wallets are loaded.')));}catch(e){toast(e.message,'danger');}})
   )));
  }
- wallet.addEventListener('change',()=>{app.selectedCoins=[];app.selectedCoinScope=null;show();});
- (async()=>{try{const r=await app.bridge.read('listwallets');wallet.append(el('option',{value:''},'Select a loaded wallet'),...r.result.map(w=>el('option',{value:w,selected:w===selected},w)));if(!selected&&r.result.length===1)wallet.value=r.result[0];await show();}catch(e){content.append(note(e.message,'danger'));}})();
+ function clearCoinSelection(){app.selectedCoins=[];app.selectedCoinScope=null;}
+ wallet.addEventListener('change',()=>{
+  clearCoinSelection();
+  if(!wallet.value)app.state.update({wallet:''});
+  show();
+ });
+ let mounted=true, walletListRevision=0, initialWalletList=true;
+ async function refreshLoadedWallets(){
+  const revision=++walletListRevision,epoch=app.bridge.epoch;
+  const current=()=>mounted&&revision===walletListRevision&&epoch===app.bridge.epoch;
+  try{
+   const reply=await app.bridge.read('listwallets');
+   if(!current()||reply.epoch!==epoch)return;
+   const names=reply.result;
+   if(!Array.isArray(names))throw new Error('The node did not return a wallet list.');
+   const previous=initialWalletList?selected:wallet.value;
+   const next=names.includes(previous)?previous:initialWalletList&&!previous&&names.length===1?names[0]:'';
+   const render=initialWalletList||wallet.value!==next;
+   initialWalletList=false;
+   wallet.replaceChildren(el('option',{value:''},'Select a loaded wallet'),...names.map(name=>el('option',{value:name},name)));
+   wallet.value=next;
+   walletListStatus.replaceChildren();
+   if(render){
+    if(previous&&previous!==next){
+     clearCoinSelection();
+     app.state.update({wallet:''});
+    }
+    await show();
+   }
+  }catch(e){
+   if(current())walletListStatus.replaceChildren(note(`Could not refresh loaded wallets: ${e.message}`,'danger'));
+  }
+ }
+ app.refreshLoadedWallets=refreshLoadedWallets;
+ app.cleanup=()=>{mounted=false;delete app.refreshLoadedWallets;};
+ refreshLoadedWallets();
  return root;
 }
 function addressFactsNote(facts){

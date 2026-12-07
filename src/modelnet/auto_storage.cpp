@@ -99,11 +99,11 @@ AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p, 
 
 AutoGrowResult GrowAutoQuotaForRequest(const FsStats& fs, const AutoStorageParams& p,
                                        uint64_t current_effective, uint64_t used_bytes,
-                                       uint64_t need_bytes)
+                                       uint64_t need_bytes, uint64_t owned_bytes)
 {
     AutoGrowResult g;
     g.required_bytes = need_bytes;
-    const AutoQuotaResult base = ComputeAutoQuota(fs, p);
+    const AutoQuotaResult base = ComputeAutoQuota(fs, p, owned_bytes);
     g.allowance_bytes = current_effective ? current_effective : base.effective_bytes;
     g.safe_disk_bytes = base.safe_available_bytes;
     const uint64_t max_auto = p.max_auto == 0 ? (512 * GIB) : p.max_auto;

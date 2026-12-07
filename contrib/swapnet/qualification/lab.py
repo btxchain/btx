@@ -12,7 +12,7 @@ Two btxd nodes (A takes, B makes) and one node of the other chain run on loopbac
 or anvil only. Nothing here touches a public network or real funds. Standard library only.
 """
 from __future__ import annotations
-import argparse,hashlib,json,os,shutil,signal,subprocess,sys,time
+import argparse,hashlib,json,os,shutil,signal,socket,subprocess,sys,time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent));sys.path.insert(0,str(HERE))
@@ -30,13 +30,29 @@ PAIRS={
  'eth':{'family':'evm','coin':10**18,'chain_id':31337},
 }
 
+def require_available_ports(port_map):
+    # Anvil has no P2P listener, and the foreign UTXO node starts with -listen=0.
+    for role in ('a_rpc', 'a_p2p', 'b_rpc', 'b_p2p', 'x_rpc'):
+        port = port_map[role]
+        if not 1 <= port <= 65535:
+            raise SystemExit(f'Invalid lab port {role} ({port}). Choose another --port-base.')
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                if os.name != 'nt':
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(('127.0.0.1', port))
+        except OSError as error:
+            raise SystemExit(f'Cannot bind lab port {role} (127.0.0.1:{port}): {error}. '
+                             'Choose another --port-base.') from error
+
 def ports(base):
     return {'a_rpc':base+10,'a_p2p':base+11,'b_rpc':base+20,'b_p2p':base+21,'x_rpc':base+30,'x_p2p':base+31}
 
-def btxd_argv(btxd,datadir,rpc,p2p,peer,wallet=False):
+def btxd_argv(btxd,datadir,rpc,p2p,peer,wallet=False,*,modelnet):
     argv=[str(btxd),'-regtest','-datadir='+str(datadir),'-rpcport=%d'%rpc,'-port=%d'%p2p,'-bind=127.0.0.1',
           '-rpcbind=127.0.0.1','-rpcallowip=127.0.0.1','-addnode=127.0.0.1:%d'%peer,'-dnsseed=0','-autoupdate=0',
-          '-modelnet=0','-txindex=1','-fallbackfee=0.0002',*MATMUL,'-daemon']
+          '-txindex=1','-fallbackfee=0.0002',*MATMUL,'-daemon']
+    if modelnet:argv.append('-modelnet=0')
     return argv+(['-wallet=w'] if wallet else [])
 
 def fees(pair,taker_sells_foreign):
@@ -63,7 +79,7 @@ def cases(pair,foreign,btx):
     return [sell,buy,dict(sell,name=pair+'_to_btx_restart_both',scenario='restart'),
             dict(sell,name=pair+'_to_btx_public_offer',public=True)]
 
-def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port_base):
+def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port_base,*,modelnet):
     """The runner's lab.json. miners: {'btx':{address,wallet}, '<family>':{...}}."""
     directory=Path(directory);p=ports(port_base);family=PAIRS[pair]['family']
     foreign='%s:%s:%d:native'%(family,foreign_genesis,PAIRS[pair]['chain_id'])
@@ -75,8 +91,8 @@ def lab_config(pair,directory,btxd,foreign_genesis,btx_genesis,miners,build,port
     return {'a':node('a',p['a_rpc']),'b':node('b',p['b_rpc']),
             'miners':{family:foreign_miner,'btx':dict(node('a',p['a_rpc']),**miners['btx'])},
             'candidate_build':build,
-            'restart':{'a':btxd_argv(btxd,directory/'a',p['a_rpc'],p['a_p2p'],p['b_p2p'],True),
-                       'b':btxd_argv(btxd,directory/'b',p['b_rpc'],p['b_p2p'],p['a_p2p'],True)},
+            'restart':{'a':btxd_argv(btxd,directory/'a',p['a_rpc'],p['a_p2p'],p['b_p2p'],True,modelnet=modelnet),
+                       'b':btxd_argv(btxd,directory/'b',p['b_rpc'],p['b_p2p'],p['a_p2p'],True,modelnet=modelnet)},
             'cases':cases(pair,foreign,btx),'pair':pair,'port_base':port_base}
 
 # ------------------------------------------------------------------ processes
@@ -93,6 +109,12 @@ def run(argv):
     if r.returncode:raise RuntimeError('%s failed: %s'%(argv[0],r.stdout.strip()[-400:]))
     return r.stdout
 
+def supports_modelnet(btxd):
+    # Builds without ModelNet reject the option instead of ignoring it.
+    options = (line.split(maxsplit=1) for line in run([str(btxd), '-help']).splitlines())
+    return any(parts and parts[0] == '-modelnet' for parts in options)
+
+
 def build_evidence(btxd,directory):
     """The runner refuses to start without the candidate binary hash and a build receipt."""
     digest=hashlib.sha256(Path(btxd).read_bytes()).hexdigest()
@@ -108,9 +130,9 @@ def build_evidence(btxd,directory):
     path=Path(directory)/'build_receipt.json';path.write_text(json.dumps(receipt,indent=1))
     return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path)}
 
-def start_btx(args,d,p):
+def start_btx(args,d,p,*,modelnet):
     for n,rpc,p2p,peer in (('a',p['a_rpc'],p['a_p2p'],p['b_p2p']),('b',p['b_rpc'],p['b_p2p'],p['a_p2p'])):
-        (d/n).mkdir(parents=True,exist_ok=True);run(btxd_argv(args.btxd,d/n,rpc,p2p,peer))
+        (d/n).mkdir(parents=True,exist_ok=True);run(btxd_argv(args.btxd,d/n,rpc,p2p,peer,modelnet=modelnet))
     a=live_market.RPC({'url':'http://127.0.0.1:%d'%p['a_rpc'],'cookie':str(d/'a/regtest/.cookie')})
     b=live_market.RPC({'url':'http://127.0.0.1:%d'%p['b_rpc'],'cookie':str(d/'b/regtest/.cookie')})
     for node in (a,b):wait_rpc(node)
@@ -194,14 +216,16 @@ def start_evm(args,d,p,pair):
 def up(args):
     d=Path(args.dir).resolve()
     if d.exists() and any(d.iterdir()):raise SystemExit('%s is not empty; use a new directory or run down first'%d)
+    require_available_ports(ports(args.port_base))
     if args.pair == 'btc':
         bitcoin = shutil.which(args.bitcoind)
         if bitcoin and Path(args.btxd).is_file() and Path(bitcoin).samefile(args.btxd):
             raise SystemExit('The selected bitcoind is btxd. Pass --bitcoind /path/to/Bitcoin-Core/bitcoind.')
+    modelnet = supports_modelnet(args.btxd)
     d.mkdir(parents=True,exist_ok=True);p=ports(args.port_base);family=PAIRS[args.pair]['family']
     (d/'pair.json').write_text(json.dumps({'pair':args.pair,'port_base':args.port_base}))
     try:
-        a,b,aa=start_btx(args,d,p);btx_genesis=a.call('getblockhash',[0])
+        a,b,aa=start_btx(args,d,p,modelnet=modelnet);btx_genesis=a.call('getblockhash',[0])
         if family=='evm':
             x,manifest=start_evm(args,d,p,args.pair)
             genesis=x.call('eth_getBlockByNumber',['0x0',False])['hash'][2:]
@@ -219,7 +243,7 @@ def up(args):
             miners={'btx':{'address':aa,'wallet':'w'},family:{'address':m,'wallet':'miner'}}
         ready=[e for e in a.call('listswapassets',[{}],'w')['assets'] if e['ready']]
         if len(ready)!=2:raise RuntimeError('Assets not ready: %s'%ready)
-        cfg=lab_config(args.pair,d,args.btxd,genesis,btx_genesis,miners,build_evidence(args.btxd,d),args.port_base)
+        cfg=lab_config(args.pair,d,args.btxd,genesis,btx_genesis,miners,build_evidence(args.btxd,d),args.port_base,modelnet=modelnet)
         (d/'lab.json').write_text(json.dumps(cfg,indent=1))
     except BaseException:
         down(argparse.Namespace(dir=str(d),quiet=True));raise
@@ -292,7 +316,9 @@ def balances(args):
         info=live_market.RPC(cfg[n]).call('getswapwalletinfo',[{}],'w')
         accounts[n]=next(e['address'] for e in info['foreign_accounts'] if e['asset'].startswith('evm:')).lower()
     sent={n:0 for n in accounts};gas={n:0 for n in accounts}
-    for i in range(int(x.call('eth_blockNumber'),16)+1):
+    block_height=int(x.call('eth_blockNumber'),16)
+    block_tag=hex(block_height)
+    for i in range(block_height+1):
         for tx in x.call('eth_getBlockByNumber',[hex(i),True])['transactions']:
             for n,a in accounts.items():
                 if tx['from'].lower()==a:
@@ -304,9 +330,9 @@ def balances(args):
                     gas[n]+=int(r['gasUsed'],16)*int(r['effectiveGasPrice'],16)
                     if status=='0x1':
                         sent[n]+=int(tx['value'],16)
-    report={'contract_balance':int(x.call('eth_getBalance',[CONTRACT,'latest']),16)}
+    report={'block_height':block_height,'contract_balance':int(x.call('eth_getBalance',[CONTRACT,block_tag]),16)}
     for n,a in accounts.items():
-        final=int(x.call('eth_getBalance',[a,'latest']),16)
+        final=int(x.call('eth_getBalance',[a,block_tag]),16)
         report[n]={'locked':sent[n],'gas':gas[n],'received':final-100*coin+sent[n]+gas[n]}
     report['value_conserved']=sum(report[n]['locked'] for n in accounts)==sum(report[n]['received'] for n in accounts)+report['contract_balance']
     print(json.dumps(report,indent=1));return 0 if report['value_conserved'] else 1
