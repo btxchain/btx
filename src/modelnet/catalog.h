@@ -64,6 +64,10 @@ class ModelCatalog {
     //! catalog.json was there but could not be opened or parsed when it was
     //! loaded; the catalog then refuses to save over it.
     bool m_unreadable{false};
+    //! Token of an import whose new artifact is installed and whose catalog
+    //! write named this token. Recovery keeps that artifact only when the
+    //! durable catalog still carries the same token.
+    std::string m_import_commit;
     PreservationPolicy m_policy;
     //! Running transfers per artifact. Several catalog entries can share one
     //! artifact, so more than one transfer can protect it at a time.
@@ -124,6 +128,8 @@ public:
     uint64_t ReclaimableBytes() const;
 
     bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err);
+    /** Replay an interrupted import journal. The helper calls this. A second process must not. */
+    void RecoverImportJournal();
     bool Seed(const Digest48& model_id, bool on, std::string& err);
     bool List(UniValue& out) const;
     bool GetManifest(const Digest48& id, UniValue& out, std::string& err) const;
@@ -154,6 +160,7 @@ public:
     std::vector<std::string> Peers() const;
     uint64_t QuotaBytes() const { return m_store.QuotaBytes(); }
     uint64_t UsedBytes() const { return m_store.UsedBytes(); }
+    uint64_t ReservedBytes() const { return m_store.ReservedBytes(); }
 };
 
 /** Sequential upload source bound to an imported file, never its external path.

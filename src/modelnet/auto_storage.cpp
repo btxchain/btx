@@ -78,16 +78,21 @@ uint64_t DefaultFreeSpaceReserve(uint64_t capacity, const AutoStorageParams& p)
     return capacity / 10;
 }
 
-AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p)
+AutoQuotaResult ComputeAutoQuota(const FsStats& fs, const AutoStorageParams& p, uint64_t owned_bytes)
 {
     AutoQuotaResult r;
     if (fs.capacity == 0) return r;
-    r.reserve_bytes = DefaultFreeSpaceReserve(fs.capacity, p);
-    r.safe_available_bytes = fs.available > r.reserve_bytes ? fs.available - r.reserve_bytes : 0;
+    FsStats measured = fs;
+    if (owned_bytes > 0 && measured.available < measured.capacity) {
+        const uint64_t room = measured.capacity - measured.available;
+        measured.available += std::min(owned_bytes, room);
+    }
+    r.reserve_bytes = DefaultFreeSpaceReserve(measured.capacity, p);
+    r.safe_available_bytes = measured.available > r.reserve_bytes ? measured.available - r.reserve_bytes : 0;
     const uint64_t max_auto = p.max_auto == 0 ? (512 * GIB) : p.max_auto;
     // Target stays about 10% of capacity, then no higher than space above the
     // reserve. Do not lift a smaller target up to min_useful.
-    r.target_bytes = std::min(max_auto, fs.capacity / 10);
+    r.target_bytes = std::min(max_auto, measured.capacity / 10);
     r.effective_bytes = std::min(r.target_bytes, r.safe_available_bytes);
     return r;
 }

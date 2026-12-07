@@ -5762,9 +5762,12 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     return true;
 }
 
+std::mutex g_watch_scan_mu;
+
 int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const std::string& dir_override = {},
                  std::atomic<bool>* stop = nullptr)
 {
+    std::lock_guard<std::mutex> scan_lock(g_watch_scan_mu);
     result.setObject();
     result.pushKV("schema_version", 2);
     const std::string watch = dir_override.empty() ? g_runtime.watch_dir : dir_override;
@@ -5798,16 +5801,35 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
     }
     UniValue seen;
     ReadJsonFile(HelperDir(cat) / "watch-imported.json", seen);
-    std::set<std::string> already;
+    struct WatchRow { int64_t size{-1}; int64_t mtime{-1}; };
+    std::map<std::string, WatchRow> already;
     if (seen.exists("paths") && seen["paths"].isArray()) {
         for (const auto& p : seen["paths"].getValues()) {
-            if (p.isStr()) already.insert(p.get_str());
-            else if (p.isObject() && p.exists("path") && p["path"].isStr()) already.insert(p["path"].get_str());
+            if (p.isStr()) already[p.get_str()] = {};
+            else if (p.isObject() && p.exists("path") && p["path"].isStr()) {
+                WatchRow row;
+                if (p.exists("size") && p["size"].isNum()) row.size = p["size"].getInt<int64_t>();
+                if (p.exists("mtime") && p["mtime"].isNum()) row.mtime = p["mtime"].getInt<int64_t>();
+                already[p["path"].get_str()] = row;
+            }
         }
     }
     auto consider = [&](const fs::path& src) {
         const std::string key = fs::PathToString(src);
-        if (already.count(key)) {
+        int64_t seen_size = -1;
+        int64_t seen_mtime = -1;
+        std::error_code stamp_ec;
+        if (fs::is_regular_file(src, stamp_ec)) {
+            seen_size = static_cast<int64_t>(fs::file_size(src, stamp_ec));
+            const auto mtime = fs::last_write_time(src, stamp_ec);
+            if (!stamp_ec) {
+                seen_mtime = std::chrono::duration_cast<std::chrono::seconds>(mtime.time_since_epoch()).count();
+            }
+        }
+        const auto prior = already.find(key);
+        if (prior != already.end() &&
+            (prior->second.size < 0 || (prior->second.size == seen_size &&
+                                        (prior->second.mtime < 0 || prior->second.mtime == seen_mtime)))) {
             skip_obj(key, "already imported");
             return;
         }
@@ -5824,7 +5846,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                 }
             }
         }
-        if (cat.QuotaBytes() > 0 && cat.UsedBytes() + nbytes > cat.QuotaBytes()) {
+        if (cat.QuotaBytes() > 0 && !FitsQuota(cat.QuotaBytes(), cat.UsedBytes(), cat.ReservedBytes(), nbytes)) {
             skip_obj(key, "would not fit quota");
             return;
         }
@@ -5835,7 +5857,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
             return;
         }
         imported.push_back(one);
-        already.insert(key);
+        already[key] = WatchRow{seen_size, seen_mtime};
     };
     for (const auto& ent : fs::directory_iterator(root)) {
         if (ent.is_regular_file()) {
@@ -5880,7 +5902,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                     one.pushKV("error", serr.empty() ? "not a share card" : serr);
                 }
                 opened.push_back(one);
-                already.insert(key);
+                already[key] = {};
                 continue;
             }
             if (LooksLikeWatchTemp(lower)) {
@@ -5903,14 +5925,11 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
         }
     }
     UniValue paths(UniValue::VARR);
-    for (const auto& p : already) {
+    for (const auto& [p, row] : already) {
         UniValue o(UniValue::VOBJ);
         o.pushKV("path", p);
-        std::error_code ec;
-        const fs::path fp = fs::PathFromString(p);
-        if (fs::is_regular_file(fp, ec)) {
-            o.pushKV("size", static_cast<int64_t>(fs::file_size(fp, ec)));
-        }
+        if (row.size >= 0) o.pushKV("size", row.size);
+        if (row.mtime >= 0) o.pushKV("mtime", row.mtime);
         paths.push_back(o);
     }
     UniValue store(UniValue::VOBJ);
@@ -13441,7 +13460,8 @@ static void RefreshAutoStorage(HelperConfig& cfg, ModelCatalog* cat)
     if (!StatFilesystem(cfg.modeldir, fs, err)) {
         fs = {};
     }
-    const AutoQuotaResult q = ComputeAutoQuota(fs, p);
+    const uint64_t owned = cat ? cat->UsedBytes() + cat->ReservedBytes() : 0;
+    const AutoQuotaResult q = ComputeAutoQuota(fs, p, owned);
     cfg.quota_bytes = q.effective_bytes;
     g_runtime.fs_capacity = fs.capacity;
     g_runtime.fs_available = fs.available;
@@ -13858,6 +13878,8 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     }
 
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);
+    // This process owns catalogue mutations. capabilityd does not replay the journal.
+    cat.RecoverImportJournal();
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
     LoadRetrieveJobs(cat);
@@ -14116,6 +14138,22 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
               << "\n";
     std::cout.flush();
 
+    std::thread watch_thr([&] {
+        while (!stop->load()) {
+            for (int i = 0; i < 20 && !stop->load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            if (stop->load() || g_runtime.watch_dir.empty()) continue;
+            try {
+                UniValue wres;
+                std::string werr;
+                ScanWatchDir(cat, wres, werr, {}, stop);
+            } catch (const std::exception& e) {
+                LogPrintf("btx-modeld: watch folder scan failed: %s\n", e.what());
+            }
+        }
+    });
+
     std::thread preserve_thr([&] {
         while (!stop->load()) {
             for (int i = 0; i < 20 && !stop->load(); ++i) {
@@ -14131,7 +14169,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     });
 
     auto last_quota = std::chrono::steady_clock::now();
-    auto last_watch = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_records_save = std::chrono::steady_clock::now();
     while (!stop->load()) {
         std::optional<ProfilePolicy> pending;
@@ -14174,19 +14211,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
             std::chrono::steady_clock::now() - last_quota >= std::chrono::seconds(60)) {
             RefreshAutoStorage(cfg, &cat);
             last_quota = std::chrono::steady_clock::now();
-        }
-        if (!g_runtime.watch_dir.empty() &&
-            std::chrono::steady_clock::now() - last_watch >= std::chrono::seconds(5)) {
-            UniValue wres;
-            std::string werr;
-            // A file in the watch folder must not end the helper; the RPC path
-            // (scanmodelwatch) is already covered by DispatchHelperRpc.
-            try {
-                ScanWatchDir(cat, wres, werr, {}, stop);
-            } catch (const std::exception& e) {
-                LogPrintf("btx-modeld: watch folder scan failed: %s\n", e.what());
-            }
-            last_watch = std::chrono::steady_clock::now();
         }
         if (std::chrono::steady_clock::now() - last_records_save >= std::chrono::seconds(RECORDS_SAVE_INTERVAL_S)) {
             FlushRecords(cat);
@@ -14246,6 +14270,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     }
     unix_qcv.notify_all();
     pq1_qcv.notify_all();
+    if (watch_thr.joinable()) watch_thr.join();
     if (preserve_thr.joinable()) preserve_thr.join();
     for (auto& w : workers) w.join();
     FlushRecords(cat);

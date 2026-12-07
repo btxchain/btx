@@ -19,7 +19,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
+#include <unistd.h>
 #include <limits>
 #include <random>
 #include <set>
@@ -94,6 +96,29 @@ Digest48 StagingId(const std::string& nonce)
 {
     return DomainHash("BTX/ModelImportTmp/v1",
                       Span<const unsigned char>{reinterpret_cast<const unsigned char*>(nonce.data()), nonce.size()});
+}
+
+bool WriteImportJournal(const fs::path& dir, const std::string& token, const std::string& phase,
+                        const std::string& artifact, const std::string& staging)
+{
+    fs::create_directories(dir / "import-journal");
+    const fs::path path = dir / "import-journal" / fs::PathFromString(token + ".json");
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return false;
+    out << "phase=" << phase << "\nartifact=" << artifact << "\nstaging=" << staging << "\nretired=" << token << "\n";
+    out.close();
+    if (!out) return false;
+    const int fd = ::open(fs::PathToString(path).c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    const int synced = ::fsync(fd);
+    ::close(fd);
+    return synced == 0;
+}
+
+void ClearImportJournal(const fs::path& dir, const std::string& token)
+{
+    std::error_code ec;
+    fs::remove(dir / "import-journal" / fs::PathFromString(token + ".json"), ec);
 }
 
 /** Successful pipeline ranks BYTES_VERIFIED..SEEDING. FAILED and similar
@@ -662,6 +687,7 @@ bool ModelCatalog::PersistLocked(std::string& err)
     UniValue peers(UniValue::VARR);
     for (const auto& p : m_peers) peers.push_back(p);
     root.pushKV("peers", peers);
+    if (!m_import_commit.empty()) root.pushKV("import_commit", m_import_commit);
     const fs::path tmp = m_dir / "catalog.json.tmp";
     const fs::path final_path = m_dir / "catalog.json";
     std::ofstream out(tmp, std::ios::trunc);
@@ -680,10 +706,30 @@ bool ModelCatalog::PersistLocked(std::string& err)
         err = "catalog write failed";
         return false;
     }
+    {
+        const int fd = ::open(fs::PathToString(tmp).c_str(), O_RDONLY);
+        if (fd < 0) {
+            fs::remove(tmp, ec);
+            err = "catalog write failed";
+            return false;
+        }
+        const int synced = ::fsync(fd);
+        ::close(fd);
+        if (synced != 0) {
+            fs::remove(tmp, ec);
+            err = "catalog write failed";
+            return false;
+        }
+    }
     fs::rename(tmp, final_path, ec);
     if (ec) {
         err = "catalog rename failed";
         return false;
+    }
+    const int dirfd = ::open(fs::PathToString(m_dir).c_str(), O_RDONLY | O_DIRECTORY);
+    if (dirfd >= 0) {
+        (void)::fsync(dirfd);
+        ::close(dirfd);
     }
     return true;
 }
@@ -691,6 +737,7 @@ bool ModelCatalog::PersistLocked(std::string& err)
 bool ModelCatalog::LoadLocked(std::string& err)
 {
     m_models.clear();
+    m_import_commit.clear();
     const fs::path path = m_dir / "catalog.json";
     m_unreadable = false;
     std::ifstream in(path);
@@ -709,6 +756,9 @@ bool ModelCatalog::LoadLocked(std::string& err)
         m_unreadable = true;
         err = "catalog json";
         return false;
+    }
+    if (root.exists("import_commit") && root["import_commit"].isStr()) {
+        m_import_commit = root["import_commit"].get_str();
     }
     if (root.exists("peers")) {
         for (const auto& p : root["peers"].getValues()) {
@@ -767,18 +817,60 @@ bool ModelCatalog::LoadLocked(std::string& err)
     return true;
 }
 
+void ModelCatalog::RecoverImportJournal()
+{
+    // An unreadable catalog is not a reason to delete or restore artifacts.
+    if (m_unreadable) return;
+    const fs::path journal = m_dir / "import-journal";
+    std::error_code ec;
+    if (!fs::exists(journal)) return;
+    for (const auto& ent : fs::directory_iterator(journal)) {
+        if (!ent.is_regular_file()) continue;
+        std::ifstream in(ent.path());
+        if (!in) continue;
+        std::string phase, artifact, staging, retired, line;
+        while (std::getline(in, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = line.substr(0, eq);
+            const std::string value = line.substr(eq + 1);
+            if (key == "phase") phase = value;
+            else if (key == "artifact") artifact = value;
+            else if (key == "staging") staging = value;
+            else if (key == "retired") retired = value;
+        }
+        if (phase.empty() || artifact.empty() || retired.empty()) continue;
+        Digest48 artifact_id;
+        std::string perr;
+        if (!Digest48::FromHex(artifact, artifact_id, perr)) continue;
+        std::string ignored;
+        // "installed" still names the previous phase when the process died
+        // after the catalog rename. The catalog token is the durable proof
+        // that the new generation was committed; without it, put the old
+        // generation back.
+        if (phase == "committed" || (phase == "installed" && m_import_commit == retired)) {
+            (void)m_store.DropRetired(retired, ignored);
+            fs::remove(ent.path(), ec);
+            continue;
+        }
+        if (phase == "retired" || phase == "installed") {
+            (void)m_store.RestoreRetired(retired, artifact_id, ignored);
+            Digest48 staging_id;
+            if (Digest48::FromHex(staging, staging_id, perr)) {
+                (void)m_store.RemoveArtifact(staging_id, ignored);
+            }
+            fs::remove(ent.path(), ec);
+        }
+    }
+}
+
 bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err)
 {
-    std::lock_guard<std::mutex> lock(m_mu);
     if (m_store.QuotaBytes() == 0) {
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
         return false;
     }
     EnsureSafetyBound(m_dir);
-    if (m_models.size() >= MAX_CATALOG_MODELS) {
-        err = "catalog entry cap";
-        return false;
-    }
     const fs::path src = fs::PathFromString(path);
     std::error_code sec;
     if (fs::is_symlink(src, sec)) {
@@ -841,6 +933,26 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         err = "no weight files";
         return false;
     }
+    uint64_t payload_bytes = 0;
+    for (const auto& file : files) {
+        std::error_code sz_ec;
+        const auto sz = fs::file_size(file.first, sz_ec);
+        if (sz_ec) {
+            err = "path does not exist";
+            return false;
+        }
+        if (payload_bytes > std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(sz)) {
+            err = "disk quota";
+            return false;
+        }
+        payload_bytes += static_cast<uint64_t>(sz);
+    }
+    if (!m_store.TryReserve(payload_bytes, err)) return false;
+    struct ReservationRelease {
+        ModelStore& store;
+        uint64_t bytes;
+        ~ReservationRelease() { store.ReleaseReservation(bytes); }
+    } reservation{m_store, payload_bytes};
 
     std::ostringstream nonce;
     nonce << std::hex << std::random_device{}() << std::random_device{}();
@@ -905,6 +1017,26 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
     std::vector<unsigned char> aenc;
     if (!EncodeArtifactCore(ac, aenc, err)) return false;
     const Digest48 artifact_id = ArtifactCoreId(aenc);
+    // Preparation is done. The catalogue lock covers only the commit decision.
+    // Retired bytes are reclaimed after that lock is released: this object is
+    // declared first so its destructor runs second.
+    struct RetiredDrop {
+        ModelStore& store;
+        fs::path dir;
+        std::string token;
+        ~RetiredDrop()
+        {
+            if (token.empty()) return;
+            std::string ignored;
+            (void)store.DropRetired(token, ignored);
+            ClearImportJournal(dir, token);
+        }
+    } retired_drop{m_store, m_dir, {}};
+    std::lock_guard<std::mutex> lock(m_mu);
+    if (m_store.QuotaBytes() == 0) {
+        err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
+        return false;
+    }
     // A fetch that did not finish (getmodel stopped, importbtxpackage) leaves an
     // incomplete entry for this model, with or without some of its pieces. This
     // import has every byte verified, so it completes that entry. Before, the
@@ -925,19 +1057,36 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             }
         }
     }
+    std::string retired_token;
+    auto restore_retired = [&](bool installed) {
+        if (retired_token.empty()) return;
+        std::string ignored;
+        if (installed) (void)m_store.RenameArtifact(artifact_id, staging, ignored);
+        (void)m_store.RestoreRetired(retired_token, artifact_id, ignored);
+        ClearImportJournal(m_dir, retired_token);
+        retired_token.clear();
+        commit_staging = false;
+        m_import_commit.clear();
+    };
+    // The catalog write that carries m_import_commit is the durable commit.
+    // Only then may the previous generation be deleted, and only outside m_mu.
+    auto authorize_cleanup = [&]() {
+        if (retired_token.empty()) return;
+        if (!WriteImportJournal(m_dir, retired_token, "committed", artifact_id.Hex(), staging.Hex())) return;
+        retired_drop.token = retired_token;
+        retired_token.clear();
+        m_import_commit.clear();
+    };
     if (partial) {
         if (m_active_artifacts.count(partial->artifact_id) || m_active_artifacts.count(artifact_id)) {
             err = "a transfer of this model is running";
             return false;
         }
-        for (const Digest48& id : {partial->artifact_id, artifact_id}) {
-            if (!m_store.RemoveArtifact(id, err)) return false;
-            DropPieceTreeCache(id);
-        }
-        if (partial->artifact_id != artifact_id) m_store.Unpin(partial->artifact_id);
     }
     if (!m_store.RenameArtifact(staging, artifact_id, err)) {
         if (err != "destination artifact exists") return false;
+        const bool busy = m_active_artifacts.count(artifact_id) ||
+                          (partial && m_active_artifacts.count(partial->artifact_id));
         // Prefer the complete entry: a catalog written before ImportPath
         // completed partial entries can hold an incomplete duplicate of it, in
         // front of it. That duplicate is dropped (quota eviction erases every
@@ -947,32 +1096,46 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             if (m.artifact_id != artifact_id) continue;
             if (!found || (found->incomplete && !m.incomplete)) found = &m;
         }
-        if (found && !found->incomplete && !m_active_artifacts.count(artifact_id)) {
-            for (uint32_t i = 0; i < cores.size(); ++i) {
-                PieceIndex staged_index, existing_index;
-                // Recovery here applies only to the existing, matching piece layout.
-                std::string index_error;
-                try {
-                    if (!m_store.LoadPieceIndex(staging, i, staged_index, index_error) ||
-                        !m_store.LoadPieceIndex(artifact_id, i, existing_index, index_error) ||
-                        staged_index.file_size != existing_index.file_size ||
-                        staged_index.pieces_root != existing_index.pieces_root ||
-                        staged_index.leaves != existing_index.leaves) continue;
-                } catch (const std::runtime_error&) {
-                    continue;
+        if (busy) {
+            if (!found || found->incomplete) {
+                err = "a transfer of this model is running";
+                return false;
+            }
+        } else {
+            // A complete entry whose source, pin, and duplicates are unchanged
+            // is left in place. Reimporting it must not save the catalog: a
+            // caller can re-ask while catalog.json cannot be replaced.
+            bool unchanged = false;
+            if (found && !found->incomplete) {
+                bool duplicate = false;
+                for (const auto& m : m_models) {
+                    if (m.incomplete && m.model_id == found->model_id && m.artifact_id == artifact_id) {
+                        duplicate = true;
+                    }
                 }
-
-                std::vector<unsigned char> existing;
-                std::vector<unsigned char> verified;
-                for (uint32_t piece = 0; piece < staged_index.leaves.size(); ++piece) {
-                    std::string read_error;
-                    if (!m_store.GetPiece(artifact_id, i, piece, existing, read_error) ||
-                        ChunkLeaf(piece, existing) == staged_index.leaves[piece]) continue;
-                    if (!m_store.GetPiece(staging, i, piece, verified, err)) return false;
-                    if (existing.size() != verified.size()) continue;
-                    if (!m_store.RepairLocalImportPiece(artifact_id, i, piece, verified,
-                                                       staged_index.leaves[piece], err)) return false;
+                unchanged = found->source_path == path && !(pin && !found->pinned) && !duplicate;
+            }
+            if (unchanged) {
+                err.clear();
+            } else {
+                retired_token = staging.Hex();
+                if (!WriteImportJournal(m_dir, retired_token, "retired", artifact_id.Hex(), staging.Hex())) {
+                    err = "catalog write failed";
+                    retired_token.clear();
+                    return false;
                 }
+                if (!m_store.RetireArtifact(artifact_id, retired_token, err) ||
+                    !m_store.RenameArtifact(staging, artifact_id, err)) {
+                    restore_retired(false);
+                    return false;
+                }
+                if (!WriteImportJournal(m_dir, retired_token, "installed", artifact_id.Hex(), staging.Hex())) {
+                    err = "catalog write failed";
+                    restore_retired(true);
+                    return false;
+                }
+                commit_staging = true;
+                DropPieceTreeCache(artifact_id);
             }
         }
         std::vector<CatalogEntry> dropped;
@@ -995,10 +1158,14 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
                 }
             }
         }
-        if (found) {
+        // An incomplete match is completed below. Returning it here would
+        // leave the fetch marked incomplete after the verified import.
+        if (found && !found->incomplete) {
             CatalogEntry& m = *found;
             const bool promote_pin = pin && !m.pinned;
-            if (m.source_path != path || promote_pin || !dropped.empty()) {
+            const bool replacing = !retired_token.empty();
+            if (replacing) m_import_commit = retired_token;
+            if (m.source_path != path || promote_pin || !dropped.empty() || replacing) {
                 const auto previous_source_path = m.source_path;
                 const bool previous_pin = m.pinned;
                 const auto previous_admission = m.admission;
@@ -1017,6 +1184,8 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
                     m.admission = previous_admission;
                     m.bytes_verified = previous_verification;
                     for (auto& d : dropped) m_models.push_back(std::move(d));
+                    m_import_commit.clear();
+                    restore_retired(true);
                     return false;
                 }
                 if (promote_pin) {
@@ -1027,37 +1196,8 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             }
             err.clear();
             out = m;
+            authorize_cleanup();
             return true;
-        }
-
-        // A prior import can leave complete pieces after a failed catalog save.
-        // Verify them against this import before adding the missing entry.
-        for (uint32_t i = 0; i < cores.size(); ++i) {
-            PieceIndex staged_index, existing_index;
-            try {
-                if (!m_store.LoadPieceIndex(staging, i, staged_index, err) ||
-                    !m_store.LoadPieceIndex(artifact_id, i, existing_index, err) ||
-                    staged_index.file_size != existing_index.file_size ||
-                    staged_index.pieces_root != existing_index.pieces_root ||
-                    staged_index.leaves != existing_index.leaves) {
-                    err = "existing artifact index does not match import";
-                    return false;
-                }
-            } catch (const std::runtime_error&) {
-                err = "invalid existing artifact index";
-                return false;
-            }
-            const uint64_t pieces = cores[i].size / PIECE_SIZE + (cores[i].size % PIECE_SIZE != 0);
-            std::vector<unsigned char> staged_piece, existing_piece;
-            for (uint64_t j = 0; j < pieces; ++j) {
-                const auto index = static_cast<uint32_t>(j);
-                if (!m_store.GetPiece(staging, i, index, staged_piece, err) ||
-                    !m_store.GetPiece(artifact_id, i, index, existing_piece, err) ||
-                    staged_piece != existing_piece) {
-                    err = "existing artifact bytes do not match import";
-                    return false;
-                }
-            }
         }
         err.clear();
     } else {
@@ -1094,10 +1234,13 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         }
         DemandSeedLocked(out);
         *partial = out;
+        if (!retired_token.empty()) m_import_commit = retired_token;
         if (!PersistLocked(err)) {
             *partial = before;
+            m_import_commit.clear();
+            restore_retired(true);
             std::string rollback_err;
-            if (m_store.RenameArtifact(artifact_id, staging, rollback_err)) commit_staging = false;
+            if (commit_staging && m_store.RenameArtifact(artifact_id, staging, rollback_err)) commit_staging = false;
             return false;
         }
         if (out.pinned) {
@@ -1105,12 +1248,31 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             m_store.Pin(model_id, pin_err);
             m_store.Pin(artifact_id, pin_err);
         }
+        if (before.artifact_id != artifact_id) {
+            std::string ignored;
+            (void)m_store.RemoveArtifact(before.artifact_id, ignored);
+            m_store.Unpin(before.artifact_id);
+            DropPieceTreeCache(before.artifact_id);
+        }
+        authorize_cleanup();
         return true;
     }
     DemandSeedLocked(out);
+    if (m_models.size() >= MAX_CATALOG_MODELS) {
+        err = "catalog entry cap";
+        restore_retired(true);
+        if (commit_staging) {
+            std::string rollback_err;
+            if (m_store.RenameArtifact(artifact_id, staging, rollback_err)) commit_staging = false;
+        }
+        return false;
+    }
+    if (!retired_token.empty()) m_import_commit = retired_token;
     m_models.push_back(out);
     if (!PersistLocked(err)) {
         m_models.pop_back();
+        m_import_commit.clear();
+        restore_retired(true);
         if (commit_staging) {
             // Only undo a rename performed by this call. If the move back fails,
             // keep the complete artifact for a later verified retry.
@@ -1121,6 +1283,7 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         }
         return false;
     }
+    authorize_cleanup();
     if (pin) {
         std::string pin_err;
         m_store.Pin(model_id, pin_err);
@@ -1634,7 +1797,16 @@ bool ModelCatalog::PutFetchedPiece(const Digest48& artifact, uint32_t file_index
             err = "unknown artifact";
             return false;
         }
+        ++m_active_artifacts[artifact];
     }
+    struct FetchHold {
+        ModelCatalog* catalog;
+        Digest48 id;
+        ~FetchHold()
+        {
+            if (catalog) catalog->EndTransfer(id);
+        }
+    } hold{this, artifact};
     if (piece_index == 0 && (RelPathLooksUnsafe(relpath) || LooksLikeExecutable(relpath, bytes))) {
         EnsureSafetyBound(m_dir);
         std::string serr;

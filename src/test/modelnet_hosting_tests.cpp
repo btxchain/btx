@@ -2536,4 +2536,50 @@ BOOST_AUTO_TEST_CASE(wrap_bound_does_not_make_a_complete_copy_look_missing)
     BOOST_CHECK(!modelnet::CipherCopyMissingPiece(cat, imported));
 }
 
+BOOST_AUTO_TEST_CASE(import_reservation_and_pin_stay_bounded)
+{
+    BOOST_CHECK(!modelnet::FitsQuota(100, 80, 30, 1));
+    BOOST_CHECK(!modelnet::FitsQuota(100, 50, 40, 20));
+    BOOST_CHECK(modelnet::FitsQuota(100, 50, 40, 10));
+    BOOST_CHECK(!modelnet::FitsQuota(10, 11, 0, 0));
+    BOOST_CHECK(!modelnet::FitsQuota(UINT64_MAX, UINT64_MAX, 0, 1));
+
+    const fs::path tmp = m_path_root / "import-reserve";
+    modelnet::ModelStore store{tmp / "store", 100};
+    std::string err;
+    BOOST_REQUIRE(store.TryReserve(60, err));
+    BOOST_CHECK(!store.TryReserve(50, err));
+    store.ReleaseReservation(60);
+    BOOST_REQUIRE(store.TryReserve(50, err));
+    store.ReleaseReservation(50);
+
+    modelnet::ModelCatalog cat{tmp / "cat", 1 << 20};
+    const fs::path src = tmp / "src";
+    fs::create_directories(src);
+    {
+        std::vector<unsigned char> gguf(24, 0);
+        std::memcpy(gguf.data(), "GGUF", 4);
+        WriteLE32(gguf.data() + 4, 3);
+        std::ofstream gg(src / "model.gguf", std::ios::binary);
+        gg.write(reinterpret_cast<const char*>(gguf.data()), static_cast<std::streamsize>(gguf.size()));
+    }
+    modelnet::CatalogEntry first, second;
+    BOOST_REQUIRE_MESSAGE(cat.ImportPath(fs::PathToString(src), true, first, err), err);
+    BOOST_REQUIRE_MESSAGE(cat.ImportPath(fs::PathToString(src), false, second, err), err);
+    BOOST_CHECK(second.pinned);
+    BOOST_CHECK(first.model_id == second.model_id);
+    BOOST_CHECK_EQUAL(cat.ReservedBytes(), 0U);
+    UniValue listed;
+    BOOST_REQUIRE(cat.List(listed));
+    BOOST_CHECK_EQUAL(listed["local_count"].getInt<int>(), 1);
+
+    modelnet::FsStats fs;
+    fs.capacity = 1000;
+    fs.available = 100;
+    modelnet::AutoStorageParams params;
+    const auto plain = modelnet::ComputeAutoQuota(fs, params);
+    const auto owned = modelnet::ComputeAutoQuota(fs, params, 200);
+    BOOST_CHECK(owned.effective_bytes >= plain.effective_bytes);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
