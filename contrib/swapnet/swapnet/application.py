@@ -365,7 +365,15 @@ class Application:
     def rpc_listswapmarkets(self,ctx):return {'markets':[x for x in self.markets() if ctx.owner or x['principal']==ctx.name]}
     def rpc_publishswapprovider(self,ctx):self.authority.owner(ctx);return self.advertise()
     def rpc_withdrawswapprovider(self,ctx):
-        self.authority.owner(ctx);self.journal.set_setting('markets',[]);self.journal.set_setting('own_advertisement',None)
+        self.authority.owner(ctx)
+        with self.store.transaction() as db:
+            advert = self.journal.setting('own_advertisement')
+            identity = advert['body']['identity'] if advert else self._identity()
+            self.journal.set_setting('markets', [], db=db)
+            self.journal.set_setting('own_advertisement', None, db=db)
+            if identity:
+                # Keep the sequence watermark so the withdrawn advert stays retired.
+                db.execute('DELETE FROM providers WHERE identity=?', (identity,))
         return {'withdrawn':True,'remote_expiry_seconds':600}
     def rpc_setswapassetpolicy(self,ctx,policy):
         self.authority.owner(ctx);require(self.configure_asset is not None,'ASSET_CONFIG','Native asset factory unavailable')
