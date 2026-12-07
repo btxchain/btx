@@ -3,6 +3,8 @@ import {JsonNumber,parseJsonExact,encodeJson} from '../core/json.js';
 import {parseBTX} from '../core/money.js';
 import {el,button,field,note,badge,jsonView,dialog,toast} from '../components/ui.js';
 
+const WALLET_LIST_CHANGES = new Set(['createwallet','loadwallet','unloadwallet','restorewallet','migratewallet']);
+
 function fieldControl(arg,bridge){
  let input,repeat=null;if(arg.kind==='boolean'){input=el('input',{type:'checkbox',checked:arg.default===true});}
  else if(arg.kind==='json'||arg.kind==='long'){input=el('textarea',{rows:arg.kind==='json'?4:3,value:typeof arg.default==='object'?JSON.stringify(arg.default,null,2):arg.default??'',spellcheck:false});}
@@ -54,7 +56,10 @@ export function operationDialog(app,method,prefill=[],walletContext){
    result.replaceChildren(note(`Prepared ${prepared.id.slice(0,12)}… · Native dialog will show the immutable request. This page cannot approve it.`));
    for(let i=0;i<controls.length;i++)if(definition.args[i].kind==='secret'){controls[i].input.value='';if(controls[i].repeat)controls[i].repeat.value='';}
    if(definition.risk!=='read')raw.value='[]';
-   const response=await app.bridge.execute(prepared.id);result.replaceChildren(jsonView(response,{open:true}));app.refreshSoon();
+   const response=await app.bridge.execute(prepared.id);
+   result.replaceChildren(jsonView(response,{open:true}));
+   if(WALLET_LIST_CHANGES.has(method)&&response.ok===true&&response.epoch===app.bridge.epoch)app.refreshLoadedWallets?.();
+   app.refreshSoon();
   }catch(e){result.replaceChildren(note(`${e.code||'REQUEST'} · ${e.message}${e.outcome_unknown?' · DO NOT RETRY. Reconcile with the native node and transaction/operation ID.':''}`,'danger'));}
   finally{run.disabled=false;}
  },definition.risk==='read'?'primary':'warning');

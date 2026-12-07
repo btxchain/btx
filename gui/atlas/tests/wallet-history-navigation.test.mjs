@@ -84,7 +84,7 @@ async function mountHistoryExport() {
   app.bridge.epoch = 1;
   const reads = [], files = [];
   app.bridge.read = async (method, args, wallet) => {
-    if (method === 'listwallets') return {result: ['alpha', 'beta']};
+    if (method === 'listwallets') return {result: ['alpha', 'beta'], epoch: app.bridge.epoch};
     assert.equal(method, 'listtransactions');
     return new Promise(resolve => reads.push({
       scope: `${wallet}:${args[2]}`,
