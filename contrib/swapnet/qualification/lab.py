@@ -292,7 +292,9 @@ def balances(args):
         info=live_market.RPC(cfg[n]).call('getswapwalletinfo',[{}],'w')
         accounts[n]=next(e['address'] for e in info['foreign_accounts'] if e['asset'].startswith('evm:')).lower()
     sent={n:0 for n in accounts};gas={n:0 for n in accounts}
-    for i in range(int(x.call('eth_blockNumber'),16)+1):
+    block_height=int(x.call('eth_blockNumber'),16)
+    block_tag=hex(block_height)
+    for i in range(block_height+1):
         for tx in x.call('eth_getBlockByNumber',[hex(i),True])['transactions']:
             for n,a in accounts.items():
                 if tx['from'].lower()==a:
@@ -304,9 +306,9 @@ def balances(args):
                     gas[n]+=int(r['gasUsed'],16)*int(r['effectiveGasPrice'],16)
                     if status=='0x1':
                         sent[n]+=int(tx['value'],16)
-    report={'contract_balance':int(x.call('eth_getBalance',[CONTRACT,'latest']),16)}
+    report={'block_height':block_height,'contract_balance':int(x.call('eth_getBalance',[CONTRACT,block_tag]),16)}
     for n,a in accounts.items():
-        final=int(x.call('eth_getBalance',[a,'latest']),16)
+        final=int(x.call('eth_getBalance',[a,block_tag]),16)
         report[n]={'locked':sent[n],'gas':gas[n],'received':final-100*coin+sent[n]+gas[n]}
     report['value_conserved']=sum(report[n]['locked'] for n in accounts)==sum(report[n]['received'] for n in accounts)+report['contract_balance']
     print(json.dumps(report,indent=1));return 0 if report['value_conserved'] else 1

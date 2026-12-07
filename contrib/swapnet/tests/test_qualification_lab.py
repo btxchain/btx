@@ -223,7 +223,7 @@ def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('pair', ['eth', 'bsc'])
-@pytest.mark.parametrize('outcome', ['success', 'reverted', 'missing-status'])
+@pytest.mark.parametrize('outcome', ['success', 'reverted', 'missing-status', 'advanced-tip', 'unbalanced'])
 def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, capsys):
     cfg = config(pair, tmp_path)
     (tmp_path / 'lab.json').write_text(json.dumps(cfg))
@@ -238,7 +238,7 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
     }
     transactions = [locked, withdrawal]
     gas_a = 2
-    if outcome != 'success':
+    if outcome in ('reverted', 'missing-status'):
         transactions.append({'hash': 'reverted-lock', 'from': a, 'value': hex(70_000)})
         receipts['reverted-lock'] = {'gasUsed': '0x1', 'effectiveGasPrice': '0x5'}
         if outcome == 'reverted':
@@ -246,6 +246,9 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
         gas_a += 5
     balances = {a: initial - amount - gas_a, b: initial + amount - 3,
                 LAB['CONTRACT']: 0}
+    if outcome == 'unbalanced':
+        balances[b] -= 1
+    balance_blocks = []
 
     class ReceiptRPC:
         def __init__(self, node):
@@ -265,7 +268,11 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
             if method == 'eth_getTransactionReceipt':
                 return receipts[params[0]]
             if method == 'eth_getBalance':
-                return hex(balances[params[0]])
+                account, block = params
+                balance_blocks.append(block)
+                # A later block contains an unrelated incoming transfer. It is outside the receipt scan.
+                later_transfer = 100 if outcome == 'advanced-tip' and block == 'latest' and account == b else 0
+                return hex(balances[account] + later_transfer)
             pytest.fail(f'Unexpected lab RPC {method}')
 
     with patch.object(LAB['live_market'], 'RPC', ReceiptRPC):
@@ -274,10 +281,14 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
                 LAB['main'](['balances', '--dir', str(tmp_path)])
             assert capsys.readouterr().out == ''
             return
-        assert LAB['main'](['balances', '--dir', str(tmp_path)]) == 0
+        exit_code = LAB['main'](['balances', '--dir', str(tmp_path)])
 
     report = json.loads(capsys.readouterr().out)
-    assert report['value_conserved'] is True
+    assert exit_code == (1 if outcome == 'unbalanced' else 0), report
+    assert report['value_conserved'] is (outcome != 'unbalanced')
+    assert report['block_height'] == 1
+    assert balance_blocks == ['0x1'] * 3
     assert report['contract_balance'] == 0
     assert report['a'] == {'locked': amount, 'gas': gas_a, 'received': 0}
-    assert report['b'] == {'locked': 0, 'gas': 3, 'received': amount}
+    received = amount - 1 if outcome == 'unbalanced' else amount
+    assert report['b'] == {'locked': 0, 'gas': 3, 'received': received}
