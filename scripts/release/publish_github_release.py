@@ -753,6 +753,15 @@ def main(argv: list[str]) -> int:
         if release is None:
             release = create_release(args.repo, args.tag, token, staging_payload)
         else:
+            # Upload replaces matching names only. An existing extra would
+            # otherwise fail readback after the release had been changed.
+            existing_names = {asset["name"] for asset in release.get("assets", [])}
+            extra = sorted(existing_names - expected_uploads.keys())
+            if extra:
+                raise RuntimeError(
+                    f"Existing release contains assets outside the verified bundle: {', '.join(extra)}. "
+                    "Reconcile the existing assets before retrying. No release changes were made."
+                )
             release = update_release(args.repo, int(release["id"]), token, staging_payload)
     elif release is None:
         release = create_release(args.repo, args.tag, token, release_payload)

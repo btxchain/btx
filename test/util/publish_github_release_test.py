@@ -690,6 +690,88 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                     ]
                 )
 
+    def test_existing_release_asset_set_preflight(self):
+        obsolete = "old-snapshot.dat"
+        source_commit = "11" * 20
+        signer = "22" * 20
+        cases = (
+            ("draft with obsolete file", True, False, True, "outside the verified bundle"),
+            ("approved public recovery with obsolete file", False, True, True, "outside the verified bundle"),
+            ("public without approval", False, False, True, "already-public release"),
+            ("draft retry after operator reconciliation", True, False, False, None),
+            ("approved public retry after operator reconciliation", False, True, False, None),
+        )
+        for label, initial_draft, approved, has_obsolete, error in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmpdir:
+                module = self.module
+                bundle = self._build_bundle(
+                    pathlib.Path(tmpdir),
+                    include_signature=True,
+                    manifest_overrides={"release_tag": "v0.33.0", "source_repository": "btxchain/btx",
+                                        "source_commit": source_commit},
+                )
+                remote = {"SHA256SUMS": {"id": 1, "name": "SHA256SUMS", "size": 3,
+                                        "digest": "sha256:" + "aa" * 32}}
+                if has_obsolete:
+                    remote[obsolete] = {"id": 2, "name": obsolete, "size": 4,
+                                        "digest": "sha256:" + "bb" * 32}
+                original_assets = remote.copy()
+                draft = initial_draft
+                mutations = []
+
+                def get_release(*_args):
+                    return {"id": 41, "draft": draft, "html_url": "https://github.example/release",
+                            "assets": list(remote.values())}
+
+                def update_release(_repo, _id, _token, payload):
+                    nonlocal draft
+                    draft = payload["draft"]
+                    mutations.append(("update", draft))
+                    return get_release()
+
+                def delete_asset(_repo, asset_id, _token):
+                    name = next(name for name, entry in remote.items() if entry["id"] == asset_id)
+                    del remote[name]
+                    mutations.append(("delete", name))
+
+                def upload_asset(_repo, _release, path, _token):
+                    self.assertTrue(draft)
+                    self.assertNotIn(path.name, remote)
+                    remote[path.name] = {"id": len(mutations) + 10, "name": path.name,
+                                         "size": path.stat().st_size,
+                                         "digest": f"sha256:{module.sha256_file(path)}"}
+                    mutations.append(("upload", path.name))
+
+                args = ["--repo", "btxchain/btx", "--tag", "v0.33.0", "--bundle-dir", str(bundle),
+                        "--target-commit", source_commit, "--expected-signing-fingerprint", signer, "--publish"]
+                if approved:
+                    args.append("--allow-public-recovery")
+                with mock.patch.multiple(
+                    module, read_token=mock.Mock(return_value="fixture-token"),
+                    verify_checksum_signature=mock.Mock(return_value={signer}),
+                    require_repository_commit=mock.Mock(), resolve_repository_commit=mock.Mock(return_value=source_commit),
+                    get_release=get_release, update_release=update_release, delete_asset=delete_asset,
+                    upload_asset=upload_asset, create_release=mock.Mock(side_effect=AssertionError("unexpected creation")),
+                    run_curl=mock.Mock(side_effect=AssertionError("unexpected network request")),
+                ), contextlib.redirect_stdout(io.StringIO()):
+                    if error:
+                        with self.assertRaises(RuntimeError) as raised:
+                            module.main(args)
+                        diagnostic = f"{raised.exception}; draft changed from {initial_draft} to {draft}"
+                        self.assertEqual(mutations, [], diagnostic)
+                        self.assertEqual(remote, original_assets)
+                        self.assertEqual(draft, initial_draft)
+                        self.assertIn(error, str(raised.exception))
+                        if initial_draft or approved:
+                            self.assertIn(obsolete, str(raised.exception))
+                    else:
+                        self.assertEqual(module.main(args), 0)
+                        self.assertIn(("delete", "SHA256SUMS"), mutations)
+                        self.assertEqual(mutations[0], ("update", True))
+                        self.assertEqual(mutations[-1], ("update", False))
+                        self.assertFalse(draft)
+                        self.assertEqual(remote.keys(), {path.name for path in bundle.iterdir()})
+
     def test_get_release_returns_none_for_404(self):
         original_run = self.module.subprocess.run
         try:
