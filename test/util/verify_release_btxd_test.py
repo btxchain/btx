@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -17,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 
@@ -50,8 +52,8 @@ def load_module():
     return module
 
 
-def make_elf(needed=(), runpath=None, verneed=None, executable=True, extra=b""):
-    """Minimal x86-64 ELF with PT_LOAD/PT_DYNAMIC (+PT_INTERP), as ld.so reads it."""
+def make_elf(needed=(), runpath=None, verneed=None, executable=True, extra=b"", *, machine=62):
+    """Minimal 64-bit ELF with PT_LOAD/PT_DYNAMIC (+PT_INTERP), as ld.so reads it."""
     strtab = bytearray(b"\0")
 
     def add(text):
@@ -62,7 +64,8 @@ def make_elf(needed=(), runpath=None, verneed=None, executable=True, extra=b""):
     needed_offsets = [add(name) for name in needed]
     runpath_offset = add(runpath) if runpath is not None else None
     needs = [(add(so), [add(v) for v in versions]) for so, versions in (verneed or {}).items()]
-    interp = b"/lib64/ld-linux-x86-64.so.2\0" if executable else b""
+    loader = b"/lib/ld-linux-aarch64.so.1\0" if machine == 183 else b"/lib64/ld-linux-x86-64.so.2\0"
+    interp = loader if executable else b""
     phnum = 3 if executable else 2
     interp_off = 64 + 56 * phnum
     strtab_off = interp_off + len(interp)
@@ -83,7 +86,7 @@ def make_elf(needed=(), runpath=None, verneed=None, executable=True, extra=b""):
     dyn = b"".join(struct.pack("<qQ", t, v) for t, v in tags + [(0, 0)])
     total = dyn_off + len(dyn) + len(extra)
     head = b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack(
-        "<HHIQQQIHHHHHH", 3, 62, 1, 0, 64, 0, 0, 64, 56, phnum, 64, 0, 0)
+        "<HHIQQQIHHHHHH", 3, machine, 1, 0, 64, 0, 0, 64, 56, phnum, 64, 0, 0)
     ph = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 0x1000)
     ph += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 8)
     if executable:
@@ -633,6 +636,61 @@ class ArchiveContentGateTest(unittest.TestCase):
         files = {name.replace("btx-0.35.0/", "btx/", 1): data
                  for name, data in self._versioned_archive(cli_versions=(b"v0.34.18",)).items()}
         self.assertNotIn("built as", self._problems_or_pass(files))
+
+    def _collect_archive(self, archive, bundle, platform_id):
+        from release_bundle_manifest_test import load_module as load_collector
+
+        collector = load_collector()
+        with mock.patch.object(collector, "_load_verify_release_btxd", return_value=self.mod), \
+                mock.patch.object(self.mod, "native_launch_possible", return_value=False), \
+                mock.patch.object(self.mod, "verify_launch", side_effect=AssertionError("fixture is static")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return collector.main([
+                "--source", str(archive), "--output-dir", str(bundle), "--required-platform", platform_id,
+            ])
+
+    def test_collector_checks_machine_of_same_version_wallet_tool(self) -> None:
+        version = b"\0v0.34.18\0"
+        wallet = "btx-0.34.18/libexec/btx-wallet.real"
+        arch_names = {62: "x86_64", 183: "arm64"}
+        cases = (
+            ("x86_64-linux-gnu", "linux-x86_64", 62, 62),
+            ("linux-x86_64-cpu", "linux-x86_64", 62, 183),
+            ("aarch64-linux-gnu", "linux-arm64", 183, 183),
+            ("arm64-linux-gnu", "linux-arm64", 183, 62),
+            ("x86_64-linux-gnu-cuda12", "linux-x86_64-cuda12", 62, 183),
+            ("linux-x86_64-cuda12", "linux-x86_64-cuda12", 62, 62),
+        )
+        for suffix, platform_id, machine, wallet_machine in cases:
+            with self.subTest(platform=platform_id, wallet_machine=wallet_machine):
+                archive = self.root / f"btx-0.34.18-{suffix}.tar.gz"
+                bundle = self.root / f"bundle-{suffix}"
+                write_tar(archive, {
+                    "btx-0.34.18/bin/btxd": make_elf(["libzmq.so.5"], extra=ZMQ_HELP + version, machine=machine),
+                    "btx-0.34.18/bin/btx-cli": make_elf(extra=version, machine=machine),
+                    "btx-0.34.18/bin/btx-wallet": b'#!/bin/sh\nexec "$(dirname "$0")/../libexec/btx-wallet.real" "$@"\n',
+                    wallet: make_elf(extra=version, machine=wallet_machine),
+                })
+                if machine == wallet_machine:
+                    self.assertEqual(self._collect_archive(archive, bundle, platform_id), 0)
+                    self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+                else:
+                    with self.assertRaisesRegex(
+                        self.mod.VerifyError,
+                        rf"btx-wallet\.real: ELF machine {arch_names[wallet_machine]} .* "
+                        rf"archive architecture {arch_names[machine]}",
+                    ):
+                        self._collect_archive(archive, bundle, platform_id)
+                    self.assertFalse(any(bundle.iterdir()))
+                    self.assertIn("+contents", self.mod.verify_archive(archive, launch=False))
+
+    def test_collector_still_accepts_non_linux_archives(self) -> None:
+        archive = self.root / "btx-0.34.18-win64.zip"
+        bundle = self.root / "bundle"
+        with zipfile.ZipFile(archive, "w") as contents:
+            contents.writestr("btx-0.34.18/bin/btxd.exe", make_pe(["KERNEL32.dll"]))
+        self.assertEqual(self._collect_archive(archive, bundle, "windows-x86_64"), 0)
+        self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
 
     def _problems_or_pass(self, files) -> str:
         try:

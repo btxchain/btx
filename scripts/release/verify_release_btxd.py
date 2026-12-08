@@ -877,6 +877,7 @@ DEFAULT_ABI_FLOOR = {
 }
 ABI_NODE_RE = re.compile(r"^(GLIBCXX|CXXABI|GCC|OPENSSL)_([0-9]+(?:\.[0-9]+)*)$")
 FLOOR_NAME_RE = re.compile(r"^(?:([A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*):)?(" + "|".join(ABI_FAMILIES) + r")$")
+LINUX_ELF_MACHINES = {"x86_64": 62, "arm64": 183}
 # Same names as package_release_archive.MODEL_HELPER_BINARIES (a test pins it).
 MODEL_HELPER_BINARIES = (
     "btx-modeld", "btx-hcpd", "btx-hosted", "btx-open",
@@ -899,8 +900,9 @@ WINDOWS_SYSTEM_DLLS = frozenset({
 class ElfDynamic:
     # Not a dataclass: release scripts load this module by path, without
     # sys.modules, and 3.9 dataclasses need it there to read annotations.
-    def __init__(self, executable: bool) -> None:
+    def __init__(self, executable: bool, machine: int) -> None:
         self.executable = executable
+        self.machine = machine
         self.needed: list[str] = []
         self.search: list[str] = []  # DT_RUNPATH, else DT_RPATH
         self.search_tag = ""
@@ -926,7 +928,7 @@ def elf_dynamic_info(path: Path) -> ElfDynamic:
         head = read_at(0, 64)
         if head[:4] != ELF_MAGIC or head[4] != 2 or head[5] != 1:
             raise VerifyError(f"{path}: only little-endian 64-bit ELF is gated")
-        e_type = struct.unpack_from("<H", head, 16)[0]
+        e_type, machine = struct.unpack_from("<HH", head, 16)
         phoff = struct.unpack_from("<Q", head, 32)[0]
         phentsize, phnum = struct.unpack_from("<HH", head, 54)
         loads: list[tuple[int, int, int]] = []
@@ -941,7 +943,7 @@ def elf_dynamic_info(path: Path) -> ElfDynamic:
                 dynamic = (p_off, p_filesz)
             elif p_type == 3:
                 interp = True
-        info = ElfDynamic(executable=e_type == 2 or interp)
+        info = ElfDynamic(executable=e_type == 2 or interp, machine=machine)
         if dynamic is None:
             return info
 
@@ -1010,8 +1012,10 @@ def _search_dirs(path: Path, info: ElfDynamic) -> list[Path]:
     return dirs
 
 
-def linux_elf_problems(root: Path, files: list[Path], floor: dict[str, str]) -> list[str]:
-    """Floor and reachability checks for every ELF in the unpacked archive."""
+def linux_elf_problems(root: Path, files: list[Path], floor: dict[str, str], *,
+                       linux_arch: str | None = None) -> list[str]:
+    """Check each packaged ELF's declared architecture, floor and reachability."""
+    expected_machine = LINUX_ELF_MACHINES[linux_arch] if linux_arch is not None else None
     shipped: dict[str, list[Path]] = {}
     for path in root.rglob("*"):
         if path.is_file():
@@ -1024,6 +1028,13 @@ def linux_elf_problems(root: Path, files: list[Path], floor: dict[str, str]) -> 
         except (VerifyError, struct.error) as exc:
             problems.append(f"{rel}: unreadable ELF: {str(exc).replace(f'{path}: ', '')}")
             continue
+        if expected_machine is not None and info.machine != expected_machine:
+            actual_arch = next((arch for arch, number in LINUX_ELF_MACHINES.items() if number == info.machine),
+                               "unknown")
+            problems.append(
+                f"{rel}: ELF machine {actual_arch} ({info.machine}) does not match "
+                f"the declared Linux archive architecture {linux_arch} ({expected_machine})"
+            )
         dirs = [d for d in _search_dirs(path, info) if d == root or root in d.parents]
 
         def reaches(soname: str) -> bool:
@@ -1280,7 +1291,8 @@ def release_version_problems(root: Path, binaries: list[Path]) -> list[str]:
 
 
 def archive_content_problems(root: Path, *, floor: dict[str, str],
-                             require_model_helpers: bool = False) -> list[str]:
+                             require_model_helpers: bool = False,
+                             linux_arch: str | None = None) -> list[str]:
     elves, pes, machos, problems = [], [], [], []
     for path in sorted(root.rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -1292,7 +1304,7 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
             pes.append(path)
         elif prefix[:4] in MACHO_THIN_MAGICS | MACHO_FAT_MAGICS:
             machos.append(path)
-    problems += linux_elf_problems(root, elves, floor)
+    problems += linux_elf_problems(root, elves, floor, linux_arch=linux_arch)
     problems += qt_major_problems(root, elves)
     problems += pe_problems(root, pes)
     for path in machos:
@@ -1410,9 +1422,11 @@ def verify_glibc_ceiling(root: Path, ceiling: str | None = None) -> None:
 
 def verify_archive(archive: Path, *, floor: dict[str, str] | None = None,
                    require_model_helpers: bool = False, launch: bool = True,
-                   wallet_check: bool = False) -> str:
+                   wallet_check: bool = False, linux_arch: str | None = None) -> str:
     """Gate a shippable tarball/zip: its members, every binary in it, then btxd.
 
+    linux_arch, when supplied, is the advertised archive target, independent
+    of the machine running the gate.
     All problems are collected and reported together. btxd is launched only
     when nothing else failed, with the gate host's loader variables removed.
     wallet_check (opt-in) runs verify_wallet_derivation on the archive's btxd
@@ -1426,7 +1440,7 @@ def verify_archive(archive: Path, *, floor: dict[str, str] | None = None,
         extract_release_archive(archive, dest)
         problems += archive_content_problems(
             dest, floor=dict(DEFAULT_ABI_FLOOR if floor is None else floor),
-            require_model_helpers=require_model_helpers)
+            require_model_helpers=require_model_helpers, linux_arch=linux_arch)
         try:
             verify_glibc_ceiling(dest)
         except VerifyError as exc:
