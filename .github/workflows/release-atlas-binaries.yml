@@ -1,6 +1,11 @@
 name: Release Atlas binaries
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing BTX version tag to build and publish
+        required: true
+        type: string
 permissions:
   contents: write
 jobs:
@@ -10,15 +15,32 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            asset: btx-0.34.16-atlas-x86_64-linux
+            asset_suffix: x86_64-linux
           - os: windows-2022
-            asset: btx-0.34.16-atlas-x86_64-windows.exe
+            asset_suffix: x86_64-windows.exe
           - os: macos-14
-            asset: btx-0.34.16-atlas-arm64-macos
+            asset_suffix: arm64-macos
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Resolve the release tag
+        id: release
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]; then
+            echo "Select an existing BTX version tag." >&2
+            exit 1
+          fi
+          tag_ref="refs/tags/$RELEASE_TAG"
+          refs=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag_ref" "$tag_ref^{}")
+          tag_oid=$(awk -v ref="$tag_ref" '$2 == ref {print $1}' <<< "$refs")
+          peeled=$(awk -v ref="$tag_ref^{}" '$2 == ref {print $1}' <<< "$refs")
+          test -n "$tag_oid"
+          printf 'tag=%s\ntag_oid=%s\ncommit=%s\n' "$RELEASE_TAG" "$tag_oid" "${peeled:-$tag_oid}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
+          ref: ${{ steps.release.outputs.commit }}
           persist-credentials: false
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
@@ -31,17 +53,34 @@ jobs:
         working-directory: gui/atlas
         run: cargo build --locked --release -p btx-atlas
       - name: Stage the binary
+        id: stage
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          ASSET_SUFFIX: ${{ matrix.asset_suffix }}
         run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
+          if [ "$RUNNER_OS" = "Windows" ]; then
             src="gui/atlas/target/release/btx-atlas.exe"
           else
             src="gui/atlas/target/release/btx-atlas"
           fi
           test -f "$src"
-          cp "$src" "${{ matrix.asset }}"
-      - name: Upload to the 0.34.16 release
+          asset="btx-${RELEASE_TAG#v}-atlas-$ASSET_SUFFIX"
+          cp "$src" "$asset"
+          printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
+      - name: Upload to the selected release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_TAG_OID: ${{ steps.release.outputs.tag_oid }}
+          ASSET: ${{ steps.stage.outputs.asset }}
         shell: bash
-        run: gh release upload v0.34.16 "${{ matrix.asset }}" --clobber --repo "${{ github.repository }}"
+        run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          ref=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag_ref")
+          tag_oid=$(awk -v ref="$tag_ref" '$2 == ref {print $1}' <<< "$ref")
+          if [ "$tag_oid" != "$RELEASE_TAG_OID" ]; then
+            echo "Release tag no longer points to the commit used for the build." >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "$ASSET" --repo "$GITHUB_REPOSITORY"
