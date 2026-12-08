@@ -13,7 +13,7 @@ async function mount() {
   };
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.update = values => Object.assign(app.state.state, values);
   const pending = [];
   app.bridge.read = async (method, _params, wallet) => {
