@@ -127,8 +127,11 @@ def build_evidence(btxd,directory):
         head,dirty,source='unknown','',hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     receipt={'btxd':str(btxd),'btxd_sha256':digest,'source_head':head,'source_dirty':bool(dirty),
              'source_manifest_sha256':source,'python':sys.version.split()[0],'platform':sys.platform}
-    path=Path(directory)/'build_receipt.json';path.write_text(json.dumps(receipt,indent=1))
-    return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path)}
+    path=Path(directory)/'build_receipt.json'
+    receipt_bytes=json.dumps(receipt,indent=1).encode('utf-8')
+    path.write_bytes(receipt_bytes)
+    return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path),
+            'build_receipt_sha256':hashlib.sha256(receipt_bytes).hexdigest()}
 
 def start_btx(args,d,p,*,modelnet):
     for n,rpc,p2p,peer in (('a',p['a_rpc'],p['a_p2p'],p['b_p2p']),('b',p['b_rpc'],p['b_p2p'],p['a_p2p'])):

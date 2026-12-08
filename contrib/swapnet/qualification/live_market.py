@@ -136,9 +136,13 @@ class Lab:
   if not build.get('source_manifest_sha256') or not build.get('build_receipt'):raise RuntimeError('Exact candidate source/build receipt required')
   receipt = Path(build['build_receipt'])
   if not receipt.is_file():raise RuntimeError('Build receipt not present')
+  receipt_sha = sha(receipt)
+  # Older or manually prepared lab configs may carry an opaque, unpinned receipt.
+  if 'build_receipt_sha256' in build and receipt_sha != build['build_receipt_sha256']:
+   raise RuntimeError('Build receipt hash mismatch')
   identity = {
    'binary_sha256': binary_sha,
-   'build_receipt_sha256': sha(receipt),
+   'build_receipt_sha256': receipt_sha,
    'harness_script_sha256': sha(Path(__file__)),
   }
   participants = [('a', self.a), ('b', self.b)]
