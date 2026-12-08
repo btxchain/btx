@@ -147,10 +147,13 @@ def build_report(
     rpc_args: list[str],
     snapshot_type: str,
     asset_url: str | None,
+    published_name: str | None = None,
 ) -> dict[str, Any]:
     validate_release_snapshot_version(snapshot)
 
-    release_manifest = build_release_manifest(snapshot, chain, snapshot_type, asset_url=asset_url)
+    release_manifest = build_release_manifest(
+        snapshot, chain, snapshot_type, published_name=published_name, asset_url=asset_url,
+    )
     report: dict[str, Any] = {
         "chain": chain,
         "snapshot_type": snapshot_type,
@@ -236,6 +239,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--rollback", help="Rollback height or blockhash for rollback snapshots")
     parser.add_argument("--rpc-arg", action="append", default=[], help="Extra argument passed directly to btx-cli")
+    parser.add_argument("--published-name", help="Snapshot filename in the published manifest")
     parser.add_argument("--asset-url", help="Optional published snapshot URL to include in the report")
     parser.add_argument("--manifest-out", help="Optional path for the compact published manifest JSON")
     parser.add_argument("--json-out", help="Optional path for the machine-readable report")
@@ -263,6 +267,7 @@ def main(argv: list[str]) -> int:
         rpc_args=list(args.rpc_arg),
         snapshot_type=args.snapshot_type,
         asset_url=args.asset_url,
+        published_name=args.published_name,
     )
     release_manifest = report["release_asset_manifest"]
 
