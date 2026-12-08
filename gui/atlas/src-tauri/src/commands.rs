@@ -227,9 +227,31 @@ pub async fn atlas_launch(
   let id=atlas_core::random_id()?;h.audit(&id,"native.launch_btxd","SUBMITTED")?;
   let mut command=Command::new(&binary);command.arg(format!("-datadir={}",datadir.display())).arg(format!("-chain={chain}")).arg("-server=1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).env_clear();
   for key in ["HOME","USERPROFILE","APPDATA","LOCALAPPDATA","SystemRoot","WINDIR","PATH","TMPDIR","TEMP","TMP"]{if let Some(v)=std::env::var_os(key){command.env(key,v);}}
-  let child=command.spawn().map_err(|_|Error::new("LAUNCH","Failed to launch selected executable"))?;let pid=child.id();
+  let mut child=match command.spawn(){
+   Ok(child)=>child,
+   Err(_)=>{
+    h.audit(&id,"native.launch_btxd","FAILED")?;
+    return Err(Error::new("LAUNCH","Failed to launch selected executable"));
+   }
+  };
+  let pid=child.id();
+  let startup=crate::btxd_start::observe_exit(&mut child);
   // A waiter reaps the process without owning a kill-on-drop handle. GUI exit does not send kill.
-  std::thread::spawn(move||{let mut child=child;let _=child.wait();});h.audit(&id,"native.launch_btxd","SUCCEEDED")?;
+  std::thread::spawn(move||{let _=child.wait();});
+  match startup {
+   Ok(Some(status)) if !status.success()=>{
+    h.audit(&id,"native.launch_btxd","FAILED")?;
+    return Err(Error::new("LAUNCH_EXIT",format!("The selected BTX daemon exited during startup ({status}). Check the node's debug log.")));
+   }
+   Err(_)=>{
+    let mut message=format!("Could not check startup of process {pid}. Check the node before relaunching.");
+    if h.audit(&id,"native.launch_btxd","UNKNOWN").is_err(){message.push_str(" Atlas could not record this result.");}
+    return Err(Error::unknown(message));
+   }
+   // A successful early exit can be a daemonizing parent, not proof of readiness.
+   _=>{}
+  }
+  h.audit(&id,"native.launch_btxd","SUCCEEDED").map_err(|_|Error::unknown(format!("Process {pid} started but Atlas could not record the launch. Check the node before relaunching.")))?;
   Ok(json!({"pid":pid,"started":true,"readiness":"NOT_YET_OBSERVED","helpers":"owned by btxd"}))
  }).await
 }
