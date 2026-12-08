@@ -331,7 +331,11 @@ def balances(args):
                     # A revert charges gas but does not transfer transaction value.
                     gas[n]+=int(r['gasUsed'],16)*int(r['effectiveGasPrice'],16)
                     if status=='0x1':
-                        sent[n]+=int(tx['value'],16)
+                        value=int(tx['value'],16)
+                        # Final account balances cannot separate a direct transfer from an HTLC payout.
+                        if value and (tx.get('to') or '').lower()!=CONTRACT.lower():
+                            raise RuntimeError('Non-HTLC value transfer from a lab account: '+tx['hash'])
+                        sent[n]+=value
     report={'block_height':block_height,'contract_balance':int(x.call('eth_getBalance',[CONTRACT,block_tag]),16)}
     for n,a in accounts.items():
         final=int(x.call('eth_getBalance',[a,block_tag]),16)

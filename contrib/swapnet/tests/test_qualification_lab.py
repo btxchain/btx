@@ -418,15 +418,18 @@ def test_up_finds_a_bare_btxd_name_on_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('pair', ['eth', 'bsc'])
-@pytest.mark.parametrize('outcome', ['success', 'reverted', 'missing-status', 'advanced-tip', 'unbalanced'])
+@pytest.mark.parametrize('outcome', ['success', 'reverted', 'missing-status', 'advanced-tip', 'unbalanced',
+                                    'direct-transfer'])
 def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, capsys):
     cfg = config(pair, tmp_path)
     (tmp_path / 'lab.json').write_text(json.dumps(cfg))
     a, b = '0x' + '11' * 20, '0x' + '22' * 20
     initial = 100 * LAB['PAIRS'][pair]['coin']
     amount = 50_000
-    locked = {'hash': 'lock', 'from': a, 'value': hex(amount)}
-    withdrawal = {'hash': 'withdrawal', 'from': b, 'value': '0x0'}
+    # RPC addresses may use mixed case. A genuine funding or withdrawal targets the HTLC.
+    contract = LAB['CONTRACT']
+    locked = {'hash': 'lock', 'from': a, 'to': '0x' + contract[2:].upper(), 'value': hex(amount)}
+    withdrawal = {'hash': 'withdrawal', 'from': b, 'to': contract, 'value': '0x0'}
     receipts = {
         'lock': {'status': '0x1', 'gasUsed': '0x1', 'effectiveGasPrice': '0x2'},
         'withdrawal': {'status': '0x1', 'gasUsed': '0x1', 'effectiveGasPrice': '0x3'},
@@ -434,7 +437,7 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
     transactions = [locked, withdrawal]
     gas_a = 2
     if outcome in ('reverted', 'missing-status'):
-        transactions.append({'hash': 'reverted-lock', 'from': a, 'value': hex(70_000)})
+        transactions.append({'hash': 'reverted-lock', 'from': a, 'to': b, 'value': hex(70_000)})
         receipts['reverted-lock'] = {'gasUsed': '0x1', 'effectiveGasPrice': '0x5'}
         if outcome == 'reverted':
             receipts['reverted-lock']['status'] = '0x0'
@@ -443,6 +446,10 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
                 LAB['CONTRACT']: 0}
     if outcome == 'unbalanced':
         balances[b] -= 1
+    if outcome == 'direct-transfer':
+        transactions = [{**locked, 'hash': 'direct-transfer', 'to': b}]
+        receipts = {'direct-transfer': receipts['lock']}
+        balances[b] = initial + amount
     balance_blocks = []
 
     class ReceiptRPC:
@@ -473,6 +480,11 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
     with patch.object(LAB['live_market'], 'RPC', ReceiptRPC):
         if outcome == 'missing-status':
             with pytest.raises(RuntimeError, match='receipt status'):
+                LAB['main'](['balances', '--dir', str(tmp_path)])
+            assert capsys.readouterr().out == ''
+            return
+        if outcome == 'direct-transfer':
+            with pytest.raises(RuntimeError, match='Non-HTLC value transfer.*direct-transfer'):
                 LAB['main'](['balances', '--dir', str(tmp_path)])
             assert capsys.readouterr().out == ''
             return
