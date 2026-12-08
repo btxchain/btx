@@ -39,7 +39,24 @@ class Application{
   this.nav.append(el('div',{class:'bottom'},button('OpenUI',()=>dialog('OpenUI',el('div',{class:'surface-stack'},note('A program describes this node. It cannot spend or change peers.'),openuiSection(this))),'nav-item'),button('Read-only surfaces',()=>this.surfaceLibrary(),'nav-item'),el('div',{class:'build'},'0.1.0 · SOURCE CANDIDATE',el('br'),'Not release qualified')));
   this.workspace=el('main',{id:'workspace',tabindex:-1});this.syncBar=el('div',{class:'sync-banner',hidden:true,role:'status','aria-live':'polite'});app.replaceChildren(top,this.syncBar,this.nav,this.workspace,el('footer',{class:'statusbar'},this.footer,el('span',{},'No automatic spend'),this.sourceStatus));this.applyPeerStripes();this.applyPresentation();
  }
- status(){const mode=this.bridge.mode;this.modeBadge.textContent=mode==='demo'?'SYNTHETIC DEMO':this.bridge.connected?'LIVE LOCAL':'NOT CONNECTED';this.modeBadge.className=`badge ${mode==='demo'||!this.bridge.connected?'warning':'cyan'}`;const chain=this.state.state.sources.getblockchaininfo?.result;this.connection.textContent=chain?`${chain.chain} · ${chain.blocks} blocks`:'Local-first environment';this.footer.textContent=mode==='demo'?'DEMO DATA · NO NODE OR WALLET':'btxd owns consensus, keys and model authority';this.sourceStatus.textContent=this.lastObserved?`Observed ${new Date(this.lastObserved).toLocaleTimeString()} · partial local scope`:'No observations';this.paintSync(chain);this.applyPeerStripes();}
+ status(){
+  const mode=this.bridge.mode;
+  const observation=this.state.state.sources.getblockchaininfo;
+  const chain=observation?.result;
+  let label='NOT CONNECTED';
+  if(mode==='demo')label='SYNTHETIC DEMO';
+  else if(this.bridge.connected){
+   if(chain)label='LIVE LOCAL';
+   else label=observation?'NODE UNAVAILABLE':'WAITING FOR NODE';
+  }
+  this.modeBadge.textContent=label;
+  this.modeBadge.className=`badge ${label==='LIVE LOCAL'?'cyan':'warning'}`;
+  this.connection.textContent=chain?`${chain.chain} · ${chain.blocks} blocks`:'Local-first environment';
+  this.footer.textContent=mode==='demo'?'DEMO DATA · NO NODE OR WALLET':'btxd owns consensus, keys and model authority';
+  this.sourceStatus.textContent=this.lastObserved?`Observed ${new Date(this.lastObserved).toLocaleTimeString()} · partial local scope`:'No observations';
+  this.paintSync(chain);
+  this.applyPeerStripes();
+ }
  paintSync(chain){const sync=syncBanner(chain)||{};const visible=sync.visible===true;this.syncBar.hidden=!visible;if(!visible){this.syncBar.replaceChildren();delete this.syncBar.dataset.title;delete this.syncBar.dataset.detail;return;}const title=sync.title==null?'':String(sync.title),detail=sync.detail==null?'':String(sync.detail);if(this.syncBar.dataset.title===title&&this.syncBar.dataset.detail===detail)return;this.syncBar.dataset.title=title;this.syncBar.dataset.detail=detail;this.syncBar.replaceChildren(el('strong',{},title),el('span',{},detail));}
  applyPeerStripes(){const on=this.preferences.peerStripes===true;document.documentElement.classList.toggle('peer-stripes',on);for(const node of document.querySelectorAll('[data-stripe]'))node.classList.toggle('peer-stripes',on);}
  applyPresentation(){const language=typeof this.preferences.language==='string'&&(CATALOG_LANGS.includes(this.preferences.language)||this.preferences.language==='en')?this.preferences.language:'en';this.preferences.language=language;const money=fontFamily(this.preferences.fontMoney),qr=fontFamily(this.preferences.fontQr);this.preferences.fontMoney=money;this.preferences.fontQr=qr;const root=document.documentElement;root.lang=language;if(money)root.style.setProperty('--font-money',money);else root.style.removeProperty('--font-money');if(qr)root.style.setProperty('--font-qr',qr);else root.style.removeProperty('--font-qr');if(this.nav){for(const b of this.nav.querySelectorAll('[data-view]')){const label=VIEWS.find(v=>v[0]===b.dataset.view)?.[2];if(!label)continue;const text=t(label,language);b.setAttribute('aria-label',text);const span=b.querySelector('.nav-text');if(span)span.textContent=text;}}const current=VIEWS.find(v=>v[0]===this.state.state.view);if(current)document.title=`${t(current[2],language)} · BTX Atlas`;}
