@@ -143,10 +143,10 @@ export function networkView(app) {
       try {
         const hash = await app.bridge.read('getblockhash', [new JsonNumber(height)]);
         const id = typeof hash.result === 'string' ? hash.result : '';
-        const block = id ? await app.bridge.read('getblock', [id, new JsonNumber('1')]) : null;
-        const body = block?.result || {};
-        if (!id || !block?.result) incomplete = true;
-        rows.push({height, time: body.time ?? '', transactions: body.nTx ?? '', hash: body.hash || id});
+        const reply = id ? await app.bridge.read('getblockheader', [id]) : null;
+        const header = reply?.result;
+        if (!id || !header) incomplete = true;
+        rows.push({height, time: header?.time ?? '', transactions: header?.nTx ?? '', hash: header?.hash || id});
       } catch (error) {
         incomplete = true;
         rows.push({height, time:'', transactions:'', hash: error.message || 'Unreadable'});
