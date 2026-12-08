@@ -166,6 +166,35 @@ class BackupWalletTest(unittest.TestCase):
                         self.assertEqual(receipt.parent, output)
                         self.assertTrue(receipt.read_bytes())
 
+    def test_custom_node_options_are_forwarded_to_every_rpc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            config = work / "node config.conf"
+            datadir = work / "node data"
+            fake = work / "fake-cli"
+            fake.write_text(CLI)
+            fake.chmod(0o755)
+            cli = work / "checked-cli"
+            expected = (f"-datadir={datadir}", f"-conf={config}", "-chain=regtest",
+                        "-rpcport=29443", "-rpcwallet=teams/miner one")
+            checks = [f'[ "$1" = {shlex.quote(arg)} ] || exit 65; shift' for arg in expected]
+            cli.write_text("\n".join(["#!/bin/sh", *checks, f'exec {shlex.quote(str(fake))} "$@"', ""]))
+            cli.chmod(0o755)
+            env = dict(os.environ, RECORD="custom node wallet")
+            for fmt in ("bundle", "legacy"):
+                with self.subTest(format=fmt):
+                    result = subprocess.run(
+                        ["bash", str(SCRIPT), f"--cli={cli}", f"--datadir={datadir}",
+                         f"--conf={config}", "--chain=regtest", "--rpcport=29443",
+                         "--wallet=teams/miner one", f"--backup-dir={work / fmt}", f"--format={fmt}"],
+                        env=env, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    fields = dict(line.split("=", 1) for line in result.stdout.splitlines())
+                    artifact = (Path(fields["bundle_dir"]) / "fixture" if fmt == "bundle"
+                                else Path(fields["wallet_backup"]))
+                    self.assertEqual(artifact.read_text(), "custom node wallet")
+
     def test_repeated_backups(self):
         for fmt in ("bundle", "legacy"):
             for advance in (True, False):

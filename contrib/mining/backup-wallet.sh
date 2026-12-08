@@ -4,6 +4,9 @@ set -euo pipefail
 umask 077
 
 DATADIR="${BTX_WALLET_BACKUP_DATADIR:-}"
+CONF=""
+CHAIN=""
+RPC_PORT=""
 WALLET="${BTX_WALLET_BACKUP_WALLET:-miner}"
 BACKUP_DIR="${BTX_WALLET_BACKUP_DIR:-}"
 CLI="${BTX_WALLET_BACKUP_CLI:-btx-cli}"
@@ -13,6 +16,15 @@ for arg in "$@"; do
   case "${arg}" in
     --datadir=*)
       DATADIR="${arg#*=}"
+      ;;
+    --conf=*)
+      CONF="${arg#*=}"
+      ;;
+    --chain=*)
+      CHAIN="${arg#*=}"
+      ;;
+    --rpcport=*)
+      RPC_PORT="${arg#*=}"
       ;;
     --wallet=*)
       WALLET="${arg#*=}"
@@ -80,11 +92,20 @@ shielded_addresses_backup="${base}.shielded-addresses.json"
 checksum_file="${base}.sha256"
 
 wallet_cli() {
+  local cmd=("${CLI}")
   if [[ -n "${DATADIR}" ]]; then
-    "${CLI}" "-datadir=${DATADIR}" "-rpcwallet=${WALLET}" "$@"
-  else
-    "${CLI}" "-rpcwallet=${WALLET}" "$@"
+    cmd+=("-datadir=${DATADIR}")
   fi
+  if [[ -n "${CONF}" ]]; then
+    cmd+=("-conf=${CONF}")
+  fi
+  if [[ -n "${CHAIN}" ]]; then
+    cmd+=("-chain=${CHAIN}")
+  fi
+  if [[ -n "${RPC_PORT}" ]]; then
+    cmd+=("-rpcport=${RPC_PORT}")
+  fi
+  "${cmd[@]}" "-rpcwallet=${WALLET}" "$@"
 }
 
 if [[ "${FORMAT}" != "legacy" ]]; then
