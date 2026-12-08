@@ -552,9 +552,14 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         candidates=[p for p,e in self.alternatives.get(recipient,{}).items()
                     if e>self.now() and p in self.peers and p!=exclude]
         if self.shared_core and recipient!='*':
+            # The shared core adds hops; it does not replace the live local ones.
+            # Its table keeps a hop until expiry after the peer is gone and has
+            # four slots, so it can hold only dead hops or none at all.
             try:
                 shared=self.shared_core('routes',{'identity':recipient}).get('routes',[])
-                candidates=[int(p) for p in shared if str(p).isdigit() and int(p) in self.peers and int(p)!=exclude]
+                for p in shared:
+                    if str(p).isdigit() and int(p) in self.peers and int(p)!=exclude and int(p) not in candidates:
+                        candidates.append(int(p))
             except (SwapError,ValueError,TypeError):pass
         if recipient!='*' and candidates and attempt<len(candidates):
             if self.send(candidates[attempt%len(candidates)],command,raw):return True
