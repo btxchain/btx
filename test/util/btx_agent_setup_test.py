@@ -747,6 +747,62 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(summary["mining_results_dir"], str(results_dir))
             self.assertEqual(errors.getvalue(), "command output\ncommand output\n")
 
+    def test_start_mining_keeps_bootstrap_rpc_port(self):
+        cases = (
+            ("daemon port", ("--daemon-arg=-rpcport=19001",), "19001"),
+            ("CLI port takes precedence", ("--daemon-arg=-rpcport=19001",
+             "--cli-arg=-rpcport=19002", "--cli-arg=--rpcport=19003"), "19003"),
+            ("last mining override", ("--daemon-arg=-rpcport=19001", "--cli-arg=-rpcport=19002",
+             "--mining-arg=--rpcport=19003", "--mining-arg=--rpcport=19004"), "19004"),
+            ("default port", (), None),
+        )
+        for name, options, expected_port in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                archive = self._build_fake_archive(root)
+                manifest = self._write_manifest(root, archive)
+                recorded = []
+
+                def recorded_port(cmd, prefix):
+                    return next((arg.split("=", 1)[1] for arg in reversed(cmd)
+                                 if arg.startswith(prefix)), None)
+
+                def fake_run(cmd, **kwargs):
+                    recorded.append(list(cmd))
+                    if cmd[-1] == "getblockchaininfo":
+                        self.assertEqual(recorded_port(cmd, "-rpcport="), expected_port,
+                                         "mining readiness probed the wrong RPC port")
+                        output = '{"blocks": 319, "headers": 319, "initialblockdownload": false}'
+                    elif pathlib.Path(cmd[0]).name == "start-live-mining.sh":
+                        self.assertEqual(recorded_port(cmd, "--rpcport="), expected_port,
+                                         "mining supervisor received the wrong RPC port")
+                        output = ""
+                    else:
+                        self.assertEqual(pathlib.Path(cmd[1]).name, "btx-faststart.py")
+                        output = ""
+                    return mock.Mock(returncode=0, stdout=output, stderr="")
+
+                output = io.StringIO()
+                with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run), \
+                     contextlib.redirect_stdout(output):
+                    self.assertEqual(self.module.main([
+                        "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                        "--install-dir", str(root / "install"), "--datadir", str(root / "data"),
+                        "--preset", "miner", "--chain", "regtest", "--start-mining", "--json",
+                        *options,
+                    ]), 0)
+
+                bootstrap, readiness, supervisor = recorded
+                self.assertEqual(pathlib.Path(bootstrap[1]).name, "btx-faststart.py")
+                self.assertEqual(readiness[-1], "getblockchaininfo")
+                self.assertEqual(pathlib.Path(supervisor[0]).name, "start-live-mining.sh")
+                for option in options:
+                    if option.startswith(("--daemon-arg=", "--cli-arg=")):
+                        self.assertIn(option, bootstrap)
+                summary = json.loads(output.getvalue())
+                self.assertTrue(summary["mining_started"])
+                self.assertEqual(summary["start_live_mining_command"], supervisor)
+
     def test_standalone_miner_uses_installed_supervisor_pair(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
