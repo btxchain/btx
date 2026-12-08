@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import hashlib
 import fnmatch
 import importlib.util
 import io
@@ -210,6 +212,68 @@ class CutReleaseTest(unittest.TestCase):
             self.assertTrue(summary["snapshot_manifest"].endswith("release-artifacts/29.2/snapshot/snapshot.manifest.json"))
             self.assertTrue(summary["snapshot_report"].endswith("release-artifacts/29.2/snapshot/snapshot.report.json"))
             self.assertEqual(summary["published"], True)
+
+    def test_generated_snapshot_downloads_from_staged_manifest(self):
+        def import_script(name, relative_path):
+            spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
+            assert spec is not None and spec.loader is not None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            return module
+
+        generator = import_script("cut_test_generator", "contrib/devtools/generate_assumeutxo.py")
+        collector = import_script("cut_test_collector", "scripts/release/collect_release_assets.py")
+        faststart = import_script("cut_test_faststart", "contrib/faststart/btx-faststart.py")
+        snapshot_bytes = b"utxo\xff\x09\x00" + b"snapshot fixture"
+
+        def dump(**kwargs):
+            kwargs["snapshot_path"].write_bytes(snapshot_bytes)
+            return {
+                "base_height": 2,
+                "txoutset_hash": "11" * 32,
+                "nchaintx": 3,
+                "base_hash": "22" * 32,
+            }
+
+        for local_name in ("snapshot.dat", "mainnet-utxo-2.dat"):
+            with self.subTest(local_name=local_name), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                local_path = root / "generated" / local_name
+                args = argparse.Namespace(
+                    generate_snapshot=True, snapshot=None, snapshot_manifest=None,
+                    snapshot_type="latest", rollback=None, tag="v29.2",
+                    snapshot_out=str(local_path), snapshot_manifest_out=None,
+                    snapshot_report_out=None, btx_cli="fixture-cli", chain="main", rpc_arg=[],
+                )
+                with (
+                    mock.patch.object(self.module, "run_checked",
+                                      side_effect=lambda command, **kwargs: generator.main(command[2:])),
+                    mock.patch.object(generator, "run_dumptxoutset", side_effect=dump),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    snapshot, manifest, report = self.module.maybe_generate_snapshot(args, root)
+
+                self.assertEqual(snapshot, local_path)
+                self.assertEqual(pathlib.Path(json.loads(report.read_text())["snapshot"]["path"]), local_path.resolve())
+                bundle = root / "bundle"
+                bundle.mkdir()
+                staged = collector.stage_snapshot_artifacts(
+                    argparse.Namespace(snapshot=snapshot, snapshot_manifest=manifest), bundle,
+                )
+                paths = [path for _, path in staged]
+                self.assertEqual([path.name for path in paths], ["snapshot.dat", "snapshot.manifest.json"])
+                faststart_args = argparse.Namespace(
+                    snapshot_url=None, snapshot_sha256=None, snapshot_manifest=str(paths[1]), chain="main",
+                )
+                source, digest, name, _ = faststart.snapshot_from_args(faststart_args)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    downloaded = faststart.download_snapshot(source, root / "download" / name, digest)
+                    with self.assertRaisesRegex(ValueError, "Snapshot SHA256 mismatch"):
+                        faststart.download_snapshot(source, root / "bad-download" / name, "00" * 32)
+                self.assertEqual(downloaded.read_bytes(), snapshot_bytes)
+                self.assertEqual(digest, hashlib.sha256(snapshot_bytes).hexdigest())
+                self.assertFalse((root / "bad-download" / name).exists())
 
     def test_main_rejects_half_provided_snapshot_pair(self):
         with tempfile.TemporaryDirectory() as tmpdir:

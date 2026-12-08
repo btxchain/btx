@@ -373,6 +373,9 @@ def maybe_generate_snapshot(args: argparse.Namespace, repo_root: Path) -> tuple[
         args.chain,
         "--snapshot",
         str(snapshot_path),
+        # The collector ships every generated snapshot under this name.
+        "--published-name",
+        "snapshot.dat",
         "--snapshot-type",
         args.snapshot_type,
         "--manifest-out",
