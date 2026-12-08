@@ -778,6 +778,15 @@ def main(argv: list[str]) -> int:
             value = str(absolute_path(value))
         validated_mining_args.append(f"{option}={value}")
 
+    if args.preset == "miner" and not any(arg.startswith("--rpcport=") for arg in validated_mining_args):
+        # Match the bootstrap RPC client: CLI options follow mirrored daemon options.
+        bootstrap_rpc_args = [arg for arg in args.daemon_arg if arg.startswith("-rpcport=")]
+        bootstrap_rpc_args.extend(args.cli_arg)
+        port = next((arg.partition("=")[2] for arg in reversed(bootstrap_rpc_args)
+                     if arg.startswith(("-rpcport=", "--rpcport="))), None)
+        if port:
+            validated_mining_args.append(f"--rpcport={port}")
+
     manifest_reference_source = args.release_manifest or default_release_manifest_source(
         args.repo,
         args.release_tag,
