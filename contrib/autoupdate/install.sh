@@ -1822,13 +1822,8 @@ main() {
   stage "preflight"
   require_cmd curl
   require_cmd git
-  require_cmd cmake
   require_cmd openssl
   require_cmd python3
-
-  if ! command -v c++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1; then
-    die "missing C++ compiler (install Xcode Command Line Tools or build-essential)"
-  fi
 
   BTX_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/btx-updater.XXXXXX")"
 
@@ -2059,6 +2054,10 @@ main() {
       verify_binaries "$prepared_bin_dir"
     else
       stage "build"
+      require_cmd cmake
+      if ! command -v c++ >/dev/null 2>&1 && ! command -v clang++ >/dev/null 2>&1 && ! command -v g++ >/dev/null 2>&1; then
+        die "missing C++ compiler (install Xcode Command Line Tools or build-essential)"
+      fi
       mkdir -p "$worktree_root" "$build_root" "$release_root"
       materialize_worktree "$cache_repo" "$source_ref" "$worktree_path" "$resolved_commit"
       build_btx "$worktree_path" "$build_dir" "$jobs"

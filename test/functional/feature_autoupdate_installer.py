@@ -912,6 +912,78 @@ def test_prebuilt_binary_is_used_without_source_build():
             _kill_datadir_daemon(scenario.target_datadir)
 
 
+def configure_runtime_only_path(scenario):
+    """Allow runtime utilities and fixture verifiers, with no CMake or compiler."""
+    runtime_path = scenario.tmp / "runtime-only"
+    runtime_path.mkdir()
+    for utility in (
+        "awk", "bash", "basename", "cat", "cp", "curl", "date", "dirname", "git", "grep", "head", "ldd", "ls",
+        "mkdir", "mktemp", "mv", "nohup", "ps", "readlink", "rm", "sed", "sha256sum", "shasum", "sleep", "tar", "tr",
+    ):
+        executable = shutil.which(utility)
+        if executable:
+            (runtime_path / utility).symlink_to(executable)
+    (runtime_path / "python3").symlink_to(sys.executable)
+    for utility in ("nvidia-smi", "openssl", "pgrep", "uname"):
+        (runtime_path / utility).symlink_to(scenario.tools / utility)
+    scenario.extra_env["PATH"] = str(runtime_path)
+    scenario.extra_env["BTX_MIN_FREE_GB"] = "0"
+
+
+def test_prebuilt_installs_without_source_build_tools():
+    with Scenario("prebuilt-runtime-only", {"BTX_AUTO_RESTART": "1"}) as scenario:
+        try:
+            key = _add_prebuilt_to_manifest(scenario)
+            configure_runtime_only_path(scenario)
+            result = scenario.run_installer()
+            assert_success(result)
+
+            manifest = json.loads((scenario.tmp / "install" / "current" / "manifest.json").read_text(encoding="utf8"))
+            assert manifest["source"] == "prebuilt"
+            assert manifest["platform"] == key
+            assert manifest["git_commit"] == scenario.commit
+            assert scenario.target.wait(timeout=5) == 0
+            assert scenario.distractor.poll() is None
+            assert (scenario.target_datadir / "node.ready").is_file()
+            status = (scenario.tmp / "install" / "status.jsonl").read_text(encoding="utf8")
+            assert '"stage": "health-probe", "state": "healthy"' in status
+            actions = scenario.action_log.read_text(encoding="utf8")
+            assert "cmake" not in actions
+            assert actions.count("openssl ") == 2
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+
+
+def test_runtime_only_host_preserves_running_release_on_failed_prebuilt():
+    with Scenario("runtime-only-prebuilt-refusal") as scenario:
+        key = _add_prebuilt_to_manifest(scenario)
+        config = scenario.origin / "version.txt"
+        manifest = json.loads(config.read_text(encoding="utf8"))
+        manifest["prebuilt"][key]["sha256"] = "0" * 64
+        config.write_text(json.dumps(manifest), encoding="utf8")
+        configure_runtime_only_path(scenario)
+        install_root = scenario.tmp / "install"
+        previous = install_root / "releases" / "previous"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd", PREBUILT_BTXD)
+        write_executable(previous / "bin" / "btx-cli", PREBUILT_BTXCLI)
+        previous_manifest = previous / "manifest.json"
+        previous_manifest.write_text('{"git_commit": "previous"}', encoding="utf8")
+        (install_root / "current").symlink_to(previous, target_is_directory=True)
+        result = scenario.run_installer()
+        assert_failure(result)
+        output = result.stdout + result.stderr
+        assert "prebuilt sha256 mismatch" in output, output
+        assert "missing required command: cmake" in output, output
+        assert (scenario.tmp / "install" / "current").resolve() == previous.resolve()
+        assert scenario.target.poll() is None
+        assert scenario.distractor.poll() is None
+        assert not (scenario.target_datadir / "stop.called").exists()
+        actions = scenario.action_log.read_text(encoding="utf8")
+        assert actions.count("openssl ") == 1
+        assert "cmake" not in actions
+
+
 def test_cuda13_prebuilt_is_preferred_over_generic_linux():
     with Scenario(
         "prebuilt-cuda13",
@@ -1224,6 +1296,8 @@ def main():
         test_failed_activation_restarts_previous_release,
         test_unusable_previous_release_leaves_running_node_untouched,
         test_prebuilt_binary_is_used_without_source_build,
+        test_prebuilt_installs_without_source_build_tools,
+        test_runtime_only_host_preserves_running_release_on_failed_prebuilt,
         test_cuda13_prebuilt_is_preferred_over_generic_linux,
         test_cuda12_prebuilt_is_preferred_over_generic_linux,
         test_prebuilt_falls_back_to_source_when_disabled,
