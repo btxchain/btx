@@ -68,6 +68,9 @@ class Application:
             self.maker=Maker(self.store,self.network,self.identity.address(),lambda addr,msg:self.identity.sign(msg),self.identity.verify)
         return self.maker
     def markets(self):return self.journal.setting('markets',[])
+    # The native market application maps a peer to its network group. This
+    # base class has no mapping, so every remote provider shares one group.
+    def _provider_source(self,peer):return None
     def _learn_route(self,identity,peer,expires):
         # A live next hop stays until it expires. A replay delivered by another
         # peer must not replace it and black-hole later messages.
@@ -130,7 +133,7 @@ class Application:
             return
         if command=='swprov':
             env=loads(raw);provider_id=env.get('body',{}).get('identity')
-            try:self.service.catalog.ingest(env,self.now())
+            try:self.service.catalog.ingest(env,self.now(),source=self._provider_source(peer))
             except SwapError as e:
                 if e.code!='REPLAY':raise
                 # A duplicate must be byte-for-byte the still-live signed record.
@@ -221,7 +224,7 @@ class Application:
         body={'version':1,'network':self.network,'identity':identity,'sequence':self.journal.next_sequence(identity),
               'issued_at':now,'expires_at':now+600,'pairs':pairs,'settlement':['sha256-htlc-v1']}
         env={'body':body,'signature':self.identity.sign('BTX/SWAPNET/PROVIDER/1:'+digest('BTX/SWAPNET/PROVIDER/1',body))}
-        self.service.catalog.ingest(env,now);self.journal.set_setting('own_advertisement',env)
+        self.service.catalog.ingest(env,now,local=True);self.journal.set_setting('own_advertisement',env)
         for peer in sorted(self.peers):self.send(peer,'swprov',dumps(env).decode())
         self._last_advertisement=now;return {'advertised':True,'identity':identity,'expires_at':now+600}
     def tick(self):

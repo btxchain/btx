@@ -253,6 +253,12 @@ class PublicMarket:
                         'OFFER_SOURCE_LIMIT', 'Public-offer replay share of this source is full')
                 require(db.execute('SELECT count(*) FROM sn_public_sequences').fetchone()[0] < MAX_IDENTITIES,
                         'OFFER_IDENTITY_LIMIT', 'Public-offer replay ledger is full')
+            if old and not local and not readmit:
+                # A revision counts against the group that first delivered the
+                # offer, so a second group cannot carry it past that share.
+                stored = db.execute('SELECT source FROM sn_public_sources WHERE provider=? AND offer_id=?',key).fetchone()
+                if stored:
+                    source = stored[0]
             db.execute('DELETE FROM sn_public_offers WHERE expires<=? AND local=0',(now,))
             exists = db.execute('SELECT 1 FROM sn_public_offers WHERE provider=? AND offer_id=?',key).fetchone()
             if not exists:
