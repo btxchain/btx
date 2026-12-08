@@ -10,7 +10,7 @@ An offer is `{body, signature}` signed by the native provider identity under `BT
 
 Each tier specifies exact taker input, gross output, maker fee, maximum receive-network fee and a finite slot count. The minimum net output is gross minus the two disclosed output-side deductions. Outgoing fees remain separately authorized in the paying asset. Public offers do not add an unbounded spend grant.
 
-Limits in the implementation are authoritative: a record is at most 24 KiB, maximum offer TTL 300 seconds, at most eight tiers, at most 64 slots, 2,048 live records and a bounded persistent replay ledger. The parser rejects unknown fields, invalid signatures, noncanonical amounts, duplicate tiers, invalid chains, expired/future records and sequence equivocation.
+Limits in the implementation are authoritative: a record is at most 24 KiB, maximum offer TTL 300 seconds, at most eight tiers, at most 64 slots, 2,048 live remote records and a bounded persistent replay ledger. Remote records are also bounded per peer group that first delivered them: at most 512 live offers and 2,048 replay rows from one group. When the catalog is full, the offer that expires first in the most crowded group is dropped, choosing the group as directory eviction does; a dropped offer that arrives again through another peer is admitted under that peer's group. Replay rows are never dropped early. The node's own offers do not count against these remote bounds. The parser rejects unknown fields, invalid signatures, noncanonical amounts, duplicate tiers, invalid chains, expired/future records and sequence equivocation.
 
 ## Indicative versus firm
 
@@ -47,4 +47,39 @@ without an offer ID creates a new offer and can reserve additional firm capacity
 The `dissemination` fields count the attempted queues, accepted enqueues and
 transport exceptions, and report whether the shared local catalog recorded the
 announcement. A peer enqueue does not confirm remote receipt.
-If the RPC response itself is lost, inspect the local offers before resubmitting.
+If the RPC response itself is lost, inspect the local offers before resubmitting. A publication with `renew_until` echoes it in the result, and a withdrawal that ends a standing offer lists any other offer it withdrew under `standing_offers_withdrawn`.
+
+## Standing indicative offers
+
+`publishswapoffer` with `renew_until` keeps one indicative offer standing for an
+owner-authorized market policy and pair. When the current offer has 60 seconds or
+less left, the node signs a new offer with a new offer ID and disseminates it like
+any local publication; the earlier offer runs out on its own. The new offer takes
+its tiers from the policy installed for that pair at that moment, so an owner who
+changes the rate changes the next offer. A new offer is signed only if it lasts at
+least 120 seconds longer than the current one; otherwise the last offer runs out
+and the renewal ends.
+
+Each standing offer lives 300 seconds: `ttl` may be omitted with `renew_until`
+and otherwise must be 300 (without `renew_until` it still defaults to 120).
+`renew_until` is at least 300 seconds and at most 24 hours ahead and not after the
+policy expires. A new offer is therefore signed about every four minutes, and the
+renewal keeps at most three local rows per pair, counting the rows kept for 300
+seconds after expiry; offers the owner publishes or withdraws by hand count on top. Only indicative offers can stand:
+they reserve no capacity, and a quote on one still runs the finality, inventory
+and mandate checks. The renewal reads only local journal and store state (mode,
+policy, mandate, `renew_until`) and calls no chain driver.
+
+The renewal ends when `renew_until` is reached, when the policy for the pair is
+removed, expires or now belongs to another principal, when its mandate is revoked
+or expired, or when the owner withdraws either the current or the previous
+standing offer; the other one is then withdrawn as well. A node that was down
+past `renew_until` does not resume. Outside maker mode the renewal waits. Any error
+while preparing or signing the next offer is recorded and retried after 30 seconds
+until `renew_until`.
+
+`getswapmakercapacity` lists each entry under `standing_offers` with its current
+offer ID and expiry, `renew_until`, `state` (`active` or `stopped`) and
+`last_reason`. For 60 seconds of each cycle the new offer and the one it replaces
+are both live, so both appear in `listswappublicoffers` and in the public offer
+count.

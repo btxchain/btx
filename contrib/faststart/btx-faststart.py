@@ -389,13 +389,23 @@ def verify_operator_trusted_pin(cli_cmd: list[str], pubkeys: list[str], threshol
     )
 
 
+def rpc_is_ready(cli_cmd: list[str], timeout: float) -> bool:
+    proc = subprocess.run(
+        [*cli_cmd, "getblockcount"], stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, text=True, timeout=timeout,
+    )
+    return proc.returncode == 0
+
+
 def wait_for_rpc_ready(cli_cmd: list[str], timeout_secs: int) -> None:
-    deadline = time.time() + timeout_secs
-    while time.time() < deadline:
-        proc = subprocess.run([*cli_cmd, "getblockcount"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
-        if proc.returncode == 0:
-            return
-        time.sleep(1)
+    deadline = time.monotonic() + timeout_secs
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            if rpc_is_ready(cli_cmd, remaining) and time.monotonic() < deadline:
+                return
+        except subprocess.TimeoutExpired:
+            break
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
     raise TimeoutError("Timed out waiting for btxd RPC to become ready")
 
 
@@ -884,7 +894,13 @@ def main(argv: list[str]) -> int:
     )
     daemon = daemon_cmd(args.btxd, datadir, conf_path, args.chain, list(args.daemon_arg))
 
-    if subprocess.run([*cli_cmd, "getblockcount"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True).returncode != 0:
+    try:
+        # Try the existing node once even when the caller opted out of waiting after launch.
+        ready = rpc_is_ready(cli_cmd, max(1, args.rpc_wait_secs))
+    except subprocess.TimeoutExpired:
+        # A stalled RPC connection does not establish that the node is stopped.
+        raise TimeoutError("Timed out checking whether btxd RPC is ready") from None
+    if not ready:
         if args.no_start_daemon:
             raise RuntimeError("RPC is not ready and --no-start-daemon was provided")
         print(f"starting daemon with preset '{args.preset}'")

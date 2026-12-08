@@ -16,7 +16,8 @@ from .errors import require,SwapError
 from .marketmaker import Market
 from .quote import Quote,SignedQuote
 from .market_lifecycle import Participation
-from .public_market import PublicMarket,MAX_RECORD
+from .public_market import (PublicMarket,MAX_RECORD,STANDING_TTL,STANDING_MAX_SECONDS,
+                            STANDING_MIN_EXTENSION)
 from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
@@ -457,28 +458,89 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         if buy_asset is not None:Asset.parse(buy_asset)
         return self.public.page(self.now(),after=after,limit=limit,sell_asset=sell_asset,buy_asset=buy_asset)
 
-    def rpc_publishswapoffer(self,ctx,sell_asset,buy_asset,sizes,kind='indicative',slots=1,ttl=120,offer_id=None):
+    def rpc_publishswapoffer(self,ctx,sell_asset,buy_asset,sizes,kind='indicative',slots=1,ttl=None,offer_id=None,
+                             renew_until=None):
         self.authority.owner(ctx);self.participation.require_make()
         policies=[p for p in self.markets() if p['principal']==ctx.name and
                   (p['market']['sell_asset'],p['market']['buy_asset'])==(sell_asset,buy_asset)]
         require(len(policies)==1,'MARKET_MISSING','Install one owner-authorized maker policy for this pair first')
         policy=policies[0]
+        if renew_until is None and ttl is None:ttl=120
+        if renew_until is not None:
+            # A standing offer is indicative only: it reserves nothing, and each
+            # quote still runs the finality, inventory and mandate checks.
+            require(kind=='indicative','RENEW_KIND','Only an indicative offer can stand')
+            require(offer_id is None,'RENEW_OFFER_ID','A standing offer starts with a new offer identifier')
+            # Every standing offer lives STANDING_TTL; that bounds its local rows.
+            if ttl is None:ttl=STANDING_TTL
+            require(ttl==STANDING_TTL,'RENEW_TTL','A standing offer uses a ttl of %d seconds'%STANDING_TTL)
+            now=self.now()
+            integer(renew_until,lo=now+ttl,hi=min(now+STANDING_MAX_SECONDS,policy['market']['expires_at']))
         self.coordinator.check_finality(sell_asset,buy_asset)
         driver=self.coordinator._driver(buy_asset);driver.ready()
         self._maker()  # create the production quote ledger before reserving public capacity
         env=self.public.publish(policy,sizes,kind,slots,ttl,str(driver.inventory()),self.now(),offer_id=offer_id)
+        if renew_until is not None:
+            self.public.set_standing(policy,sizes,slots,ttl,renew_until,env)
         delivery = self._publish_offer(env)
         return {'offer':env,'advertised':delivery['peers_queued'] > 0,'remote_liquidity_guaranteed':False,
-                'committed_locally':True,'dissemination':delivery}
+                'committed_locally':True,'dissemination':delivery,'renew_until':renew_until}
 
     def rpc_withdrawswapoffer(self,ctx,offer_id):
         self.authority.owner(ctx)
-        env=self.public.withdraw(hex32(offer_id),self.now())
-        return {'withdrawal':env,'requester_bound_commitments_preserved':True,
+        # Stop the renewal first: a crash before the withdrawal then leaves an
+        # offer that only runs out, never one that keeps being renewed.
+        others=self.public.stop_standing_offer(hex32(offer_id),'WITHDRAWN')
+        env=self.public.withdraw(offer_id,self.now())
+        result={'withdrawal':env,'requester_bound_commitments_preserved':True,
                 'committed_locally':True,'dissemination':self._publish_offer(env)}
+        also=[]
+        for other in others:
+            try:
+                live=self.public.get(self.identity.address(),other,self.now())
+            except SwapError:
+                continue
+            tombstone=self.public.withdraw(live['body']['offer_id'],self.now())
+            self._publish_offer(tombstone);also.append(other)
+        if also:result['standing_offers_withdrawn']=also
+        return result
 
     def rpc_getswapmakercapacity(self,ctx):
-        self.authority.owner(ctx);return self.public.local_capacity(self.now())
+        self.authority.owner(ctx)
+        return {**self.public.local_capacity(self.now()),'standing_offers':self.public.standing_info()}
+
+    def _renew_standing_offers(self):
+        """Replace owner-enabled standing indicative offers from journal and
+        store state only. No chain driver is called here; a quote on such an
+        offer is checked like any RFQ."""
+        now=self.now()
+        for entry in self.public.standing_due(now):
+            try:
+                policies=[p for p in self.markets() if p['principal']==entry['principal'] and
+                          (p['market']['sell_asset'],p['market']['buy_asset'])==(entry['sell_asset'],entry['buy_asset'])]
+                if len(policies)!=1:
+                    self.public.standing_stopped(entry,'MARKET_MISSING');continue
+                policy=policies[0]
+                if not self.public.mandate_live(policy['mandate_id'],now):
+                    self.public.standing_stopped(entry,'MANDATE_UNAVAILABLE');continue
+                if self.participation.mode!='maker':
+                    self.public.standing_held(entry,'MODE_DISABLED',now);continue
+                expires=min(now+entry['ttl'],entry['until'],policy['market']['expires_at'])
+                if expires-max(entry['expires'],now)<STANDING_MIN_EXTENSION:
+                    # Too little left before renew_until or the policy end to be
+                    # worth a new offer, also after a node was down past either:
+                    # let the last one run out.
+                    self.public.standing_stopped(entry,'RENEW_UNTIL_REACHED' if expires==entry['until'] else 'MARKET_ENDING')
+                    continue
+                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now)
+                self.public.standing_renewed(entry,env)
+                self._publish_offer(env)
+            except SwapError as error:
+                self.public.standing_held(entry,error.code,now)
+            except Exception as error:
+                # Never let one entry stop the rest of the tick.
+                self.public.standing_held(entry,'RENEW_FAILED',now)
+                self.last_tick_error={'code':'RENEW_FAILED','message':type(error).__name__}
 
     def _publish_offer(self,env,exclude=None):
         raw=dumps(env).decode()
@@ -615,7 +677,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 b=env['body'];key=b['provider']+'|'+b['offer_id']
                 require(key>last,'PAGE','Page is not strictly ordered');last=key
                 try:
-                    self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
+                    self.public.ingest(env,self.now(),source=self._source_for(peer));self._learn_route(b['provider'],peer,b['expires_at'])
                 except SwapError:
                     continue
             cursor=p['next_cursor']
@@ -625,7 +687,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             return
         if command=='swoffer':
             env=loads(raw)
-            added=self.public.ingest(env,self.now());b=env['body']
+            added=self.public.ingest(env,self.now(),source=self._source_for(peer));b=env['body']
             self._learn_route(b['provider'],peer,b['expires_at'])
             if added:self._publish_offer(env,exclude=peer)
             return
@@ -771,9 +833,11 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
     def tick(self):
         # Preserve the maintained coordinator, its per-swap backoff, complete
         # history reader and deep-reorg recovery. No new-offer preflight runs here.
+        # A standing indicative offer is replaced here from journal state only.
         super().tick()
         self.public.close_expired(self.now())
         if self.participation.mode!='recovery':
+            self._renew_standing_offers()
             self._send_public_requests()
             if self.now()>=self._next_offer_refresh:
                 for peer in sorted(self.market_peers):

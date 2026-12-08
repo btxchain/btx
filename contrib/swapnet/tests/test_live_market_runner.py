@@ -48,7 +48,7 @@ class LiveMarketRunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"publishswapoffer\.sell_asset"):
             request_for("publishswapoffer", {})
 
-    def run_report(self, *, case_fails=False, unqualified=None):
+    def run_report(self, *, case_fails=False, unqualified=None, build_receipt='legacy'):
         with patch.object(sys, "path", sys.path.copy()):
             runner = runpy.run_path(str(RUNNER))
 
@@ -73,6 +73,24 @@ class LiveMarketRunnerTest(unittest.TestCase):
                     "build_receipt": str(receipt),
                 },
             }
+            if build_receipt != "legacy":
+                with patch.object(sys, "path", sys.path.copy()):
+                    producer = runpy.run_path(str(RUNNER.with_name("lab.py")))
+                produce = producer["build_evidence"]
+                # Use the real file-producing code with controlled checkout metadata.
+                with patch.dict(produce.__globals__, {"run": lambda argv: "1" * 40 if argv[-1] == "HEAD" else ""}):
+                    primary = root / "primary"
+                    primary.mkdir()
+                    cfg["candidate_build"] = produce(binary, primary)
+                    receipt = Path(cfg["candidate_build"]["build_receipt"])
+                    if build_receipt == "replaced":
+                        replacement = root / "replacement"
+                        replacement.mkdir()
+                        other_binary = replacement / "candidate"
+                        other_binary.write_bytes(b"another offline fixture executable")
+                        other_receipt = produce(other_binary, replacement)
+                        receipt.write_bytes(Path(other_receipt["build_receipt"]).read_bytes())
+                receipt_bytes = receipt.read_bytes()
             if unqualified == "receipt":
                 receipt.unlink()
             config = root / "lab.json"
@@ -107,7 +125,16 @@ class LiveMarketRunnerTest(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue()), report)
             self.assertFalse(report["complete"])
             self.assertFalse(report["production_authorized"])
-            if unqualified is not None:
+            if build_receipt == "replaced":
+                self.assertEqual(
+                    report.get("preflight"),
+                    {"status": "FAIL", "error": "Build receipt hash mismatch"},
+                    report,
+                )
+                self.assertNotIn("candidate_build", report)
+                rpc.assert_not_called()
+                cases.assert_not_called()
+            elif unqualified is not None:
                 rpc.assert_not_called()
                 cases.assert_not_called()
             else:
@@ -136,3 +163,11 @@ class LiveMarketRunnerTest(unittest.TestCase):
                 report, _ = self.run_report(unqualified=unqualified)
                 self.assertEqual(report["preflight"], {"status": "FAIL", "error": message})
                 self.assertNotIn("candidate_build", report)
+
+    def test_generated_build_receipt_matches_the_lab_handoff(self):
+        report, identity = self.run_report(build_receipt="matching")
+        self.assertEqual(report["tests"]["first"]["status"], "PASS")
+        self.assertEqual(report.get("candidate_build"), identity)
+
+    def test_replaced_build_receipt_stops_before_contacting_the_lab(self):
+        self.run_report(build_receipt="replaced")

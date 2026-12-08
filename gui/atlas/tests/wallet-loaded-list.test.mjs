@@ -4,7 +4,7 @@ import {buttonNamed, fieldInput, findAll, fire, installDom, settle} from './dom-
 import {Store} from '../web/core/store.js';
 import {walletView} from '../web/views/wallet.js';
 
-async function mount(execute, afterList) {
+async function mount(execute, afterList, wallets = ['alpha']) {
   const doc = installDom();
   const create = doc.createElement;
   doc.createElement = tag => {
@@ -12,22 +12,26 @@ async function mount(execute, afterList) {
     element.querySelectorAll = selector => findAll(element, n => n.tagName === selector.toUpperCase());
     return element;
   };
-  let loaded = ['alpha'];
+  let loaded = wallets;
   let listReads = 0;
   let operation;
+  const overviewWallets = [];
   const app = {
     preferences: {unit: 'BTX'},
-    state: new Store({wallet: '', privacy: false}),
+    state: new Store({wallet: null, privacy: false}),
     refreshSoon() {},
     bridge: {
       epoch: 4,
       supported: () => true,
-      async read(method) {
+      async read(method, _params, wallet) {
         if (method === 'listwallets') {
           listReads++;
           return listReads > 1 && afterList ? afterList() : {result: loaded, epoch: 4};
         }
-        if (method === 'getwalletinfo') return {result: {private_keys_enabled: false}};
+        if (method === 'getwalletinfo') {
+          overviewWallets.push(wallet);
+          return {result: {private_keys_enabled: false}};
+        }
         if (method === 'getbalances') return {result: {mine: {trusted: '17'}}};
         assert.equal(method, 'listtransactions');
         return {result: []};
@@ -46,10 +50,12 @@ async function mount(execute, afterList) {
   doc.body.append(root);
   await settle();
   const picker = fieldInput(root, 'Loaded wallet');
-  assert.equal(picker.value, 'alpha');
-  assert.match(root.textContent, /17\.00000000 BTX/);
+  if (wallets.length === 1 && wallets[0] === 'alpha') {
+    assert.equal(picker.value, 'alpha');
+    assert.match(root.textContent, /17\.00000000 BTX/);
+  }
   return {
-    app, root, picker,
+    app, root, picker, overviewWallets,
     get reads() { return listReads; },
     choices() { return picker.children.map(option => option.value); },
     async run(label) {
@@ -87,7 +93,7 @@ test('confirmed Close removes a closed selection and its balance', async () => {
   await ui.run('Close wallet');
   assert.deepEqual(ui.choices(), ['', 'beta'], 'the closed wallet disappears without navigating');
   assert.equal(ui.picker.value, '', 'closing a wallet does not automatically select a different one');
-  assert.equal(ui.app.state.state.wallet, '');
+  assert.equal(ui.app.state.state.wallet, null);
   assert.doesNotMatch(ui.root.textContent, /17\.00000000 BTX/);
   assert.equal(ui.reads, 2);
 });
@@ -130,4 +136,34 @@ test('a failed list refresh keeps the current wallet and reports the read failur
   assert.match(ui.root.textContent, /Could not refresh loaded wallets: Wallet list unavailable/);
   assert.deepEqual(ui.choices(), ['', 'alpha']);
   assert.equal(ui.picker.value, 'alpha');
+});
+
+test('the unnamed wallet is selectable without selecting a wallet implicitly', async () => {
+  const ui = await mount(() => ['alpha'], undefined, ['', 'alpha', 'Unnamed wallet (empty name)', '@atlas-unnamed-wallet']);
+  assert.match(ui.root.textContent, /No loaded wallet selected/);
+  assert.deepEqual(ui.overviewWallets, []);
+  const unnamed = ui.picker.children.find(option => option.textContent === 'Unnamed wallet (empty name)');
+  assert.ok(unnamed);
+  const namedLikeUnnamed = ui.picker.children.find(option => option.value === 'Unnamed wallet (empty name)');
+  assert.notEqual(namedLikeUnnamed.textContent, unnamed.textContent);
+  assert.notEqual(unnamed.value, '');
+  assert.notEqual(unnamed.value, '@atlas-unnamed-wallet');
+  ui.picker.value = unnamed.value;
+  fire(ui.picker, 'change');
+  await settle();
+  assert.equal(ui.app.state.state.wallet, '');
+  assert.deepEqual(ui.overviewWallets, ['']);
+  assert.match(ui.root.textContent, /17\.00000000 BTX/);
+
+  ui.picker.value = 'alpha';
+  fire(ui.picker, 'change');
+  await settle();
+  assert.deepEqual(ui.overviewWallets, ['', 'alpha']);
+
+  ui.picker.value = '';
+  fire(ui.picker, 'change');
+  await settle();
+  assert.equal(ui.app.state.state.wallet, null);
+  assert.match(ui.root.textContent, /No loaded wallet selected/);
+  assert.deepEqual(ui.overviewWallets, ['', 'alpha']);
 });

@@ -302,7 +302,7 @@ impl Request {
         Ok(format!(
             "Method: {}\nWallet: {}\n\n{}",
             self.method,
-            self.wallet.as_deref().unwrap_or("node / none"),
+            crate::rpc::wallet_label(self.wallet.as_deref()),
             body
         ))
     }

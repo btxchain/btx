@@ -127,8 +127,11 @@ def build_evidence(btxd,directory):
         head,dirty,source='unknown','',hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     receipt={'btxd':str(btxd),'btxd_sha256':digest,'source_head':head,'source_dirty':bool(dirty),
              'source_manifest_sha256':source,'python':sys.version.split()[0],'platform':sys.platform}
-    path=Path(directory)/'build_receipt.json';path.write_text(json.dumps(receipt,indent=1))
-    return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path)}
+    path=Path(directory)/'build_receipt.json'
+    receipt_bytes=json.dumps(receipt,indent=1).encode('utf-8')
+    path.write_bytes(receipt_bytes)
+    return {'btxd':str(btxd),'sha256':digest,'source_manifest_sha256':source,'build_receipt':str(path),
+            'build_receipt_sha256':hashlib.sha256(receipt_bytes).hexdigest()}
 
 def start_btx(args,d,p,*,modelnet):
     for n,rpc,p2p,peer in (('a',p['a_rpc'],p['a_p2p'],p['b_p2p']),('b',p['b_rpc'],p['b_p2p'],p['a_p2p'])):
@@ -294,11 +297,10 @@ def refund(args):
             if 'NOT_FOUND' in str(e):return {}
             raise
     live_market.wait(lambda:get(b).get('funding_broadcast'),600,lab.step)
-    a.call('stop');time.sleep(3)
+    lab.stop_node(a)
     lab.record('a_stopped',heights={foreign:height(),'btx':b.call('getblockcount')})
     sb=live_market.wait(lambda:get(b) if get(b).get('stage')=='refunded' else None,1800,lab.step)
-    subprocess.Popen(cfg['restart']['a'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    wait_rpc(a)
+    lab.start_node(a,'a')
     sa=live_market.wait(lambda:(lambda s:s if s.get('stage')=='refunded' else None)(get(a)),1800,lab.step)
     result={'swap_id':sid,'initiator':sa['stage'],'responder':sb['stage'],'secret_exposed':sa['secret_exposed'],
             'status':'PASS' if sa['stage']==sb['stage']=='refunded' and not sa['secret_exposed'] else 'FAIL'}

@@ -14,6 +14,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -638,6 +639,83 @@ class BTXFaststartTest(unittest.TestCase):
             rpc.assert_any_call(cli, "loadtxoutset", str(snapshot))
             self.assertTrue(config.is_file())
             self.assertEqual(snapshot.read_bytes(), source.read_bytes())
+
+    def test_main_bounds_readiness_probes_and_preserves_healthy_startup(self):
+        cases = (
+            ("attach-stalled", True, 1, ["readiness"], "initial"),
+            ("initial-stalled", False, 1, ["readiness"], "initial"),
+            ("launch-stalled", False, 1, ["readiness", "launch", "readiness"], "startup"),
+            ("attach-ready", True, 0, ["readiness", "load", "chainstates", "chainstates"], None),
+            ("launch-ready-after-retry", False, 4,
+             ["readiness", "launch", "readiness", "readiness", "load", "chainstates", "chainstates"], None),
+        )
+        for name, no_start, seconds, expected_trace, failure in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                trace = root / "trace.txt"
+                snapshot = root / "source.dat"
+                snapshot.write_bytes(b"local test snapshot")
+                manifest = root / "manifest.json"
+                manifest.write_text(json.dumps({
+                    "chain": "regtest",
+                    "filename": "snapshot.dat",
+                    "url": snapshot.as_uri(),
+                    "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+                }))
+                fixture = root / "fixture.py"
+                fixture.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys, time\nfrom pathlib import Path\n"
+                    f"trace = Path({str(trace)!r})\n"
+                    f"mode = {name!r}\n"
+                    "calls = trace.read_text().splitlines() if trace.exists() else []\n"
+                    "def event(value):\n"
+                    "    with trace.open('a') as output: output.write(value + '\\n')\n"
+                    "if '-daemon' in sys.argv:\n"
+                    "    event('launch')\n"
+                    "elif 'getblockcount' in sys.argv:\n"
+                    "    event('readiness')\n"
+                    "    count = calls.count('readiness')\n"
+                    "    if mode.startswith('launch') and count == 0: sys.exit(1)\n"
+                    "    if mode == 'launch-ready-after-retry' and count == 1: sys.exit(1)\n"
+                    "    if mode.endswith('stalled'): time.sleep(2.5)\n"
+                    "    print(0)\n"
+                    "elif 'loadtxoutset' in sys.argv:\n"
+                    "    assert Path(sys.argv[-1]).read_bytes() == b'local test snapshot'\n"
+                    "    event('load')\n"
+                    "    print('{}')\n"
+                    "elif 'getchainstates' in sys.argv:\n"
+                    "    event('chainstates')\n"
+                    "    print('{\"chainstates\": [{\"validated\": true}]}')\n"
+                    "else: sys.exit(66)\n"
+                )
+                fixture.chmod(0o700)
+                args = ["service", "--chain=regtest", f"--datadir={root / 'node'}",
+                        f"--btxd={fixture}", f"--btx-cli={fixture}", f"--snapshot-manifest={manifest}",
+                        f"--rpc-wait-secs={seconds}"]
+                if no_start:
+                    args.append("--no-start-daemon")
+                output = io.StringIO()
+                start = time.monotonic()
+                error = None
+                with contextlib.redirect_stdout(output):
+                    try:
+                        status = self.module.main(args)
+                    except TimeoutError as caught:
+                        error = str(caught)
+                        status = None
+                elapsed = time.monotonic() - start
+                observed = trace.read_text().splitlines()
+                print(f"readiness {name}: elapsed={elapsed:.2f}s result={error or status} trace={observed}")
+                if failure:
+                    self.assertIsNotNone(error, f"{name} passed after {elapsed:.2f}s: {observed}")
+                    self.assertIn("Timed out", error)
+                    self.assertIn("RPC", error)
+                    self.assertLess(elapsed, 2.25)
+                else:
+                    self.assertEqual(status, 0)
+                    self.assertIn("chainstate bootstrap complete", output.getvalue())
+                self.assertEqual(observed, expected_trace)
 
     def test_main_reuses_verified_download_after_header_timeout(self):
         with tempfile.TemporaryDirectory() as tmpdir:

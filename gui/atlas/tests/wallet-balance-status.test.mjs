@@ -22,7 +22,7 @@ async function overview({info, balances}, privacy = false) {
   };
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.state.privacy = privacy;
   app.state.update = values => Object.assign(app.state.state, values);
   app.bridge.read = async method => {

@@ -16,7 +16,7 @@ async function mount({delayAlpha = false} = {}) {
   };
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.update = values => Object.assign(app.state.state, values);
   app.bridge.epoch = 1;
   app.bridge.execute = () => assert.fail('wallet coin selection must not execute an operation');

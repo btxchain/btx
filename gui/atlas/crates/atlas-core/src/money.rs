@@ -80,10 +80,7 @@ pub struct Money {
 }
 impl SendDraft {
     pub fn validate(&self) -> Result<()> {
-        if self.wallet.is_empty()
-            || self.wallet.len() > 256
-            || self.wallet.chars().any(char::is_control)
-        {
+        if self.wallet.len() > 256 || self.wallet.chars().any(char::is_control) {
             return Err(Error::new("WALLET", "Choose a wallet"));
         }
         if self.recipients.is_empty() || self.recipients.len() > 32 || self.inputs.len() > 512 {
@@ -172,7 +169,7 @@ impl SendDraft {
         } else {
             "Recipients receive the approved amounts. The fee is additional."
         };
-        Ok(format!("Wallet: {}\n{}\n\nMaximum fee: {} BTX\nFee rate: {} atoms/vB\n{fee_note}\nExplicit inputs: {}\nReplaceable: {}\n{change}\n\nCreates an unsigned PSBT. No signing or broadcast.",self.wallet,self.recipients.iter().map(|r|format!("{} BTX → {}",r.amount,r.address)).collect::<Vec<_>>().join("\n"),self.maximum_fee,self.fee_rate,self.inputs.len(),self.replaceable))
+        Ok(format!("Wallet: {}\n{}\n\nMaximum fee: {} BTX\nFee rate: {} atoms/vB\n{fee_note}\nExplicit inputs: {}\nReplaceable: {}\n{change}\n\nCreates an unsigned PSBT. No signing or broadcast.",crate::rpc::wallet_label(Some(&self.wallet)),self.recipients.iter().map(|r|format!("{} BTX → {}",r.amount,r.address)).collect::<Vec<_>>().join("\n"),self.maximum_fee,self.fee_rate,self.inputs.len(),self.replaceable))
     }
 }
 impl Money {
@@ -414,7 +411,7 @@ impl Money {
             }
             (false, false) => format!("Change was restricted to {}.", v.change_address),
         };
-        Ok(format!("Wallet: {}\n{}\n\nFee: {} BTX\n{fee_note}\nChange: {} BTX\n{change_note}\nInputs: {}\nUnsigned digest: {}\nStatus: {}\n\nApprovals apply only to this exact transaction.",v.wallet,v.recipients.iter().map(|r|format!("{} BTX → {}",r.amount,r.address)).collect::<Vec<_>>().join("\n"),v.fee,v.change,v.input_count,v.unsigned_digest,v.state))
+        Ok(format!("Wallet: {}\n{}\n\nFee: {} BTX\n{fee_note}\nChange: {} BTX\n{change_note}\nInputs: {}\nUnsigned digest: {}\nStatus: {}\n\nApprovals apply only to this exact transaction.",crate::rpc::wallet_label(Some(&v.wallet)),v.recipients.iter().map(|r|format!("{} BTX → {}",r.amount,r.address)).collect::<Vec<_>>().join("\n"),v.fee,v.change,v.input_count,v.unsigned_digest,v.state))
     }
     pub fn psbt(&self, id: &str, epoch: u64) -> Result<String> {
         Ok(self.plan(id, epoch)?.psbt.clone())
@@ -608,6 +605,18 @@ mod tests {
             subtract_fee: false,
         }
     }
+    #[test]
+    fn unnamed_wallet_is_explicit_in_draft_summary() {
+        let mut draft = sample_draft("");
+        draft.wallet.clear();
+        assert!(draft.summary().unwrap().contains("Wallet: Unnamed wallet (empty name)"));
+        draft.wallet = "Unnamed wallet (empty name)".into();
+        assert!(draft.summary().unwrap().contains("Wallet: \"Unnamed wallet (empty name)\""));
+
+        draft.wallet = "\u{1}".into();
+        assert!(draft.summary().is_err());
+    }
+
     #[test]
     fn draft_summary_names_reviewed_change_address() {
         let named = sample_draft("btx1qchange").summary().unwrap();

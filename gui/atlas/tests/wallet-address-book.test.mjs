@@ -14,7 +14,7 @@ async function mountAddressBook({sendingLabel = 'shared', entries = {}, labelErr
 
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.update = value => Object.assign(app.state.state, value);
   const reads = [];
   app.bridge.execute = () => assert.fail('Opening the address book should only read the wallet');

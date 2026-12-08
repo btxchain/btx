@@ -31,7 +31,7 @@ class CLIContext:
 
     def command(self, *args: str, wallet: str | None = None, extra_cli_args: list[str] | None = None) -> list[str]:
         cmd = [self.cli, f"-datadir={self.datadir}", *self.base_cli_args]
-        if wallet:
+        if wallet is not None:
             cmd.append(f"-rpcwallet={wallet}")
         if extra_cli_args:
             cmd.extend(extra_cli_args)
@@ -394,7 +394,10 @@ def main() -> int:
                     loaded_by_script.append(wallet)
 
                 if args.encrypt_output:
-                    archive_path = backup_root / f"{wallet}.bundle.btx"
+                    # The unnamed wallet occupies wallet.dat in the source wallet directory.
+                    # Use that component to keep its export clear of named wallet paths.
+                    archive_name = f"{wallet}.bundle.btx" if wallet else "wallet.dat/wallet.dat.bundle.btx"
+                    archive_path = backup_root / archive_name
                     exported = export_wallet_archive(
                         ctx=ctx,
                         wallet=wallet,
@@ -406,7 +409,7 @@ def main() -> int:
                     )
                     export_index_lines.append(f"{wallet}\t{archive_path}")
                 else:
-                    wallet_dir = backup_root / wallet
+                    wallet_dir = backup_root / (wallet or "wallet.dat")
                     exported = export_wallet(
                         ctx=ctx,
                         wallet=wallet,

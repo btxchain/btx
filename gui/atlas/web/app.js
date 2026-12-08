@@ -28,7 +28,7 @@ const VIEWS=[['network','◎','Network'],['atlas','◈','Atlas'],['models','▤'
 const READS=['getblockchaininfo','getnetworkinfo','getmodelnetworkinfo','getpeerinfo','listmodels','getmodeltransfers','getmodelhostprofile','getmininginfo','getmempoolinfo','getsetupstatus','getnettotals'];
 function preferences(){const defaults={privacy:true,unit:'BTX',pollSeconds:10,endpoint:'',camera:{},displayAddresses:true,coinControl:true,peerStripes:false,subtractFee:false,txExplorer:'',language:'en',fontMoney:'',fontQr:''};try{const raw=localStorage.getItem('atlas.preferences.v1');if(!raw||raw.length>8192)return defaults;const p=JSON.parse(raw);const flag=(value,fallback)=>typeof value==='boolean'?value:fallback;const language=typeof p.language==='string'&&(CATALOG_LANGS.includes(p.language)||p.language==='en')?p.language:'en';return{privacy:p.privacy!==false,unit:['BTX','mBTX','atoms'].includes(p.unit)?p.unit:'BTX',pollSeconds:[5,10,30].includes(p.pollSeconds)?p.pollSeconds:10,endpoint:typeof p.endpoint==='string'&&p.endpoint.length<100?p.endpoint:'',camera:p.camera&&typeof p.camera==='object'?p.camera:{},displayAddresses:flag(p.displayAddresses,true),coinControl:flag(p.coinControl,true),peerStripes:flag(p.peerStripes,false),subtractFee:flag(p.subtractFee,false),txExplorer:txExplorerTemplate(p.txExplorer),language,fontMoney:fontFamily(p.fontMoney),fontQr:fontFamily(p.fontQr)};}catch{return defaults;}}
 class Application{
- constructor(){this.bridge=new Bridge();this.preferences=preferences();this.state=new Store({sources:{},privacy:this.preferences.privacy,wallet:'',view:'network'});this.events=new Ring(256);this.cleanup=()=>{};this.assistantElement=null;this.selectedCoins=[];this.mempoolSamples=[];this.alive=true;this.sequence=0;this.poller=new Poller(live=>this.refresh(live),{interval:this.preferences.pollSeconds*1000,onError:e=>this.event('read_error',e.message)});this.shell();this.navigate('network');
+ constructor(){this.bridge=new Bridge();this.preferences=preferences();this.state=new Store({sources:{},privacy:this.preferences.privacy,wallet:null,view:'network'});this.events=new Ring(256);this.cleanup=()=>{};this.assistantElement=null;this.selectedCoins=[];this.mempoolSamples=[];this.alive=true;this.sequence=0;this.poller=new Poller(live=>this.refresh(live),{interval:this.preferences.pollSeconds*1000,onError:e=>this.event('read_error',e.message)});this.shell();this.navigate('network');
   document.addEventListener('visibilitychange',()=>{if(document.hidden)this.poller.stop();else if(this.bridge.connected)this.poller.start();});window.addEventListener('pagehide',()=>this.dispose(),{once:true});document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();this.commandPalette();}if(e.key==='Escape'&&this.assistantElement){this.assistantElement.remove();this.assistantElement=null;}});
   this.bridge.status().then(s=>{if(s.connected){this.poller.start();this.bridge.discover().catch(()=>{});}this.status();}).catch(e=>this.event('status_error',e.message));
  }
@@ -61,7 +61,7 @@ class Application{
   this.trafficBaseline=null;
   this.mempoolSamples=[];
   this.lastMempoolObservation=null;
-  this.state.update({sources:{},wallet:''});
+  this.state.update({sources:{},wallet:null});
   await this.bridge.discover().catch(e=>this.event('method_discovery',e.message));
   await this.refresh(()=>true);
   this.navigate('network');

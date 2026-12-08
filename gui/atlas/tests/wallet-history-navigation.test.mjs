@@ -13,7 +13,7 @@ test('wallet history displays and exports the most recently selected page', asyn
   };
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.update = value => Object.assign(app.state.state, value);
   const reads = [], files = [];
   app.bridge.read = async (method, args) => {
@@ -79,7 +79,7 @@ async function mountHistoryExport() {
   };
   const app = fakeApp();
   app.preferences = {unit: 'BTX'};
-  app.state.state.wallet = '';
+  app.state.state.wallet = null;
   app.state.update = value => Object.assign(app.state.state, value);
   app.bridge.epoch = 1;
   const reads = [], files = [];

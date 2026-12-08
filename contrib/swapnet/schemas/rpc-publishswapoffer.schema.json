@@ -21,13 +21,31 @@
       "default": 1
     },
     "ttl": {
-      "type": "integer",
-      "default": 120
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "offer_id": {
       "anyOf": [
         {
           "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "renew_until": {
+      "anyOf": [
+        {
+          "type": "integer"
         },
         {
           "type": "null"
