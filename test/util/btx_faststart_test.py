@@ -786,6 +786,110 @@ class BTXFaststartTest(unittest.TestCase):
             self.assertIn("reusing verified snapshot:", output.getvalue())
             self.assertIn("chainstate bootstrap complete", output.getvalue())
 
+    def test_discard_uses_validated_active_anchor_when_snapshot_mirror_is_unavailable(self):
+        anchor = "11" * 32
+        digest = hashlib.sha256(b"local test snapshot").hexdigest()
+        for case in (
+            "discard", "discard-existing-file", "keep", "wrong-active-anchor",
+            "missing-anchor", "unvalidated", "multiple-chainstates", "anchor-timeout",
+            "chainstate-timeout", "missing-digest", "bad-digest", "direct-bad-digest",
+            "keep-verified", "direct-verified",
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                source = root / "snapshot.dat"
+                destination = root / "node" / "faststart" / source.name
+                manifest = root / "snapshot.manifest.json"
+                entry = {"chain": "regtest", "filename": source.name, "url": source.as_uri(),
+                         "height": 20, "blockhash": anchor, "sha256": digest}
+                if case == "discard-existing-file":
+                    destination.parent.mkdir(parents=True)
+                    destination.write_bytes(b"previous local file")
+                if case == "missing-anchor":
+                    del entry["blockhash"]
+                if case == "missing-digest":
+                    del entry["sha256"]
+                if case == "bad-digest":
+                    entry["sha256"] = "malformed"
+                if case in {"bad-digest", "direct-bad-digest", "keep-verified", "direct-verified"}:
+                    source.write_bytes(b"local test snapshot")
+                manifest.write_text(json.dumps(entry), encoding="utf-8")
+                args = [
+                    "service", "--chain=regtest", "--no-start-daemon", "--rpc-wait-secs=1",
+                    f"--datadir={root / 'node'}",
+                    "--keep-snapshot" if case.startswith("keep") else "--discard-snapshot",
+                ]
+                if case.startswith("direct"):
+                    args.extend([f"--snapshot-url={source.as_uri()}",
+                                 f"--snapshot-sha256={'22' * 32 if case == 'direct-bad-digest' else digest}"])
+                else:
+                    args.append(f"--snapshot-manifest={manifest}")
+
+                def cli(command, **kwargs):
+                    if command[-2:] == ["getblockhash", "20"]:
+                        if case == "anchor-timeout":
+                            raise self.module.subprocess.TimeoutExpired(command, kwargs["timeout"])
+                        return mock.Mock(returncode=0, stdout=("22" * 32 if case == "wrong-active-anchor" else anchor) + "\n")
+                    if command[-2:] == ["getblockheader", anchor]:
+                        return mock.Mock(returncode=0)
+                    self.assertEqual(command[-1], "getblockcount")
+                    return mock.Mock(returncode=0, stdout="120\n")
+
+                def rpc_json(_command, method, *params, **kwargs):
+                    if method == "getblockchaininfo":
+                        return {"headers": 120}
+                    if method == "loadtxoutset":
+                        self.assertEqual(case, "direct-verified")
+                        self.assertEqual(params, (str(destination),))
+                        self.assertEqual(destination.read_bytes(), source.read_bytes())
+                        return {"base_height": 20}
+                    self.assertEqual(method, "getchainstates")
+                    if case == "chainstate-timeout":
+                        raise self.module.subprocess.TimeoutExpired(method, kwargs["timeout"])
+                    states = [{"blocks": 120, "validated": case != "unvalidated"}]
+                    if case == "multiple-chainstates":
+                        states.append({"blocks": 20, "validated": False})
+                    return {"chainstates": states}
+
+                output = io.StringIO()
+                with (
+                    mock.patch.object(self.module.subprocess, "run", side_effect=cli),
+                    mock.patch.object(self.module, "rpc_json", side_effect=rpc_json) as rpc,
+                    mock.patch.object(self.module, "open_url", wraps=self.module.open_url) as open_url,
+                    mock.patch.object(self.module, "wait_for_direct_snapshot_header") as direct_header,
+                    contextlib.redirect_stdout(output),
+                ):
+                    if case == "missing-digest":
+                        with self.assertRaisesRegex(KeyError, "missing snapshot_sha256"):
+                            self.module.main(args)
+                        open_url.assert_not_called()
+                        continue
+                    if case in {"bad-digest", "direct-bad-digest"}:
+                        with self.assertRaisesRegex(ValueError, "Snapshot SHA256 mismatch"):
+                            self.module.main(args)
+                        open_url.assert_called_once()
+                        continue
+                    if case not in {"discard", "discard-existing-file", "keep-verified", "direct-verified"}:
+                        with self.assertRaises(self.module.urllib.error.URLError):
+                            self.module.main(args)
+                        open_url.assert_called_once()
+                        continue
+                    self.assertEqual(self.module.main(args), 0)
+                self.assertIn("chainstate bootstrap complete", output.getvalue())
+                if case.startswith("discard"):
+                    open_url.assert_not_called()
+                    self.assertNotIn("loadtxoutset", [call.args[1] for call in rpc.call_args_list])
+                else:
+                    open_url.assert_called_once()
+                if case == "discard-existing-file":
+                    self.assertEqual(destination.read_bytes(), b"previous local file")
+                elif case == "keep-verified":
+                    self.assertEqual(destination.read_bytes(), source.read_bytes())
+                else:
+                    self.assertFalse(destination.exists())
+                if case == "direct-verified":
+                    direct_header.assert_called_once()
+
     def test_download_snapshot_does_not_reuse_invalid_or_unpinned_bytes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)

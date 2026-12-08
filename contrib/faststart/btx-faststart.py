@@ -739,6 +739,34 @@ def is_complete(chainstates: list[dict[str, Any]]) -> bool:
     return len(chainstates) == 1 and chainstates[0].get("validated") is True
 
 
+def has_validated_snapshot_anchor(
+    cli_cmd: list[str], manifest_entry: dict[str, Any], timeout_secs: int,
+) -> bool:
+    height = manifest_entry.get("height")
+    blockhash = manifest_entry.get("blockhash")
+    if type(height) is not int or height < 0 or not isinstance(blockhash, str) or not blockhash:
+        return False
+
+    # Unlike the usual post-download supersession check, skipping the download
+    # needs the exact active-chain anchor as well as completed validation.
+    deadline = time.monotonic() + timeout_secs
+    try:
+        anchor = subprocess.run(
+            [*cli_cmd, "getblockhash", str(height)], capture_output=True, text=True, timeout=timeout_secs,
+        )
+        remaining = deadline - time.monotonic()
+        if anchor.returncode != 0 or anchor.stdout.strip() != blockhash or remaining <= 0:
+            return False
+        info = rpc_json(cli_cmd, "getchainstates", timeout=remaining)
+    except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return False
+
+    chainstates = info.get("chainstates") if isinstance(info, dict) else None
+    if not isinstance(chainstates, list) or not chainstates or not isinstance(chainstates[0], dict):
+        return False
+    return time.monotonic() < deadline and is_complete(chainstates)
+
+
 def monitor_chainstates(cli_cmd: list[str], poll_secs: int, follow: bool) -> None:
     last_signature = None
     announced_complete = False
@@ -915,6 +943,18 @@ def main(argv: list[str]) -> int:
             else (2 if len(pubkeys) >= 2 else 1)
         )
         verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
+
+    if (
+        not args.keep_snapshot
+        and not args.snapshot_url
+        and isinstance(snapshot_sha256, str)
+        and len(snapshot_sha256) == 64
+        and all(digit in "0123456789abcdefABCDEF" for digit in snapshot_sha256)
+        and has_validated_snapshot_anchor(cli_cmd, snapshot_entry, max(1, args.rpc_wait_secs))
+    ):
+        print("snapshot already superseded by validated active chainstate; skipping download and loadtxoutset")
+        monitor_chainstates(cli_cmd, args.poll_secs, args.follow)
+        return 0
 
     download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
 
