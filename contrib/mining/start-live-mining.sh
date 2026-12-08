@@ -369,10 +369,15 @@ provision_address_if_needed() {
 
   require_command "${CLI}"
   ensure_wallet_loaded
-  ADDRESS="$(rpc_wallet_cli getnewaddress | tr -d '\n')"
   if [[ -z "${ADDRESS_FILE}" ]]; then
     ADDRESS_FILE="${RESULTS_DIR}/${WALLET}-mining-address.txt"
+    # Mirror ordinary relative wallet subdirectories in the results tree.
+    case "${WALLET}" in
+      /*|..|../*|*/../*|*/..) ;;
+      */*) mkdir -p -- "${ADDRESS_FILE%/*}" ;;
+    esac
   fi
+  ADDRESS="$(rpc_wallet_cli getnewaddress | tr -d '\n')"
   printf '%s\n' "${ADDRESS}" > "${ADDRESS_FILE}"
   printf 'Provisioned mining wallet/address; wallet: %s address_file: %s\n' "${WALLET}" "${ADDRESS_FILE}"
 }
