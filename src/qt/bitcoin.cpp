@@ -719,6 +719,7 @@ int GuiMain(int argc, char* argv[])
             consent.preserve_rare = intro->getPreserveRareChecked();
             consent.resource_governor_auto = intro->getSpareResourcesChecked();
             consent.mining_idle = intro->getMiningIdleChecked();
+            consent.participate = intro->getModelNetParticipateChecked();
             consent.consented_unix = GetTime();
             std::string consent_err;
             const fs::path consent_path = modelnet::FirstRunConsentPath(gArgs.GetDataDirNet());

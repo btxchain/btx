@@ -102,6 +102,7 @@ bool LoadFirstRunConsent(const fs::path& path, FirstRunConsent& out, std::string
             out.resource_governor_auto = obj["resource_governor_auto"].get_bool();
         }
         if (obj.exists("mining_idle")) out.mining_idle = obj["mining_idle"].get_bool();
+        if (obj.exists("participate")) out.participate = obj["participate"].get_bool();
         if (obj.exists("consented_unix")) out.consented_unix = obj["consented_unix"].getInt<int64_t>();
     } catch (const std::exception& e) {
         err = e.what();
@@ -128,6 +129,7 @@ bool SaveFirstRunConsent(const fs::path& path, const FirstRunConsent& in, std::s
     o.pushKV("preserve_rare", in.preserve_rare);
     o.pushKV("resource_governor_auto", in.resource_governor_auto);
     o.pushKV("mining_idle", in.mining_idle);
+    o.pushKV("participate", in.participate);
     o.pushKV("consented_unix", in.consented_unix);
     if (!WriteBinaryFile(path, o.write() + "\n")) {
         err = "failed to write first-run consent";

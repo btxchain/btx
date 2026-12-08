@@ -4,6 +4,8 @@
 
 #include <test/util/setup_common.h>
 
+#include <common/args.h>
+#include <init.h>
 #include <modelnet/firstrun.h>
 #include <modelnet/policy.h>
 #include <util/fs.h>
@@ -12,8 +14,11 @@
 #include <test/util/environment.h>
 
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_firstrun_tests, BasicTestingSetup)
 
@@ -185,6 +190,57 @@ BOOST_AUTO_TEST_CASE(headless_storage_needs_consent)
     yes.storage_mode = modelnet::StorageMode::AUTO;
     BOOST_REQUIRE_MESSAGE(modelnet::SaveFirstRunConsent(path, yes, err), err);
     BOOST_CHECK_EQUAL(modelnet::ResolveHeadlessStorageArg("auto", false, path), "auto");
+}
+
+BOOST_AUTO_TEST_CASE(init_applies_saved_wizard_choices)
+{
+    // Each simulated start gets a private ArgsManager pointed at its own
+    // datadir, so nothing reads the user's default datadir or leaks into
+    // later fixtures.
+    const fs::path datadir = m_path_root / "firstrun-init";
+    fs::create_directories(datadir);
+    const auto start = [&](const std::vector<std::pair<std::string, std::string>>& explicit_args) {
+        auto args = std::make_unique<ArgsManager>();
+        args->ForceSetArg("-datadir", fs::PathToString(datadir));
+        for (const auto& [key, value] : explicit_args) args->ForceSetArg(key, value);
+        InitParameterInteraction(*args);
+        return args;
+    };
+    std::string err;
+    const fs::path path = modelnet::FirstRunConsentPath(start({})->GetDataDirNet());
+
+    modelnet::FirstRunConsent saved;
+    saved.seed = modelnet::SeedMode::OFF;
+    saved.preserve_rare = true;
+    saved.resource_governor_auto = false;
+    saved.mining_idle = true;
+    saved.participate = false;
+    BOOST_REQUIRE_MESSAGE(modelnet::SaveFirstRunConsent(path, saved, err), err);
+
+    modelnet::FirstRunConsent loaded;
+    BOOST_REQUIRE_MESSAGE(modelnet::LoadFirstRunConsent(path, loaded, err), err);
+    BOOST_CHECK(!loaded.participate);
+
+    // A later start without options takes the wizard's choices.
+    const auto later = start({});
+    BOOST_CHECK(!later->GetBoolArg("-modelnet", true));
+    BOOST_CHECK_EQUAL(later->GetArg("-modelseed", "auto"), "off");
+    BOOST_CHECK(later->GetBoolArg("-modelpreserverare", false));
+    BOOST_CHECK_EQUAL(later->GetArg("-resourcegovernor", "auto"), "off");
+    BOOST_CHECK(later->GetBoolArg("-automining", false));
+
+    // An explicit option wins over the saved choice.
+    const auto explicit_start = start({{"-modelnet", "1"}, {"-resourcegovernor", "balanced"}});
+    BOOST_CHECK(explicit_start->GetBoolArg("-modelnet", false));
+    BOOST_CHECK_EQUAL(explicit_start->GetArg("-resourcegovernor", "auto"), "balanced");
+    BOOST_CHECK_EQUAL(explicit_start->GetArg("-modelseed", "auto"), "off");
+
+    // Default choices set nothing, so a saved operator profile still applies.
+    BOOST_REQUIRE_MESSAGE(modelnet::SaveFirstRunConsent(path, modelnet::FirstRunConsent{}, err), err);
+    const auto defaults = start({});
+    for (const char* arg : {"-modelnet", "-modelseed", "-modelpreserverare", "-resourcegovernor", "-automining"}) {
+        BOOST_CHECK_MESSAGE(!defaults->IsArgSet(arg), arg);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

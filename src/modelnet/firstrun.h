@@ -24,6 +24,8 @@ struct FirstRunConsent {
     bool resource_governor_auto{true};
     /** When true, idle mining may run under the governor (-automining). Default off until opted in. */
     bool mining_idle{false};
+    /** When false, -modelnet=0. Files written before this field existed keep the default. */
+    bool participate{true};
     int64_t consented_unix{0};
 };
 
