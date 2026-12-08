@@ -6,11 +6,12 @@ import os
 import runpy
 import socket
 import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -238,6 +239,103 @@ def test_ports_are_distinct_and_follow_the_base(tmp_path):
     cfg = config('btc', tmp_path, 40000)
     assert cfg['a']['url'].endswith(':40010') and cfg['miners']['btc']['url'].endswith(':40030')
     assert '-rpcport=40020' in cfg['restart']['b'] and '-wallet=w' in cfg['restart']['b']
+
+
+@pytest.fixture
+def refund_restart_fixture(tmp_path, monkeypatch):
+    globals_ = LAB['main'].__globals__
+    runner = globals_['live_market']
+    cfg = config('btc', tmp_path)
+    cfg['candidate_build'] = {**cfg['candidate_build'], 'sha256': runner.sha(sys.executable)}
+    (tmp_path / 'lab.json').write_text(json.dumps(cfg), encoding='utf-8')
+    state = SimpleNamespace(now=0, stop_at=None, close_after=5, launch_exit=0,
+                            launches=[], responder_steps=[], restart_reads=0)
+    initiator = urlsplit(cfg['a']['url'])
+    responder = urlsplit(cfg['b']['url'])
+    address = (initiator.hostname, initiator.port)
+
+    def sleep(seconds):
+        state.now += seconds
+
+    def connect(endpoint, *, timeout):
+        assert endpoint == address and timeout == 1
+        assert state.stop_at is not None
+        if state.now < state.stop_at + state.close_after:
+            return nullcontext()
+        raise ConnectionRefusedError
+
+    def launch(argv, **_kwargs):
+        state.launches.append(argv)
+        return SimpleNamespace(poll=lambda: state.launch_exit)
+
+    class FixtureRPC:
+        def __init__(self, config):
+            self.cfg = config
+            self.url = urlsplit(config['url'])
+
+        def call(self, method, *_args):
+            if method == 'stop':
+                assert self.url == initiator and state.stop_at is None
+                state.stop_at = state.now
+                return 'stopping'
+            if method == 'getblockchaininfo':
+                if self.url == initiator and state.launches:
+                    state.restart_reads += 1
+                    if state.launch_exit:
+                        raise ConnectionRefusedError
+                return {'chain': 'regtest'}
+            assert method == 'getblockcount'
+            return 100
+
+        def market(self, method, *_args):
+            if method == 'getswapnetworkinfo':
+                return {'automatic_spend_atoms': '0'}
+            if method == 'setswapmode':
+                return {'mode': 'maker'}
+            assert method == 'getswap'
+            if self.url == responder:
+                stage = 'refunded' if state.responder_steps else 'funded'
+            else:
+                assert self.url == initiator and state.launches
+                stage = 'refunded'
+            return {'funding_broadcast': True, 'stage': stage, 'secret_exposed': False}
+
+    def step(_lab):
+        assert state.stop_at is not None
+        state.responder_steps.append(state.now - state.stop_at)
+
+    clock = SimpleNamespace(monotonic=lambda: state.now, time=lambda: state.now, sleep=sleep)
+    monkeypatch.setitem(globals_, 'time', clock)
+    monkeypatch.setattr(runner, 'time', clock)
+    monkeypatch.setattr(runner, 'socket', SimpleNamespace(create_connection=connect))
+    monkeypatch.setattr(globals_['subprocess'], 'Popen', launch)
+    monkeypatch.setattr(runner, 'RPC', FixtureRPC)
+    monkeypatch.setattr(runner.Lab, 'start', lambda lab, _case, _public: (lab.a, lab.b, 'fixture-swap'))
+    monkeypatch.setattr(runner.Lab, 'step', step)
+    return cfg, state
+
+
+def test_refund_waits_for_initiator_rpc_listener_to_close(tmp_path, refund_restart_fixture):
+    cfg, state = refund_restart_fixture
+    assert LAB['main'](['refund', '--dir', str(tmp_path)]) == 0
+    events = json.loads((tmp_path / 'refund' / 'events.json').read_text())
+    stopped, = [event for event in events if event['event'] == 'a_stopped']
+    assert stopped['time'] >= state.stop_at + state.close_after
+    assert state.responder_steps and min(state.responder_steps) >= state.close_after
+    assert state.launches == [cfg['restart']['a']] and state.restart_reads == 1
+    report = json.loads((tmp_path / 'refund' / 'REFUND_REPORT.json').read_text())
+    assert report == {'swap_id': 'fixture-swap', 'initiator': 'refunded', 'responder': 'refunded',
+                      'secret_exposed': False, 'status': 'PASS'}
+
+
+def test_refund_reports_failed_restart_launcher_before_waiting_on_rpc(tmp_path, refund_restart_fixture):
+    cfg, state = refund_restart_fixture
+    state.close_after = 0
+    state.launch_exit = 7
+    with pytest.raises(RuntimeError, match='Restart command for a exited with status 7'):
+        LAB['main'](['refund', '--dir', str(tmp_path)])
+    assert state.launches == [cfg['restart']['a']] and state.restart_reads == 0
+    assert not (tmp_path / 'refund' / 'REFUND_REPORT.json').exists()
 
 
 @contextmanager

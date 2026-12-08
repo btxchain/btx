@@ -106,7 +106,7 @@ class Lab:
          or not argv[0] or not shutil.which(argv[0])):
       raise ValueError(f'Restart case needs an executable local argv for {key}')
 
- def restart_node(self, node, key):
+ def stop_node(self, node):
   node.call('stop')
   def stopped():
    # The daemon may already have removed the cookie while its old RPC listener is still up.
@@ -116,6 +116,8 @@ class Lab:
    except ConnectionRefusedError:
     return True
   wait(stopped, 120)
+
+ def start_node(self, node, key):
   launcher = subprocess.Popen(self.cfg['restart'][key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=True)
   def ready():
@@ -127,6 +129,10 @@ class Lab:
    except (OSError, RuntimeError, http.client.HTTPException):
     return False
   wait(ready, 120)
+
+ def restart_node(self, node, key):
+  self.stop_node(node)
+  self.start_node(node, key)
 
  def preflight(self):
   self.validate_case_plan()

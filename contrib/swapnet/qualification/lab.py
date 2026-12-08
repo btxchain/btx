@@ -294,11 +294,10 @@ def refund(args):
             if 'NOT_FOUND' in str(e):return {}
             raise
     live_market.wait(lambda:get(b).get('funding_broadcast'),600,lab.step)
-    a.call('stop');time.sleep(3)
+    lab.stop_node(a)
     lab.record('a_stopped',heights={foreign:height(),'btx':b.call('getblockcount')})
     sb=live_market.wait(lambda:get(b) if get(b).get('stage')=='refunded' else None,1800,lab.step)
-    subprocess.Popen(cfg['restart']['a'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-    wait_rpc(a)
+    lab.start_node(a,'a')
     sa=live_market.wait(lambda:(lambda s:s if s.get('stage')=='refunded' else None)(get(a)),1800,lab.step)
     result={'swap_id':sid,'initiator':sa['stage'],'responder':sb['stage'],'secret_exposed':sa['secret_exposed'],
             'status':'PASS' if sa['stage']==sb['stage']=='refunded' and not sa['secret_exposed'] else 'FAIL'}
