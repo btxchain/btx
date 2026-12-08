@@ -263,6 +263,48 @@ def test_renewal_continues_after_a_restart(pair):
     assert standing(pair)[0]['state'] == 'active'
 
 
+def test_withdrawal_by_pruned_previous_offer_retires_live_successor(pair):
+    previous = publish(pair, renew_until=market.NOW + 1800)['offer']['body']['offer_id']
+    # The old offer lives for 300 seconds and its row for another 300.
+    pair.now += 601
+    reopen(pair)
+    host_run(pair, 1)
+    maker, taker = pair.apps
+    entry, = standing(pair)
+    current = entry['offer_id']
+    assert current != previous and previous not in signed_ids(pair)
+    assert entry['state'] == 'active'
+    assert all([offer['body']['offer_id'] for offer in live(pair, app)] == [current]
+               for app in (0, 1))
+
+    with pytest.raises(SwapError, match='OFFER_MISSING'):
+        maker.rpc(pair.owner, 'withdrawswapoffer', {'offer_id': 'f' * 64})
+    assert standing(pair)[0]['state'] == 'active'
+    assert len(live(pair, app=0)) == len(live(pair)) == 1
+
+    try:
+        result = maker.rpc(pair.owner, 'withdrawswapoffer', {'offer_id': previous})
+    except SwapError as error:
+        pytest.fail(f'{error.code}: maker offers {len(live(pair, app=0))}; '
+                    f'taker offers {len(live(pair))}')
+    assert result['standing_offers_withdrawn'] == [current]
+    assert result['withdrawal']['body']['offer_id'] == current
+    assert result['withdrawal']['body']['withdrawn'] is True
+    assert result['requester_bound_commitments_preserved'] is True
+    host_run(pair, 1)
+    assert live(pair, app=0) == [] and live(pair) == []
+    with pytest.raises(SwapError, match='OFFER_EXPIRED'):
+        taker.public.get(maker.identity.address(), current, pair.now)
+
+    reopen(pair)
+    host_run(pair, 1)
+    retry = pair.apps[0].rpc(pair.owner, 'withdrawswapoffer', {'offer_id': previous})
+    assert retry['withdrawal']['body']['offer_id'] == current
+    assert host_run(pair, 600) <= {current}
+    assert standing(pair)[0]['state'] == 'stopped'
+    assert live(pair, app=0) == [] and live(pair) == []
+
+
 def test_a_node_down_past_renew_until_does_not_resume(pair):
     publish(pair, renew_until=market.NOW + 600)
     before = signed_ids(pair)

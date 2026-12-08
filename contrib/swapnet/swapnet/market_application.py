@@ -497,10 +497,19 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         # Stop the renewal first: a crash before the withdrawal then leaves an
         # offer that only runs out, never one that keeps being renewed.
         others=self.public.stop_standing_offer(hex32(offer_id),'WITHDRAWN')
-        env=self.public.withdraw(offer_id,self.now())
+        also=[]
+        try:
+            env=self.public.withdraw(offer_id,self.now())
+        except SwapError as error:
+            if error.code!='OFFER_MISSING' or len(others)!=1:
+                raise
+            # The previous row may have aged out while the maker was offline.
+            # Withdraw the linked successor even when only its row remains.
+            successor=others.pop()
+            env=self.public.withdraw(successor,self.now())
+            also.append(successor)
         result={'withdrawal':env,'requester_bound_commitments_preserved':True,
                 'committed_locally':True,'dissemination':self._publish_offer(env)}
-        also=[]
         for other in others:
             try:
                 live=self.public.get(self.identity.address(),other,self.now())
