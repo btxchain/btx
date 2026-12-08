@@ -10,7 +10,9 @@ Moved from [README.md](../README.md).
 - **CMake**: 3.22+
 - **Boost**: 1.73.0+
 - **libevent**: 2.1.8+
-- **Python**: 3.10+ (for functional tests)
+- **Python**: 3.11+ with development headers and the `cryptography` module.
+  Configure needs it because SwapNet is built into `btxd`
+  ([cmake/SwapNet.cmake](../cmake/SwapNet.cmake)); functional tests use it too.
 
 Optional: SQLite 3.7.17+ (descriptor wallets), Qt 5.11+/6.2+ (GUI).
 ZeroMQ 4.0+ is required by the default shipped-node configuration.
@@ -36,6 +38,9 @@ from the archive's `lib/` directory. Point only that process at `lib/`.
 
 The commands below are the supported source-build path on Ubuntu 22.04/Debian
 12; they do not make the prebuilt archives load there.
+Ubuntu 22.04 ships Python 3.10, which configure rejects. Install Python 3.11
+or newer with its headers and `cryptography`, and pass
+`-DPython3_EXECUTABLE=/path/to/python3.11` to `cmake`.
 
 `python3-zmq` is the Python test helper. The C++ library for `-DWITH_ZMQ=ON`
 (the CMake default) is `libzmq3-dev`.
@@ -44,7 +49,7 @@ The commands below are the supported source-build path on Ubuntu 22.04/Debian
 sudo apt-get update
 sudo apt-get install -y build-essential cmake pkg-config \
   libboost-dev libevent-dev libsqlite3-dev \
-  libzmq3-dev libssl-dev python3 python3-zmq
+  libzmq3-dev libssl-dev python3 python3-dev python3-cryptography python3-zmq
 
 cmake -B build -DBUILD_GUI=OFF -DWITH_MODELNET=OFF
 cmake --build build -j$(nproc)
@@ -64,7 +69,8 @@ monetary-only tree. See [doc/build-unix.md](build-unix.md).
 
 Apple Silicon builds that validate or mine with Metal require full Xcode and
 the separately downloadable Metal toolchain. The Command Line Tools alone are
-not sufficient.
+not sufficient. Configure also needs Python 3.11 or newer with `cryptography`; see
+[Python for CMake configuration](build-osx.md#python-for-cmake-configuration).
 
 ```bash
 sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
@@ -239,7 +245,6 @@ prune=4096
 # prune=0
 
 # Bootstrap peers
-minimumchainwork=0
 retainshieldedcommitmentindex=1
 dnsseed=1
 fixedseeds=1

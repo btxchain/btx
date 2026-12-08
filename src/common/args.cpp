@@ -36,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -914,8 +915,13 @@ fs::path GetDefaultDataDir()
     //   Unix:    ~/.btx
     // Fallback: if the exclusive path does not exist and a legacy Bitcoin Core
     // path exists, reuse it only when it already looks like a BTX datadir.
+    // An exclusive path whose status cannot be read, for example under a home
+    // directory that systemd ProtectHome= makes inaccessible, is returned
+    // instead of throwing and never replaced by a legacy path: a node started
+    // with -datadir only logs it, and one without -datadir stops when it uses it.
     const fs::path exclusive = GetExclusiveDefaultDataDir();
-    if (fs::exists(exclusive)) {
+    std::error_code ec;
+    if (fs::status(exclusive, ec).type() != fs::file_type::not_found) {
         return exclusive;
     }
     for (const auto& legacy : GetLegacyBitcoinDataDirs()) {

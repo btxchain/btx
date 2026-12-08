@@ -344,6 +344,10 @@ class Journal:
         with self.store.lock:
             rows=self.store.db.execute('SELECT id FROM sn_negotiations WHERE principal=? AND id IN ('+','.join('?' for _ in ids)+')',(principal,*ids)).fetchall()
         return {r[0] for r in rows}
+    def session_count(self):
+        with self.store.lock:
+            return self.store.db.execute('SELECT COUNT(*) FROM sn_negotiations').fetchone()[0]
+
     def all(self,principal=None,limit=512,*,active_first=False):
         integer(limit,lo=1,hi=4096)
         principal_filter = ['principal=?'] if principal is not None else []

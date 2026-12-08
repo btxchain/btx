@@ -81,9 +81,6 @@ rpcbind=127.0.0.1
 rpcallowip=127.0.0.1
 rpcport=19334
 
-# Allow young-chain bootstrap
-minimumchainwork=0
-
 # Keep shielded commitment lookups on disk so restart and snapshot recovery stay fast.
 retainshieldedcommitmentindex=1
 

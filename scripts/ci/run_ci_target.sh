@@ -238,6 +238,7 @@ run_lint() {
   python3 test/lint/lint-shell.py
   python3 test/lint/lint-ci-base-install.py
   python3 test/lint/lint-spelling.py
+  python3 test/util/contrib_bash_empty_args_test.py
   python3 test/util/local_mac_matrix_test.py
   python3 test/util/matmul_v4_asert_calibration_test.py
   python3 test/util/verify_release_btxd_test.py

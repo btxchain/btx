@@ -998,7 +998,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-bytespersigop", strprintf("Equivalent bytes per sigop in transactions for relay and mining (default: %u)", DEFAULT_BYTES_PER_SIGOP), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-bytespersigopstrict", strprintf("Minimum bytes per sigop in transactions we relay and mine (default: %u)", DEFAULT_BYTES_PER_SIGOP_STRICT), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-datacarrier", strprintf("Relay and mine data carrier (OP_RETURN) transactions. BTX is a financial-only chain and rejects non-coinbase data-carrier outputs at relay by default (default: %u)", DEFAULT_ACCEPT_DATACARRIER), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
-    argsman.AddArg("-datacarriercost", strprintf("Treat extra data in transactions as at least N vbytes per actual byte (default: %s)", DEFAULT_WEIGHT_PER_DATA_BYTE / 4.0), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
+    argsman.AddArg("-datacarriercost", strprintf("Treat extra data in transactions as at least N vbytes per actual byte (default: %s)", DEFAULT_WEIGHT_PER_DATA_BYTE / double(WITNESS_SCALE_FACTOR)), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-datacarrierfullcount", strprintf("Apply datacarriersize limit to all known datacarrier methods (default: %u)", DEFAULT_DATACARRIER_FULLCOUNT), ArgsManager::ALLOW_ANY | (DEFAULT_DATACARRIER_FULLCOUNT ? uint32_t{ArgsManager::DEBUG_ONLY} : 0), OptionsCategory::NODE_RELAY);
     argsman.AddArg("-datacarriersize",
                    strprintf("Maximum size of data in data carrier transactions we relay and mine, in bytes (default: %u)",
@@ -1067,7 +1067,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-miningchainguardneartipwindow=<n>", strprintf("Block window used to count near-tip outbound peers for local mining chain-alignment status (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_NEAR_TIP_WINDOW), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguardstalepeerseconds=<n>", strprintf("Seconds after which lagging peers without fresh block signals are ignored by local mining chain-alignment status (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_STALE_PEER_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguarddeferredreorgwatchseconds=<n>", strprintf("Seconds to keep local mining chain_guard in warning state after reorg hysteresis defers a competing branch and no later reorg/rejection has resolved it; 0 disables this warning (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_DEFERRED_REORG_WATCH_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
-    argsman.AddArg("-miningchainguarddefaultmesh", "When local mining chain_guard is unhealthy, periodically enroll the configured mining peer mesh (-miningpeermesh, or the compiled defaults when unset) into the runtime addnode set so daemon-only mining nodes converge without an external supervisor (default: 1 on mainnet when -miningchainguard is enabled)", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg("-miningchainguarddefaultmesh", "When local mining chain_guard is unhealthy, periodically enroll the configured mining peer mesh (-miningpeermesh, or the compiled defaults when unset) into the runtime addnode set so daemon-only mining nodes converge without an external supervisor (default: 1 on mainnet when -miningchainguard is enabled; 0 with -connect, -maxconnections=0 or an -onlynet that excludes ipv4 and ipv6, unless -miningpeermesh is set)", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningpeermesh=<host:port>", "Peers the mining chain guard will manually connect to when the miner mesh degrades (repeatable). When set, replaces the compiled default mesh entirely so a fork can point this at its own hosts and operators can opt out of the bundled domains. Manual connections receive inbound-authority exemptions (IsManualConn / NoBan) that ordinary peers do not. Default when unset: node.btx.dev:19335, node.btxchain.org:19335, node.btx.tools:19335. Does not change DNS seeds or trusted-mode pin keys.", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-miningchainguardmeshrefreshseconds=<n>", strprintf("Minimum seconds between automatic default mining peer mesh enrollment attempts while local mining chain_guard is unhealthy; 0 disables daemon-side mesh refresh (default: %d)", node::DEFAULT_MINING_CHAIN_GUARD_MESH_REFRESH_SECONDS), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
@@ -1205,6 +1205,10 @@ void InitParameterInteraction(ArgsManager& args)
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -dnsseed=0\n");
         if (args.SoftSetBoolArg("-listen", false))
             LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -listen=0\n");
+        // Nor let the mining chain guard add the compiled peer mesh. An explicit
+        // -miningpeermesh is the operator's own list, so its refresh stays on.
+        if (!args.IsArgSet("-miningpeermesh") && args.SoftSetBoolArg("-miningchainguarddefaultmesh", false))
+            LogInfo("parameter interaction: -connect or -maxconnections=0 set -> setting -miningchainguarddefaultmesh=0\n");
     }
 
     std::string proxy_arg = args.GetArg("-proxy", "");
@@ -1327,6 +1331,12 @@ void InitParameterInteraction(ArgsManager& args)
         });
         if (!clearnet_reachable && args.SoftSetBoolArg("-dnsseed", false)) {
             LogInfo("parameter interaction: -onlynet excludes IPv4 and IPv6 -> setting -dnsseed=0\n");
+        }
+        // The compiled mining peer mesh is clearnet host names. An explicit
+        // -miningpeermesh is the operator's own list, so its refresh stays on.
+        if (!clearnet_reachable && !args.IsArgSet("-miningpeermesh") &&
+            args.SoftSetBoolArg("-miningchainguarddefaultmesh", false)) {
+            LogInfo("parameter interaction: -onlynet excludes IPv4 and IPv6 -> setting -miningchainguarddefaultmesh=0\n");
         }
     }
 }
@@ -3389,6 +3399,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // as they would never get updated.
     if (!peerman_opts.ignore_incoming_txs) {
         bool read_stale_estimates = args.GetBoolArg("-acceptstalefeeestimates", DEFAULT_ACCEPT_STALE_FEE_ESTIMATES);
+        if (read_stale_estimates && (chainparams.GetChainType() != ChainType::REGTEST)) {
+            return InitError(strprintf(_("acceptstalefeeestimates is not supported on %s chain."), chainparams.GetChainTypeString()));
+        }
         node.fee_estimator = std::make_unique<CBlockPolicyEstimator>(FeeestPath(args), read_stale_estimates);
 
         // Flush estimates to disk periodically
@@ -4432,10 +4445,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     node.autoupdate = node::MakeAutoUpdateManager(args, chainparams.GetChainType());
     if (node.autoupdate) node.autoupdate->Start();
 
-#if HAVE_SYSTEM
-    StartupNotify(args);
-#endif
-
     if (node.chainman->IsInitialBlockDownload()) {
         node.scheduler->scheduleFromNow([&node] {
             SyncCoinsTipAfterChainSync(node);
@@ -4654,6 +4663,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             "See debug.log, or start with -swapnet=0 to run the node without SwapNet (existing swaps then have no recovery worker).", swapnet_error)));
     }
     SetRPCWarmupFinished();
+
+    // Notify only once RPC is out of warmup and no startup step can still fail.
+#if HAVE_SYSTEM
+    StartupNotify(args);
+#endif
+
     return true;
 }
 

@@ -54,7 +54,6 @@ rpcport=19334
 prune=0
 
 # Bootstrap guardrails
-minimumchainwork=0
 dnsseed=1
 fixedseeds=1
 # 0.34: these DNS names should run -matmulvalidation=relay (ADDR only).

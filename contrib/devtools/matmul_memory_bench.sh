@@ -21,7 +21,7 @@ if [[ ! -x "${BIN_DIR}/btxd" || ! -x "${BIN_DIR}/btx-cli" ]]; then
 fi
 
 mkdir -p "${DATADIR}"
-CONF="${DATADIR}/bitcoin.conf"
+CONF="${DATADIR}/btx.conf"
 cat >"${CONF}" <<EOF
 regtest=1
 server=1

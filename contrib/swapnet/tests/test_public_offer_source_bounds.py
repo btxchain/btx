@@ -218,7 +218,7 @@ def test_forwarded_and_paged_offers_are_counted_against_the_sending_peer_group()
         assert rows == [('net-0',)]
         for table in ('sn_public_offers', 'sn_public_sequences', 'sn_public_sources'):
             taker.store.db.execute(f'DELETE FROM {table}')
-        taker._start_offer_page(0)
+        taker._schedule_offer_page(0)
         pair.pump()
         assert taker.store.db.execute('SELECT source FROM sn_public_sources').fetchall() == [('net-0',)]
         assert taker.store.db.execute('SELECT count(*) FROM sn_public_offers').fetchone() == (1,)

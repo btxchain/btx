@@ -981,14 +981,13 @@ RPCHelpMan importdepositpool()
             }},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
-            {RPCResult::Type::ELISION, "", "BCP/1 fields"},
             {RPCResult::Type::BOOL, "success", "true if imported"},
             {RPCResult::Type::NUM, "imported", "Number of descriptors added"},
             {RPCResult::Type::BOOL, "solvable", "false when any entry was address-only (addr()) and cannot fill signing digests"},
-            {RPCResult::Type::BOOL, "address_only", "true when any entry was address-only"},
+            {RPCResult::Type::NUM, "address_only", "Number of address-only (addr()) entries"},
             {RPCResult::Type::BOOL, "public_child_derivation", "Always false"},
             {RPCResult::Type::BOOL, "rescan", "Whether a rescan ran"},
-            {RPCResult::Type::ELISION, "", "warnings"},
+            {RPCResult::Type::STR, "warning", /*optional=*/true, "Present when address_only is above 0: addr() entries cannot fill signing digests"},
         }},
         RPCExamples{HelpExampleCli("importdepositpool", "'[\"btxrt1z...\"]'")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {

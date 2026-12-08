@@ -1,7 +1,7 @@
 # src/modelnet
 
 Implementation of the Native Model Network library (`bitcoin_modelnet`).
-This tree is **0.35.0rc1**. The process map is
+This tree is **0.34.18**. The process map is
 [doc/modelnet/swarm/00_THIS_TREE.md](../../doc/modelnet/swarm/00_THIS_TREE.md).
 
 Programs built from this library include `btx-modeld`, `btx-modelcheck`,

@@ -32,7 +32,7 @@ the node, holding the offered coins with exactly two kinds of spend path:
 
 | Tier | Descriptor | Pre-expiry spend | Guarantee |
 |------|-----------|------------------|-----------|
-| A+ | `mr(ctv_multi_pq(<tmpl>,1,S),{refund(H,R),commit(T)})` | only the pre-committed settlement tx | exists, exclusive, unpullable, destination-fixed |
+| A+ | `mr(ctv_pk(<tmpl>,S),{refund(H,R),commit(T)})` | only the pre-committed settlement tx | exists, exclusive, unpullable, destination-fixed |
 | A  | `mr(multi_pq(2,S,V),{refund(H,R),commit(T)})` | seller + venue co-sign | exists, exclusive, unpullable (venue can only delay) |
 | B  | `mr(S,{refund(H,R),commit(T)})` | seller alone | exists, exclusive; an early pull is publicly visible |
 

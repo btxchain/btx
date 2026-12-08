@@ -15,11 +15,13 @@ FAST_CONF="${TMP_DIR}/fast.conf"
 ARCH_CONF="${TMP_DIR}/archival.conf"
 STRICT_CONF="${TMP_DIR}/archival-strict.conf"
 MANAGED_CONF="${TMP_DIR}/archival-managed-local.conf"
+DISCOVERY_CONF="${TMP_DIR}/discovery.conf"
 
 "${SCRIPT}" fast > "${FAST_CONF}"
 "${SCRIPT}" archival > "${ARCH_CONF}"
 "${SCRIPT}" archival strict-connect > "${STRICT_CONF}"
 "${SCRIPT}" archival managed-direct local > "${MANAGED_CONF}"
+"${SCRIPT}" discovery > "${DISCOVERY_CONF}"
 
 # Fast/scalable profile checks.
 rg -q '^prune=4096$' "${FAST_CONF}"
@@ -63,6 +65,15 @@ if rg -q '^connect=node\.btx' "${MANAGED_CONF}"; then
   echo "unexpected public strict-connect entry in managed-direct profile" >&2
   exit 1
 fi
+
+# Every profile keeps the compiled mainnet minimum chain work.
+# -minimumchainwork is a debug-only override.
+for conf in "${FAST_CONF}" "${ARCH_CONF}" "${STRICT_CONF}" "${MANAGED_CONF}" "${DISCOVERY_CONF}"; do
+  if rg -q '^\s*minimumchainwork\s*=' "${conf}"; then
+    echo "unexpected minimumchainwork entry in $(basename "${conf}")" >&2
+    exit 1
+  fi
+done
 
 # Invalid args should fail.
 set +e
