@@ -33,28 +33,43 @@ async function overview({info, balances}, privacy = false) {
   const view = walletView(app);
   await settle();
   const rows = findAll(view, element => element.className === 'metric');
-  return rows.map(row => row.children.map(child => child.textContent));
+  return {metrics: rows.map(row => row.children.map(child => child.textContent)), text: view.textContent};
 }
 
 test('a funded watch-only descriptor wallet presents its observed trusted amount', async () => {
   const {info, balances} = observed.observer;
   assert.equal(info.private_keys_enabled, false);
   assert.ok(Number(balances.mine.trusted) > 0);
-  const metrics = await overview({info, balances});
+  const {metrics} = await overview({info, balances});
   assert.deepEqual(metrics[0], ['Trusted balance', `${balances.mine.trusted} BTX`, 'Watch-only wallet']);
 });
 
 test('an external signer is identified independently of a watch-only wallet', async () => {
   const {balances, info} = observed.observer;
-  const metrics = await overview({balances, info: {...info, external_signer: true}});
+  const {metrics} = await overview({balances, info: {...info, external_signer: true}});
   assert.deepEqual(metrics[0], ['Trusted balance', `${balances.mine.trusted} BTX`, 'External signer required']);
 });
 
 test('a standard wallet retains the trusted, pending and immature amounts, and privacy hides all three', async () => {
   const expected = Object.values(observed.standard.balances.mine).map(amount => `${amount} BTX`);
-  const visible = await overview(observed.standard);
+  const {metrics: visible} = await overview(observed.standard);
   assert.deepEqual(visible.map(row => row[1]), expected);
   assert.deepEqual(visible.slice(1).map(row => row[0]), ['Pending', 'Immature']);
-  const masked = await overview(observed.standard, true);
+  const {metrics: masked} = await overview(observed.standard, true);
   assert.deepEqual(masked.map(row => row[1]), ['••••', '••••', '••••']);
+});
+
+test('an incomplete wallet balance stays marked even when no lag is reported', async () => {
+  const {info, balances} = observed.observer;
+  const {metrics, text} = await overview({info, balances: {...balances, watch_ready: false, blocks_behind: 0}});
+  assert.match(text, /Balances not ready\./);
+  assert.deepEqual(metrics[0], ['Trusted balance', `${balances.mine.trusted} BTX`, 'Watch-only wallet']);
+});
+
+test('a reported lag and stale chain keep their distinct meaning with privacy on', async () => {
+  const {info, balances} = observed.observer;
+  const {metrics, text} = await overview({info, balances: {...balances, watch_ready: false, blocks_behind: '17', chain_stale: true}}, true);
+  assert.match(text, /Balances not ready, 17 blocks behind/);
+  assert.match(text, /Node chain is stale/);
+  assert.deepEqual(metrics[0], ['Trusted balance', '••••', 'Watch-only wallet']);
 });
