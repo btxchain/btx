@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -171,3 +172,53 @@ class LiveMarketRunnerTest(unittest.TestCase):
 
     def test_replaced_build_receipt_stops_before_contacting_the_lab(self):
         self.run_report(build_receipt="replaced")
+
+    def test_funded_restart_proves_the_original_funding(self):
+        runner = runpy.run_path(str(RUNNER))
+        lab_class = runner["Lab"]
+        original = {"id": "1" * 64, "asset": "btx", "kind": "fund", "txid": "a" * 64}
+        changed = {**original, "id": "2" * 64, "txid": "b" * 64}
+        responder = {**original, "id": "3" * 64, "txid": "c" * 64}
+        for funds, expected in (
+            ([original], "PASS"),
+            ([changed], "FAIL"),
+            ([original, changed], "FAIL"),
+        ):
+            with self.subTest(funds=[row["txid"] for row in funds]):
+                with tempfile.TemporaryDirectory() as directory:
+                    out = Path(directory)
+                    restarted = []
+
+                    def market(role, method, values):
+                        self.assertEqual(values, {"swap_id": "test-swap"})
+                        if method == "getswap":
+                            return {"funding_broadcast": True, "stage": "complete"}
+                        if method == "exportswapreceipt":
+                            return {"test_receipt": True}
+                        self.assertEqual(method, "listswapoperations")
+                        if role == "b":
+                            return {"operations": [responder]}
+                        return {"operations": funds if restarted else [original]}
+
+                    a = SimpleNamespace(market=lambda method, values: market("a", method, values))
+                    b = SimpleNamespace(market=lambda method, values: market("b", method, values))
+                    cfg = {"a": {"url": "http://127.0.0.1:1"}, "b": {"url": "http://127.0.0.1:2"},
+                           "miners": {}, "cases": [{"name": "restart", "scenario": "restart"}]}
+
+                    def start(lab, _case, _public):
+                        lab.a, lab.b = a, b
+                        return a, b, "test-swap"
+
+                    with (
+                        patch.object(lab_class, "preflight", return_value={}),
+                        patch.object(lab_class, "start", autospec=True, side_effect=start),
+                        patch.object(lab_class, "restart_node", side_effect=lambda _node, key: restarted.append(key)),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        self.assertEqual(runner["qualify"](cfg, out), 2)
+                    self.assertEqual(restarted, ["a", "b"])
+                    report = json.loads((out / runner["REPORT_FILE"]).read_text())
+                    row = report["tests"]["restart"]
+                    self.assertEqual(row["status"], expected, row)
+                    if funds == [changed]:
+                        self.assertIn("funding operation changed after restart", row["error"])
