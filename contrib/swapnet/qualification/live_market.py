@@ -252,24 +252,34 @@ class Lab:
   if left['stage'] in ('refunded','rejected','cancelled') or right['stage'] in ('refunded','rejected','cancelled'):
    raise AssertionError('Unexpected terminal state '+repr((left,right)))
   return (left,right) if left['stage']==right['stage']=='complete' else None
+ def funding_record(self,node,sid):
+  operations=node.market('listswapoperations',{'swap_id':sid})['operations']
+  funds=[op for op in operations if op['kind']=='fund']
+  if len(funds)!=1:raise AssertionError('Expected exactly one original funding operation per party')
+  return operations,funds[0]
  def run_case(self,case):
   a,b,sid=self.start(case,case.get('public',True))
   scenario=case.get('scenario','settle')
   def funded():
    state=a.market('getswap',{'swap_id':sid});return state if state.get('funding_broadcast') else None
-  first=wait(funded,180,self.step)
+  wait(funded,180,self.step)
+  original_funding=None
   if scenario=='pause':
    a.market('setswapmode',{'mode':'recovery'});b.market('setswapmode',{'mode':'recovery'})
   elif scenario=='restart':
+   _,funding=self.funding_record(a,sid)
+   original_funding={key:funding[key] for key in ('id','asset','txid')}
+   self.record('funding_before_restart',case=case['name'],swap_id=sid,funding=original_funding)
    for node,key in ((a,'a' if a is self.a else 'b'),(b,'a' if b is self.a else 'b')):
     self.restart_node(node, key)
   elif scenario!='settle':raise ValueError('Unsupported scenario; do not silently label refund/reorg as settled')
   left,right=wait(lambda:self.settled(a,b,sid),600,self.step)
   for label,node in [('initiator',a),('responder',b)]:
-   operations=node.market('listswapoperations',{'swap_id':sid})['operations']
-   funds=[x for x in operations if x['kind']=='fund']
-   if len(funds)!=1:raise AssertionError('Expected exactly one original funding operation per party')
+   operations,funding=self.funding_record(node,sid)
    self.record('native_operations',case=case['name'],role=label,operations=operations)
+   if (label=='initiator' and original_funding is not None
+       and any(funding[key]!=value for key,value in original_funding.items())):
+    raise AssertionError('Initiator funding operation changed after restart')
   exported=a.market('exportswapreceipt',{'swap_id':sid})
   self.record('settled',case=case['name'],initiator=left,responder=right,receipt=exported)
   return {'status':'PASS','swap_id':sid,'evidence':'Actual node settlement states and original funding operation records; balance/reorg qualification remains separately required.'}

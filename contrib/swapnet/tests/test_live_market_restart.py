@@ -70,7 +70,8 @@ class RestartQualificationTest(unittest.TestCase):
             node.call.return_value = {'chain':'regtest'}
             node.market.side_effect = lambda method, args: ({
                 'getswap':{'funding_broadcast':True,'stage':'complete'},
-                'listswapoperations':{'operations':[{'kind':'fund'}]},'exportswapreceipt':{}
+                'listswapoperations':{'operations':[{'kind':'fund','id':'1'*64,'asset':'btx','txid':'a'*64}]},
+                'exportswapreceipt':{},
             }[method])
         lab.cfg = {'restart': {'a':['start-a'], 'b':['start-b']}}
         lab.start = Mock(return_value=(lab.a, lab.b, 'swap'))
