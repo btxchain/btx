@@ -385,9 +385,12 @@ def main() -> int:
     warnings_path.touch(mode=0o600)
     warnings_path.chmod(0o600)
 
+    # Directory exports create their target exclusively. Export ancestors before
+    # their children so a child cannot create another wallet's target as a parent.
+    export_order = wallets if args.encrypt_output else sorted(wallets, key=lambda name: len(Path(name).parts))
     try:
         with warnings_path.open("a", encoding="utf-8") as warnings_handle:
-            for wallet in wallets:
+            for wallet in export_order:
                 if wallet not in initially_loaded:
                     load_result = ctx.run_json("loadwallet", wallet)
                     record_wallet_warnings(warnings_handle, wallet, "loadwallet", load_result.get("warnings", []))
