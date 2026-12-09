@@ -16,6 +16,8 @@ To prepare that lab, `contrib/swapnet/qualification/lab.py up --pair btc|ltc|bsc
 
 Use a fresh results directory for each attempt. The runner refuses a directory with an existing report, event log, or in-progress marker before contacting the lab. If an interruption leaves results or a marker behind, keep them as evidence and use a different directory to try again.
 
+The refund command defaults to `DIR/refund` on the first attempt. To retain that evidence and run again, use `lab.py refund --dir DIR --output NEW_RESULTS`. The refund command reserves the new directory before contacting the lab.
+
 On report completion, the runner exits 2 and writes a partial `NATIVE_LIFECYCLE_REPORT.json`. Read the individual results in that file. A passing case verifies settlement state and exactly one original funding operation per party. The runner marks refund, reorg, exact four-wallet balance reconciliation and cross-platform qualification as `NOT_RUN`.
 
 In `contrib/swapnet/contracts`, with Foundry and solc 0.8.24 already installed, run `forge test --offline`; `foundry.toml` pins the compiler, EVM version and optimizer. Without them the layer is NOT_RUN, not PASS. Compile the supplied contract, execute positive/negative/fuzz tests, and compare the deployed runtime to the exact locally approved artifact: `cast keccak $(forge inspect SwapNetHTLC deployedBytecode)` must match the runtime hash in `OPERATIONS.md`. EVM settlement is not complete until the recipient's exact pull withdrawal is finalized.

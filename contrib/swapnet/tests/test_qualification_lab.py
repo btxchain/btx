@@ -338,6 +338,32 @@ def test_refund_reports_failed_restart_launcher_before_waiting_on_rpc(tmp_path, 
     assert not (tmp_path / 'refund' / 'REFUND_REPORT.json').exists()
 
 
+def test_refund_refuses_previous_result_before_contacting_the_lab(tmp_path, refund_restart_fixture):
+    _, state = refund_restart_fixture
+    state.launch_exit = 7
+    out = tmp_path / 'refund'
+    out.mkdir()
+    report = out / 'REFUND_REPORT.json'
+    earlier_pass = '{"swap_id":"previous-swap","status":"PASS"}\n'
+    report.write_text(earlier_pass)
+
+    try:
+        with pytest.raises(SystemExit, match='Choose a fresh --output directory'):
+            LAB['main'](['refund', '--dir', str(tmp_path)])
+    finally:
+        assert report.read_text() == earlier_pass
+    assert state.stop_at is None and not state.launches
+    assert not (out / 'events.json').exists()
+
+
+def test_refund_writes_fresh_explicit_output(tmp_path, refund_restart_fixture):
+    out = tmp_path / 'second refund'
+    assert LAB['main'](['refund', '--dir', str(tmp_path), '--output', str(out)]) == 0
+    assert json.loads((out / 'REFUND_REPORT.json').read_text())['status'] == 'PASS'
+    assert (out / 'events.json').is_file()
+    assert not (tmp_path / 'refund').exists()
+
+
 @contextmanager
 def occupied_lab_port(offset):
     in_use = (errno.EADDRINUSE, getattr(errno, 'WSAEADDRINUSE', errno.EADDRINUSE))
