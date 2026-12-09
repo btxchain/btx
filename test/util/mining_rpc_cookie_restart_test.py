@@ -99,6 +99,89 @@ class MiningRpcCookieRestartTest(unittest.TestCase):
     def test_explicit_cookie_restarts_with_config_credentials_present(self):
         self.run_restart(missing_cookie=True, config_fallback=True)
 
+    def test_default_cookie_refresh_retries_and_keeps_startup_and_backend_guards(self):
+        for case in ("unguarded", "strict", "backend mismatch", "missing at startup"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as work:
+                cookie = Path(work) / ".cookie"
+                config = Path(work) / "btx.conf"
+                config.write_text("")
+                old = "Basic " + base64.b64encode(b"__cookie__:fixture-before").decode()
+                new = "Basic " + base64.b64encode(b"__cookie__:fixture-after").decode()
+                if case != "missing at startup":
+                    cookie.write_text("__cookie__:fixture-before")
+                strict = case in ("strict", "backend mismatch")
+                responses = []
+                generated = 0
+                deferred = 0
+
+                class Handler(BaseHTTPRequestHandler):
+                    def log_message(self, *args):
+                        pass
+
+                    def do_POST(self):
+                        nonlocal generated, deferred
+                        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                        method = request["method"]
+                        if generated == 1 and deferred == 0:
+                            cookie.unlink()
+                            deferred = 1
+                        elif deferred == 1:
+                            cookie.write_text("__cookie__:fixture-after")
+                            deferred = 2
+
+                        auth = self.headers["Authorization"]
+                        expected_auth = new if deferred else old
+                        status = 200
+                        result = None
+                        if not cookie.is_file() or auth != expected_auth:
+                            status = 401
+                        elif method == "getmininginfo":
+                            backend = "cpu" if case == "backend mismatch" else "metal"
+                            result = {"backend_runtime": {"active_backend": backend}}
+                        elif method == "generatetoaddress":
+                            generated += 1
+                            result = [f"fixture-generation-{generated}"]
+                        else:
+                            status = 400
+                        responses.append((method, status))
+                        self.send_response(status)
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"result": result, "error": None}).encode())
+
+                with HTTPServer(("127.0.0.1", 0), Handler) as server:
+                    worker = threading.Thread(target=server.serve_forever, daemon=True)
+                    worker.start()
+                    try:
+                        proc = subprocess.run(
+                            [sys.executable, "-B", str(SCRIPT), "--rpcconnect=127.0.0.1",
+                             f"--rpcport={server.server_port}", f"--datadir={work}", f"--conf={config}",
+                             "--require-backend=metal" if strict else "--require-backend=",
+                             "--max-backend-fallbacks=0", "--address=fixture-only", "--max-loops=4", "--sleep=0"],
+                            env={**os.environ, "HOME": work}, capture_output=True, text=True, timeout=15,
+                        )
+                    finally:
+                        server.shutdown()
+                        worker.join(5)
+                print(json.dumps({"default_cookie_case": case, "exit": proc.returncode,
+                                  "responses": responses, "stdout": proc.stdout.splitlines()}), flush=True)
+                if case == "missing at startup":
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn("cannot authenticate to JSON-RPC", proc.stderr)
+                    self.assertEqual(responses, [])
+                elif case == "backend mismatch":
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn("backend requirement failed:", proc.stderr)
+                    self.assertEqual(responses, [("getmininginfo", 200)])
+                else:
+                    self.assertEqual(proc.returncode, 0, proc.stderr.replace(work, "<temporary>"))
+                    generate = ("generatetoaddress", 200)
+                    backend = ("getmininginfo", 200)
+                    expected = ([backend, generate, ("getmininginfo", 401),
+                                 ("getmininginfo", 401), backend, generate] if strict else
+                                [generate, ("generatetoaddress", 401), ("generatetoaddress", 401), generate])
+                    self.assertEqual(responses, expected)
+                    self.assertEqual(proc.stdout.splitlines(), ["fixture-generation-1", "fixture-generation-2"])
+
     def test_preserves_explicit_password_pair_and_config_only(self):
         spec = importlib.util.spec_from_file_location("mining_loop_fixture", SCRIPT)
         module = importlib.util.module_from_spec(spec)
