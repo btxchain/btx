@@ -2,7 +2,7 @@
 # START-01 / stock btxd auto-starts btx-modeld. Isolated datadir. Never touches
 # production btxd. Cleans its own tree on exit.
 set -euo pipefail
-ROOT="${ROOT:-/home/administrator/btx-0.34.7-private}"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 # Inherited BIN may be a binary (btx-hcpd). Only honor a directory that contains btxd.
 if [[ -n "${BIN:-}" && -d "${BIN}" && -x "${BIN}/btxd" ]]; then
   :
