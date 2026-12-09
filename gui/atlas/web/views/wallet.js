@@ -38,10 +38,18 @@ export function walletView(app,{tab}={}){
     let signingDetail='';
     if(info.external_signer===true)signingDetail='External signer required';
     else if(info.private_keys_enabled===false)signingDetail='Watch-only wallet';
+    const readiness=[];
+    if(balances.chain_stale===true)readiness.push(note('Node chain is stale. Wait for it to catch up before relying on these balances.','warning'));
+    if(balances.watch_ready===false){
+      const behind=String(balances.blocks_behind??'');
+      const lag=/^[1-9][0-9]*$/.test(behind)?`, ${behind} ${behind==='1'?'block':'blocks'} behind`:'';
+      readiness.push(note(`Balances not ready${lag}.`,'warning'));
+    }
     summary.replaceChildren(
       metric('Trusted balance',mask(denomination(balances.mine?.trusted)),signingDetail),
       metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),
-      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'),
+      ...readiness);
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target||walletLabel(target)),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,target));
