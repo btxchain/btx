@@ -116,9 +116,13 @@ cmake --build build-gcc13 --target btx-modeld btx-modelcheck btx-open test_btx
 #   cmake --build build-gcc13 --target btx-qt test_btx-qt
 ```
 
-OpenSSL **3.5+** with ML-KEM-768 and ML-DSA-44 is required for PQ1. System
-3.0 cannot host. On those hosts use `contrib/modelnet/run-modeld.sh` with
-bundled `lib/`.
+OpenSSL **3.5+** with ML-KEM-768 and ML-DSA-44 is required for PQ1. On hosts
+with system OpenSSL 3.0, use the [Linux build instructions](../build-unix.md#optional-native-model-network-with_modelnet)
+to configure this build tree with a private OpenSSL prefix. When launching
+the source-built helper from the checkout, set `BTX_MODELD_BIN` to
+`"$PWD/build-gcc13/bin/btx-modeld"` and `BTX_OPENSSL_PREFIX` to the same
+prefix before running `contrib/modelnet/run-modeld.sh`. For a bundle, use
+the launcher next to the bundled helper.
 
 ## In-tree test suite (fail-fast)
 
