@@ -949,7 +949,7 @@ def cmd_host(sock: str, args: list[str]) -> None:
         params.append(opts)
     else:
         params.append({"pin": True, "publish": True})
-    _print(rpc(sock, "hostmodel", params), "hostmodel")
+    _print(rpc(sock, "hostmodel", params, timeout=GET_TIMEOUT_S), "hostmodel")
 
 
 def cmd_load(sock: str, args: list[str]) -> None:
@@ -1438,7 +1438,7 @@ def cmd_path(sock: str, args: list[str]) -> None:
         _die("path requires exactly one local model name, alias, id, or btx:// URI", 2)
     ref = args[0]
     resolved = _resolve_user(sock, ref)
-    result, err = _rpc_any(sock, "exportmodelpath", [[ref], [_target(resolved)]])
+    result, err = _rpc_any(sock, "exportmodelpath", [[ref], [_target(resolved)]], timeout=GET_TIMEOUT_S)
     if result is None:
         if _missing_method(err):
             _die("path: this helper has no exportmodelpath; local paths are helper-side state")
@@ -1898,7 +1898,7 @@ def cmd_watch_scan(sock: str, args: list[str]) -> None:
     params: list[Any] = []
     if args:
         params = [_caller_path(args[0])]
-    _print(rpc(sock, "scanmodelwatch", params), "scanmodelwatch")
+    _print(rpc(sock, "scanmodelwatch", params, timeout=GET_TIMEOUT_S), "scanmodelwatch")
 
 
 # --- 0.34.8-dev: cloud / follow / events / mirror / profile -----------------
