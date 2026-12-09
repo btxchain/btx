@@ -582,6 +582,44 @@ def test_initially_stopped_node():
                     _kill_datadir_daemon(scenario.target_datadir)
 
 
+def test_failed_cold_start_keeps_previous_installation():
+    with Scenario("cold-start-rollback", {"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                                         "BTX_TEST_PGREP_PID": "", "BTX_START_IF_STOPPED": "1",
+                                         "BTX_TEST_RESTART_UNHEALTHY": "1"}) as scenario:
+        stop_process(scenario.target)
+        (scenario.target_datadir / "pid").unlink()
+        install = scenario.tmp / "install"
+        previous = install / "releases" / "old"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd",
+                         '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\n'
+                         'touch "$BTX_TEST_ACTION_LOG.previous-started"\n')
+        write_executable(previous / "bin" / "btx-cli", '#!/bin/sh\nprintf "previous CLI\\n"\n')
+        (previous / "manifest.json").write_text('{"git_commit": "old"}', encoding="utf-8")
+        current = install / "current"
+        current.symlink_to(previous, target_is_directory=True)
+
+        try:
+            result = scenario.run_installer()
+            assert_failure(result)
+            if not (scenario.target_datadir / "source-btxd.pids").is_file():
+                raise AssertionError("the candidate never started")
+            if ("health-probe", "failed") not in _status_events(install / "status.jsonl"):
+                raise AssertionError(f"unexpected installer failure: {result.stderr}")
+            if current.resolve() != previous.resolve():
+                raise AssertionError(f"failed cold start left active release {current.resolve().name}, expected old")
+            cli = scenario.tmp / "links" / "btx-cli"
+            if subprocess.check_output([cli, "--version"], text=True).strip() != "previous CLI":
+                raise AssertionError("public CLI did not return to the previous release")
+            if scenario.action_log.with_suffix(".log.previous-started").exists():
+                raise AssertionError("rollback unexpectedly started the previously stopped daemon")
+            failed_pid = int((scenario.target_datadir / "source-btxd.pids").read_text(encoding="utf8").strip())
+            if _pid_alive(failed_pid):
+                raise AssertionError("the failed candidate is still running after rollback")
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+
+
 def test_unhealthy_restart_triggers_rollback_path():
     # New binary stays up but never becomes RPC-healthy -> probe fails. With no previous release to
     # roll back to, the installer must abort (non-zero) with a health-probe message rather than
@@ -1290,6 +1328,7 @@ def main():
         test_manual_mode_refuses_ambiguous_processes,
         test_healthy_restart_passes_health_probe,
         test_initially_stopped_node,
+        test_failed_cold_start_keeps_previous_installation,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
         test_rolled_back_version_is_not_retried_on_every_check,

@@ -2127,6 +2127,16 @@ main() {
       stage "health-probe"
       if ! health_probe "$BTX_LINK_DIR/btx-cli" "$datadir" "$conf_path" "$chain_flag" ${BTX_PROBE_RPC_ARGS[@]+"${BTX_PROBE_RPC_ARGS[@]}"}; then
         if [[ -z "$detected_pid" ]]; then
+          if [[ -n "$previous_current" && "$previous_current" != "$release_dir" ]] &&
+             check_binaries "$previous_current/bin" >/dev/null; then
+            stop_failed_restart
+            # Dispatch already points through current. Restore it without
+            # starting a daemon the operator had left stopped.
+            if ! swap_symlink "$previous_current" "$BTX_INSTALL_ROOT/current"; then
+              die "newly started node failed its RPC health probe and could not restore the previous release"
+            fi
+            die "newly started node failed its RPC health probe; previous release restored without starting it; inspect $BTX_INSTALL_ROOT/logs/restart.log"
+          fi
           die "newly started node failed its RPC health probe; inspect $BTX_INSTALL_ROOT/logs/restart.log"
         fi
         rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
