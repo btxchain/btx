@@ -320,30 +320,26 @@ function Invoke-BatchFile {
 function Get-BinaryPath {
     param(
         [string]$Root,
-        [string]$Name
+        [string]$Name,
+        [string]$Configuration
     )
 
-    $candidates = @(
-        (Join-Path $Root ("bin\" + $Name + ".exe")),
-        (Join-Path $Root ("bin\Release\" + $Name + ".exe")),
-        (Join-Path $Root ("bin\RelWithDebInfo\" + $Name + ".exe")),
-        (Join-Path $Root ("bin\Debug\" + $Name + ".exe"))
-    )
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) {
-            return $candidate
-        }
+    # The Visual Studio generator writes each configuration under its own bin directory.
+    $candidate = Join-Path $Root "bin\$Configuration\$Name.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
     }
-    Fail "Expected binary was not produced in $Root\bin for target $Name"
+    Fail "Expected $Configuration binary was not produced: $candidate"
 }
 
 function Invoke-SmokeTest {
     param(
-        [string]$BuildRoot
+        [string]$BuildRoot,
+        [string]$Configuration
     )
 
-    $daemon = Get-BinaryPath -Root $BuildRoot -Name "btxd"
-    $cli = Get-BinaryPath -Root $BuildRoot -Name "btx-cli"
+    $daemon = Get-BinaryPath -Root $BuildRoot -Name "btxd" -Configuration $Configuration
+    $cli = Get-BinaryPath -Root $BuildRoot -Name "btx-cli" -Configuration $Configuration
 
     $smokeDir = Join-Path $env:TEMP ("btx-windows-smoke-" + [System.Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $smokeDir -Force | Out-Null
@@ -550,11 +546,11 @@ if ($Install) {
 Invoke-BatchFile -Lines $buildLines -Label "Building BTX for Windows"
 
 if (-not $SkipSmokeTest) {
-    Invoke-SmokeTest -BuildRoot $BuildDir
+    Invoke-SmokeTest -BuildRoot $BuildDir -Configuration $Configuration
 }
 
-$daemon = Get-BinaryPath -Root $BuildDir -Name "btxd"
-$cli = Get-BinaryPath -Root $BuildDir -Name "btx-cli"
+$daemon = Get-BinaryPath -Root $BuildDir -Name "btxd" -Configuration $Configuration
+$cli = Get-BinaryPath -Root $BuildDir -Name "btx-cli" -Configuration $Configuration
 
 Write-Host ""
 Write-Step "Build completed successfully"
