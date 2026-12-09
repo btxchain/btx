@@ -24,7 +24,7 @@ def fixture_cli(command, *, input, **kwargs):
     assert command == ["fixture-cli", "-regtest=1", "-stdin", "setswapassetpolicy"]
     with trace.open("a", encoding="utf-8") as log:
         log.write(json.dumps(json.loads(input)) + "\\n")
-    return subprocess.CompletedProcess(command, 0, '{"ready":true}\\n', "")
+    return subprocess.CompletedProcess(command, 0, b'{"ready":true}\\n', b"")
 
 sys.argv = sys.argv[2:]
 with patch.object(subprocess, "run", side_effect=fixture_cli):
