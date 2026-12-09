@@ -244,6 +244,18 @@ def save_shas(directory: Path, shas: dict[str, str]) -> None:
     os.replace(temporary, sha_path(directory))
 
 
+def save_shas_or_restore(directory: Path, shas: dict[str, str], tips: dict[str, tuple[int, str]]) -> None:
+    """Save the sha map after the journal; if that fails, put the journal back.
+
+    The push is then refused, so the journal must not keep a sequence for it.
+    """
+    try:
+        save_shas(directory, shas)
+    except OSError:
+        save_tips(directory, tips)
+        raise
+
+
 def git_bytes(args: list[str], git_dir: str | None = None, data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     cmd = ["git"]
     if git_dir:
@@ -589,7 +601,7 @@ def _apply_admitted(directory: Path, parsed: list[tuple[str, PushLine | None, st
     try:
         save_tips(directory, trial)
         if any(item is not None and item.git_sha for _line, item, _code in parsed):
-            save_shas(directory, shas)
+            save_shas_or_restore(directory, shas, tips)
     except OSError:
         refuse_batch(parsed, "BTX035_STATE")
         return
