@@ -4,7 +4,7 @@ checked by someone who did not write it.
 
   lab.py up --pair btc|ltc|bsc|eth --dir DIR    start the nodes, fund them, write DIR/lab.json
   live_market.py --lab DIR/lab.json --output DIR/results
-  lab.py refund --dir DIR                       both legs funded, the initiator stops, both refund
+  lab.py refund --dir DIR [--output RESULTS]    both legs funded, the initiator stops, both refund
   lab.py balances --dir DIR                     EVM pairs: value in and out of the HTLC from receipts
   lab.py down --dir DIR                         stop every node of the lab
 
@@ -284,7 +284,11 @@ def refund(args):
     """Both legs funded, then the initiator stops before revealing. The responder refunds after
     the short lock, the restarted initiator after the long lock, and the secret stays private."""
     d=Path(args.dir).resolve();cfg=json.loads((d/'lab.json').read_text())
-    out=d/'refund';out.mkdir(exist_ok=True)
+    out=args.output if args.output is not None else d/'refund'
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError as error:
+        raise SystemExit('Refund result destination already exists. Choose a fresh --output directory.') from error
     case=dict(cfg['cases'][0],name='refund_both_funded',scenario='settle');cfg['cases']=[case]
     lab=live_market.Lab(cfg,out);lab.preflight()
     foreign=next(k for k in lab.miners if k!='btx')
@@ -350,7 +354,10 @@ def main(argv=None):
     u.add_argument('--foundry',help='directory with anvil and forge')
     u.add_argument('--init-hex',help='SwapNetHTLC creation code instead of building it with forge')
     u.add_argument('--port-base',type=int,default=30000,help='ports base+10..base+31 on 127.0.0.1')
-    for name in ('down','refund','balances'):sub.add_parser(name).add_argument('--dir',required=True)
+    for name in ('down','balances'):sub.add_parser(name).add_argument('--dir',required=True)
+    r=sub.add_parser('refund',help='run the offline-counterparty refund qualification')
+    r.add_argument('--dir',required=True)
+    r.add_argument('--output',type=Path,help='New results directory (default: DIR/refund)')
     args=p.parse_args(argv)
     if args.command=='up':
         args.btxd=str(Path(shutil.which(args.btxd) or args.btxd).resolve())
