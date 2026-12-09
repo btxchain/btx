@@ -6,6 +6,7 @@
 from io import StringIO
 from pathlib import Path
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,33 @@ class WalletSecureBackupTest(unittest.TestCase):
                 expected.insert(0, "wallet.dat/wallet.dat.bundle.btx" if encrypted else "wallet.dat")
                 self.assertEqual([(call.kwargs["wallet"], call.kwargs[path_key]) for call in actual.call_args_list],
                                  [(name, backup_root / path) for name, path in zip(names, expected)])
+
+    def test_directory_export_handles_child_selected_before_parent(self):
+        requested = ["team/cold", "team"]
+        with tempfile.TemporaryDirectory() as tempdir:
+            args = ["wallet_secure_backup.py", "--datadir", tempdir, "--output-dir", tempdir,
+                    *[f"--wallet={name}" for name in requested]]
+            ctx = mock.Mock()
+            ctx.run_json.side_effect = {
+                "listwalletdir": {"wallets": [{"name": name} for name in requested]},
+                "listwallets": requested,
+                "getblockchaininfo": {"chain": "regtest", "blocks": 0},
+            }.__getitem__
+            ctx.run_text.return_value = "btx-cli test"
+
+            def write_export(*, wallet, wallet_dir, **_kwargs):
+                wallet_secure_backup.ensure_dir(wallet_dir)
+                return {"wallet": wallet}
+
+            with mock.patch.object(sys, "argv", args), mock.patch("sys.stdout", new_callable=StringIO), \
+                 mock.patch.object(wallet_secure_backup, "CLIContext", return_value=ctx), \
+                 mock.patch.object(wallet_secure_backup, "export_wallet", side_effect=write_export):
+                self.assertEqual(wallet_secure_backup.main(), 0)
+
+            (manifest_path,) = Path(tempdir).glob("*/manifest.json")
+            manifest = json.loads(manifest_path.read_text())
+            self.assertEqual(manifest["wallets"], requested)
+            self.assertEqual(manifest["exported_wallets"], [{"wallet": "team"}, {"wallet": "team/cold"}])
 
     def test_wallet_unlock_uses_stdinwalletpassphrase(self):
         class UnlockCLIContext:
