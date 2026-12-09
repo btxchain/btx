@@ -28,6 +28,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -1117,6 +1118,56 @@ BOOST_AUTO_TEST_CASE(capability_socket_failure_paths)
     BOOST_CHECK_EQUAL(modelnet::RunCapabilityDaemon(m_path_root / "long-socket", fs::PathFromString(too_long), &stop), 2);
     BOOST_CHECK(!modelnet::CallCapabilityUnix(fs::PathToString(missing), "getnetworkinfo", params, result, error));
     BOOST_CHECK_EQUAL(error.code, "METHOD_NOT_FOUND");
+}
+
+BOOST_AUTO_TEST_CASE(capabilityd_answers_a_non_integer_param)
+{
+    // getInt throws for a cursor of 1.5. btx-capabilityd has no handler of its
+    // own around DispatchCapabilityRpc, so this one request ended the daemon.
+    UniValue params(UniValue::VOBJ);
+    params.pushKV("cursor", UniValue{UniValue::VNUM, "1.5"});
+    modelnet::ModelCatalog cat{m_path_root / "capd-param", 1 << 20};
+    UniValue result;
+    std::string code, err;
+    bool ok = true;
+    BOOST_CHECK_NO_THROW(ok = modelnet::DispatchCapabilityRpc(cat, "getbtxcapabilityevents", params, result, code, err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK_EQUAL(code, "INTERNAL");
+
+#ifndef _WIN32
+    const fs::path modeldir = m_path_root / "capd-param-daemon";
+    const fs::path sock = fs::PathFromString("/tmp/btx-capd-param-" + std::to_string(test::ProcessId()) + ".sock");
+    BOOST_REQUIRE(fs::PathToString(sock).size() < 100);
+    std::atomic<bool> stop{false};
+    std::atomic<int> daemon_result{-1};
+    std::thread daemon([&] { daemon_result.store(modelnet::RunCapabilityDaemon(modeldir, sock, &stop)); });
+    struct Join {
+        std::atomic<bool>& stop;
+        std::thread& th;
+        ~Join()
+        {
+            stop.store(true);
+            if (th.joinable()) th.join();
+        }
+    } join{stop, daemon};
+
+    UniValue reply;
+    modelnet::CapabilityError error;
+    bool ready = false;
+    for (int i = 0; i < 400 && !ready && daemon_result.load() == -1; ++i) {
+        ready = modelnet::CallCapabilityUnix(fs::PathToString(sock), "getbtxruntimecapabilities", UniValue{UniValue::VOBJ},
+                                             reply, error);
+        if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    BOOST_REQUIRE_MESSAGE(ready, "capabilityd did not answer; daemon result=" + std::to_string(daemon_result.load()));
+
+    // The bad request gets an error reply, and the daemon keeps serving.
+    BOOST_CHECK(!modelnet::CallCapabilityUnix(fs::PathToString(sock), "getbtxcapabilityevents", params, reply, error));
+    BOOST_CHECK_EQUAL(error.code, "INTERNAL");
+    BOOST_CHECK(modelnet::CallCapabilityUnix(fs::PathToString(sock), "getbtxruntimecapabilities", UniValue{UniValue::VOBJ},
+                                             reply, error));
+    BOOST_CHECK_EQUAL(daemon_result.load(), -1);
+#endif
 }
 
 BOOST_AUTO_TEST_CASE(jit_api_priv_scale_journey_safety)
