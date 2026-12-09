@@ -468,9 +468,15 @@ def dst_of(line: str) -> str | None:
     if len(parts) < 2 or parts[0] != "push" or parts[1].count(":") != 1:
         return None
     dst = parts[1].split(":", 1)[1]
-    if not valid_ref(dst):
+    # Echo a ref that valid_ref refuses as sent: git only warns about a bare error line.
+    if not dst or any(c in dst for c in " \t\r\n\0"):
         return None
     return dst
+
+
+def refuse_batch(parsed: list[tuple[str, PushLine | None, str | None]], code: str) -> None:
+    """Refuse every ref of an admitted batch; git only warns about a bare error line."""
+    write_block("\n".join(status_line(dst_of(line), code) for line, _item, _code in parsed) + "\n\n")
 
 
 def status_line(dst: str | None, code: str | None) -> str:
@@ -502,7 +508,7 @@ def apply_push(directory: Path, lines: list[str]) -> None:
     try:
         tips = load_tips(directory)
     except StateError as exc:
-        write_block(f"error {exc.code}\n\n")
+        refuse_batch(parsed, exc.code)
         return
 
     trial = dict(tips)
@@ -545,7 +551,7 @@ def apply_push(directory: Path, lines: list[str]) -> None:
         if not item.git_sha:
             continue
         if not mirror_stock(directory, item):
-            write_block("error BTX035_STATE\n\n")
+            refuse_batch(parsed, "BTX035_STATE")
             return
         shas[item.dst or ""] = item.git_sha
     try:
@@ -553,7 +559,7 @@ def apply_push(directory: Path, lines: list[str]) -> None:
         if any(item is not None and item.git_sha for _line, item, _code in parsed):
             save_shas(directory, shas)
     except OSError:
-        write_block("error BTX035_STATE\n\n")
+        refuse_batch(parsed, "BTX035_STATE")
         return
     write_block("\n".join(status_line(dst, None) for dst, _code in outcomes) + "\n\n")
 
