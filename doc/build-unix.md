@@ -94,9 +94,19 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DBUILD_BENCH=OFF \
 cmake --build build --target btx-modeld btx-modelcheck btx-open
 ```
 
-   Confirm ML-KEM-768 / ML-DSA-44 with that prefix's `bin/openssl`. At runtime
-   set `BTX_OPENSSL` to that binary, or launch via
-   [contrib/modelnet/run-modeld.sh](../contrib/modelnet/run-modeld.sh).
+   Launch the source-built helper using its build path and the same OpenSSL
+   prefix. Replace `--help` with your usual helper arguments:
+
+   ```bash
+   BTX_MODELD_BIN="$PWD/build/bin/btx-modeld" BTX_OPENSSL_PREFIX="$PREFIX" \
+     contrib/modelnet/run-modeld.sh --help
+   ```
+
+   The launcher adds the prefix's `lib/` and/or `lib64/` to the runtime
+   library search path and selects its `bin/openssl` unless you already set
+   `BTX_OPENSSL`. Confirm ML-KEM-768 / ML-DSA-44 with that OpenSSL executable.
+   For a bundle, run the launcher next to the packaged `btx-modeld` with the
+   bundle's default paths.
 
 2. Monetary-only (works with distro OpenSSL 3.0.x):
 
