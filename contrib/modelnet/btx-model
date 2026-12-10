@@ -1361,7 +1361,15 @@ def cmd_ls(sock: str, args: list[str]) -> None:
                 continue
             state = str(row.get("state") or "")
             pct = _as_int(row.get("percent"))
-            if state == "downloading" or (pct is not None and pct < 100):
+            job_id = row.get("job_id")
+            # Before a job has a catalog entry, the helper has no progress percentage.
+            job_without_progress = (
+                "percent" not in row
+                and state in ("queued", "failed")
+                and isinstance(job_id, str)
+                and bool(job_id)
+            )
+            if state == "downloading" or (pct is not None and pct < 100) or job_without_progress:
                 kept.append(row)
         result["transfers"] = kept
         result["count"] = len(kept)
