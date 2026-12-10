@@ -653,6 +653,114 @@ def _status_events(path):
             map(json.loads, path.read_text(encoding="utf8").splitlines())]
 
 
+def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True):
+    with Scenario("running-release") as scenario:
+        install = scenario.tmp / "install"
+        current = install / "current"
+        status = install / "status.jsonl"
+        datadir = scenario.target_datadir
+        pid_file = datadir / "pid"
+        requested_pids = datadir / "source-btxd.pids"
+        previous_pids = datadir / "previous-btxd.pids"
+        stop_process(scenario.target)
+        pid_file.unlink()
+
+        # Stage through the normal installer with no node running, then simulate a service
+        # manager starting the executable from its pinned release path.
+        scenario.extra_env.update({"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                                   "BTX_TEST_PGREP_PID": ""})
+        assert_success(scenario.run_installer())
+        requested = current.resolve()
+        running = requested
+        if not already_current or same_commit_copy:
+            running = (install / "releases" / "previous-release").resolve()
+            (running / "bin").mkdir(parents=True)
+            previous_daemon = PREBUILT_BTXD.replace(
+                ': > "$datadir/node.ready"',
+                'printf "%s\\n" "$$" >> "$datadir/previous-btxd.pids"; : > "$datadir/node.ready"',
+            )
+            write_executable(running / "bin" / "btxd", previous_daemon)
+            write_executable(running / "bin" / "btx-cli", PREBUILT_BTXCLI)
+            (running / "manifest.json").write_text(
+                json.dumps({"git_commit": scenario.commit if same_commit_copy else "a" * 40}),
+                encoding="utf8",
+            )
+
+        scenario.target = subprocess.Popen([str(running / "bin" / "btxd"), f"-datadir={datadir}"])
+        try:
+            deadline = time.monotonic() + 5
+            while not (datadir / "node.ready").exists():
+                assert scenario.target.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            assert int(pid_file.read_text(encoding="utf8")) == scenario.target.pid
+            status.unlink()
+            scenario.extra_env.update({
+                "BTX_AUTOUPDATE": "1",
+                "BTX_AUTOUPDATE_PID": str(scenario.target.pid),
+                "BTX_AUTOUPDATE_BIN_DIR": str(running / "bin"),
+                "BTX_AUTO_RESTART": str(int(restart)),
+                "BTX_TEST_RESTART_UNHEALTHY": str(int(unhealthy)),
+                "BTX_HEALTH_TIMEOUT_SECONDS": "2",
+            })
+            result = scenario.run_installer()
+            events = _status_events(status)
+            assert scenario.distractor.poll() is None
+            if already_current:
+                assert_success(result)
+                assert ("complete", "already-current") in events
+                assert ("stop-node", "begin") not in events
+                assert scenario.target.poll() is None
+            elif not restart:
+                assert_success(result)
+                assert ("complete", "already-current") not in events, events
+                assert ("restart", "pending") in events
+                assert "running node still needs a restart" in result.stdout
+                assert ("stop-node", "begin") not in events
+                assert scenario.target.poll() is None
+            elif unhealthy:
+                assert ("rollback", "begin") in events, events
+                assert_failure(result)
+                assert current.resolve() == running
+                failed_pid = int(requested_pids.read_text(encoding="utf8").strip())
+                assert not _pid_alive(failed_pid)
+            else:
+                assert_success(result)
+                assert ("health-probe", "healthy") in events, events
+                assert ("complete", "ok") in events
+                assert current.resolve() == requested
+
+            active_pid = int(pid_file.read_text(encoding="utf8"))
+            if restart and not already_current:
+                scenario.target.wait(timeout=5)
+                assert active_pid != scenario.target.pid and _pid_alive(active_pid)
+                expected = previous_pids if unhealthy else requested_pids
+                assert int(expected.read_text(encoding="utf8").splitlines()[-1]) == active_pid
+            else:
+                assert active_pid == scenario.target.pid
+        finally:
+            _kill_datadir_daemon(datadir)
+
+
+def test_already_current_running_release_does_not_restart():
+    _check_running_release(already_current=True)
+
+
+def test_already_current_running_release_in_another_tree_does_not_restart():
+    _check_running_release(already_current=True, same_commit_copy=True)
+
+
+def test_already_installed_release_replaces_the_old_running_daemon():
+    _check_running_release()
+
+
+def test_already_installed_release_rolls_back_to_the_old_running_daemon():
+    _check_running_release(unhealthy=True)
+
+
+def test_already_installed_release_reports_pending_restart_when_disabled():
+    _check_running_release(restart=False)
+
+
 def test_rolled_back_version_is_not_retried_on_every_check():
     # After a rollback the previous release runs again, and its btxd launches the installer again
     # on its next check for the same manifest. Inside the backoff that run must not stop the node.
@@ -1292,6 +1400,11 @@ def main():
         test_initially_stopped_node,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
+        test_already_current_running_release_does_not_restart,
+        test_already_current_running_release_in_another_tree_does_not_restart,
+        test_already_installed_release_replaces_the_old_running_daemon,
+        test_already_installed_release_rolls_back_to_the_old_running_daemon,
+        test_already_installed_release_reports_pending_restart_when_disabled,
         test_rolled_back_version_is_not_retried_on_every_check,
         test_failed_activation_restarts_previous_release,
         test_unusable_previous_release_leaves_running_node_untouched,

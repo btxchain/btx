@@ -1562,6 +1562,21 @@ current_release_commit() {
   json_file_field "$target_root/current/manifest.json" "git_commit" ""
 }
 
+# The node passes the directory of its executable when it launches the updater.
+# A service using a pinned release path can keep running after current advances.
+running_managed_release() {
+  local pid="$1" release_root="$2" executable_dir release
+  [[ "$BTX_AUTOUPDATE" == "1" && "$pid" == "$BTX_AUTOUPDATE_PID" &&
+     -n "${BTX_AUTOUPDATE_BIN_DIR:-}" ]] || return 1
+  executable_dir="$(normalize_path "$BTX_AUTOUPDATE_BIN_DIR")" || return 1
+  case "${executable_dir##*/}" in
+    bin|libexec) release="${executable_dir%/*}" ;;
+    *) return 1 ;;
+  esac
+  [[ "${release%/*}" == "$(normalize_path "$release_root")" ]] || return 1
+  printf '%s\n' "$release"
+}
+
 stop_running_node() {
   local cli_bin="$1"
   local pid="$2"
@@ -2073,7 +2088,21 @@ main() {
     ensure_retain_index_setting "$conf_path"
   fi
 
+  local running_release=""
   if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" ]]; then
+    running_release="$(running_managed_release "$detected_pid" "$release_root" || true)"
+  fi
+  if [[ -n "$running_release" &&
+        "$(json_file_field "$running_release/manifest.json" "git_commit" "")" == "$resolved_commit" ]]; then
+    running_release=""
+  fi
+
+  if [[ -n "$running_release" && "$BTX_AUTO_RESTART" != "1" ]]; then
+    status_event "restart" "pending"
+    note "Requested version is installed; the running node still needs a restart"
+    return 0
+  fi
+  if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" && -z "$running_release" ]]; then
     activate_release_tree "$release_dir" "$BTX_INSTALL_ROOT" "$BTX_LINK_DIR"
     status_event "complete" "already-current"
     note "Requested version is already active; skipping rebuild and restart"
@@ -2100,6 +2129,13 @@ main() {
   # Remember the release the running node was using, so a failed update can be rolled back to it.
   local previous_current=""
   previous_current="$(cd -- "$BTX_INSTALL_ROOT/current" 2>/dev/null && pwd -P || true)"
+  if [[ -n "$running_release" ]]; then
+    release_tree_valid "$running_release" &&
+      check_binaries "$running_release/bin" >/dev/null &&
+      prepare_release_dispatch "$running_release" ||
+      die "could not prepare the running release for rollback"
+    previous_current="$running_release"
+  fi
   local require_previous=0
   [[ -z "$detected_pid" ]] || require_previous=1
   prepare_release_activation "$release_dir" "$BTX_INSTALL_ROOT" "$BTX_LINK_DIR" "$require_previous" ||
@@ -2112,7 +2148,8 @@ main() {
   fi
 
   stage "activate"
-  if ! swap_symlink "$release_dir" "$BTX_INSTALL_ROOT/current"; then
+  if { [[ -z "$running_release" ]] || ! paths_equal "$BTX_INSTALL_ROOT/current" "$release_dir"; } &&
+     ! swap_symlink "$release_dir" "$BTX_INSTALL_ROOT/current"; then
     if [[ -n "$detected_pid" && "$BTX_AUTO_RESTART" == "1" ]]; then
       rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}
     fi
