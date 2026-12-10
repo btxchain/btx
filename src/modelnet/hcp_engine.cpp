@@ -684,7 +684,14 @@ bool HcpEngine::Impl::Auth(const HcpHttpRequest& req, const std::string& need_sc
 HcpHttpResponse HcpEngine::Handle(const HcpHttpRequest& req)
 {
     std::lock_guard<std::mutex> lock(m->mu);
-    return m->HandleLocked(req);
+    // A request field of the wrong JSON type or a number that does not parse
+    // throws (UniValue::get_str, std::stoll). Answer that request instead:
+    // btx-hcpd serves one connection at a time and nothing above this catches.
+    try {
+        return m->HandleLocked(req);
+    } catch (const std::exception&) {
+        return Err(400, "SCHEMA", "malformed request");
+    }
 }
 
 HcpHttpResponse HcpEngine::Impl::HandleLocked(const HcpHttpRequest& req)
