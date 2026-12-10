@@ -322,7 +322,8 @@ class Coordinator:
         self.policy.validate_deadlines(Deadline(long.lock_domain,long.lock_value),
                                        Deadline(short.lock_domain,short.lock_value),ca,cb,now)
         if b.family=='evm':
-            remain,_=Deadline(short.lock_domain,short.lock_value).remaining(cb)
+            # A stuck tip overstates the time left, as in validate_deadlines: spend its age.
+            remain=Deadline(short.lock_domain,short.lock_value).remaining(cb)[0]-cb.tip_age(now)
             confirm_wait=self.policy.confirmations('evm')*cb.fastest_block_seconds
             require(remain>b.finality_lag()+self.policy.reveal_margin_seconds+confirm_wait,
                     'LATE_REVEAL','Short leg would be funded too late for the initiator to claim')
