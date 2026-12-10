@@ -1529,6 +1529,76 @@ class BTXAgentSetupTest(unittest.TestCase):
                 self.assertTrue(daemon.is_file())
                 self.assertTrue(cli.is_file())
 
+    @unittest.skipIf(os.name == "nt", "uses a POSIX launcher")
+    def test_missing_requested_helper_preserves_previous_usable_install(self):
+        for preset, error in (
+            ("service", "could not find btx-faststart.py"),
+            ("miner", "Could not find a matching start-live-mining.sh"),
+        ):
+            with self.subTest(preset=preset), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                install = root / "install"
+                old_launcher = install / "bin" / "btx-cli"
+                old_launcher.parent.mkdir(parents=True)
+                old_launcher.write_text("#!/bin/sh\necho previous-cli\n", encoding="utf-8")
+                old_launcher.chmod(0o755)
+                old_faststart = install / "contrib" / "faststart"
+                old_faststart.mkdir(parents=True)
+                (old_faststart / "btx-faststart.py").write_text("# previous helper\n")
+                old_mining = old_faststart.parent / "mining"
+                old_mining.mkdir()
+                for name in ("start-live-mining.sh", "stop-live-mining.sh"):
+                    (old_mining / name).touch()
+
+                files = {}
+                if preset == "miner":
+                    files = {"contrib/faststart/btx-faststart.py": "# replacement helper\n",
+                             "contrib/mining/start-live-mining.sh": "#!/bin/sh\n"}
+                archive = self._build_fake_archive(root, extra_files=files)
+                manifest = self._write_manifest(root, archive)
+                args = ["--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                        "--install-dir", str(install), "--force", "--datadir", str(root / "node"),
+                        "--chain", "regtest", "--preset", preset]
+                if preset == "miner":
+                    args.append("--start-mining")
+                with mock.patch.object(self.module, "SCRIPT_DIR", old_faststart), \
+                     mock.patch.object(self.module.shutil, "which", return_value=None), \
+                     mock.patch.object(self.module, "adhoc_codesign_macos_binaries"), \
+                     mock.patch.object(self.module, "run_logged_subprocess") as launch:
+                    with self.assertRaisesRegex(FileNotFoundError, error):
+                        self.module.main(args)
+                    launch.assert_not_called()
+                self.assertTrue(old_launcher.is_file(), "Failed setup removed the previous launcher")
+                self.assertEqual(self.module.subprocess.check_output([str(old_launcher)], text=True),
+                                 "previous-cli\n")
+
+    @unittest.skipIf(os.name == "nt", "uses a POSIX PATH and executable mode")
+    def test_replacement_uses_the_next_path_helper_when_the_first_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            install = root / "install"
+            old_helper = install / "bin" / "btx-faststart.py"
+            external_helper = root / "external" / "btx-faststart.py"
+            for path in (old_helper, external_helper):
+                path.parent.mkdir(parents=True)
+                path.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+                path.chmod(0o755)
+            manifest = self._write_manifest(root, self._build_fake_archive(root))
+            path_value = os.pathsep.join(str(path.parent) for path in (old_helper, external_helper))
+            with mock.patch.object(self.module, "SCRIPT_DIR", root / "standalone"), \
+                 mock.patch.dict(os.environ, {"PATH": path_value}), \
+                 mock.patch.object(self.module, "adhoc_codesign_macos_binaries"), \
+                 mock.patch.object(self.module, "run_logged_subprocess") as launch, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main([
+                    "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                    "--install-dir", str(install), "--force", "--datadir", str(root / "node"),
+                    "--chain", "regtest", "--preset", "service",
+                ]), 0)
+            launch.assert_called_once()
+            self.assertEqual(pathlib.Path(launch.call_args.args[0][1]), external_helper)
+            self.assertFalse(old_helper.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

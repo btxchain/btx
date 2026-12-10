@@ -475,7 +475,14 @@ def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
         print(f"warning: codesign failed for {failure}", file=sys.stderr)
 
 
-def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tuple[Path, Path]:
+def install_archive(
+    archive_path: Path,
+    install_dir: Path,
+    *,
+    force: bool,
+    preset: str | None = None,
+    start_mining: bool = False,
+) -> tuple[Path, Path]:
     parent_dir = install_dir.parent
     parent_dir.mkdir(parents=True, exist_ok=True)
     def check_destination() -> bool:
@@ -499,6 +506,10 @@ def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tu
         extract_archive(archive_path, staged)
         daemon = find_binary(staged, ("btxd", "btxd.exe")).relative_to(staged)
         cli = find_binary(staged, ("btx-cli", "btx-cli.exe")).relative_to(staged)
+        if preset:
+            find_faststart_script(staged, staged / daemon, replacing=install_dir)
+        if start_mining:
+            find_mining_helper_dir(staged, staged / daemon, replacing=install_dir, required=True)
         if check_destination():
             install_dir.replace(previous)
         staged.replace(install_dir)
@@ -525,7 +536,14 @@ def absolute_path(value: str | Path) -> Path:
     return Path(os.path.abspath(Path(value).expanduser()))
 
 
-def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
+def survives_replacement(path: Path, replacing: Path | None) -> bool:
+    if replacing is None:
+        return True
+    return not (absolute_path(path).is_relative_to(absolute_path(replacing))
+                or path.resolve().is_relative_to(replacing.resolve()))
+
+
+def find_faststart_script(install_dir: Path, btxd_path: Path, *, replacing: Path | None = None) -> Path:
     """Find btx-faststart.py for --preset.
 
     A copy next to this setup script is used when it is present. Otherwise
@@ -535,7 +553,7 @@ def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
     from PATH without a sibling btx-faststart.py.
     """
     beside_script = SCRIPT_DIR / "btx-faststart.py"
-    if beside_script.is_file():
+    if beside_script.is_file() and survives_replacement(beside_script, replacing):
         return beside_script
 
     candidates = [
@@ -561,23 +579,40 @@ def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
             return packaged[0]
 
     on_path = shutil.which("btx-faststart.py")
-    if on_path:
+    if on_path and survives_replacement(Path(on_path), replacing):
         return Path(on_path)
+    if on_path:
+        # The first match belongs to the old install. Try the remaining
+        # candidates that will still exist after it is replaced.
+        for directory in os.get_exec_path():
+            candidate = absolute_path(Path(directory) / "btx-faststart.py")
+            match = shutil.which(str(candidate))
+            if match and survives_replacement(Path(match), replacing):
+                return Path(match)
 
     raise FileNotFoundError(
         "could not find btx-faststart.py beside this script, on PATH, or next to the installed binaries"
     )
 
 
-def find_mining_helper_dir(install_dir: Path, btxd_path: Path) -> Path | None:
+def find_mining_helper_dir(
+    install_dir: Path, btxd_path: Path, *, replacing: Path | None = None, required: bool = False,
+) -> Path | None:
     """Prefer a start/stop pair bundled with the selected daemon."""
     for directory in (
         btxd_path.parent.parent / "contrib" / "mining",
         install_dir / "contrib" / "mining",
         SCRIPT_DIR.parent / "mining",
     ):
-        if (directory / "start-live-mining.sh").is_file() and (directory / "stop-live-mining.sh").is_file():
+        start = directory / "start-live-mining.sh"
+        stop = directory / "stop-live-mining.sh"
+        if start.is_file() and stop.is_file() and all(survives_replacement(path, replacing) for path in (start, stop)):
             return directory
+    if required:
+        raise FileNotFoundError(
+            "Could not find a matching start-live-mining.sh and stop-live-mining.sh pair "
+            "in the installation or the installer checkout"
+        )
     return None
 
 
@@ -879,7 +914,9 @@ def main(argv: list[str]) -> int:
             headers=github_asset_headers,
         )
 
-    btxd_path, btx_cli_path = install_archive(archive_path, install_dir, force=args.force)
+    btxd_path, btx_cli_path = install_archive(
+        archive_path, install_dir, force=args.force, preset=args.preset, start_mining=args.start_mining,
+    )
     adhoc_codesign_macos_binaries(install_dir)
 
     summary: dict[str, Any] = {
@@ -932,12 +969,7 @@ def main(argv: list[str]) -> int:
         summary["faststart_conf"] = str(faststart_conf)
         summary["faststart_command"] = faststart_cmd
         if args.preset == "miner":
-            mining_helper_dir = find_mining_helper_dir(install_dir, btxd_path)
-            if args.start_mining and mining_helper_dir is None:
-                raise FileNotFoundError(
-                    "Could not find a matching start-live-mining.sh and stop-live-mining.sh pair "
-                    "in the installation or the installer checkout"
-                )
+            mining_helper_dir = find_mining_helper_dir(install_dir, btxd_path, required=args.start_mining)
             results_dir = absolute_path(
                 Path(args.mining_results_dir).expanduser()
                 if args.mining_results_dir
