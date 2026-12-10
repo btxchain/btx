@@ -1,0 +1,71 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from generate_local import generate_gguf
+
+
+class GenerateGGUFTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.model = self.root / "test.gguf"
+
+    def executable(self, name):
+        path = self.root / name
+        path.touch(mode=0o700)
+        return path
+
+    def generate(self, executable, completed):
+        output = io.StringIO()
+        with patch.dict(os.environ, {"BTX_LLAMA_CLI": str(executable), "BTX_LLAMA_NGL": "0"}):
+            with patch("generate_local.subprocess.run", return_value=completed) as run:
+                with contextlib.redirect_stdout(output):
+                    generate_gguf(self.model, "test prompt", 8)
+        return run.call_args, json.loads(output.getvalue())
+
+    def test_prefers_companion_completion_without_console_output(self):
+        cli = self.executable("llama-cli")
+        completion = self.executable("llama-completion")
+        call, result = self.generate(cli, subprocess.CompletedProcess([], 0, "generated text\n", "timings"))
+        self.assertEqual(call.args[0], [str(completion), "-m", str(self.model), "-p", "test prompt",
+                                        "-n", "8", "-ngl", "0", "--no-display-prompt", "--no-conversation"])
+        self.assertEqual(result["text"], "generated text")
+        self.assertTrue(result["generated"])
+
+    def test_explicit_completion_disables_conversation(self):
+        completion = self.executable("llama-completion")
+        call, _ = self.generate(completion, subprocess.CompletedProcess([], 0, "result", ""))
+        self.assertIn("--no-conversation", call.args[0])
+        self.assertEqual(call.kwargs.get("stdin"), subprocess.DEVNULL)
+
+    def test_old_or_custom_cli_keeps_existing_arguments(self):
+        for name in ("llama-cli", "custom-generator"):
+            with self.subTest(name=name):
+                executable = self.executable(name)
+                call, result = self.generate(executable, subprocess.CompletedProcess([], 0, "result", ""))
+                self.assertEqual(call.args[0], [str(executable), "-m", str(self.model), "-p", "test prompt",
+                                                "-n", "8", "-ngl", "0", "--no-display-prompt"])
+                self.assertEqual(result["text"], "result")
+
+    def test_failed_backend_returns_json_failure(self):
+        completion = self.executable("llama-completion")
+        output = io.StringIO()
+        with patch.dict(os.environ, {"BTX_LLAMA_CLI": str(completion)}):
+            with patch("generate_local.subprocess.run",
+                       return_value=subprocess.CompletedProcess([], 7, "partial", "backend failed")):
+                with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as error:
+                    generate_gguf(self.model, "test prompt", 8)
+        self.assertNotEqual(error.exception.code, 0)
+        self.assertEqual(json.loads(output.getvalue()), {"ok": False, "error": "backend failed", "generated": False})
+
+
+if __name__ == "__main__":
+    unittest.main()
