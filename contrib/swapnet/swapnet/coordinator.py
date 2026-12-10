@@ -116,6 +116,9 @@ class Coordinator:
         # A retry after interrupted setup reuses the already-created secret.
         secret_id='secret_'+sid
         if secret_id in self.vault.entries:
+            # The entry can be a cache left by a failed new_secret() save, and
+            # new_key() above need not write the vault. Persist before proposing.
+            self.vault.save()
             h=hashlib.sha256(bytes.fromhex(self.vault.entries[secret_id]['preimage'])).hexdigest()
         else:h=self.vault.new_secret(sid)
         proposal={'quote':envelope,'rfq':rfq,'hashlock':h,'nonce':secrets.token_hex(32),
