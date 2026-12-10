@@ -2734,7 +2734,7 @@ def cmd_package(sock: str, args: list[str]) -> None:
         target = args[1]
         expanded = os.path.expanduser(target)
         if os.path.exists(expanded) or target.lower().endswith(".btx"):
-            result = _rpc_dev(sock, "inspectbtxpackage", [[{"path": expanded}]])
+            result = _rpc_dev(sock, "inspectbtxpackage", [[{"path": _caller_path(expanded)}]])
         else:
             result = _rpc_dev(sock, "inspectbtxpackage", [[{"hex": target}]])
         method = "inspectbtxpackage"
