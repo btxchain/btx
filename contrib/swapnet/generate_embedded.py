@@ -9,7 +9,8 @@ def generate(source,out):
         # The old stdio observer is a developer diagnostic, not a production host.
         if p.stem=='runtime':continue
         name='swapnet' if p.stem=='__init__' else 'swapnet.'+p.stem
-        raw=p.read_text();compile(raw,str(p),'exec')
+        raw=p.read_text(encoding='utf-8')
+        compile(raw,str(p),'exec')
         rows.append((name,raw,p.stem=='__init__'))
     mapping={n:(s,pkg) for n,s,pkg in rows}
     bootstrap='''import sys, importlib.abc, importlib.util, json
@@ -34,6 +35,6 @@ sys.meta_path.insert(0,_SwapNetFrozenImporter())
     for i in range(0, len(bootstrap), step):
         pieces.append('R"'+delim+'('+bootstrap[i:i+step]+')'+delim+'"')
     text='#pragma once\nnamespace swapnet {\ninline constexpr const char* FROZEN_BOOTSTRAP =\n'+'\n'.join(pieces)+';\n}\n'
-    out=Path(out);out.parent.mkdir(parents=True,exist_ok=True);out.write_text(text)
+    out=Path(out);out.parent.mkdir(parents=True,exist_ok=True);out.write_text(text,encoding='utf-8')
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('source');p.add_argument('out');a=p.parse_args();generate(a.source,a.out)
