@@ -272,7 +272,6 @@ def _die(msg: str, code: int = 1) -> None:
             },
             sys.stdout,
             indent=2,
-            ensure_ascii=False,
         )
         sys.stdout.write("\n")
     else:
@@ -849,7 +848,8 @@ def _attach_first_run(result: Any) -> Any:
 
 
 def _print(result: Any, where: str = "") -> None:
-    json.dump(result, sys.stdout, indent=2, ensure_ascii=False, sort_keys=False)
+    # Escaped JSON retains Unicode values even on a restricted output stream.
+    json.dump(result, sys.stdout, indent=2, ensure_ascii=JSON_MODE, sort_keys=False)
     sys.stdout.write("\n")
     if JSON_MODE:
         return
