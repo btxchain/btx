@@ -141,7 +141,7 @@ the model, not the card bytes). That folder is **not** a publisher follow.
 ```bash
 export BTX_MODEL_GENERATE="$PWD/contrib/modelnet/generate_local.py"
 # GGUF only, extra:
-# export BTX_LLAMA_CLI=/path/to/llama-cli
+# export BTX_LLAMA_CLI=/path/to/llama-completion
 # EXL3 only (not llama.cpp):
 # export BTX_EXL3_CLI=/path/to/exl3-generate
 # optional GPU hold (SafeTensors; not generate):
