@@ -320,8 +320,23 @@ std::string RetrieveAfterJunkStream(const fs::path& root, JunkStreamObservation&
             const std::string junk(modelnet::PIECE_SIZE, '\xaa');
             const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
                                      std::to_string(file_size) + "\r\n\r\n";
+            // One write of the headers plus a 4 MiB piece fills the 1 MiB
+            // send buffer and returns while the client still has less than
+            // a piece. The client then closes, fell_back stays false, and
+            // the rate fallback never runs. Slices fit in that buffer.
+            // A failed slice stays on this connection: returning here would
+            // close it and the client would see a TLS close instead.
             std::string werr;
-            if (!modelnet::SslWriteAll(ssl, c, head + junk, 10000, &stop, werr)) return true;
+            constexpr size_t slice = 256 * 1024;
+            auto write_slice = [&](const std::string& bytes) {
+                if (modelnet::SslWriteAll(ssl, c, bytes, 10000, &stop, werr)) return true;
+                while (!stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                return false;
+            };
+            if (!write_slice(head)) return true;
+            for (size_t off = 0; off < junk.size(); off += slice) {
+                if (!write_slice(junk.substr(off, std::min(slice, junk.size() - off)))) return true;
+            }
             observation.wrote_junk.store(true);
             // Keep this connection open until the helper has chosen the
             // piece path on a fresh connection. The previous SSL_read loop
