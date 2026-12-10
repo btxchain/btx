@@ -56,7 +56,10 @@ if [[ -f "${PIDFILE}" ]]; then
     kill "${pid}" >/dev/null 2>&1 || true
     if ! wait_for_pid_exit "${pid}" 5; then
       kill -KILL "${pid}" >/dev/null 2>&1 || true
-      wait_for_pid_exit "${pid}" 2 || true
+      if ! wait_for_pid_exit "${pid}" 2 && kill -0 "${pid}" >/dev/null 2>&1; then
+        printf 'Could not confirm that live mining loop PID %s stopped; kept PID file %s\n' "${pid}" "${PIDFILE}" >&2
+        exit 1
+      fi
     fi
   fi
   rm -f "${PIDFILE}"
