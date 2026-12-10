@@ -4,8 +4,8 @@
 Use this when a retrieve is in flight and the original poller must not be
 allowed to SIGTERM the helper on timeout.
 
-Picks the newest *running* job (highest created_ms, then job_id). A stale
-failed jobs[0] is never treated as the live retrieve.
+Without an explicit job ID, attaches to the newest *running* job (highest
+created_ms, then job_id) and follows that job to its terminal result.
 """
 from __future__ import annotations
 
@@ -183,6 +183,10 @@ def main() -> int:
             raise SystemExit("getmodeljob timeout: %s" % job)
         job = pick_newest_running(jobs, job_id=job_id)
         if job:
+            if job_id is None:
+                job_id = job.get("job_id")
+                if not isinstance(job_id, str) or not job_id:
+                    raise SystemExit("selected retrieval did not report a job_id")
             st = job.get("status")
             print(
                 "job",

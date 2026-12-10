@@ -17,18 +17,25 @@ MODEL = {"model_id": "model", "bytes": 3, "seeded": True, "bytes_verified": True
 
 
 class AttachDeadlineTest(unittest.TestCase):
-    def run_poller(self, *, reply_delay=0, status="done"):
+    def run_poller(self, *, reply_delay=0, status="done", job_batches=None,
+                   job_id="wanted", deadline=0.2):
         calls = []
         sent_job_reply = threading.Event()
+        batches = iter(job_batches or [[dict(JOB, status=status)]])
+        last_batch = []
 
         class Helper(socketserver.StreamRequestHandler):
             def handle(self):
+                nonlocal last_batch
                 request = json.loads(self.rfile.readline())
                 method = request["method"]
                 calls.append((method, request["params"]))
                 if method == "getmodeljob":
                     time.sleep(reply_delay)
-                    result = {"jobs": [dict(JOB, status=status)]}
+                    last_batch = next(batches, last_batch)
+                    wanted = request["params"]
+                    rows = [job for job in last_batch if not wanted or job["job_id"] == wanted[0]]
+                    result = {"jobs": rows}
                     sent_job_reply.set()
                 elif method == "listmodels":
                     result = {"models": [MODEL]}
@@ -46,10 +53,12 @@ class AttachDeadlineTest(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
+                    args = ["--job-id", job_id] if job_id else []
                     result = subprocess.run(
-                        [sys.executable, str(POLLER), "--sock", str(sock), "--job-id", "wanted",
-                         "--expect-bytes", "3", "--timeout", "0.2"],
-                        capture_output=True, text=True, timeout=1.5, check=False,
+                        [sys.executable, str(POLLER), "--sock", str(sock), *args,
+                         "--expect-bytes", "3", "--timeout", str(deadline)],
+                        env={"JOB_ID": ""},
+                        capture_output=True, text=True, timeout=deadline + 1.3, check=False,
                     )
                     returned_before_reply = not sent_job_reply.is_set()
                 finally:
@@ -77,6 +86,43 @@ class AttachDeadlineTest(unittest.TestCase):
         self.assertIn("getmodeljob timeout", result.stderr)
         self.assertNotIn("GRANITE_ATTACH PASS", result.stdout)
         self.assertEqual(calls, [("getmodeljob", ["wanted"])])
+
+    def test_previous_success_cannot_replace_the_attached_failure(self):
+        previous = dict(JOB, job_id="previous", created_ms=1)
+        observed = dict(JOB, status="running", created_ms=2)
+        result, calls, _ = self.run_poller(
+            job_id=None, deadline=3,
+            job_batches=[[observed, previous], [dict(observed, status="failed", last_err="transfer stopped"), previous]],
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("retrieve failed", result.stderr)
+        self.assertIn("transfer stopped", result.stderr)
+        self.assertNotIn("GRANITE_ATTACH PASS", result.stdout)
+        self.assertEqual(calls, [("getmodeljob", []), ("getmodeljob", ["wanted"])])
+
+    def test_a_new_running_job_cannot_replace_the_attached_completion(self):
+        observed = dict(JOB, status="running", created_ms=2)
+        newer = dict(JOB, job_id="newer", status="running", created_ms=3)
+        result, calls, _ = self.run_poller(
+            job_id=None, deadline=3,
+            job_batches=[[observed], [dict(observed, status="done"), newer]],
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout.split("GRANITE_ATTACH PASS ", 1)[1])
+        self.assertEqual(report["job_id"], "wanted")
+        self.assertEqual(report["model_id"], "model")
+        self.assertEqual(calls, [("getmodeljob", []), ("getmodeljob", ["wanted"]), ("listmodels", [])])
+
+    def test_disappearing_job_cannot_fall_back_to_previous_success(self):
+        observed = dict(JOB, status="running", created_ms=2)
+        previous = dict(JOB, job_id="previous", created_ms=1)
+        result, calls, _ = self.run_poller(
+            job_id=None, deadline=3, job_batches=[[observed], [previous]],
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("getmodeljob timeout", result.stderr)
+        self.assertNotIn("GRANITE_ATTACH PASS", result.stdout)
+        self.assertEqual(calls, [("getmodeljob", []), ("getmodeljob", ["wanted"])])
 
 
 if __name__ == "__main__":
