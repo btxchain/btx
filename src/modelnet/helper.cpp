@@ -2594,7 +2594,10 @@ static FeedStore g_feed;
 static CampaignIndex g_campaigns;
 static std::recursive_mutex g_campaign_mu;
 static std::mutex g_receipts_mu;
-static std::map<std::string, FundingObservation> g_chain_obs;
+// All access is synchronized internally. Value snapshots release their lock
+// before catalog/campaign/feed work; unrelated search/economy locks do not
+// substitute for this contract (getmodelrelease reads outside g_search_mu).
+static LocalChainFundingObservations g_chain_obs;
 static bool g_feed_loaded{false};
 static fs::path g_econ_dir;
 /** Release ids this node created with createmodelrelease. Only these gate the
@@ -2731,7 +2734,7 @@ void EnsureEconomy(ModelCatalog& cat)
     // feed and the campaigns are read, so check and load under one lock.
     std::lock_guard<std::mutex> econ_lock(g_econ_mu);
     if (g_feed_loaded && dir == g_econ_dir) return;
-    g_chain_obs.clear();
+    g_chain_obs.Clear();
     g_feed.Reset();
     g_econ_dir = dir;
     g_feed_loaded = true;
@@ -2878,10 +2881,9 @@ FundingObservation ObservationFromHit(const SearchHit& h, const ReleaseCampaign*
     f.funding_source = "OBSERVED_NETWORK_STATE";
     f.ciphertext_providers_observed = h.health.providers_observed;
     if (campaign) {
-        auto it = include_wallet_observation ? g_chain_obs.find(campaign->release_id.Hex()) : g_chain_obs.end();
-        if (it != g_chain_obs.end() && it->second.confirmed_known &&
-            it->second.funding_source == "CHAIN_OBSERVATION") {
-            f = it->second;
+        const auto observed = include_wallet_observation ? g_chain_obs.Get(campaign->release_id.Hex()) : std::nullopt;
+        if (observed && observed->confirmed_known && observed->funding_source == "CHAIN_OBSERVATION") {
+            f = *observed;
             f.ciphertext_providers_observed = std::max(f.ciphertext_providers_observed, h.health.providers_observed);
         } else {
             f.confirmed_known = false;
@@ -11430,7 +11432,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             auto forget_named_observation = [&]() {
                 if (!o.exists("release_id") || !o["release_id"].isStr()) return;
                 const std::string named = o["release_id"].get_str();
-                if (!named.empty()) g_chain_obs.erase(named);
+                if (!named.empty()) g_chain_obs.Erase(named);
             };
             if (!(o.exists("confirmed_known") && o["confirmed_known"].isTrue()) ||
                 !o.exists("funding_source") || o["funding_source"].get_str() != "CHAIN_OBSERVATION") {
@@ -11477,7 +11479,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 err = "release_id required";
                 return false;
             }
-            g_chain_obs[rid] = f;
+            g_chain_obs.Put(rid, f);
             Digest48 id;
             if (Digest48::FromHex(rid, id, err)) {
                 // g_search_mu is already held. Campaign lock is taken second.

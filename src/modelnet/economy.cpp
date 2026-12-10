@@ -9,9 +9,60 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 
 namespace modelnet {
+
+std::optional<FundingObservation> LocalChainFundingObservations::Get(const std::string& release_id) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_observations.find(release_id);
+    if (it == m_observations.end()) return std::nullopt;
+    return it->second;
+}
+
+void LocalChainFundingObservations::Put(const std::string& release_id, const FundingObservation& observation)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations[release_id] = observation;
+}
+
+void LocalChainFundingObservations::Erase(const std::string& release_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations.erase(release_id);
+}
+
+void LocalChainFundingObservations::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations.clear();
+}
+
+bool ShouldForwardLocalChainFundingObservation(const UniValue& observation, bool wallet_restricted)
+{
+    if (wallet_restricted || !observation.isObject() ||
+        !observation["funding_source"].isStr() ||
+        observation["funding_source"].get_str() != "CHAIN_OBSERVATION" ||
+        !observation["confirmed_known"].isBool() || !observation["release_id"].isStr()) {
+        return false;
+    }
+    Digest48 release_id;
+    std::string err;
+    if (!Digest48::FromHex(observation["release_id"].get_str(), release_id, err) || release_id.IsNull()) {
+        return false;
+    }
+    // A negative local observation needs no fabricated confirmed amount. Its
+    // boolean false is the invalidation; the helper removes the old snapshot.
+    if (observation["confirmed_known"].isFalse()) return true;
+    if (!observation["confirmed_funded_atoms"].isNum()) return false;
+    try {
+        return observation["confirmed_funded_atoms"].getInt<int64_t>() >= 0;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 
 const char* ModelLifecycleName(ModelLifecycle s)
 {

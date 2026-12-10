@@ -317,10 +317,16 @@ RPCHelpMan ProxyOrLocal(const std::string& name, const std::string& help, std::v
                         }
                         modelnet::ApplyChainObservationJson(card, obs);
                         // The helper keeps one shared view. A wallet-restricted
-                        // caller saw only part of the wallets: do not store that.
+                        // caller saw only part of the wallets: do not store or
+                        // invalidate shared state from that partial observation.
+                        // An unrestricted negative local result must reach the
+                        // helper to invalidate its old positive snapshot when
+                        // the local join no longer observes confirmed funding.
+                        // Preserve confirmed_known=false; producing the chain
+                        // observation itself remains the wallet join's job.
                         std::string restriction;
-                        if (!GetWalletRestrictionFromJSONRPCRequest(request, restriction) &&
-                            obs.exists("confirmed_known") && obs["confirmed_known"].isTrue()) {
+                        if (modelnet::ShouldForwardLocalChainFundingObservation(
+                                obs, GetWalletRestrictionFromJSONRPCRequest(request, restriction))) {
                             UniValue ingest_params(UniValue::VARR);
                             ingest_params.push_back(obs);
                             UniValue ign;
