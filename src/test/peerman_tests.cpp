@@ -9235,7 +9235,7 @@ static void CheckGetMmAttestRefusalPolicy(
     const auto mark_failed = [&](bool failed) {
         LOCK(cs_main);
         index->nStatus = original_status | BLOCK_HAVE_DATA |
-                         (failed ? BLOCK_FAILED_VALID : 0);
+                         (failed ? uint32_t{BLOCK_FAILED_VALID} : uint32_t{0});
     };
     constexpr int strikes{node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER};
     const int burst{static_cast<int>(node::matmul_trusted::GETMMATTEST_INGRESS_BURST)};
@@ -9247,8 +9247,8 @@ static void CheckGetMmAttestRefusalPolicy(
         // signature. No success or inbound push clears debt.
         for (int i = 0; i < 13 * 60; ++i) {
             WITH_LOCK(cs_main, index->nStatus = original_status |
-                (i % 3 != 0 ? BLOCK_HAVE_DATA : 0) |
-                (i % 3 == 2 ? BLOCK_EXACT_REPLAY_VERIFIED : 0));
+                (i % 3 != 0 ? uint32_t{BLOCK_HAVE_DATA} : uint32_t{0}) |
+                (i % 3 == 2 ? uint32_t{BLOCK_EXACT_REPLAY_VERIFIED} : uint32_t{0}));
             advance(std::chrono::seconds{60});
             if (scenario == GetMmAttestPolicyScenario::PendingPollingClockRollback &&
                 i == burst - 1) {
