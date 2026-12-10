@@ -33,7 +33,7 @@ NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','ge
  'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
  'decodescript','decodepsbt','decoderawtransaction','createpsbt','finalizepsbt','sendrawtransaction','testmempoolaccept',
  'listwallets','getwalletinfo','getnewaddress','getaddressinfo','listunspent','listlockunspent','lockunspent','gettransaction','listtransactions',
- 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
+ 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
 
 class Host:
     def __init__(self,config_json,core_call,send):
@@ -52,7 +52,29 @@ class Host:
         master=keypath.read_bytes();require(len(master)==32,'VAULT_FORMAT','Wrong wrapping key length')
         self.vault=ForeignKeyVault(self.directory/'foreign-vault.json',master)
         if not self.vault.path.exists():self.vault.save()
-        self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet)
+        private_transport=self.config.get('private_transport')
+        self.private_recovery_offline=self.config.get('private_recovery_offline',False)
+        require(type(self.private_recovery_offline) is bool and (not self.private_recovery_offline or
+                (private_transport is not None and self.config.get('market_startup_mode')=='recovery')),
+                'PRIVATE_CONFIG','Offline private recovery requires explicit recovery-only startup')
+        self.private_migration=None
+        if private_transport is not None:
+            from .private_transport import PrivateRoutingPolicy
+            private_policy=PrivateRoutingPolicy(self.network,private_transport)
+            self.private_migration=private_policy.migration_preflight(self.journal)
+            if not self.private_recovery_offline and not self.private_migration['new_private_commitments_permitted']:
+                self.store.close()
+                raise SwapError('PRIVATE_MIGRATION_REQUIRED',
+                    'Active historical signatures or restricted settlement routes require original-profile completion or explicit offline recovery before private financial activation')
+            saved_identity=self.journal.setting('identity')
+            require(saved_identity is None or saved_identity==private_policy.local,
+                    'PRIVATE_IDENTITY','Private local identity differs from the existing durable wallet identity')
+            # Financial identity selection creates no treasury key or authority.
+            # Private financial signing uses the separately enrolled CryptoCore
+            # identity service; public discovery keeps its native wallet binding.
+            if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
+        self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
+                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline)
         native_asset=Asset('btx',self.network).id
         self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
                            network=self.network,confirmations=self.config.get('btx_confirmations',20))}
@@ -83,6 +105,7 @@ class Host:
                              clear_startup_error=self.clear_startup_error,
                              export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
                              client_version=self.config.get('client_version'),
+                             private_transport=private_transport,
                              startup_mode=self.config.get('market_startup_mode') or None,
                              directory_bootstrap=self.config.get('directory_bootstrap', True),
                              directory_url=directory_url,
@@ -222,6 +245,10 @@ class Host:
             require(len(params_json)<=65536,'RPC_REQUEST_LIMIT','Request too large')
             params=json.loads(params_json)
             result=self.app.rpc(Principal(principal,owner,wallet or self._wallet),method,params)
+            if self.app.private_transport is not None and method in {'getswapnetworkinfo','getswaphealth','getswapvalidationinfo','getswaprouteinfo'}:
+                result['private_recovery_offline']=self.private_recovery_offline
+                result['private_transport']=self.app.private_transport.info(self.app.peers)
+                result['private_migration']=self.app.private_transport.migration_preflight(self.journal)
             return json.dumps({'result':result},separators=(',',':'),allow_nan=False)
         except SwapError as e:return json.dumps({'error':e.as_dict()},separators=(',',':'))
         except (ValueError,KeyError,TypeError):return json.dumps({'error':{'code':'PARAMS','message':'Malformed request or local state'}})

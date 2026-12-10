@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:hsm-qualification:v1",
+  "title": "BTX CryptoCore HSM qualification transport object",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": "BTX/HsmQualification/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[ -~]+$"
+    },
+    "certificate_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "approved_service_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "module_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "module_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "provider_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "not": {
+        "enum": [
+          "default",
+          "base",
+          "fips"
+        ]
+      }
+    },
+    "provider_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "operating_environment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "key_uri": {
+      "type": "string",
+      "pattern": "^pkcs11:[^?]+$",
+      "maxLength": 4096
+    },
+    "public_key_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "algorithm": {
+      "enum": [
+        "ML-DSA-44",
+        "ML-DSA-87",
+        "SLH-DSA-SHAKE-128s"
+      ]
+    },
+    "signature_contexts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 255,
+        "pattern": "^[ -~]*$"
+      }
+    },
+    "approved_indicator_parameter": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "not_before_utc": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_utc": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "revocation_epoch": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_message_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16777216
+    },
+    "qualification_signature": {
+      "type": "string",
+      "contentEncoding": "base64"
+    },
+    "token_module_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "token_module_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "version",
+    "id",
+    "certificate_id",
+    "approved_service_reference",
+    "module_file",
+    "module_sha256",
+    "provider_name",
+    "provider_version",
+    "operating_environment",
+    "key_uri",
+    "public_key_sha384",
+    "algorithm",
+    "signature_contexts",
+    "approved_indicator_parameter",
+    "not_before_utc",
+    "expires_utc",
+    "revocation_epoch",
+    "max_message_bytes",
+    "qualification_signature"
+  ],
+  "dependentRequired": {
+    "token_module_file": [
+      "token_module_sha256"
+    ],
+    "token_module_sha256": [
+      "token_module_file"
+    ]
+  },
+  "$comment": "Signature is over encode_hsm_qualification(record), not the JSON bytes. Native verifier also enforces sorted contexts, exact URI grammar, printable ASCII record fields, interval <=86400 seconds, current time, current revocation epoch, module identity, operating environment, key pin and independent authority enrollment."
+}

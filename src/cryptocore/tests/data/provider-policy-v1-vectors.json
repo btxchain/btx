@@ -1,0 +1,46 @@
+[
+  {
+    "name": "minimal-policy",
+    "manifest": {
+      "version": 1,
+      "mode": "APPROVED",
+      "deployment_qualified": true,
+      "qualification_claim_file": "/etc/btx-cryptocore/qualified.json",
+      "qualification_claim_sha384": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "module_file": "/opt/btx-crypto/fips.so",
+      "module_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "provider_version": "3.5.9",
+      "approved_imports": {}
+    },
+    "sha384": "05d00dc267982109ba0a63e126240fc59384a2422c293f806bcf2488f639ec9231fea5ecb3ac510c12302277bb669fc9"
+  },
+  {
+    "name": "unicode-nesting-integer-canonicalization",
+    "manifest": {
+      "version": 1,
+      "mode": "APPROVED",
+      "deployment_qualified": true,
+      "qualification_claim_file": "/etc/btx-cryptocore/qualified.json",
+      "qualification_claim_sha384": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "module_file": "/opt/btx-crypto/fips.so",
+      "module_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "provider_version": "3.5.9",
+      "approved_imports": {},
+      "installation_note": "日本語 / UTF-8 \\ \" \n",
+      "nested": {
+        "qualification_claim_sha384": "included",
+        "limits": [
+          0,
+          1,
+          9223372036854775807
+        ],
+        "flags": [
+          true,
+          false,
+          null
+        ]
+      }
+    },
+    "sha384": "a69f1a9c492df9a5a4accebc3d53f24f7fa9e92d9dabcbef5e97f7aba418aacfe8a5333ef9dbabca0c97c12a46553486"
+  }
+]

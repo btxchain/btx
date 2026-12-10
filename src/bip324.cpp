@@ -65,7 +65,7 @@ void BIP324Cipher::Initialize(const EllSwiftPubKey& their_pubkey, bool initiator
     // Derive session id from shared secret.
     hkdf.Expand32("session_id", UCharCast(m_session_id.data()));
 
-    // BTX: retain an X25519-derived secret for an optional post-quantum hybrid rekey.
+    // BTX: retain an secp256k1 ElligatorSwift-derived secret for an optional post-quantum hybrid rekey.
     // Keeping this (rather than the raw ECDH secret) lets RekeyHybridPQ() mix in the
     // ML-KEM secret so the rekeyed channel depends on BOTH primitives, while not
     // retaining anything that by itself reveals the current session keys.
@@ -87,7 +87,7 @@ void BIP324Cipher::RekeyHybridPQ(Span<const std::byte> mlkem_secret) noexcept
     const auto& message_header = Params().MessageStart();
     std::string salt = std::string{"bitcoin_v2_hybrid_pq"} + std::string(std::begin(message_header), std::end(message_header));
 
-    // Combined keying material: retained X25519-derived secret || ML-KEM shared secret.
+    // Combined keying material: retained secp256k1 ElligatorSwift-derived secret || ML-KEM shared secret.
     // Security holds if EITHER primitive is unbroken.
     std::vector<std::byte> ikm;
     ikm.reserve(m_hybrid_rekey_secret.size() + mlkem_secret.size());
@@ -98,7 +98,7 @@ void BIP324Cipher::RekeyHybridPQ(Span<const std::byte> mlkem_secret) noexcept
     std::array<std::byte, 32> okm;
     // Re-derive all four ciphers with the same initiator/self_decrypt side mapping as
     // Initialize(). Session id and garbage terminators are intentionally left unchanged
-    // (the garbage exchange already completed under the X25519-only keys).
+    // (the garbage exchange already completed under the secp256k1 ElligatorSwift-only keys).
     const bool side = m_side;
     hkdf.Expand32("initiator_L", UCharCast(okm.data()));
     (side ? m_send_l_cipher : m_recv_l_cipher).emplace(okm, REKEY_INTERVAL);

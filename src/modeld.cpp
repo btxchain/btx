@@ -68,7 +68,8 @@ static void Usage()
         "  -modelnatpmp=0|1     map the PQ1 port with PCP/NAT-PMP (default 1)\n"
         "  -modelrpcsocket=<path> unix JSON-RPC socket\n"
         "  -modeltransport=pq1  only accepted value; anything else fail-closes\n"
-        "  -modeltlscert=<file>  self-signed ML-DSA certificate\n"
+        "  -modelcryptomanifest=<file>  explicit enrolled approved PQ1 and AES-GCM storage profile\n"
+        "  -modeltlscert=<file>  self-signed ML-DSA certificate (public PQ1 only)\n"
         "  -modeltlskey=<file>   matching private key\n"
         "  -modelpeer=<host:port>  model-plane bootstrap contact (repeatable)\n"
         "  -modelseednode=<host:port>  alias of -modelpeer\n"
@@ -198,6 +199,7 @@ int main(int argc, char* argv[])
         else if (auto v = take("-modeltransport"); !v.empty()) transport = v;
         else if (auto v = take("-modeltlscert"); !v.empty()) cfg.tls_cert = v.c_str();
         else if (auto v = take("-modeltlskey"); !v.empty()) cfg.tls_key = v.c_str();
+        else if (auto v = take("-modelcryptomanifest"); !v.empty()) cfg.crypto_manifest = v;
         else if (auto v = take("-modelpeer"); !v.empty()) cfg.peers.push_back(v);
         else if (auto v = take("-modelproxy"); !v.empty()) proxies.push_back(v);
         else if (auto v = take("-modelproxyrandomize"); !v.empty()) proxy_randomize = !(v == "0" || v == "false" || v == "off");

@@ -815,7 +815,7 @@ if(DEFINED ENV{LDFLAGS})
   deduplicate_flags(CMAKE_EXE_LINKER_FLAGS)
 endif()
 
-if(BUILD_TESTS)
+if(BUILD_TESTS OR BTX_CRYPTOCORE_TESTS)
   enable_testing()
 endif()
 

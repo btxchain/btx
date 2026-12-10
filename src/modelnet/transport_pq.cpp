@@ -5,6 +5,7 @@
 #include <modelnet/transport_pq.h>
 
 #include <modelnet/pq1_runtime.h>
+#include <modelnet/pq1_approved.h>
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -77,6 +78,17 @@ bool PinPq1SslCtx(void* ssl_ctx, std::string& err)
 Pq1Context::Pq1Context()
 {
     Pq1InitOpenSsl();
+#ifdef BTX_WITH_CRYPTOCORE
+    try {
+        m_runtime = SelectedPq1ApprovedRuntime();
+        if (m_runtime) {
+            m_provider = m_runtime->Provider();
+            m_ctx = m_runtime->AcquireContext();
+            m_ready = true;
+            return;
+        }
+    } catch (const std::exception& e) { m_error = e.what(); return; }
+#endif
     m_ctx = SSL_CTX_new(TLS_method());
     if (!m_ctx) {
         m_error = "SSL_CTX_new failed";
@@ -90,6 +102,72 @@ Pq1Context::Pq1Context()
     m_ready = true;
 }
 
+#ifdef BTX_WITH_CRYPTOCORE
+Pq1Context::Pq1Context(std::shared_ptr<Pq1ApprovedRuntime> runtime) : m_runtime(std::move(runtime))
+{
+    Pq1InitOpenSsl();
+    try {
+        if (!m_runtime) throw std::runtime_error("ModelNet runtime required");
+        m_provider = m_runtime->Provider();
+        m_ctx = m_runtime->AcquireContext();
+        m_ready = true;
+    } catch (const std::exception& e) { m_error = e.what(); }
+}
+Pq1Context::Pq1Context(std::shared_ptr<btx::cryptocore::Provider> provider)
+    : m_provider(std::move(provider))
+{
+    Pq1InitOpenSsl();
+    if (!m_provider) { m_error = "CryptoCore provider required"; return; }
+    try { m_provider->require_healthy(); }
+    catch (const std::exception& e) { m_error = e.what(); return; }
+    m_ctx = SSL_CTX_new_ex(m_provider->libctx(), m_provider->properties(), TLS_method());
+    if (!m_ctx) { m_error = "isolated SSL_CTX_new_ex failed"; return; }
+    if (!PinPq1SslCtx(m_ctx, m_error)) {
+        SSL_CTX_free(static_cast<SSL_CTX*>(m_ctx)); m_ctx = nullptr; return;
+    }
+    // This retains decentralized post-handshake pinning semantics. Private,
+    // organizational traffic uses CryptoCore TlsContext/TlsChannel with PKI and
+    // enrolled identity authorization; this overload makes no such claim.
+    m_ready = true;
+}
+#endif
+
+bool Pq1Context::EnrolledRuntime() const
+{
+#ifdef BTX_WITH_CRYPTOCORE
+    return static_cast<bool>(m_runtime);
+#else
+    return false;
+#endif
+}
+bool Pq1Context::ApprovedProvider() const
+{
+#ifdef BTX_WITH_CRYPTOCORE
+    return m_ready && m_runtime && m_runtime->Approved();
+#else
+    return false;
+#endif
+}
+std::string Pq1Context::CryptoProfile() const
+{
+    if (!m_ready) return "UNAVAILABLE";
+    if (!EnrolledRuntime()) return "BTX-PQ1-PUBLIC";
+    return ApprovedProvider() ? "BTX-PQ1-FIPS-V1" : "ENROLLED_PUBLIC_TEST";
+}
+
+bool Pq1Context::AuthorizeSession(void* ssl, const std::string& endpoint, std::string& err)
+{
+#ifdef BTX_WITH_CRYPTOCORE
+    if (m_runtime) {
+        try { m_runtime->Bind(ssl, endpoint); return true; }
+        catch (const std::exception& e) { err = e.what(); return false; }
+    }
+#else
+    (void)ssl; (void)endpoint; (void)err;
+#endif
+    return true;
+}
+
 Pq1Context::~Pq1Context()
 {
     if (m_ctx) SSL_CTX_free(static_cast<SSL_CTX*>(m_ctx));
@@ -97,6 +175,10 @@ Pq1Context::~Pq1Context()
 
 bool Pq1Context::LoadSelfSignedMlDsa(const std::string& cert_pem, const std::string& key_pem, std::string& err)
 {
+    if (EnrolledRuntime()) {
+        err = "enrolled ModelNet identity is selected exclusively by the authenticated manifest";
+        return false;
+    }
     if (!m_ctx) {
         err = "no ctx";
         return false;
@@ -109,7 +191,16 @@ bool Pq1Context::LoadSelfSignedMlDsa(const std::string& cert_pem, const std::str
         return false;
     }
     BIO* kbio = BIO_new_mem_buf(key_pem.data(), static_cast<int>(key_pem.size()));
-    EVP_PKEY* pkey = PEM_read_bio_PrivateKey(kbio, nullptr, nullptr, nullptr);
+    EVP_PKEY* pkey = nullptr;
+#ifdef BTX_WITH_CRYPTOCORE
+    if (m_provider) {
+        pkey = PEM_read_bio_PrivateKey_ex(kbio, nullptr, nullptr, nullptr,
+                                        m_provider->libctx(), m_provider->properties());
+    } else
+#endif
+    {
+        pkey = PEM_read_bio_PrivateKey(kbio, nullptr, nullptr, nullptr);
+    }
     BIO_free(kbio);
     if (!pkey) {
         X509_free(cert);

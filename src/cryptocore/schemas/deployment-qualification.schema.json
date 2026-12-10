@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/deployment-qualification.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "qualification_id",
+    "product",
+    "profile_id",
+    "certificate",
+    "provider_version",
+    "module_sha256",
+    "config_sha256",
+    "operating_environment",
+    "not_before_utc",
+    "expires_utc",
+    "status",
+    "scope",
+    "build_binding",
+    "release_manifest_sha384",
+    "release_counter",
+    "release_acceptance_file",
+    "release_acceptance_sha384",
+    "services"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "qualification_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "product": {
+      "const": "btx-cryptocore"
+    },
+    "profile_id": {
+      "const": "BTX-APPROVED-1"
+    },
+    "certificate": {
+      "const": "5586"
+    },
+    "provider_version": {
+      "const": "3.5.9"
+    },
+    "module_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "operating_environment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "not_before_utc": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "expires_utc": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "status": {
+      "enum": [
+        "QUALIFIED",
+        "REVOKED"
+      ]
+    },
+    "scope": {
+      "const": "provider-services"
+    },
+    "build_binding": {
+      "$ref": "build-binding.schema.json"
+    },
+    "release_manifest_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "release_counter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "release_acceptance_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "release_acceptance_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "services": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "$ref": "qualified-service.schema.json"
+      }
+    }
+  }
+}

@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/modelnet-runtime.schema.json",
+  "title": "BTX ModelNet explicit enrolled PQ1 runtime",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "network",
+    "certificate_file",
+    "private_key_file",
+    "trust_roots_file",
+    "tls_qualification_id",
+    "expected_peers",
+    "enrollment_snapshot",
+    "enrollment_state_file",
+    "enrollment_authority_checkpoint",
+    "enrollment_authority_uid"
+  ],
+  "properties": {
+    "profile": {
+      "enum": [
+        "BTX-PQ1-FIPS-V1",
+        "PUBLIC_TEST"
+      ]
+    },
+    "network": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "certificate_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "private_key_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "trust_roots_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "tls_qualification_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tls_qualification_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "tls_qualification_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "expected_peers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "transport-enrollment.schema.json"
+          },
+          {
+            "properties": {
+              "service": {
+                "const": "MODELNET"
+              },
+              "application": {
+                "const": "BTX-MODELNET"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "enrollment_snapshot": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_state_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_authority_checkpoint": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_authority_uid": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "qualified_release_secrets": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sha384",
+          "origin_ref",
+          "generation_qualified",
+          "expires_at"
+        ],
+        "properties": {
+          "sha384": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{96}$"
+          },
+          "origin_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "generation_qualified": {
+            "const": true
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "profile": {
+            "const": "BTX-PQ1-FIPS-V1"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "tls_qualification_file",
+          "tls_qualification_sha384",
+          "qualified_release_secrets"
+        ]
+      }
+    }
+  ]
+}

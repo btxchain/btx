@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/swapnet-private-endpoint.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode",
+    "ip",
+    "port",
+    "profile",
+    "certificate_file",
+    "private_key_file",
+    "trust_roots_file",
+    "tls_qualification_id",
+    "tls_qualification_file",
+    "tls_qualification_sha384",
+    "expected_peer",
+    "enrollment_snapshot",
+    "enrollment_state_file",
+    "enrollment_authority_checkpoint",
+    "enrollment_authority_uid"
+  ],
+  "properties": {
+    "mode": {
+      "enum": [
+        "connect",
+        "listen"
+      ]
+    },
+    "ip": {
+      "type": "string",
+      "format": "ipv4"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "profile": {
+      "enum": [
+        "BTX-PQ1-FIPS-V1",
+        "BTX-PQ1-HIGH-V1",
+        "PUBLIC_TEST"
+      ]
+    },
+    "certificate_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "private_key_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "trust_roots_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "tls_qualification_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "tls_qualification_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "tls_qualification_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "expected_peer": {
+      "allOf": [
+        {
+          "$ref": "transport-enrollment.schema.json"
+        },
+        {
+          "properties": {
+            "service": {
+              "const": "swapnet"
+            },
+            "application": {
+              "const": "BTX-SWAPNET-V1"
+            },
+            "revoked": {
+              "const": false
+            }
+          }
+        }
+      ]
+    },
+    "enrollment_snapshot": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_state_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_authority_checkpoint": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "enrollment_authority_uid": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    }
+  }
+}

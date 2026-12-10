@@ -659,6 +659,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-modeld=<path>", "Path to packaged btx-modeld. Alias of -modelhelper. Default: next to the running btxd / libexec/btx-modeld. A missing explicit path does not spawn a substitute.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelhelper=<path>", "Path to packaged btx-modeld. Default: next to the running btxd / libexec/btx-modeld.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modeldir=<dir>", "Isolated model store (default: <datadir>/modelnet). Never wallet/chainstate.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet PQ1 and versioned AES-GCM storage. Empty preserves public PQ1.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelbind=<ip:port>", "PQ1 peer listen address passed to the owned helper (default: 0.0.0.0:29447, or off with -listen=0). Empty/0/off = unix RPC only. This is not an unauthenticated model upload or inference API. The helper maps it with PCP/NAT-PMP only when -natpmp is on. Does not advertise NODE_MODEL_HOST.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorage=<size>", "Model payload budget: auto (packaged default), 0, or 80GiB. AUTO sizes against the model-store filesystem.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorageautocap=<size>", "AUTO hard cap (default: 512GiB).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -846,8 +847,8 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-onlynet=<net>", "Make automatic outbound connections only to network <net> (" + Join(GetNetworkNames(), ", ") + "). Inbound and manual connections are not affected by this option. It can be specified multiple times to allow multiple networks.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-v2transport", strprintf("Support v2 transport (default: %u)", DEFAULT_V2_TRANSPORT), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-v2onlyclearnet", strprintf("Disallow outbound v1 connections on IPV4/IPV6 (default: %u). Enable this option only if you really need it. Use -listen=0 to disable inbound connections since they can be unencrypted.", false), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
-    argsman.AddArg("-v2pqhybrid", strprintf("On v2 (BIP324) connections, advertise and use the post-quantum hybrid X25519+ML-KEM-768 key upgrade with peers that also support it (default: %u). Disabling makes this node behave as a stock-BIP324 v2 peer; peers that do support it still fall back gracefully.", true), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
-    argsman.AddArg("-v2pqonly", strprintf("Require the post-quantum hybrid X25519+ML-KEM-768 upgrade on every connection (default: %u). Peers that do not complete the hybrid handshake (legacy v2, or v1) are disconnected instead of served over an X25519-only/unencrypted link. The key derivation is unchanged (still hybrid); enable only once your peers support it, as it can partition you from non-upgraded nodes. Implies -v2pqhybrid.", false), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-v2pqhybrid", strprintf("On v2 (BIP324) connections, advertise and use the post-quantum hybrid secp256k1 ElligatorSwift+ML-KEM-768 key upgrade with peers that also support it (default: %u). Disabling makes this node behave as a stock-BIP324 v2 peer; peers that do support it still fall back gracefully.", true), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-v2pqonly", strprintf("Require the post-quantum hybrid secp256k1 ElligatorSwift+ML-KEM-768 upgrade on every connection (default: %u). Peers that do not complete the hybrid handshake (legacy v2, or v1) are disconnected instead of served over an secp256k1 ElligatorSwift-only/unencrypted link. The key derivation is unchanged (still hybrid); enable only once your peers support it, as it can partition you from non-upgraded nodes. Implies -v2pqhybrid.", false), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
     argsman.AddArg("-peerbloomfilters", strprintf("Support filtering of blocks and transactions with bloom filters (default: %s)", DEFAULT_PEERBLOOMFILTERS ? "1" : "localhost only"), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-peerblockfilters", strprintf("Serve compact block filters to peers per BIP 157 (default: %u)", DEFAULT_PEERBLOCKFILTERS), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-minsmilev2version=<n>", strprintf("Minimum peer protocol version required for SMILE v2 shielded transactions. "
@@ -1089,6 +1090,9 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-rpcpassword=<pw>", "Password for JSON-RPC connections. UNSAFE on the command line; process listings leak it. Prefer cookie authentication or hashed -rpcauth.", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::RPC);
     argsman.AddArg("-rpcport=<port>", strprintf("Listen for JSON-RPC connections on <port> (default: %u, testnet3: %u, testnet4: %u, signet: %u, regtest: %u, shieldedv2dev: %u)", defaultBaseParams->RPCPort(), testnetBaseParams->RPCPort(), testnet4BaseParams->RPCPort(), signetBaseParams->RPCPort(), regtestBaseParams->RPCPort(), shieldedv2devBaseParams->RPCPort()), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::RPC);
     argsman.AddArg("-rpcservertimeout=<n>", strprintf("Timeout during HTTP requests (default: %d)", DEFAULT_HTTP_SERVER_TIMEOUT), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::RPC);
+    argsman.AddArg("-walletcryptocoremanifest=<file>", "Explicit approved provider manifest for optional versioned wallet protection", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-walletcryptocoretest", "Allow an explicitly unqualified wallet provider on regtest only", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-custodynodeid=<hex>", "Operator-provisioned nonzero 32-byte lowercase hexadecimal identity for independently checked custody nodes (no consensus effect)", ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
     argsman.AddArg("-rpcthreads=<n>", strprintf("Set the number of threads to service RPC calls (default: %d). stop/uptime/getrpcinfo/help/getmemoryinfo run on one extra dedicated control thread so they complete if the ordinary workers are blocked.", DEFAULT_HTTP_THREADS), ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
     argsman.AddArg("-rpcuser=<user>", "Username for JSON-RPC connections", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::RPC);
     argsman.AddArg("-rpcwhitelist=<whitelist>", "Set a whitelist to filter incoming RPC calls for a specific user. The field <whitelist> comes in the format: <USERNAME>:<rpc 1>,<rpc 2>,...,<rpc n>. If multiple whitelists are set for a given user, they are set-intersected. See -rpcwhitelistdefault documentation for information on default whitelist behavior.", ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
@@ -1536,6 +1540,11 @@ bilingual_str MatMulRCNextBlockUnverifiableWarning(
 
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
+#ifndef BTX_WALLET_CRYPTOCORE
+    if (args.IsArgSet("-walletcryptocoremanifest")) return InitError(Untranslated("This build does not include optional CryptoCore wallet protection"));
+#endif
+    if (args.GetBoolArg("-walletcryptocoretest", false) && args.GetChainType() != ChainType::REGTEST)
+        return InitError(Untranslated("Unqualified CryptoCore wallet test mode is restricted to regtest"));
     const CChainParams& chainparams = Params();
     // ********************************************************* Step 2: parameter interactions
 
@@ -4454,6 +4463,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 #ifdef ENABLE_MODELNET
     if (args.GetBoolArg("-modelnet", true)) {
         modelnet::HelperLaunchConfig hcfg;
+        hcfg.crypto_manifest = args.GetArg("-modelcryptomanifest", "");
         hcfg.required = args.GetBoolArg("-modelnetrequired", false);
         hcfg.external_socket = args.IsArgSet("-modelrpcsocket");
         const std::string modeldir_arg = args.GetArg("-modeldir", "");

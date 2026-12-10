@@ -613,6 +613,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         if peer in candidates or len(candidates)<4:candidates[peer]=expires
 
     def _route(self,recipient,command,packet,hops=4,exclude=None):
+        if self.private_transport:return super()._route(recipient,command,packet,0,exclude)
         raw=dumps({'packet':packet,'hops':hops}).decode()
         key=digest('BTX/SWAPNET/ROUTE-ATTEMPT/1',packet)
         attempt=self.route_attempts.get(key,0);self.route_attempts[key]=attempt+1
@@ -664,6 +665,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
+        if self.private_transport:self.private_transport.ingress(peer,command,raw)
         if command in {'swdget','swdir','swrget','swref'}:
             if not self.directory_bootstrap:return
             self._on_directory(peer,command,raw);return
@@ -815,6 +817,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def rpc_requestpublicswapquote(self,ctx,provider,offer_id,tier=0):
         env=self.public.get(provider,hex32(offer_id),self.now());b=env['body']
+        self.coordinator.check_route(b['sell_asset'],b['buy_asset'])
         integer(tier,lo=0,hi=len(b['tiers'])-1);t=b['tiers'][tier]
         nonce=secrets.token_hex(32);identity=self.identity.address();now=self.now()
         rfq={'network':self.network,'requester':digest('BTX/SWAPNET/REQUESTER/2',{'identity':identity,'nonce':nonce}),
@@ -829,7 +832,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                        (rid,ctx.name,provider,dumps({'rfq':rfq,'offer':env,'tier':tier}),rfq['expires_at'],now))
         self._send_public_requests()
         return {'request_id':rid,'provider':provider,'expires_at':rfq['expires_at'],
-                'spending_authority':False,'privacy':'addressed request; relays may observe its contents'}
+                'spending_authority':False,'privacy':'enrolled direct PQ channel' if self.private_transport else 'addressed request; relays may observe its contents'}
 
     def _send_public_requests(self):
         now=self.now()
@@ -845,7 +848,9 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             # Directed routes are tried before bounded relay. The original RFQ
             # id remains stable so retries cannot allocate additional capacity.
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
-            if candidates and attempt<len(candidates):
+            if self.private_transport:
+                self._route(provider,'sworeq',packet,0)
+            elif candidates and attempt<len(candidates):
                 self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
             elif self.market_peers:
                 peers = sorted(self.market_peers)
@@ -897,6 +902,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         for entry in markets:
             exact_fields(entry,{'market','mandate_id','max_local_fee_atoms','refund_fee_atoms','claim_fee_atoms'})
             m=Market(**entry['market']);mid=hex32(entry['mandate_id'])
+            self.coordinator.check_route(m.sell_asset,m.buy_asset)
             self.coordinator._driver(m.sell_asset).ready();self.coordinator._driver(m.buy_asset).ready()
             with self.store.lock:r=self.store.db.execute('SELECT body,revoked FROM mandates WHERE id=?',(mid,)).fetchone()
             require(r and not r[1] and loads(r[0])['principal']==ctx.name and loads(r[0])['asset']==m.buy_asset,'MANDATE_SCOPE','Maker mandate scope mismatch')

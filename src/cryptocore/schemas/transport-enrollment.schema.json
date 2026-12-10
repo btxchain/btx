@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/transport-enrollment.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "organization",
+    "node",
+    "service",
+    "endpoint",
+    "application",
+    "spki_sha384_b64",
+    "credential_version",
+    "revocation_epoch",
+    "not_before",
+    "not_after",
+    "revoked"
+  ],
+  "properties": {
+    "organization": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "node": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "service": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "endpoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "application": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "spki_sha384_b64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{64}$"
+    },
+    "credential_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "revocation_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "not_before": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "not_after": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "revoked": {
+      "type": "boolean"
+    }
+  }
+}

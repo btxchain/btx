@@ -758,6 +758,8 @@ RPCHelpMan getexchangereadiness()
             UniValue o(UniValue::VOBJ);
             o.pushKV("profile", bcp1::PROFILE_ID);
             o.pushKV("custody_profile", "BCP/1");
+            o.pushKV("cryptocore_bcp1_slh_fips205", true);
+            o.pushKV("cryptocore_package_completion_is_chain_acceptance", false);
             o.pushKV("chain", bcp1::CHAIN_ID);
             o.pushKV("network", Params().GetChainTypeString());
             o.pushKV("walletname", pwallet->GetName());

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/release-entrypoint.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "kind",
+    "program",
+    "script",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "BTXCC-ENTRYPOINT-1"
+    },
+    "kind": {
+      "enum": [
+        "NATIVE",
+        "PYTHON_ISOLATED"
+      ]
+    },
+    "program": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._/-]+$",
+      "maxLength": 512
+    },
+    "script": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "arguments": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "string",
+        "maxLength": 4096
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "NATIVE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "script": {
+            "const": null
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "script": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._/-]+$"
+          }
+        }
+      }
+    }
+  ]
+}

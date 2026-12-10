@@ -525,7 +525,7 @@ private:
     static constexpr std::array<std::byte, 0> VERSION_CONTENTS = {};
 
     /** (BTX PQ) First byte of a non-empty version packet, advertising support for the hybrid
-     *  X25519 + ML-KEM-768 upgrade. A responder follows it with its 1184-byte ML-KEM public key; an
+     *  secp256k1 ElligatorSwift + ML-KEM-768 upgrade. A responder follows it with its 1184-byte ML-KEM public key; an
      *  initiator sends the flag byte alone. An empty version packet means "no PQ" (legacy peer). */
     static constexpr uint8_t PQ_VERSION_FLAG{0x01};
 
@@ -670,13 +670,13 @@ private:
     /** Encapsulate a V1Transport to fall back to. */
     V1Transport m_v1_fallback;
 
-    // BTX post-quantum (hybrid X25519 + ML-KEM-768) negotiation state.
+    // BTX post-quantum (hybrid secp256k1 ElligatorSwift + ML-KEM-768) negotiation state.
     /** Whether this build advertises the PQ hybrid upgrade (default true; kept as a field so the
      *  behaviour is easy to disable for tests/fuzzing without touching the wire logic). */
     const bool m_pq_capable;
     /** (-v2pqonly) Whether to REQUIRE the post-quantum hybrid on every connection: peers that do
-     *  not complete the X25519 + ML-KEM hybrid handshake (legacy v2, or v1) are disconnected rather
-     *  than served over an X25519-only / unencrypted link. Implies m_pq_capable. The key derivation
+     *  not complete the secp256k1 ElligatorSwift + ML-KEM hybrid handshake (legacy v2, or v1) are disconnected rather
+     *  than served over an secp256k1 ElligatorSwift-only / unencrypted link. Implies m_pq_capable. The key derivation
      *  is unchanged (still hybrid); this only refuses non-PQ peers. */
     const bool m_pq_only;
     /** (Responder only) our ephemeral ML-KEM-768 key pair, offered in the version packet and used
@@ -744,7 +744,7 @@ private:
      *  PQ-capable responder. */
     std::vector<std::byte> BuildVersionContents() const noexcept EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex);
     /** (BTX PQ, initiator) Encapsulate to the responder's ML-KEM public key, append the resulting
-     *  ciphertext as a packet (under the current X25519 cipher), then RekeyHybridPQ() both
+     *  ciphertext as a packet (under the current secp256k1 ElligatorSwift cipher), then RekeyHybridPQ() both
      *  directions and release held-back application packets. */
     void SendPQCiphertextAndRekey(const mlkem::PublicKey& their_pubkey) noexcept
         EXCLUSIVE_LOCKS_REQUIRED(m_recv_mutex, !m_send_mutex);

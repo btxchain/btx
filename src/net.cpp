@@ -1086,7 +1086,7 @@ void V2Transport::StartSendingHandshake() noexcept
 }
 
 namespace {
-/** (BTX PQ) Whether this node advertises and uses the hybrid X25519 + ML-KEM-768 upgrade on v2
+/** (BTX PQ) Whether this node advertises and uses the hybrid secp256k1 ElligatorSwift + ML-KEM-768 upgrade on v2
  *  connections. Hidden debug option, default on; disabling makes the transport behave as a stock
  *  BIP324 v2 peer (empty version packet, no ML-KEM material). Read once per transport construction. */
 bool V2TransportPQEnabled() noexcept
@@ -1344,7 +1344,7 @@ void V2Transport::SendPQCiphertextAndRekey(const mlkem::PublicKey& their_pubkey)
     const mlkem::EncapsResult enc = mlkem::Encaps(their_pubkey);
 
     LOCK(m_send_mutex);
-    // Append the ML-KEM ciphertext as a packet encrypted under the CURRENT (X25519) send cipher,
+    // Append the ML-KEM ciphertext as a packet encrypted under the CURRENT (secp256k1 ElligatorSwift) send cipher,
     // before rekeying. It is the initiator's second packet (after the version packet), so it carries
     // no AAD. Appending preserves any partially-sent handshake bytes already in the buffer; no
     // application packet can be present yet because m_pq_send_gated has held them back.
@@ -1358,7 +1358,7 @@ void V2Transport::SendPQCiphertextAndRekey(const mlkem::PublicKey& their_pubkey)
         /*ignore=*/false,
         /*output=*/MakeWritableByteSpan(m_send_buffer).last(add));
 
-    // Now rekey all four ciphers to the hybrid (X25519 + ML-KEM) keys; every subsequent packet in
+    // Now rekey all four ciphers to the hybrid (secp256k1 ElligatorSwift + ML-KEM) keys; every subsequent packet in
     // both directions uses them. Release held-back application packets.
     m_cipher.RekeyHybridPQ(MakeByteSpan(enc.ss));
     m_pq_send_gated = false;
@@ -1441,7 +1441,7 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                 if (peer_pq && m_initiating &&
                     m_recv_decode_buffer.size() == 1 + mlkem::PUBLICKEYBYTES) {
                     // Initiator: the responder offered its ML-KEM public key. Encapsulate to it,
-                    // send the ciphertext under the current X25519 cipher, and rekey both directions
+                    // send the ciphertext under the current secp256k1 ElligatorSwift cipher, and rekey both directions
                     // to the hybrid keys. This also releases held-back application packets.
                     mlkem::PublicKey their_pk;
                     std::copy(m_recv_decode_buffer.begin() + 1, m_recv_decode_buffer.end(),
@@ -1457,13 +1457,13 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                     // (still holding back our application packets) before entering the app phase.
                     SetReceiveState(RecvState::PQ_CT);
                 } else if (m_pq_only) {
-                    // -v2pqonly: refuse to fall back to an X25519-only session with a non-PQ peer.
+                    // -v2pqonly: refuse to fall back to an secp256k1 ElligatorSwift-only session with a non-PQ peer.
                     LogDebug(BCLog::NET, "v2 transport: rejecting non-post-quantum peer under -v2pqonly, peer=%d\n", m_nodeid);
                     return false;
                 } else {
                     // No mutual PQ support (legacy peer, or shapes did not match): behave exactly
                     // like stock BIP324. Release held-back application packets; channel stays
-                    // X25519-only.
+                    // secp256k1 ElligatorSwift-only.
                     LOCK(m_send_mutex);
                     m_pq_send_gated = false;
                     SetReceiveState(RecvState::APP);

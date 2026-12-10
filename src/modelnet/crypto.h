@@ -12,6 +12,9 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#ifdef BTX_WITH_CRYPTOCORE
+#include <btx/cryptocore/provider.hpp>
+#endif
 
 namespace modelnet {
 
@@ -53,6 +56,30 @@ bool WrapBtxEnc2(Span<const unsigned char> secret32, Span<const unsigned char> p
                  std::vector<unsigned char>& wrapped, std::string& err);
 bool UnwrapBtxEnc2(Span<const unsigned char> secret32, Span<const unsigned char> wrapped,
                     std::vector<unsigned char>& plaintext, std::string& err);
+
+/** Versioned application envelopes. Unknown/truncated encrypted versions are
+ * recognized as encrypted and fail closed; they never become plaintext. */
+bool LooksLikeReleaseEnvelope(Span<const unsigned char> bytes);
+bool LooksLikeBtxEnc3(Span<const unsigned char> bytes);
+bool ApprovedReleaseStorageSelected();
+bool WrapReleaseArtifact(Span<const unsigned char> secret32, Span<const unsigned char> plaintext,
+                         std::vector<unsigned char>& wrapped, std::string& err);
+bool UnwrapReleaseArtifact(Span<const unsigned char> secret32, Span<const unsigned char> wrapped,
+                           std::vector<unsigned char>& plaintext, std::string& err);
+#ifdef BTX_WITH_CRYPTOCORE
+// BTXENC3\0 || salt32 || plaintext_length_be64 || nonce12 || ciphertext || tag16.
+// The 48-byte header is authenticated. Each artifact uses a new random salt and
+// HKDF-SHA384 key; GCM nonce generation occurs inside the selected provider.
+bool WrapBtxEnc3(const btx::cryptocore::Provider&, Span<const unsigned char> secret32,
+                 Span<const unsigned char> plaintext, std::vector<unsigned char>& wrapped, std::string& err);
+bool UnwrapBtxEnc3(const btx::cryptocore::Provider&, Span<const unsigned char> secret32,
+                   Span<const unsigned char> wrapped, std::vector<unsigned char>& plaintext, std::string& err);
+// Explicit recovery conversion. Authenticates the old object first, emits only
+// ciphertext, verifies the new object, and never changes the source or key seed.
+bool MigrateBtxEnc2To3(const btx::cryptocore::Provider&, Span<const unsigned char> secret32,
+                       Span<const unsigned char> old_wrapped, std::vector<unsigned char>& new_wrapped,
+                       std::string& err);
+#endif
 
 } // namespace modelnet
 

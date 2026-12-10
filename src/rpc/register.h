@@ -18,6 +18,7 @@ void RegisterMiningRPCCommands(CRPCTable &tableRPC);
 void RegisterMatMulTrustedRPCCommands(CRPCTable&);
 void RegisterComputeRPCCommands(CRPCTable&);
 void RegisterNodeRPCCommands(CRPCTable&);
+void RegisterCustodyRPCCommands(CRPCTable&);
 void RegisterResourceGovernorRPCCommands(CRPCTable&);
 void RegisterNetRPCCommands(CRPCTable&);
 void RegisterOutputScriptRPCCommands(CRPCTable&);
@@ -40,6 +41,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
     RegisterMatMulTrustedRPCCommands(t);
     RegisterComputeRPCCommands(t);
     RegisterNodeRPCCommands(t);
+    RegisterCustodyRPCCommands(t);
     RegisterResourceGovernorRPCCommands(t);
     RegisterNetRPCCommands(t);
     RegisterOutputScriptRPCCommands(t);

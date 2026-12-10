@@ -17,6 +17,7 @@ from .marketmaker import Maker,Market
 from .quote import Quote
 from .policy import SafetyPolicy
 from .errors import require,SwapError
+from .private_transport import PrivateRoutingPolicy
 
 VERSION='2.0.0'
 NEW_METHODS={
@@ -30,7 +31,14 @@ PACKET_COMMANDS={'rfq':'swrfq','quote':'swquote','decline':'swquote','proposal':
                  'funded':'swreceipt','cancel':'swterms','ack':'swreceipt'}
 
 class NativeIdentity:
-    def __init__(self,network,journal,rpc,wallet):self.network,self.journal,self.rpc,self.wallet=network,journal,rpc,wallet
+    def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False):
+        self.network,self.journal,self.rpc,self.wallet=network,journal,rpc,wallet
+        self.private,self.offline_recovery=private,offline_recovery
+    @staticmethod
+    def private_financial_message(message):
+        return type(message) is str and message.partition(':')[0] in {
+            'BTX/SWAPNET/ENVELOPE/2','BTX/SWAPNET/PUBLIC-RFQ/1','BTX/SWAPNET/QUOTE/1',
+            'BTX/SWAPNET/AGREEMENT/1','BTX/SWAPNET/SETTLEMENT-RECEIPT/1'}
     def peek(self):return self.journal.setting('identity')
     def address(self):
         address=self.peek()
@@ -38,15 +46,55 @@ class NativeIdentity:
             address=self.wallet('getnewaddress','swapnet-provider-identity','p2mr')
             self.journal.set_setting('identity',address)
         return address
-    def sign(self,message):return self.wallet('signmessage',self.address(),message)
+    def sign(self,message):
+        if self.private and self.private_financial_message(message):
+            require(not self.offline_recovery,'PRIVATE_SIGNER_UNAVAILABLE','Offline recovery cannot create financial application signatures')
+            signature=self.rpc('_swapnet_private_sign',message)
+            require(type(signature) is str and signature.startswith('BTXCCSIG1:'),
+                    'PRIVATE_SIGNATURE','Qualified private signer returned an invalid profile')
+            return signature
+        return self.wallet('signmessage',self.address(),message)
     def verify(self,address,signature,message):
-        try:return self.rpc('verifymessage',address,signature,message) is True
+        try:
+            if self.private and self.private_financial_message(message):
+                if type(signature) is str and signature.startswith('BTXCCSIG1:'):
+                    return self.rpc('_swapnet_private_verify',address,signature,message) is True
+                # Only explicit offline recovery can read legacy financial
+                # evidence. Its runtime blocks new trades and financial I/O.
+                if not self.offline_recovery:return False
+            return self.rpc('verifymessage',address,signature,message) is True
         except SwapError:return False
+
+    def verify_evidence(self,address,signature,message):
+        # Read-only receipt review. This method is never the live network or
+        # coordinator verifier, and its result cannot authorize a commitment.
+        require(self.private_financial_message(message),'EVIDENCE_DOMAIN','Unsupported historical signature domain')
+        require(type(signature) is str and len(signature)<=16384,'SIGNATURE','Invalid evidence signature')
+        if signature.startswith('BTXCCSIG1:'):
+            try:
+                report=self.rpc('_swapnet_private_verify_evidence',address,signature,message)
+                require(type(report) is dict and report.get('authorization') is False and
+                        report.get('historical_only') is True,'EVIDENCE_PROFILE','Historical verifier response rejected')
+                return report
+            except SwapError:
+                return {'verified':False,'authorization':False,'historical_only':True,
+                        'signature_profile':'BTX-SWAPNET-SIG1','trusted_signing_time':False,
+                        'credential_current':False,'assurance':'archived key or verification service unavailable'}
+        try:valid=self.rpc('verifymessage',address,signature,message) is True
+        except SwapError:valid=False
+        return {'verified':valid,'authorization':False,'historical_only':True,
+                'signature_profile':'HISTORICAL_NATIVE_UNQUALIFIED','trusted_signing_time':False,
+                'credential_current':False,'approved_verification_service':False,
+                'original_signing_service_qualified':False,
+                'assurance':'native historical signature integrity; no approved-service or organizational-authority claim'}
 
 class Application:
     def __init__(self,store,network,identity,vault,drivers,send,*,clock=None,policy=None,configure_asset=None,
-                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None):
+                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None,private_transport=None):
         self.store,self.network,self.identity,self.vault,self.drivers,self.send=store,hex32(network),identity,vault,drivers,send
+        self.private_transport = PrivateRoutingPolicy(self.network, private_transport) if private_transport is not None else None
+        if self.private_transport:
+            self.send = lambda peer, command, raw: self.private_transport.send(send, peer, command, raw)
         self.now=clock or (lambda:int(time.time()));self.journal=Journal(store);self.authority=Authority(store,self.journal,self.now)
         self.routes={};self.peers=set();self.relay_seen=OrderedDict();self.packet_errors=0
         self.recent_packet_errors=[];self.last_tick_error=None
@@ -56,7 +104,8 @@ class Application:
         # It is only reported, so an unusable value is dropped instead of stopping the runtime.
         self.client_version=client_version if type(client_version) is str and 0<len(client_version)<=128 else None
         self.service=Service(store,network,identity.verify,clock=self.now,enqueue=lambda *args:None)
-        self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy)
+        self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy,
+                                     route_guard=self.private_transport.require_settlement if self.private_transport else None)
         self.maker=None;self._last_advertisement=0;self._last_maintenance=0
     def note_packet_error(self,code,message):
         self.packet_errors+=1
@@ -94,6 +143,23 @@ class Application:
         self.peers.discard(peer);self.routes={k:v for k,v in self.routes.items() if v[0]!=peer}
     def emit(self,recipient,kind,sid,payload):
         require(kind in PACKET_COMMANDS,'MESSAGE_KIND','Unknown packet kind');hex32(sid)
+        if self.private_transport and getattr(self.identity,'offline_recovery',False):
+            # Offline recovery advances only existing authorized local-chain
+            # obligations. It cannot manufacture new financial signatures/ACKs.
+            # Already queued signed messages remain in the durable journal.
+            return None
+        if self.private_transport:
+            try:_,original=self.journal.load(sid)
+            except SwapError as error:
+                if error.code!='NOT_FOUND':raise
+            else:
+                signatures=[original.get('quote',{}).get('signature')]+list(original.get('signatures',{}).values())
+                if any(type(sig) is not str or not sig.startswith('BTXCCSIG1:') for sig in signatures):
+                    # A previously terminal historical session can reopen after
+                    # reorg. Keep its original grant/recovery, but never wrap its
+                    # old terms in an automatically upgraded financial signature.
+                    self.last_tick_error='PRIVATE_MIGRATION_REQUIRED'
+                    return None
         now=self.now();sender=self.identity.address()
         body={'version':2,'network':self.network,'sender':sender,'recipient':recipient,'kind':kind,'swap_id':sid,
               'sequence':self.journal.next_sequence(sender),'issued_at':now,'expires_at':now+600,'payload':payload}
@@ -114,6 +180,12 @@ class Application:
         require(self.identity.verify(b['sender'],packet['signature'],message) is True,'BAD_SIGNATURE','Packet signature rejected')
         return b
     def _route(self,recipient,command,packet,hops=4,exclude=None):
+        if self.private_transport:
+            raw=dumps({'packet':packet,'hops':0}).decode()
+            sent=False
+            for peer in self.private_transport.targets(recipient,self.peers,exclude):
+                sent=bool(self.send(peer,command,raw)) or sent
+            return sent
         raw=dumps({'packet':packet,'hops':hops}).decode();route=self.routes.get(recipient)
         if recipient!='*' and route and route[1]>self.now() and route[0] in self.peers and route[0]!=exclude:
             return bool(self.send(route[0],command,raw))
@@ -123,6 +195,7 @@ class Application:
         return any([bool(self.send(p,command,raw)) for p in targets])
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
+        if self.private_transport:self.private_transport.ingress(peer,command,raw)
         if command=='swget':
             q=loads(raw);exact_fields(q,{'after','limit'});integer(q['limit'],lo=1,hi=32)
             result=self.service.catalog.search(self.now(),after=q['after'],limit=q['limit'])
@@ -276,6 +349,7 @@ class Application:
         Asset.parse(sell_asset);Asset.parse(buy_asset);atoms(sell_atoms,positive=True)
         require(sell_asset!=buy_asset,'PAIR','Different assets required')
         require('btx' in {Asset.parse(sell_asset).family,Asset.parse(buy_asset).family},'PAIR','Native BTX leg required')
+        self.coordinator.check_route(sell_asset,buy_asset)
         nonce=hex32(nonce or secrets.token_hex(32));identity=self.identity.address();now=self.now()
         b={'network':self.network,'requester':digest('BTX/SWAPNET/REQUESTER/2',{'identity':identity,'nonce':nonce}),
            'sell_asset':sell_asset,'buy_asset':buy_asset,'sell_atoms':sell_atoms,'nonce':nonce,'issued_at':now,'expires_at':now+120}
@@ -287,6 +361,7 @@ class Application:
         self.emit('*','rfq',rid,{'request_id':rid,'rfq':b})
         return {'request_id':rid,'requester':b['requester'],'expires_at':now+120,'peers':len(self.peers)}
     def _quote_within_mandate(self,policy,q,requester):
+        self.coordinator.check_route(q.sell_asset,q.buy_asset)
         pay=atoms(q.buy_atoms)-atoms(q.maker_fee_atoms)
         require(pay>0,'NET_AMOUNT','Fees consume received amount')
         reverse=Quote(q.network,requester,digest('BTX/SWAPNET/MAKER/2',{'quote':q.id}),q.nonce,q.sequence,
@@ -344,7 +419,8 @@ class Application:
                 'fabricated_liquidity':False,'discovery':'active' if self.peers else 'awaiting_compatible_peer'}
     def rpc_getswaprouteinfo(self,ctx):
         return {'routes':[{'identity':k,'next_peer':v[0],'expires_at':v[1]} for k,v in sorted(self.routes.items())],
-                'max_hops':4,'settlement_messages_signed':True,'preimages_on_peer_transport':False}
+                'max_hops':0 if self.private_transport else 4,'settlement_messages_signed':True,'preimages_on_peer_transport':False,
+                'private_transport':self.private_transport.info(self.peers) if self.private_transport else {'required':False}}
     def rpc_setswapmarket(self,ctx,market,mandate_id,max_local_fee_atoms,refund_fee_atoms,claim_fee_atoms,enabled=True):
         self.authority.owner(ctx);m=Market(**market);self.identity.address()
         require(type(enabled) is bool,'PARAMS','enabled must be boolean')
@@ -353,6 +429,7 @@ class Application:
         for fee in (max_local_fee_atoms,refund_fee_atoms,claim_fee_atoms):atoms(fee,positive=True)
         require(atoms(refund_fee_atoms)<=atoms(max_local_fee_atoms),'FEE_CAP','Refund exceeds outgoing fee authorization')
         if enabled:
+            self.coordinator.check_route(m.sell_asset,m.buy_asset)
             self.coordinator._driver(m.sell_asset).ready()
             self.coordinator._driver(m.buy_asset).ready()
             self.coordinator.check_funding_budget(m.buy_asset,max_local_fee_atoms,refund_fee_atoms)

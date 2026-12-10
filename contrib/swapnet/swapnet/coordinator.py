@@ -20,10 +20,10 @@ from .terms import Agreement,LegTerms
 TERMINAL={'complete','refunded','cancelled','rejected'}
 
 class Coordinator:
-    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None):
+    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None):
         self.journal,self.authority,self.drivers,self.identity,self.vault,self.emit=journal,authority,drivers,identity,vault,emit
         self.now=clock or (lambda:int(time.time()));self.policy=policy or SafetyPolicy();self._cursor='';self._terminal_cursor=''
-        self._terminal_due=0;self._retry={}
+        self._terminal_due=0;self._retry={};self.route_guard=route_guard
     def _driver(self,asset):
         require(asset in self.drivers,'ASSET_UNAVAILABLE','No qualified local chain driver for this asset')
         return self.drivers[asset]
@@ -31,7 +31,10 @@ class Coordinator:
         # Only drivers that reserve the refund allowance out of the funding budget check it.
         guard=getattr(self.drivers.get(asset),'check_funding_budget',None)
         if guard is not None:guard(max_local_fee_atoms,refund_fee_atoms)
+    def check_route(self,*assets):
+        if self.route_guard is not None:self.route_guard(*assets)
     def check_finality(self,*assets):
+        self.check_route(*assets)
         # Claims and refunds on an EVM leg are seen at the finalized tag. A lag
         # near the settlement margin lets a deadline pass before they are seen.
         limit=self.policy.max_evm_finality_lag_seconds
@@ -134,6 +137,7 @@ class Coordinator:
     def _retry_proposal(self,sid,s,requested=None):
         if s['role']!='initiator' or s['stage']!='proposed':return
         p=s['proposal'];now=self.now()
+        self.check_route(p['quote']['quote']['sell_asset'],p['quote']['quote']['buy_asset'])
         if self.journal.has_proposal(sid,s['peer'],p,now):return
         require(not self.journal.setting('restored_session:'+sid,False) and not s.get('recovery_facts'),
                 'RECOVERY_READ_ONLY','Restored initial intent requires separate recovery')
@@ -245,6 +249,7 @@ class Coordinator:
         require(agr.initiator==self.identity.address() and agr.responder==sender,'AGREEMENT_BINDING','Wrong counterparties')
         require(agr.nonce==p['nonce'] and agr.long_leg.hashlock==p['hashlock'],'AGREEMENT_BINDING','Secret/nonce changed')
         la,lb=agr.long_leg,agr.short_leg
+        self.check_route(la.asset,lb.asset)
         require((la.refund_key,la.refund_payout,lb.claim_key,lb.payout)==
                 (p['long_refund_key'],p['long_refund_payout'],p['short_claim_key'],p['short_claim_payout']),
                 'PAYOUT_CHANGED','Counterparty changed initiator-controlled keys or payouts')
@@ -269,6 +274,7 @@ class Coordinator:
         agr=Agreement.parse(s['agreement']);require(body['agreement_id']==agr.id,'AGREEMENT_BINDING','Wrong commit')
         agr.verify(Quote.parse(s['quote']['quote']),body['signatures'],self.identity.verify)
         if s['stage']!='offered':return
+        self.check_route(agr.long_leg.asset,agr.short_leg.asset)
         s.update(signatures=body['signatures'],stage='committed',updated_at=self.now())
         s['grant_id']=self._grant(sid,s,agr);self._save(sid,s,rev)
     def _grant(self,sid,s,agr):

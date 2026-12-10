@@ -166,6 +166,7 @@ std::vector<std::string> BuildHelperArgv(const HelperLaunchConfig& launch)
     if (cfg.relay) argv.push_back("-modelrelay");
     if (!cfg.pwc_chain.empty()) argv.push_back("-pwcchain=" + cfg.pwc_chain);
     if (!cfg.qualification_file.empty()) argv.push_back("-computequalificationfile=" + cfg.qualification_file);
+    if (!cfg.crypto_manifest.empty()) argv.push_back("-modelcryptomanifest=" + cfg.crypto_manifest);
     if (cfg.host_mode == HostMode::AUTO) argv.push_back("-modelhost=auto");
     else if (cfg.host_mode == HostMode::ON) argv.push_back("-modelhost=1");
     return argv;

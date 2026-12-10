@@ -9,6 +9,18 @@ Transport::Transport(std::string network, bool enabled): m_network(std::move(net
 bool Transport::KnownCommand(const std::string& c) {
     return c=="swhello"||c=="swget"||c=="swprov"||c=="swrfq"||c=="swquote"||c=="swterms"||c=="swreceipt"||c=="swcap"||c=="swoget"||c=="swopage"||c=="swoffer"||c=="sworeq"||c=="swdget"||c=="swdir"||c=="swrget"||c=="swref";
 }
+bool Transport::PublicDiscoveryCommand(const std::string& c) {
+    return c=="swhello"||c=="swget"||c=="swprov"||c=="swoget"||c=="swopage"||c=="swoffer"||c=="swdget"||c=="swdir"||c=="swrget"||c=="swref";
+}
+void Transport::SetPrivateRequired(bool required) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_private_required=required;
+    if (required) {
+        auto clean=[](auto& q) { q.erase(std::remove_if(q.begin(),q.end(),[](const Frame& f){return !PublicDiscoveryCommand(f.command);}),q.end()); };
+        clean(m_in);clean(m_out);
+        for (auto& [id,p]:m_peers) p.queued=std::count_if(m_in.begin(),m_in.end(),[id](const Frame& f){return f.peer==id;});
+    }
+}
 void Transport::SetEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(m_mutex);m_enabled=enabled;
     if (!enabled) {
@@ -56,6 +68,7 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
     auto fail=[this](){++m_rejected;return false;};
     auto it=m_peers.find(id);
     if (!m_enabled||it==m_peers.end()||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME)return fail();
+    if (m_private_required && !PublicDiscoveryCommand(command)) return fail();
     auto& p=it->second;
     // Clock rollback earns no credit. Charge before parsing or allocating a queue slot.
     const auto elapsed=std::max<std::int64_t>(0,now-p.last_ms);
@@ -83,6 +96,7 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
 bool Transport::Send(PeerId id,const std::string& command,const std::string& payload) {
     std::lock_guard<std::mutex> lock(m_mutex);auto it=m_peers.find(id);
     if (!m_enabled||it==m_peers.end()||!it->second.admitted||command=="swhello"||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME||m_out.size()>=MAX_QUEUE)return false;
+    if (m_private_required && !PublicDiscoveryCommand(command)) return false;
     // The application relays only end-to-end authenticated bounded envelopes.
     if(std::count_if(m_out.begin(),m_out.end(),[id](const Frame& f){return f.peer==id;})>=32)return false;
     // The shared budget serves every peer: spend it only on a frame this peer's queue accepts.

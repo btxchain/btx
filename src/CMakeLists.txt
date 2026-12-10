@@ -554,6 +554,10 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
+option(BTX_WITH_CRYPTOCORE "Build optional CryptoCore services (approved deployment is separately qualified)" OFF)
+if(BTX_WITH_CRYPTOCORE)
+  add_subdirectory(cryptocore)
+endif()
 add_subdirectory(crypto)
 add_subdirectory(util)
 if(WITH_MULTIPROCESS)
@@ -2067,6 +2071,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/compute.cpp
   rpc/net.cpp
   rpc/node.cpp
+  rpc/custody.cpp
   rpc/resource_governor.cpp
   rpc/output_script.cpp
   rpc/rawtransaction.cpp
@@ -2090,6 +2095,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   $<$<TARGET_EXISTS:bitcoin_wallet>:wallet/init.cpp>
   $<$<NOT:$<TARGET_EXISTS:bitcoin_wallet>>:dummywallet.cpp>
 )
+if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+  target_compile_definitions(bitcoin_node PRIVATE BTX_WALLET_CRYPTOCORE=1)
+endif()
 target_link_libraries(bitcoin_node
   PUBLIC
     bitcoin_common

@@ -109,6 +109,7 @@ EXTENDED_SCRIPTS = [
 
 BASE_SCRIPTS = [
     # SWAPNET-FUNCTIONAL-TEST
+    "feature_cryptocore_optional.py",
     "feature_swapnet.py",
     "feature_swapnet_market.py --descriptors",
     "rpc_swapnet_principal.py --descriptors",
@@ -721,6 +722,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_shielded_c002_sunset_lifecycle.py',
     'wallet_shielded_exact_exit_search_limit.py',
     'wallet_c002_slh_mempool_boundary.py',
+    'wallet_bcp1_slh_height.py --descriptors',
     'wallet_shielded_velocity_cap.py',
     'mining_shielded_exit_velocity_template.py',
     'wallet_shielded_rpc_surface.py',

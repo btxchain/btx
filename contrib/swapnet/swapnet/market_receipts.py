@@ -46,13 +46,62 @@ def verify_receipt(app,receipt):
     require(b['issued_at']<=app.now()+60,'RECEIPT_TIME','Receipt is future-dated')
     require(type(receipt['signature']) is str and len(receipt['signature'])<=16384,
             'SIGNATURE','Invalid receipt signature')
-    require(app.identity.verify(b['exporter'],receipt['signature'],message(b)) is True,
+    # Historical signature validity and live execution authorization are
+    # different predicates. Receipt inspection must remain possible after a
+    # credential expires/revokes or a public session is moved to private mode.
+    # This verifier is deliberately scoped to this read-only evidence path;
+    # coordinator/packet admission still use identity.verify and current trust.
+    signatures=[]
+    def verify_evidence(role,address,signature,value):
+        historical=getattr(app.identity,'verify_evidence',None)
+        if historical is not None:
+            evidence=historical(address,signature,value)
+            require(type(evidence) is dict and evidence.get('authorization') is False
+                    and evidence.get('historical_only') is True,
+                    'EVIDENCE_SCOPE','Historical verifier must not assert execution authorization')
+            valid=evidence.get('verified') is True
+            profile=evidence.get('signature_profile')
+            require(type(profile) is str and 0<len(profile)<=96,
+                    'EVIDENCE_PROFILE','Historical verification profile is missing')
+            require(evidence.get('credential_current') is None or type(evidence['credential_current']) is bool,
+                    'EVIDENCE_PROFILE','Invalid credential-current evidence')
+        else:
+            valid=app.identity.verify(address,signature,value) is True
+            evidence={'signature_profile':'APPLICATION_VERIFIER_UNQUALIFIED',
+                      'credential_current':None,
+                      'assurance':'Application signature verifier; no validated-module or credential-status assertion'}
+        if not valid:return False
+        # Copy only public, bounded provenance. Never echo provider documents,
+        # key material or arbitrary verifier fields into a portable receipt view.
+        result={'role':role,'identity':address,'verified':True,
+                'signature_profile':evidence['signature_profile'],
+                'credential_current':evidence.get('credential_current'),
+                'authorization':False,'historical_only':True}
+        for name in ('key_id','key_sha384','algorithm','organization','enrollment_proof_sha384','assurance'):
+            if name in evidence:
+                require(type(evidence[name]) is str and len(evidence[name])<=1024,
+                        'EVIDENCE_PROFILE','Invalid historical provenance text')
+                result[name]=evidence[name]
+        for name in ('credential_version','enrollment_epoch','revocation_epoch','credential_not_before',
+                     'credential_not_after','not_before','not_after'):
+            if name in evidence:result[name]=integer(evidence[name])
+        if 'approved_verification_service' in evidence:
+            require(type(evidence['approved_verification_service']) is bool,
+                    'EVIDENCE_PROFILE','Invalid verification-service classification')
+            result['approved_verification_service']=evidence['approved_verification_service']
+        result['original_signing_service_qualified']=False
+        result['trusted_signing_time']=False
+        signatures.append(result)
+        return True
+    require(verify_evidence('receipt',b['exporter'],receipt['signature'],message(b)),
             'BAD_SIGNATURE','Receipt signature rejected')
     q=Quote.parse(b['quote']['quote'])
-    require(app.identity.verify(q.provider,b['quote']['signature'],q.signing_message) is True,
+    require(verify_evidence('quote',q.provider,b['quote']['signature'],q.signing_message),
             'BAD_SIGNATURE','Original quote signature rejected')
     agreement=Agreement.parse(b['agreement'])
-    agreement.verify(q,b['signatures'],app.identity.verify)
+    agreement.verify(q,b['signatures'],lambda address,signature,value:
+        verify_evidence('agreement_initiator' if address==agreement.initiator else 'agreement_responder',
+                        address,signature,value))
     require(b['swap_id']==digest('BTX/SWAPNET/SWAP/2',{'quote_id':q.id,'initiator':agreement.initiator}),
             'RECEIPT_BINDING','Receipt swap identifier differs from agreement')
     results={}
@@ -75,6 +124,12 @@ def verify_receipt(app,receipt):
                                 for leg in results.values())
     has_evm=any(str(x.get('asset','')).startswith('evm:') for x in results.values())
     return {'receipt_signature_verified':True,'bilateral_terms_verified':True,
+            'signature_evidence':signatures,
+            'historical_evidence_only':True,'authorizes_financial_action':False,
+            # Receipt issue times are signed assertions, not trusted timestamp
+            # evidence. A valid old key signature does not prove that it was
+            # created before a compromise, expiry, or revocation.
+            'trusted_signing_time_verified':False,
             'independently_claimed_htlcs':independently_claimed,
             # Chain observations establish the contract spends, not the receiving wallet's credit.
             'wallet_delivery_verified':False,

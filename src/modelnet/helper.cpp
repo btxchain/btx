@@ -1769,7 +1769,7 @@ int ListenUnix(fs::path& path, std::string& err)
     ::unlink(p.c_str());
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
-        err = "unix socket";
+        err = std::string("unix socket: ") + std::strerror(errno);
         return -1;
     }
     sockaddr_un addr{};
@@ -2105,8 +2105,9 @@ struct Pq1Session {
             try_err = pinerr.empty() ? "no peer certificate" : pinerr;
             return HandshakeResult::NEXT;
         }
+        if (!ctx.AuthorizeSession(ssl, pin_key, err)) return HandshakeResult::FAIL;
         if (authorize_peer && !authorize_peer(host, port, pin.Hex(), err)) return HandshakeResult::FAIL;
-        if (!pinfile.empty() && !CheckOrStorePin(pinfile, pin_key, pin, pinerr)) {
+        if (!ctx.EnrolledRuntime() && !pinfile.empty() && !CheckOrStorePin(pinfile, pin_key, pin, pinerr)) {
             err = pinerr.empty() ? "peer cert pin mismatch (TOFU)" : pinerr;
             return HandshakeResult::FAIL;
         }
@@ -2247,6 +2248,7 @@ struct Pq1Session {
             if (WholeFileStreamShouldFallBack(expected_size, body_got, elapsed_ms(), PQ1_TRANSFER_MS)) {
                 return give_up();
             }
+            if (!Pq1AuthorizeIo(ssl, err)) return fail_close(err);
             const int n = SSL_read(ssl, buf, sizeof(buf));
             if (n > 0) {
                 if (header_end == std::string::npos) {
@@ -3149,7 +3151,7 @@ bool ServedPrefixIsCiphertext(ModelCatalog& cat, const CatalogEntry& entry)
     uint64_t file_size = 0;
     std::string err;
     if (!cat.GetVerifiedPiece(entry.artifact_id, 0, 0, bytes, proof, file_size, err)) return false;
-    return LooksLikeBtxEnc2(Span<const unsigned char>{bytes.data(), bytes.size()});
+    return LooksLikeReleaseEnvelope(Span<const unsigned char>{bytes.data(), bytes.size()});
 }
 
 /** downloadable_now=false withholds the plaintext bytes. A distinct ciphertext object may stay seeded. */
@@ -7534,6 +7536,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("error", pq.Ready() ? "" : pq.Error());
         result.pushKV("openssl", OpenSSL_version(OPENSSL_VERSION));
         result.pushKV("transport", "pq1");
+        result.pushKV("cryptographic_profile", pq.CryptoProfile());
+        result.pushKV("organization_enrollment_required", pq.EnrolledRuntime());
+        result.pushKV("approved_provider_selected", pq.ApprovedProvider());
+        result.pushKV("new_release_encryption", pq.EnrolledRuntime() ? "BTXENC3_AES_256_GCM" : "BTXENC2_XCHACHA20_POLY1305");
+        result.pushKV("legacy_release_conversion_required", pq.EnrolledRuntime());
         result.pushKV("quic", false);
         result.pushKV("evaluated_transport", [] {
             UniValue o(UniValue::VOBJ);
@@ -9976,9 +9983,15 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 err = "could not read the model to encrypt it" + (rerr.empty() ? std::string{} : ": " + rerr);
                 return false;
             }
-            if (!LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
+            if (LooksLikeReleaseEnvelope(Span<const unsigned char>{plain.data(), plain.size()}) &&
+                ApprovedReleaseStorageSelected() && !LooksLikeBtxEnc3({plain.data(), plain.size()})) {
+                err_code = "CRYPTO_PROFILE";
+                err = "legacy encrypted artifacts require explicit authenticated conversion before a new approved release";
+                return false;
+            }
+            if (!LooksLikeReleaseEnvelope(Span<const unsigned char>{plain.data(), plain.size()})) {
                 std::vector<unsigned char> wrapped;
-                if (WrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
+                if (WrapReleaseArtifact(Span<const unsigned char>{secret->data(), secret->size()},
                                  Span<const unsigned char>{plain.data(), plain.size()}, wrapped, rerr)) {
                     // A directory of its own per call: the two helper RPC workers
                     // can run createmodelrelease at once, and a shared file let
@@ -10381,9 +10394,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 std::vector<unsigned char> wrapped;
                 std::string uerr;
                 const bool read{ReadCatalogBytes(cat, local, wrapped, uerr)};
-                if (read && LooksLikeBtxEnc2(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
+                if (read && LooksLikeReleaseEnvelope(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
                     std::vector<unsigned char> plain;
-                    if (UnwrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
+                    if (UnwrapReleaseArtifact(Span<const unsigned char>{secret->data(), secret->size()},
                                        Span<const unsigned char>{wrapped.data(), wrapped.size()}, plain, uerr)) {
                         const fs::path tmp_dir = NewHelperTempDir(cat, "tmp-unlock-");
                         const fs::path tmp = tmp_dir / "tmp-unlock.safetensors";
@@ -11649,7 +11662,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (found_cipher || (have_camp && cat.Find(camp.model_id, local))) {
                 std::vector<unsigned char> bytes;
                 const bool read = ReadCatalogBytes(cat, local, bytes, err);
-                if (read && LooksLikeBtxEnc2(Span<const unsigned char>{bytes.data(), bytes.size()})) {
+                if (read && LooksLikeReleaseEnvelope(Span<const unsigned char>{bytes.data(), bytes.size()})) {
                     result.pushKV("status", "local");
                     result.pushKV("verified_ciphertext", true);
                     result.pushKV("plaintext_unavailable", true);
@@ -11983,6 +11996,8 @@ bool EnsureMlDsaTlsFiles(const fs::path& cert, const fs::path& key, std::string&
 
 bool LoadPq1Identity(Pq1Context& pq, const fs::path& modeldir, std::string& err)
 {
+    if (!pq.Ready()) { err = pq.Error(); return false; }
+    if (pq.EnrolledRuntime()) return true;
     const fs::path cert = modeldir / "tls" / "cert.pem";
     const fs::path key = modeldir / "tls" / "key.pem";
     if (!EnsureMlDsaTlsFiles(cert, key, err)) return false;
@@ -13313,6 +13328,12 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
         close(cfd);
         return;
     }
+    if (!pq.AuthorizeSession(ssl, "", err)) {
+        CountUnauthAndBump(netgroup);
+        SSL_free(ssl);
+        close(cfd);
+        return;
+    }
     (void)pinfile;
     // Inbound TOFU must not be keyed by IPv4 netgroup: every researcher
     // behind one NAT would collide and the server would close after
@@ -13345,6 +13366,7 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
         ++requests;
         NativeRequest nreq;
         NativeResponse nresp;
+        if (!Pq1AuthorizeIo(ssl, err)) break;
         if (!ParseHttpRequest(raw, nreq, err)) {
             nresp.status = 400;
             nresp.body = JsonError("BAD_HTTP", err);
@@ -13397,6 +13419,7 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
             }
             if (!stream_ok || sent != nresp.stream_file_size) break;
         }
+        if (nresp.splice_tcp && pq.EnrolledRuntime()) break;
         if (nresp.splice_tcp && !nresp.splice_host.empty() && nresp.splice_port) {
             int dfd = -1;
             addrinfo hints{};
@@ -13949,6 +13972,18 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     cfg.public_host_reachable = false;
     RefreshAutoStorage(cfg, nullptr);
 
+    std::string crypto_error;
+    if (!ConfigurePq1CryptoRuntime(cfg.crypto_manifest, crypto_error)) {
+        std::cerr << "model subsystem fail-closed: " << crypto_error << "\n";
+        return 2;
+    }
+    if (!cfg.crypto_manifest.empty()) {
+        // Enrolled endpoints never leak private catalogue activity into public
+        // discovery or accept a public TCP relay as an authenticated route.
+        cfg.relay = false;
+        cfg.follow_peers = false;
+        cfg.lan_discovery = false;
+    }
     Pq1Context pq;
     if (!pq.Ready()) {
         std::cerr << "model subsystem fail-closed: strict PQ1 unavailable: " << pq.Error() << "\n";
@@ -13956,16 +13991,18 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         return 2;
     }
     std::string err;
-    if (!EnsureMlDsaTlsFiles(cfg.tls_cert, cfg.tls_key, err)) {
-        std::cerr << "model subsystem fail-closed: " << err << "\n";
-        return 2;
-    }
-    std::ifstream cf(cfg.tls_cert), kf(cfg.tls_key);
-    const std::string cert_pem((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
-    const std::string key_pem((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
-    if (!pq.LoadSelfSignedMlDsa(cert_pem, key_pem, err)) {
-        std::cerr << "model subsystem fail-closed: " << err << "\n";
-        return 2;
+    if (!pq.EnrolledRuntime()) {
+        if (!EnsureMlDsaTlsFiles(cfg.tls_cert, cfg.tls_key, err)) {
+            std::cerr << "model subsystem fail-closed: " << err << "\n";
+            return 2;
+        }
+        std::ifstream cf(cfg.tls_cert), kf(cfg.tls_key);
+        const std::string cert_pem((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        const std::string key_pem((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
+        if (!pq.LoadSelfSignedMlDsa(cert_pem, key_pem, err)) {
+            std::cerr << "model subsystem fail-closed: " << err << "\n";
+            return 2;
+        }
     }
 
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);

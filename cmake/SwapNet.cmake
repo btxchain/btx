@@ -24,6 +24,14 @@ target_include_directories(btx_swapnet_engine PRIVATE "${PROJECT_SOURCE_DIR}/src
 target_link_libraries(btx_swapnet_engine PUBLIC Python3::Python)
 target_compile_features(btx_swapnet_engine PUBLIC cxx_std_20)
 set_target_properties(btx_swapnet_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+  target_sources(btx_swapnet_engine PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_router.cpp"
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_config.cpp"
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_identity.cpp")
+  target_link_libraries(btx_swapnet_engine PUBLIC btx_cryptocore univalue)
+  target_compile_definitions(btx_swapnet_engine PUBLIC BTX_SWAPNET_CRYPTOCORE=1)
+endif()
 target_sources(bitcoin_node PRIVATE
   "${PROJECT_SOURCE_DIR}/src/swapnet/node.cpp"
   "${PROJECT_SOURCE_DIR}/src/rpc/swapnet.cpp")

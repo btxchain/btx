@@ -7,6 +7,7 @@
 #include <modelnet/crypto.h>
 #include <modelnet/session_gate.h>
 #include <modelnet/transport_pq.h>
+#include <modelnet/pq1_approved.h>
 #include <univalue.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
@@ -234,6 +235,7 @@ bool SslHandshake(void* ssl_void, int fd, bool accept, int timeout_ms, std::atom
 bool SslWriteAll(void* ssl_void, int fd, const std::string& data, int timeout_ms, std::atomic<bool>* stop, std::string& err)
 {
     auto* ssl = static_cast<SSL*>(ssl_void);
+    if (!Pq1AuthorizeIo(ssl, err)) return false;
     // Keep max_send_fragment=512 from handshake. Do not enable PARTIAL_WRITE:
     // that made SSL_write return after one 512-byte record (thousands of
     // syscalls per 4 MiB piece). Without it OpenSSL emits many records into
@@ -244,6 +246,7 @@ bool SslWriteAll(void* ssl_void, int fd, const std::string& data, int timeout_ms
     size_t off = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (off < data.size()) {
+        if (!Pq1AuthorizeIo(ssl, err)) return false;
         if (stop && stop->load()) {
             err = "stopped";
             return false;
@@ -274,6 +277,8 @@ std::string SslReadHttp(void* ssl_void, int fd, size_t cap, int timeout_ms, std:
         if (err && err->empty()) *err = e;
     };
     while (out.size() < cap) {
+        std::string authorization_error;
+        if (!Pq1AuthorizeIo(ssl, authorization_error)) { set_err(authorization_error); return {}; }
         if (stop && stop->load()) {
             set_err("stopped");
             break;
@@ -581,6 +586,28 @@ void Pq1InitOpenSsl()
 {
     Pq1SanitizeOpenSslEnv();
     OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr);
+}
+
+bool ConfigurePq1CryptoRuntime(const std::string& manifest_file, std::string& err)
+{
+    Pq1InitOpenSsl();
+#ifdef BTX_WITH_CRYPTOCORE
+    try { SelectPq1ApprovedRuntime(manifest_file); return true; }
+    catch (const std::exception& e) { err = e.what(); return false; }
+#else
+    if (!manifest_file.empty()) { err = "this public build does not include approved ModelNet services"; return false; }
+    return true;
+#endif
+}
+
+bool Pq1AuthorizeIo(void* ssl, std::string& err)
+{
+#ifdef BTX_WITH_CRYPTOCORE
+    return Pq1ApprovedRuntime::AuthorizeIo(ssl, err);
+#else
+    (void)ssl; (void)err;
+    return true;
+#endif
 }
 
 bool Pq1OpenSslEnvIsClean()

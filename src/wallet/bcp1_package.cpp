@@ -152,7 +152,13 @@ bool VerifyInputSig(const Input& in, const uint256& digest, std::string& error)
         return false;
     }
     const CPQPubKey pk(*in.algo, in.pubkey);
-    if (!pk.Verify(digest, raw)) {
+    // Package completeness is not chain acceptance. Current FIPS 205 and historical
+    // encodings are both recognized here; the unchanged consensus interpreter
+    // decides which is valid at the candidate block height. Never feed an OpenSSL
+    // verifier into block validation or rewrite historical signatures.
+    const bool valid = (*in.algo == PQAlgorithm::SLH_DSA_128S && pk.Verify(digest, raw, true)) ||
+                       pk.Verify(digest, raw, false);
+    if (!valid) {
         error = ERR_CORRUPT_SIGNATURE;
         return false;
     }
@@ -679,6 +685,23 @@ bool FillCanonicalDigests(Package& pkg, std::string& error)
     for (const Input& in : pkg.inputs) prevouts.push_back(PrevoutOf(in));
     for (size_t i = 0; i < pkg.inputs.size(); ++i) {
         Input& in = pkg.inputs[i];
+        // Watch-only PSBT providers can supply the committed leaf/control path
+        // without a BIP32 key-origin map. Recover the public signing identity
+        // from that already-validated single-checksig leaf, never by guessing
+        // the algorithm or matching an arbitrary substring. This affects local
+        // package metadata only; the canonical sighash and consensus rules are
+        // unchanged. Explicitly supplied conflicting key metadata is rejected.
+        PQAlgorithm leaf_algo;
+        std::vector<unsigned char> leaf_pubkey;
+        if (ExtractP2MRChecksigPubkey(in.p2mr->leaf_script, leaf_algo, leaf_pubkey) &&
+            BuildP2MRScript(leaf_algo, leaf_pubkey) == in.p2mr->leaf_script) {
+            if (!in.pubkey.empty() && (in.pubkey != leaf_pubkey || (in.algo && *in.algo != leaf_algo))) {
+                error = ERR_CORRUPT_SIGNATURE;
+                return false;
+            }
+            in.pubkey = std::move(leaf_pubkey);
+            in.algo = leaf_algo;
+        }
         const auto digest = ComputeInputDigest(pkg.unsigned_tx, prevouts, static_cast<uint32_t>(i),
                                                in.p2mr->leaf_script, in.p2mr->leaf_version, pkg.sighash);
         if (!digest) {
