@@ -146,7 +146,7 @@ class BlockDataCopier:
             self.outsz = 0
 
         (blkDate, blkTS) = get_blk_dt(blk_hdr)
-        if self.timestampSplit and (blkDate > self.lastDate):
+        if not self.fileOutput and self.timestampSplit and (blkDate > self.lastDate):
             print("New month " + blkDate.strftime("%Y-%m") + " @ " + self.hash_str)
             self.lastDate = blkDate
             if self.outF:

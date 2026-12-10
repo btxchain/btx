@@ -2,6 +2,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Check bootstrap export completion using two synthetic block records."""
 
+import calendar
 import hashlib
 from pathlib import Path
 import struct
@@ -11,8 +12,8 @@ import tempfile
 import unittest
 
 
-def record(nonce):
-    header = bytes(76) + struct.pack("<I", nonce)
+def record(nonce, timestamp=0):
+    header = bytes(68) + struct.pack("<III", timestamp, 0, nonce)
     payload = header + b"payload"
     digest = hashlib.sha256(hashlib.sha256(header).digest()).digest()[::-1].hex()
     return digest, bytes.fromhex("fabfb5da") + struct.pack("<I", len(payload)) + payload
@@ -55,6 +56,50 @@ class LinearizeDataTest(unittest.TestCase):
                     self.assertFalse(output.exists())
                 else:
                     self.assertEqual(output.read_bytes(), expected_output)
+
+
+    def test_monthly_split_preserves_single_file(self):
+        january = calendar.timegm((2026, 1, 15, 12, 0, 0))
+        february = calendar.timegm((2026, 2, 15, 12, 0, 0))
+        first_hash, first = record(1, january)
+        second_hash, second = record(2, february)
+        cases = (
+            ("plain single file", "output_file=bootstrap.dat\nmax_out_sz=110", False),
+            ("monthly option with single file", "output_file=bootstrap.dat\nsplit_timestamp=1", False),
+            ("monthly directory", "output=export\nsplit_timestamp=1", True),
+            ("size-limited directory", "output=export\nmax_out_sz=110", True),
+        )
+        for name, output_options, directory_mode in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / "blk00000.dat").write_bytes(first + second)
+                (work / "hashes").write_text(f"{first_hash}\n{second_hash}\n", encoding="ascii")
+                (work / "export").mkdir()
+                (work / "export.cfg").write_text(
+                    f"genesis={first_hash}\nnetmagic=fabfb5da\nblock_header_sz=80\n"
+                    f"input={work}\nhashlist=hashes\n{output_options}\n", encoding="ascii",
+                )
+                script = Path(__file__).resolve().with_name("linearize-data.py")
+                run = subprocess.run(
+                    [sys.executable, script, "export.cfg"],
+                    cwd=work, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout.splitlines()[-1], "Done (2 blocks written)")
+                self.assertEqual(run.stderr, "")
+                if directory_mode:
+                    files = sorted((work / "export").iterdir())
+                    self.assertEqual([path.name for path in files], ["blk00000.dat", "blk00001.dat"])
+                    expected = [first, second]
+                else:
+                    files = [work / "bootstrap.dat"]
+                    expected = [first + second]
+                actual = [path.read_bytes() for path in files]
+                print(f"{name}: exit={run.returncode}; {run.stdout.splitlines()[-1]}; "
+                      f"bytes={[len(data) for data in actual]}; "
+                      f"january_present={any(first in data for data in actual)}; "
+                      f"february_present={any(second in data for data in actual)}")
+                self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":
