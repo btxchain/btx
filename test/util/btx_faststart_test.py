@@ -646,6 +646,11 @@ class BTXFaststartTest(unittest.TestCase):
             ("initial-stalled", False, 1, ["readiness"], "initial"),
             ("launch-stalled", False, 1, ["readiness", "launch", "readiness"], "startup"),
             ("attach-ready", True, 0, ["readiness", "load", "chainstates", "chainstates"], None),
+            ("attach-warming", True, 4,
+             ["readiness", "readiness", "load", "chainstates", "chainstates"], None),
+            ("automatic-warming", False, 4,
+             ["readiness", "readiness", "load", "chainstates", "chainstates"], None),
+            ("automatic-still-warming", False, 1, ["readiness", "readiness"], "startup"),
             ("launch-ready-after-retry", False, 4,
              ["readiness", "launch", "readiness", "readiness", "load", "chainstates", "chainstates"], None),
         )
@@ -678,6 +683,8 @@ class BTXFaststartTest(unittest.TestCase):
                     "    count = calls.count('readiness')\n"
                     "    if mode.startswith('launch') and count == 0: sys.exit(1)\n"
                     "    if mode == 'launch-ready-after-retry' and count == 1: sys.exit(1)\n"
+                    "    if mode.endswith('-warming') and (count == 0 or mode == 'automatic-still-warming'):\n"
+                    "        sys.exit(28)\n"
                     "    if mode.endswith('stalled'): time.sleep(2.5)\n"
                     "    print(0)\n"
                     "elif 'loadtxoutset' in sys.argv:\n"

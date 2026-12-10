@@ -389,19 +389,19 @@ def verify_operator_trusted_pin(cli_cmd: list[str], pubkeys: list[str], threshol
     )
 
 
-def rpc_is_ready(cli_cmd: list[str], timeout: float) -> bool:
+def rpc_readiness_status(cli_cmd: list[str], timeout: float) -> int:
     proc = subprocess.run(
         [*cli_cmd, "getblockcount"], stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, text=True, timeout=timeout,
     )
-    return proc.returncode == 0
+    return proc.returncode
 
 
-def wait_for_rpc_ready(cli_cmd: list[str], timeout_secs: int) -> None:
+def wait_for_rpc_ready(cli_cmd: list[str], timeout_secs: float) -> None:
     deadline = time.monotonic() + timeout_secs
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            if rpc_is_ready(cli_cmd, remaining) and time.monotonic() < deadline:
+            if rpc_readiness_status(cli_cmd, remaining) == 0 and time.monotonic() < deadline:
                 return
         except subprocess.TimeoutExpired:
             break
@@ -894,13 +894,17 @@ def main(argv: list[str]) -> int:
     )
     daemon = daemon_cmd(args.btxd, datadir, conf_path, args.chain, list(args.daemon_arg))
 
+    readiness_started = time.monotonic()
     try:
         # Try the existing node once even when the caller opted out of waiting after launch.
-        ready = rpc_is_ready(cli_cmd, max(1, args.rpc_wait_secs))
+        rpc_status = rpc_readiness_status(cli_cmd, max(1, args.rpc_wait_secs))
     except subprocess.TimeoutExpired:
         # A stalled RPC connection does not establish that the node is stopped.
         raise TimeoutError("Timed out checking whether btxd RPC is ready") from None
-    if not ready:
+    if rpc_status == 28:  # btx-cli returns the absolute RPC_IN_WARMUP code (-28).
+        remaining = args.rpc_wait_secs - (time.monotonic() - readiness_started)
+        wait_for_rpc_ready(cli_cmd, remaining)
+    elif rpc_status != 0:
         if args.no_start_daemon:
             raise RuntimeError("RPC is not ready and --no-start-daemon was provided")
         print(f"starting daemon with preset '{args.preset}'")
