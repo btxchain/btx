@@ -37,7 +37,7 @@ cleanup() {
       sleep 1
     fi
   fi
-  rm -rf "$WORKDIR" /tmp/test_runner_* 2>/dev/null || true
+  rm -rf "$WORKDIR" 2>/dev/null || true
   exit "$rc"
 }
 trap cleanup EXIT
