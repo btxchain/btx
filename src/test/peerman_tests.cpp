@@ -34,6 +34,7 @@
 #include <test/util/net.h>
 #include <test/util/setup_common.h>
 #include <util/readwritefile.h>
+#include <util/time.h>
 #include <validation.h>
 
 extern "C" {
@@ -9082,6 +9083,325 @@ BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
     observer.fPauseSend = false;
     (void)connman.ProcessMessagesOnce(observer);
     BOOST_CHECK(HasQueuedMessageType(observer, NetMsgType::MMATTEST));
+}
+
+enum class GetMmAttestPolicyScenario {
+    PendingPolling,
+    PendingPollingClockRollback,
+    PendingFlood,
+    UnknownFlood,
+    NotServingFlood,
+    FailedDebt,
+    PreActivation,
+    ServeReset,
+    InboundDoesNotRefill,
+};
+
+// Exercise the real wire handlers and BanMan, not a copy of refusal policy.
+// A synthetic HAVE_DATA bit below selects the held-body branch without
+// invoking a GPU: GETMMATTEST never reads that pending body from disk.
+static void CheckGetMmAttestRefusalPolicy(
+    node::NodeContext& node, GetMmAttestPolicyScenario scenario,
+    ServiceFlags role = NODE_NONE)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    struct RestoreTestClocks {
+        const std::chrono::seconds wall{GetMockTime()};
+        RestoreTestClocks()
+        {
+            MockableSteadyClock::SetMockTime(MockableSteadyClock::INITIAL_MOCK_TIME);
+        }
+        ~RestoreTestClocks()
+        {
+            SetMockTime(wall);
+            MockableSteadyClock::ClearMockTime();
+        }
+    } restore_clocks;
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(node);
+    CKey signer;
+    signer.MakeNewKey(/*fCompressed=*/true);
+    matmul::trusted::StoreConfig config;
+    config.chain_id = uint256::FromHex(std::string(64, '1')).value();
+    config.replay_authority_context =
+        uint256::FromHex(std::string(64, '2')).value();
+    config.trusted_signers = {signer.GetPubKey()};
+    config.threshold = 1;
+    config.local_signer = signer;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/false,
+        /*serve=*/scenario != GetMmAttestPolicyScenario::NotServingFlood,
+        std::chrono::milliseconds{50}, error));
+    struct ResetSigner {
+        ~ResetSigner() { node::matmul_trusted::ResetForTest(); }
+    } reset_signer;
+
+    auto& connman{static_cast<ConnmanTestMsg&>(*node.connman)};
+    PeerManager& peerman{*node.peerman};
+    ChainstateManager& chainman{*node.chainman};
+    Consensus::Params& consensus{
+        const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    const CBlockIndex* tip{WITH_LOCK(cs_main, return chainman.ActiveTip())};
+    BOOST_REQUIRE(tip != nullptr);
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+    ActivateRcAtTip(consensus, *tip);
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+    // The shared fixture retains failed unconnected headers between calls.
+    // Give each scenario/role a distinct child, so the four-role regression
+    // cannot accidentally re-submit the prior role's neutralized header.
+    const int64_t role_offset{role == NODE_MATMUL_TRUSTED_MIRROR ? 1 :
+                              role == NODE_MATMUL_ATTESTATION_ARCHIVE ? 2 :
+                              role == NODE_MATMUL_CONSENSUS ? 3 : 0};
+    const int64_t extra_time{10 + 4 * static_cast<int64_t>(scenario) + role_offset};
+    CBlock child{MineTipChild(node, *tip, extra_time)};
+    const uint256 child_hash{child.GetHash()};
+    BlockValidationState header_state;
+    BOOST_REQUIRE_MESSAGE(chainman.ProcessNewBlockHeaders(
+        {{child.GetBlockHeader()}}, /*min_pow_checked=*/true, header_state),
+        header_state.ToString());
+    CBlockIndex* index{WITH_LOCK(cs_main,
+        return chainman.m_blockman.LookupBlockIndex(child_hash))};
+    BOOST_REQUIRE(index != nullptr);
+    const auto original_status{index->nStatus};
+    BOOST_REQUIRE(!(original_status & BLOCK_FAILED_MASK));
+    BOOST_REQUIRE(!(original_status & BLOCK_EXACT_REPLAY_VERIFIED));
+    BOOST_REQUIRE(!chainman.ActiveChain().Contains(index));
+    struct RestoreIndex {
+        ChainstateManager& chainman;
+        CBlockIndex& index;
+        uint32_t status;
+        ~RestoreIndex()
+        {
+            LOCK(cs_main);
+            index.nStatus = status;
+            NeutralizeUnconnectedHeaders(chainman);
+        }
+    } restore_index{chainman, *index, original_status};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | role)};
+    CNode requester{/*id=*/1302, /*sock=*/nullptr,
+                    CAddress{PeermanPublicService(), NODE_NETWORK},
+                    /*nKeyedNetGroupIn=*/0x1302, /*nLocalHostNonceIn=*/0,
+                    CAddress{}, /*addrNameIn=*/"attestation-policy-requester",
+                    ConnectionType::INBOUND, /*inbound_onion=*/false,
+                    /*network_key=*/0};
+    BOOST_REQUIRE(!requester.addr.IsLocal());
+    BOOST_REQUIRE(!requester.HasPermission(NetPermissionFlags::NoBan));
+    connman.Handshake(requester, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(requester);
+    connman.FlushSendBuffer(requester);
+    struct FinalizeRequester {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        BanMan& banman;
+        CNode& peer;
+        ~FinalizeRequester()
+        {
+            peerman.FinalizeNode(peer);
+            connman.RemoveTestNode(peer);
+            banman.Unban(peer.addr);
+        }
+    } finalize{connman, peerman, *node.banman, requester};
+    const auto advance = [](std::chrono::seconds interval) {
+        SetMockTime(GetTime<std::chrono::seconds>() + interval);
+        MockableSteadyClock::SetMockTime(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                MockableSteadyClock::now().time_since_epoch()) + interval);
+    };
+    int request_number{0};
+    const auto ask = [&](const uint256& hash) {
+        connman.FlushSendBuffer(requester);
+        requester.fPauseSend = false;
+        // Alternating encodings must spend the same ingress allowance.
+        const char* command{request_number++ % 2 == 0
+                                ? NetMsgType::GETMMATTEST
+                                : NetMsgType::GETMMATPQ};
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            requester, NetMsg::Make(command, hash)));
+        requester.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(requester);
+    };
+    const auto no_answer = [&] {
+        BOOST_CHECK(!HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+        BOOST_CHECK(!HasQueuedMessageType(requester, NetMsgType::MMATTESTPQ));
+    };
+    const auto connected = [&] {
+        BOOST_REQUIRE(!requester.fDisconnect);
+        BOOST_REQUIRE(!node.banman->IsBanned(requester.addr));
+    };
+    const auto mark_failed = [&](bool failed) {
+        LOCK(cs_main);
+        index->nStatus = original_status | BLOCK_HAVE_DATA |
+                         (failed ? BLOCK_FAILED_VALID : 0);
+    };
+    constexpr int strikes{node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER};
+    const int burst{static_cast<int>(node::matmul_trusted::GETMMATTEST_INGRESS_BURST)};
+
+    if (scenario == GetMmAttestPolicyScenario::PendingPolling ||
+        scenario == GetMmAttestPolicyScenario::PendingPollingClockRollback) {
+        // Simulate 13 hours of one request/minute through header-only, held-
+        // body, and exact-but-not-connected states. None authorizes a new
+        // signature. No success or inbound push clears debt.
+        for (int i = 0; i < 13 * 60; ++i) {
+            WITH_LOCK(cs_main, index->nStatus = original_status |
+                (i % 3 != 0 ? BLOCK_HAVE_DATA : 0) |
+                (i % 3 == 2 ? BLOCK_EXACT_REPLAY_VERIFIED : 0));
+            advance(std::chrono::seconds{60});
+            if (scenario == GetMmAttestPolicyScenario::PendingPollingClockRollback &&
+                i == burst - 1) {
+                // A two-hour wall-clock correction must not freeze ingress
+                // refills: continued normal polls use steady elapsed time.
+                SetMockTime(GetTime<std::chrono::seconds>() - std::chrono::hours{2});
+            }
+            ask(child_hash);
+            no_answer();
+            connected();
+        }
+        return;
+    }
+
+    if (scenario == GetMmAttestPolicyScenario::PendingFlood ||
+        scenario == GetMmAttestPolicyScenario::UnknownFlood ||
+        scenario == GetMmAttestPolicyScenario::NotServingFlood) {
+        mark_failed(false);
+        const uint256 hash{scenario == GetMmAttestPolicyScenario::UnknownFlood
+                               ? uint256::FromHex(std::string(64, '7')).value()
+                               : child_hash};
+        // Frozen mock time: one shared ingress burst, then exactly 32 misses.
+        for (int i = 0; i < burst + strikes; ++i) {
+            ask(hash);
+            no_answer();
+            if (i + 1 < burst + strikes) connected();
+        }
+    } else if (scenario == GetMmAttestPolicyScenario::PreActivation) {
+        consensus.nMatMulRCHeight = index->nHeight + 1;
+        BOOST_REQUIRE(!consensus.IsMatMulTrustedReplayAttestationActive(index->nHeight));
+        for (int i = 0; i < strikes; ++i) {
+            advance(std::chrono::seconds{60});
+            ask(child_hash);
+            no_answer();
+            if (i + 1 < strikes) connected();
+        }
+    } else if (scenario == GetMmAttestPolicyScenario::FailedDebt ||
+               scenario == GetMmAttestPolicyScenario::ServeReset) {
+        mark_failed(true);
+        for (int i = 0; i < strikes - 1; ++i) {
+            advance(std::chrono::seconds{60});
+            ask(child_hash);
+            connected();
+        }
+        mark_failed(false);
+        advance(std::chrono::seconds{60});
+        ask(child_hash);
+        no_answer();
+        connected();
+        if (scenario == GetMmAttestPolicyScenario::ServeReset) {
+            const uint256 tip_hash{tip->GetBlockHash()};
+            BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(tip_hash, tip->nHeight) ==
+                          matmul::trusted::AddResult::Accepted);
+            advance(std::chrono::seconds{60});
+            ask(tip_hash);
+            BOOST_REQUIRE(HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+            connected();
+            mark_failed(true);
+            for (int i = 0; i < strikes - 1; ++i) {
+                advance(std::chrono::seconds{60});
+                ask(child_hash);
+                connected();
+            }
+        }
+        // Pending did not erase the 31 real strikes; a successful serve did.
+        mark_failed(true);
+        advance(std::chrono::seconds{60});
+        ask(child_hash);
+        no_answer();
+    } else if (scenario == GetMmAttestPolicyScenario::InboundDoesNotRefill) {
+        const uint256 unknown{uint256::FromHex(std::string(64, '7')).value()};
+        for (int i = 0; i < burst; ++i) {
+            ask(unknown);
+            no_answer();
+            connected();
+        }
+        matmul::trusted::ExactReplayAttestation produced;
+        BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(
+            tip->GetBlockHash(), tip->nHeight, &produced) ==
+            matmul::trusted::AddResult::Accepted);
+        const std::vector<matmul::trusted::ExactReplayAttestation> push{produced};
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            requester, NetMsg::Make(NetMsgType::MMATTEST, push)));
+        requester.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(requester);
+        connman.FlushSendBuffer(requester);
+        // The valid inbound message can reset the legacy strike counter but
+        // cannot replenish request admission or produce an extra answer.
+        ask(tip->GetBlockHash());
+        no_answer();
+        connected();
+        advance(std::chrono::seconds{1});
+        ask(tip->GetBlockHash());
+        BOOST_REQUIRE(HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+        connected();
+        return;
+    }
+    BOOST_CHECK(requester.fDisconnect);
+    BOOST_REQUIRE(node.banman->IsBanned(requester.addr));
+    banmap_t bans;
+    node.banman->GetBanned(bans);
+    BOOST_REQUIRE(!bans.empty());
+    const int64_t remaining{bans.begin()->second.nBanUntil - GetTime()};
+    BOOST_CHECK_GE(remaining, DEFAULT_MISBEHAVING_BANTIME - 5);
+    BOOST_CHECK_LE(remaining, DEFAULT_MISBEHAVING_BANTIME);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_validation_polling_all_peer_roles)
+{
+    for (const auto role : {NODE_NONE, NODE_MATMUL_TRUSTED_MIRROR,
+                           NODE_MATMUL_ATTESTATION_ARCHIVE, NODE_MATMUL_CONSENSUS}) {
+        CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingPolling, role);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_polls_survive_wall_clock_rollback)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingPollingClockRollback);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_unknown_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::UnknownFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_not_serving_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::NotServingFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_preserves_failed_block_strikes)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::FailedDebt);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pre_activation_refusal_still_penalized)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PreActivation);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_successful_serve_resets_strikes)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::ServeReset);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_inbound_attestation_does_not_refill_ingress)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::InboundDoesNotRefill);
 }
 
 // Lost twin race with both bodies already HAVE_DATA: FindLowestMissingBody

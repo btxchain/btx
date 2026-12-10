@@ -13,6 +13,7 @@
 #include <modelnet/pq1_runtime.h>
 #include <modelnet/protocol.h>
 #include <modelnet/transport_pq.h>
+#include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <tinyformat.h>
 #include <univalue.h>
@@ -48,7 +49,7 @@ namespace {
 
 using Route = std::function<void(const modelnet::NativeRequest&, modelnet::NativeResponse&)>;
 /** Writes its own reply on the TLS stream; true means handled, close the connection. */
-using RawRoute = std::function<bool(SSL*, int, const modelnet::NativeRequest&, const std::atomic<bool>&)>;
+using RawRoute = std::function<bool(SSL*, int, const modelnet::NativeRequest&, std::atomic<bool>&)>;
 
 /** A PQ1 listener on 127.0.0.1 that answers native HTTP from a callback. */
 class FakePeer
@@ -265,13 +266,21 @@ std::string RetrieveWithSwarmSource(const fs::path& root, const SwarmRoute& swar
     return status;
 }
 
+struct JunkStreamObservation {
+    std::atomic<int> streams{0};
+    std::atomic<int> piece_gets{0};
+    std::atomic<int> piece_zero_gets{0};
+    std::atomic<bool> wrote_junk{false};
+    std::atomic<bool> server_timeout{false};
+};
+
 /**
  * One host that offers full_file_stream_v1. Its whole-file GET sends the
  * headers and one piece of junk, then stalls, so the retriever falls back to
  * piece GETs. Every other request is served honestly. Returns the job status
- * and counts the whole-file GETs in `streams`.
+ * and records the whole-file and piece GETs in `observation`.
  */
-std::string RetrieveAfterJunkStream(const fs::path& root, std::atomic<int>& streams)
+std::string RetrieveAfterJunkStream(const fs::path& root, JunkStreamObservation& observation)
 {
     fs::create_directories(root);
     modelnet::ModelCatalog host_cat{root / "host", 256 << 20};
@@ -284,6 +293,7 @@ std::string RetrieveAfterJunkStream(const fs::path& root, std::atomic<int>& stre
     const uint64_t file_size = manifest["files"][0]["size"].getInt<uint64_t>();
     BOOST_REQUIRE_LE(file_size, modelnet::FULL_FILE_STREAM_MAX_BYTES);
     const std::string stream_path = std::string(modelnet::MODEL_HTTP_ROOT) + "files/" + model.artifact_id.Hex() + "/0";
+    const std::string piece_prefix = std::string(modelnet::MODEL_HTTP_ROOT) + "transfers/" + model.artifact_id.Hex() + "/pieces/0/";
 
     FakePeer host(
         root / "host-peer",
@@ -296,28 +306,34 @@ std::string RetrieveAfterJunkStream(const fs::path& root, std::atomic<int>& stre
             if (req.path == r + "ext/pex") return Json(resp, "{\"schema_version\":2}");
             if (req.path == r + "availability") return Json(resp, "{\"local\":{\"models\":[]}}");
             if (req.path == r + "ext/free/grant" || req.path.rfind(r + "transfers/", 0) == 0) {
+                if (req.method == "GET" && req.path.rfind(piece_prefix, 0) == 0) {
+                    ++observation.piece_gets;
+                    if (req.path == piece_prefix + "0") ++observation.piece_zero_gets;
+                }
                 (void)modelnet::HandleNativeRequest(host_cat, req, resp);
             }
         },
         /*refuse_from=*/0,
-        [&](SSL* ssl, int c, const modelnet::NativeRequest& req, const std::atomic<bool>& stop) {
+        [&](SSL* ssl, int c, const modelnet::NativeRequest& req, std::atomic<bool>& stop) {
             if (req.method != "GET" || req.path != stream_path) return false;
-            ++streams;
+            ++observation.streams;
             const std::string junk(modelnet::PIECE_SIZE, '\xaa');
             const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " +
                                      std::to_string(file_size) + "\r\n\r\n";
             std::string werr;
-            std::atomic<bool> write_stop{false};
-            if (!modelnet::SslWriteAll(ssl, c, head + junk, 10000, &write_stop, werr)) return true;
-            // Stall until the retriever gives the stream up and closes.
-            while (!stop.load()) {
-                pollfd p{c, POLLIN, 0};
-                if (::poll(&p, 1, 200) <= 0) continue;
-                char b;
-                const int n = SSL_read(ssl, &b, 1);
-                if (n > 0) continue;
-                if (SSL_get_error(ssl, n) == SSL_ERROR_WANT_READ) continue;
-                break;
+            if (!modelnet::SslWriteAll(ssl, c, head + junk, 10000, &stop, werr)) return true;
+            observation.wrote_junk.store(true);
+            // Keep this connection open until the helper has chosen the
+            // piece path on a fresh connection. The previous SSL_read loop
+            // could exit early and make the helper see EOF instead of the
+            // rate-based fallback under test (PR #934 review).
+            const auto started = std::chrono::steady_clock::now();
+            while (!stop.load() && observation.piece_gets.load() == 0) {
+                if (std::chrono::steady_clock::now() - started > std::chrono::seconds(120)) {
+                    observation.server_timeout.store(true);
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
             return true;
         });
@@ -431,9 +447,18 @@ BOOST_AUTO_TEST_CASE(swarm_availability_with_wrong_types_does_not_fail_the_retri
 // completes from the same host.
 BOOST_AUTO_TEST_CASE(stream_fallback_does_not_keep_unchecked_pieces)
 {
-    std::atomic<int> streams{0};
-    const std::string status = RetrieveAfterJunkStream(m_path_root / "junk-stream", streams);
-    BOOST_CHECK_GE(streams.load(), 1);
+    // The message is emitted only for fell_back, and the match additionally
+    // requires a complete quarantined piece. An early EOF or a fallback
+    // before hyd.Feed flushes a piece cannot satisfy this regression.
+    DebugLogHelper fallback{"ModelNet whole-file fallback:", [](const std::string* line) {
+        return line == nullptr || line->find("quarantined_pieces=1") != std::string::npos;
+    }};
+    JunkStreamObservation observation;
+    const std::string status = RetrieveAfterJunkStream(m_path_root / "junk-stream", observation);
+    BOOST_CHECK(observation.wrote_junk.load());
+    BOOST_CHECK(!observation.server_timeout.load());
+    BOOST_CHECK_GE(observation.streams.load(), 1);
+    BOOST_CHECK_GE(observation.piece_zero_gets.load(), 1);
     BOOST_CHECK_EQUAL(status, "done");
 }
 

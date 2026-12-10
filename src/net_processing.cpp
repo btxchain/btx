@@ -1283,9 +1283,14 @@ struct Peer {
         node::matmul_trusted::GETMMATTEST_HEARD_BURST};
     std::chrono::microseconds m_matmul_heard_serve_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
     uint32_t m_matmul_heard_serve_cursor GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
-    /** Consecutive ignored GETMMATTEST / over-budget MMATTEST. Reset on
-     *  a successful serve or accepted mmattest. Aggressive P2P is
-     *  penalized once this hits GETMMATTEST_HAMMER_BAN_AFTER. */
+    /** All GETMMATTEST / GETMMATPQ probes share an ingress bound, including
+     *  unknown hashes and work whose local validation is still pending. */
+    node::matmul_trusted::GetMmAttestIngressBudget m_matmul_attestation_ingress
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    /** Consecutive peer-attributable refusals / over-budget MMATTEST.
+     *  Reset on a successful logical serve or admitted inbound attestation.
+     *  Local validation and shared-budget deferrals leave existing strikes
+     *  unchanged. Penalize once this hits GETMMATTEST_HAMMER_BAN_AFTER. */
     int m_matmul_protocol_ignored GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** Consecutive unconnecting HEADERS messages. Reset when headers connect. */
     int m_unconnecting_headers GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
@@ -21845,6 +21850,29 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
         const auto now{GetTime<std::chrono::microseconds>()};
+        int32_t height{-1};
+        auto note_ignored = [&](const char* reason) {
+            MaybeLogAttestationServe(
+                reason, block_hash, height, pfrom.GetId());
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
+            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
+                    peer->m_matmul_protocol_ignored)) {
+                BanHammeringPeer(pfrom, *peer, "aggressive getmmattest");
+            }
+        };
+        // Charge before the block-index/store lookup and before the cheap
+        // not-serving/unknown returns. Successful serves, received pushes,
+        // and alternating request encodings cannot replenish this bucket.
+        // Monotonic elapsed time avoids a system-clock correction freezing
+        // refills and turning ordinary retries into chargeable rate misses.
+        const auto ingress_now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
+        if (!peer->m_matmul_attestation_ingress.Consume(ingress_now)) {
+            note_ignored("ingress_rate_limited");
+            return;
+        }
         if (peer->m_matmul_attestation_last_refill != 0us) {
             const auto elapsed{
                 now - peer->m_matmul_attestation_last_refill};
@@ -21881,7 +21909,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
-        int32_t height{-1};
         int32_t tip_height{-1};
         bool known{false};
         bool failed{false};
@@ -21956,15 +21983,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             }
         }
         if (!known) return;
-        auto note_ignored = [&](const char* reason) {
-            MaybeLogAttestationServe(
-                reason, block_hash, height, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
-            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
-                    peer->m_matmul_protocol_ignored)) {
-                BanHammeringPeer(pfrom, *peer, "aggressive getmmattest");
-            }
-        };
         if (failed) {
             note_ignored("not_validated");
             return;
@@ -22215,7 +22233,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 note_ignored("reverify_rate_limited");
                 return;
             } else {
-                note_ignored("not_validated");
+                // This eligible, nonfailed hash is not yet both locally
+                // exact and on the active chain.
+                // A tip-child may be header-only or its body may still be
+                // replaying. That local state is not requester misconduct
+                // (#1302); repeated normal polls must not accumulate a ban.
+                // Ingress above still bounds floods. Neither spend a serve
+                // token nor clear strikes earned by earlier abusive probes.
+                MaybeLogAttestationServe(
+                    "validation_pending", block_hash, height, pfrom.GetId());
                 return;
             }
         }
@@ -22273,7 +22299,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 BCLog::NET,
                 "Ignoring rate-limited mmattest count=%u peer=%d\n",
                 count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmattest");
@@ -22689,7 +22717,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             LogDebug(BCLog::NET,
                      "Ignoring rate-limited mmattestpq count=%u peer=%d\n",
                      count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmattestpq");
@@ -22902,7 +22932,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 BCLog::NET,
                 "Ignoring rate-limited mmatrefute count=%u peer=%d\n",
                 count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmatrefute");
@@ -22961,7 +22993,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     "block=%s peer=%d\n",
                     refutation.statement.block_hash.ToString(),
                     pfrom.GetId());
-                peer->m_matmul_protocol_ignored += 1;
+                peer->m_matmul_protocol_ignored =
+                    node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                        peer->m_matmul_protocol_ignored);
                 if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                         peer->m_matmul_protocol_ignored)) {
                     BanHammeringPeer(pfrom, *peer, "aggressive mmatrefute");

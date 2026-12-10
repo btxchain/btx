@@ -3,6 +3,7 @@ import {buildGraph} from '../core/graph.js';
 import {JsonNumber} from '../core/json.js';
 import {banDurationSeconds,banSubnet,blockHeights,headerBars,moneyPeers,networkWarnings,sessionSamples,trafficDelta} from '../core/network.js';
 import {operationDialog} from './operations.js';
+import {attestationStatus} from '../core/attestation.js';
 
 function sessionBytes(text) {
   if (typeof text !== 'string' || !/^(0|[1-9]\d*)$/.test(text)) return '—';
@@ -16,6 +17,7 @@ export function networkView(app) {
   const banHours = el('input', {type:'number', min:1, max:8760, value:24, 'aria-label':'Ban duration in hours'});
   let warningNote = null;
   const sessionHost = el('div');
+  const attestationHost = el('div', {class:'surface-stack'});
   const moneyHost = el('div');
   const modelHost = el('div');
   const blocksHost = el('div');
@@ -32,6 +34,10 @@ export function networkView(app) {
       button('Banned peers', () => operationDialog(app, 'listbanned')),
       button('Open the network map', () => app.navigate('atlas'))),
     metricsHost,
+    el('section', {class:'panel'}, el('h2', {}, 'MatMul synchronization'), attestationHost,
+      el('details', {}, el('summary', {}, 'Diagnose a missing attestation'),
+        note('If a trusted mirror stops advancing, compare its tip and signed frontier with its signer. The signer may still be replaying the next block. To investigate a suspected ban, inspect the signer’s logs and ban list; this node cannot report a remote ban.'),
+        button('Inspect chain status', () => operationDialog(app, 'getblockchaininfo')))),
     el('section', {class:'panel'}, el('h2', {}, 'This session'), note('Counts since this page first read totals.'), sessionHost),
     el('section', {class:'panel'}, el('h2', {}, 'Money peers'), note('Disconnect and ban open a native review. They do not run from this table.'), field('Ban duration (hours)', banHours), moneyHost),
     el('section', {class:'panel'}, el('h2', {}, 'Model peers'), note('A model peer is another participant this node has observed. It is not permission to train, seed, or spend.'), modelHost),
@@ -54,6 +60,12 @@ export function networkView(app) {
     }
     const chainObservation = sources.getblockchaininfo;
     const chain = chainObservation?.result || {};
+    const attestation = attestationStatus(chain);
+    attestationHost.replaceChildren(
+      note(attestation.explanation),
+      el('div', {class:'metrics'}, ...attestation.metrics.map(item => metric(item.label, item.value))),
+      note(attestation.frontierNote),
+      ...(attestation.attention ? [note(attestation.attention.detail, 'warning')] : []));
     const network = sources.getnetworkinfo?.result || {};
     const modelnet = sources.getmodelnetworkinfo?.result || {};
     const totals = sources.getnettotals?.result || {};

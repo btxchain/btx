@@ -41,6 +41,14 @@ branch is a prerelease. `v0.34.17` is the previous prerelease. Do not recut `v0.
 Notes: [doc/release-notes-0.34.18.md](doc/release-notes-0.34.18.md).
 Structure: [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
+**Signer and mirror operators:** the #1302 correction separates incomplete local
+validation from chargeable attestation refusals while retaining request-flood
+protection. See [attestation availability and recovery](doc/attestation-refusal-recovery.md)
+for the exact behavior, signer-first rollout and targeted ban recovery. Match the
+binary to its source commit; the published version label alone does not identify
+the fix. [BTX Atlas](gui/atlas/README.md) now exposes the node's validation tier
+and signed-frontier observations without inferring remote signer availability.
+
 ## Current delivery bounds
 
 `btxd` is the control plane. Native helper discovery and verified FREE acquisition can populate an empty catalog; execution still needs local authority. Automatic spend atoms stay 0. `preparefundmodelrelease` builds an unsigned plan and does not spend.

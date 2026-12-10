@@ -114,10 +114,12 @@ FUZZ_TARGET(block_chunk_transport)
             assert(assembler.Bytes().size() == before_bytes + chunk.data.size());
             break;
         case BlockChunkAddResult::COMPLETE:
-            // Only the exact payload completes a transfer.
+            // Only bytes that match the manifest's hash complete a transfer.
+            // When the payload_hash is fuzzer-chosen, libFuzzer can copy the
+            // hash of altered bytes into it, so those bytes complete too.
             assert(assembler.NextIndex() == manifest.chunk_count);
-            assert(assembler.Bytes() == payload);
             assert(Hash(assembler.Bytes()) == manifest.payload_hash);
+            if (manifest.payload_hash == Hash(payload)) assert(assembler.Bytes() == payload);
             complete = true;
             break;
         case BlockChunkAddResult::HASH_MISMATCH:

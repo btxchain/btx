@@ -597,7 +597,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
-        self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None)
+        self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None);self._peer_groups.pop(peer,None)
         for identity in list(self.alternatives):
             self.alternatives[identity].pop(peer,None)
             if not self.alternatives[identity]:del self.alternatives[identity]

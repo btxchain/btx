@@ -12422,6 +12422,7 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
             const bool stream_read = sess.ReadFileStream(freq, size, on_body, http_status, fell_back, gerr);
             (void)http_status;
             if (!stream_read || fell_back) {
+                if (fell_back) LogDebug(BCLog::MODELNET, "ModelNet whole-file fallback: artifact=%s file=%u quarantined_pieces=%u\n", artifact.Hex(), fi, hyd.Progress().next_piece);
                 // Pieces split out of the stream are checked only against the
                 // whole-file hash and pieces_root in Finish. Leave them in
                 // quarantine: the piece retriever fetches each piece with its

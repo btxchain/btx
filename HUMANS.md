@@ -11,6 +11,12 @@ That file is the machine contract: plane isolation, RPC names, spend
 mandates, and what never to execute. This file is how a person actually
 participates.
 
+For a mirror that has stopped advancing, or a signer that has banned a mirror
+during replay, start with [attestation availability and recovery](doc/attestation-refusal-recovery.md).
+Atlas's Peer network page shows local synchronization and signer-quorum
+observations. A 100% estimated verification figure does not override a stale-tip
+warning, and a connected peer does not prove that its signer has finished replay.
+
 The longer argument is
 [doc/design/btx-decentralized-frontier-ai-lab.md](doc/design/btx-decentralized-frontier-ai-lab.md)
 (15 September 2026 revised essay). That essay is a strategic analysis, not a

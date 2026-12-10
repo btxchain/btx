@@ -1,5 +1,35 @@
 # 0.34.18
 
+## Attestation availability and Atlas diagnostics
+
+The #1302 correction stops counting the later incomplete-local-validation
+GETMMATTEST/GETMMATPQ path as peer abuse. It records `validation_pending` without
+incrementing or resetting existing refusal strikes. The separate failed-block
+`not_validated` path remains chargeable. A shared per-peer ingress bucket (burst
+32, refill two tokens per second using monotonic time) bounds requests before
+the serving handler's lookup; exhaustion is
+`ingress_rate_limited` and still feeds the existing hammer policy. Historical,
+Profile-1, canonical-chain and serving-budget rules, successful logical-serving
+resets, signing eligibility, quorum and consensus behavior are unchanged by this
+correction. Refusal strikes saturate at the existing ban threshold to avoid
+signed-counter overflow on peers permitted to stay connected. These are local
+log reasons, not new wire messages.
+
+Upgrade the serving signer first. An existing incident ban must be inspected
+and removed on the node holding it; the patch does not clear the ban list.
+See [attestation availability and recovery](attestation-refusal-recovery.md).
+The reported 13-hour mirror stall is contributor evidence, not a reproduced
+production-duration test.
+
+Atlas now shows local validation mode and signed-frontier metrics on the Peer
+network page. A stale-tip or out-of-chain frontier warning remains visible even
+when estimated verification progress is 100%. Unknown fields remain unavailable;
+Atlas does not infer a remote ban or independent replay from a peer connection.
+The Atlas README/build instructions now use the checked-in Cargo lock and separate
+historical validation from checks of the current integration commit.
+
+## Earlier changes on this branch
+
 This branch reports `v0.34.18`. It does not change script, issuance, fork choice, or who qualifies. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. ExactReplay of this commit was not run.
 
 One consensus restoration: from height 125,000 through 134,999, `ConnectBlock` still records every block in the unshield-velocity window, and it enforces the cap only on a block that contains a shielded bundle. That is the rule those blocks were mined under, through v0.33.2. v0.33.3 also applied the cap to a block with no bundle, so a sync from genesis stopped at mainnet block 126,978 and rejected 126,979 (`358a3d278cc115bebe0454d12d1b3f16f2e6eb57d9971ea812d8e89d3e7b3b75`) with `shielded-unshield-velocity-exceeded`. An exit that exceeds the cap is still rejected. Blocks from height 135,000 on are unchanged. A node already past this window does not reorg.

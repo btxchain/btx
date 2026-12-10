@@ -1080,7 +1080,7 @@ BOOST_AUTO_TEST_CASE(profile1_metal_ticketed_invalid_candidates_do_not_starve_ti
     constexpr uint64_t kFirstInvalid{1000};
     constexpr uint64_t kHonestTip{1002};
     const uint256 invalid_claim{uint256::ONE};
-    const uint256 honest_claim{
+    constexpr uint256 honest_claim{
         "1f3cd6428314d9e47b73d8f2e547cf572b1706b6711b82e92fe6f528b2445a55"};
 
     std::atomic<int> honest_completions{0};
