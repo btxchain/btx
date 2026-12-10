@@ -5,7 +5,9 @@
 The #1302 correction stops counting the later incomplete-local-validation
 GETMMATTEST/GETMMATPQ path as peer abuse. It records `validation_pending` without
 incrementing or resetting existing refusal strikes. The separate failed-block
-`not_validated` path remains chargeable. A shared per-peer ingress bucket (burst
+`not_validated` path remains chargeable; the already-neutral exact-but-unconnected
+`competing_sibling` branch and active-chain re-verification branches remain
+unchanged. A shared per-peer ingress bucket (burst
 32, refill two tokens per second using monotonic time) bounds requests before
 the serving handler's lookup; exhaustion is
 `ingress_rate_limited` and still feeds the existing hammer policy. Historical,

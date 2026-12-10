@@ -334,24 +334,28 @@ public:
         if (!m_refilled_at) {
             m_refilled_at = now;
         } else if (now > *m_refilled_at) {
-            const auto elapsed{now - *m_refilled_at};
-            m_tokens = std::min(
-                GETMMATTEST_INGRESS_BURST,
-                m_tokens + static_cast<double>(elapsed.count()) /
-                               static_cast<double>(std::chrono::duration_cast<
-                                   std::chrono::microseconds>(
-                                   GETMMATTEST_INGRESS_TOKEN_REFILL).count()));
+            // Integer time credits keep an exact 500 ms boundary independent
+            // of how many fractional refill probes preceded it. Clamp before
+            // adding; unsigned subtraction also handles the full signed clock
+            // range without overflowing a duration difference.
+            const uint64_t elapsed{static_cast<uint64_t>(now.count()) -
+                                   static_cast<uint64_t>(m_refilled_at->count())};
+            const auto missing{MAX_CREDIT.count() - m_credit.count()};
+            m_credit += std::chrono::microseconds{static_cast<int64_t>(
+                std::min(elapsed, static_cast<uint64_t>(missing)))};
             m_refilled_at = now;
         }
         // Keep the high-water timestamp on a backward clock step. Moving it
         // back would mint the same elapsed-time tokens again on recovery.
-        if (m_tokens < 1.0) return false;
-        m_tokens -= 1.0;
+        if (m_credit < TOKEN_COST) return false;
+        m_credit -= TOKEN_COST;
         return true;
     }
 
 private:
-    double m_tokens{GETMMATTEST_INGRESS_BURST};
+    static constexpr std::chrono::microseconds TOKEN_COST{GETMMATTEST_INGRESS_TOKEN_REFILL};
+    static constexpr auto MAX_CREDIT{TOKEN_COST * static_cast<int64_t>(GETMMATTEST_INGRESS_BURST)};
+    std::chrono::microseconds m_credit{MAX_CREDIT};
     std::optional<std::chrono::microseconds> m_refilled_at;
 };
 

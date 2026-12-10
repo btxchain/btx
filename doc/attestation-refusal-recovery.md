@@ -16,9 +16,11 @@ reporter observations, not independently reproduced production measurements.
 
 The source contains two different `not_validated` paths. A block index marked
 with `BLOCK_FAILED_MASK` is a failed block. Later, a request for an otherwise
-eligible block can reach a local signer before that signer has connected and
-ExactReplayed the block. Both paths previously incremented the same refusal
-counter. A mirror receiving signatures through push can progress across many
+eligible, unconnected block without a local ExactReplay verification bit can
+reach a local signer. This later branch and the failed-block branch previously
+incremented the same refusal counter. Exact-but-unconnected blocks already use
+the separate, neutral `competing_sibling` branch. A mirror receiving signatures
+through push can progress across many
 blocks without a successful request-response serving event to reset that
 counter. Normal retries then accumulate toward the hammer ban.
 
@@ -29,7 +31,7 @@ wire negotiation, subscription queue, or new promise to deliver a signature.
 ## Request accounting after the correction
 
 The existing validation and eligibility gates remain in place. The later
-incomplete-validation branch records `validation_pending` and returns without
+unconnected, incomplete-validation branch records `validation_pending` and returns without
 adding a refusal strike. It also does not erase earlier strikes. A known block
 index is not proof that the signer has completed replay or even retained every
 block byte; no new statement is signed merely because a peer requested it.
@@ -40,16 +42,20 @@ tokens and refills one token per 500 milliseconds (two per second). This stays
 above the existing combined live/historical refill capacity of 1.25 responses
 per second and leaves headroom for pending probes. Exhaustion records
 `ingress_rate_limited` and follows the existing
-hammer-strike path. This budget prevents the new local deferral from becoming
-an unlimited lookup or lock-acquisition path. Switching request types does not
-create a second budget. Its refill uses monotonic elapsed time so a backward
-system-clock adjustment does not freeze admission. The existing live/historical serving budgets still
-bound responses and signing work.
+hammer-strike path. This budget bounds entry into the serving handler's
+block-index and attestation-store work; earlier generic dispatch and the
+existing signed-frontier deferral can run before it. Switching request types
+does not create a second budget. Its refill uses monotonic elapsed time so a
+backward system-clock adjustment does not freeze this ingress allowance. The
+existing live/historical serving budgets still bound responses and signing
+work and retain their existing wall-clock accounting.
 
 | Condition | Behavior |
 |---|---|
 | Known failed block (`BLOCK_FAILED_MASK`) | Keep the `not_validated` strike and refusal. |
-| Eligible request reaches a signer before local validation is complete | Record `validation_pending`; no refusal strike, no reset, no new signature. |
+| Eligible, unconnected block lacks local ExactReplay verification and a cached answer | Record `validation_pending`; no refusal strike, no reset, no new signature. |
+| Eligible block is locally exact but not connected, with no cached answer | Preserve the separate neutral `competing_sibling` branch. |
+| Active-chain block lacks local ExactReplay verification, with no cached answer | Preserve the existing historical re-verification admission, deferral and rate-limit branches. |
 | Independent ingress budget exhausted | Record `ingress_rate_limited`; add the existing hammer strike. |
 | Request fails Profile-1, canonical-chain, historical-serving or serving-budget policy | Preserve the existing decision and accounting at that branch. |
 | Successful logical serving after spending its response token | Preserve the existing refusal-counter reset. |
@@ -58,9 +64,10 @@ bound responses and signing work.
 The threshold remains 32 chargeable refusals and the existing aggressive-peer
 ban policy remains in use. The strike counter saturates at that threshold, so
 a permitted peer that remains connected cannot overflow it with more refusals.
-Existing configured peer-permission rules remain in
-use; this fix adds no new privilege for mirrors, signers, a pinned key, or a
-service-bit claim. In particular, a mirror claiming the signer as its pin is not
+Existing NoBan/manual permissions and trusted-mirror handling of its pinned
+attestor remain unchanged; this fix adds no new requester-role privilege for
+mirrors, signers, a pinned key, or a service-bit claim. In particular, a mirror
+claiming the signer as its pin is not
 a fact the signer can use as authenticated remote authorization.
 
 The policy distinction also matters for

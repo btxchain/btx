@@ -2894,6 +2894,22 @@ BOOST_AUTO_TEST_CASE(getmmattest_ingress_budget_boundaries)
     GetMmAttestIngressBudget other_peer;
     BOOST_CHECK(other_peer.Consume(13h));
     BOOST_CHECK(!budget.Consume(13h));
+
+    // Even the largest representable forward gap clamps to one burst and
+    // does not overflow signed duration arithmetic. A rollback then mints none.
+    GetMmAttestIngressBudget full_range;
+    const auto earliest{std::chrono::microseconds::min()};
+    const auto latest{std::chrono::microseconds::max()};
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(full_range.Consume(earliest));
+    }
+    BOOST_CHECK(!full_range.Consume(earliest));
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(full_range.Consume(latest));
+    }
+    BOOST_CHECK(!full_range.Consume(latest));
+    BOOST_CHECK(!full_range.Consume(earliest));
+    BOOST_CHECK(!full_range.Consume(latest));
 }
 
 BOOST_AUTO_TEST_CASE(getmmattest_ingress_allows_combined_serve_refill)
