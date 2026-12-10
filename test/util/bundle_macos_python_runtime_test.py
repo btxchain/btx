@@ -84,7 +84,7 @@ class MacRuntimeTest(unittest.TestCase):
                 with patch.object(m,'macho',return_value=True),patch.object(m,'loads',return_value=['/Library/Frameworks/Python.framework/Versions/3.12/Python']),patch.object(m,'helper',return_value=rules):
                     with self.assertRaisesRegex(RuntimeError,'ABI/import mismatch'):m.bundle_macos_python(root,source_root=root,python='python')
 
-    def test_standalone_native_module_outside_framework_is_relocated(self):
+    def test_virtualenv_dependencies_are_staged_with_base_framework(self):
         import shutil
         import json
         with tempfile.TemporaryDirectory() as d:
@@ -100,7 +100,8 @@ class MacRuntimeTest(unittest.TestCase):
             (prefix / "Python").write_bytes(magic)
             stdlib = prefix / "lib/python3.12"
             stdlib.mkdir(parents=True)
-            site = base / "external/site-packages"
+            venv = base / "build-venv"
+            site = venv / "lib/python3.12/site-packages"
             crypto = site / "cryptography/__init__.py"
             crypto.parent.mkdir(parents=True)
             crypto.write_text("# fixture")
@@ -114,7 +115,7 @@ class MacRuntimeTest(unittest.TestCase):
                 else:
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
-            info = {"version":"3.12", "failed":[], "prefix":str(prefix),
+            info = {"version":"3.12", "failed":[], "prefix":str(venv),
                     "stdlib":str(stdlib), "modules":{"cryptography":str(crypto), "_cffi_backend":str(cffi)}}
             linux = SimpleNamespace(swapnet_imports=lambda p:[], probe_interpreter=lambda *a:info,
                 _copy_stdlib=lambda *a:[], _copy_tree=copy_tree, PROBE="fixture")
@@ -123,12 +124,20 @@ class MacRuntimeTest(unittest.TestCase):
             def run(args, **kwargs):
                 return SimpleNamespace(returncode=0, stdout=json.dumps({"failed":[], "prefix":str(destination),
                     "modules":{"_cffi_backend":str(destination / "lib/python3.12/site-packages" / cffi.name)}}), stderr="")
+            def check_output(args, **kwargs):
+                if args[0] != "python":
+                    return str(prefix / "Python")
+                if "sys.base_prefix" in args[-1]:
+                    return json.dumps(["46.0.4", str(prefix)])
+                return "46.0.4"
+
             with patch.object(m, "helper", side_effect=lambda name:linux if name=="bundle_python_runtime" else verifier), \
                  patch.object(m, "loads", side_effect=lambda path:[str(prefix / "Python")] if path==daemon else []), \
-                 patch.object(m.subprocess, "check_output", side_effect=lambda args, **kw:"46.0.4" if args[0]=="python" else str(prefix / "Python")), \
+                 patch.object(m.subprocess, "check_output", side_effect=check_output), \
                  patch.object(m.subprocess, "run", side_effect=run) as calls:
                 included = m.bundle_macos_python(root, source_root=base / "source", python="python")
             staged = destination / "lib/python3.12/site-packages" / cffi.name
+            self.assertEqual((destination / "Python").read_bytes(), (prefix / "Python").read_bytes())
             self.assertEqual(staged.read_bytes(), cffi.read_bytes())
             self.assertIn(str(staged.relative_to(root)), included)
             self.assertTrue(any(call.args[0][:4]==["codesign","--force","--sign","-"]

@@ -159,10 +159,16 @@ def bundle_macos_python(release_root, *, source_root, python=None, architecture=
         raise RuntimeError(f'Python ABI/import mismatch: expected {version}, got {info}')
     pin = (Path(source_root) / 'contrib/swapnet/requirements-tested-runtime.txt').read_text()
     expected = re.search(r'^cryptography==([^\s]+)', pin, re.M)
-    crypto = subprocess.check_output([str(python), '-I', '-c', 'import cryptography; print(cryptography.__version__)'], text=True).strip()
+    runtime_metadata = subprocess.check_output([
+        str(python), '-I', '-c',
+        'import cryptography, json, sys; print(json.dumps([cryptography.__version__, sys.base_prefix]))',
+    ], text=True)
+    crypto, base_prefix = json.loads(runtime_metadata)
     if not expected or crypto != expected.group(1):
         raise RuntimeError('Packaging cryptography must match requirements-tested-runtime.txt')
-    prefix = Path(info['prefix']).resolve()
+    # The selected environment supplies the packages. Its base installation
+    # supplies the framework, even when sys.prefix points into a virtualenv.
+    prefix = Path(base_prefix).resolve()
     library = prefix / 'Python'
     if not library.is_file():
         raise RuntimeError('Interpreter has no matching framework library')
