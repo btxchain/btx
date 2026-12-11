@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -47,8 +48,20 @@ def read_request(max_new_default: int) -> tuple[str, int]:
 
 
 def find_gguf(root: Path) -> Path | None:
-    hits = list(root.rglob("*.gguf"))
-    return hits[0] if hits else None
+    path = next(root.rglob("*.gguf"), None)
+    if path is None:
+        return None
+    split = re.fullmatch(r"(.+)-[0-9]{5}-of-([0-9]{5})\.gguf", path.name)
+    if split is None:
+        return path
+
+    # llama.cpp opens a split model from its first shard, regardless of the
+    # order in which the files were written or discovered.
+    stem, count = split.groups()
+    first = path.with_name(f"{stem}-00001-of-{count}.gguf")
+    if not first.is_file():
+        fail(f"missing first GGUF shard: {first.name}")
+    return first
 
 
 def find_safetensors(root: Path) -> bool:
