@@ -531,21 +531,24 @@ def verify_staged_primary_archives(staged_assets: list[tuple[str, Path]]) -> Non
 
     The native packager already runs this gate. Guix does not go through that
     packager, so collect (the path that builds the bundle users download) must.
+    Linux ELF objects must match the architecture advertised for the archive.
     An unrecognized file inside the archive is FAIL, not a skip.
     A staged archive that does not classify as a known platform is also FAIL:
     skipping unclassified names is how a published linux-x86_64-cuda tarball
     would bypass the gate (issues 111/122 through a different door).
     """
     unclassified: list[str] = []
-    archives: list[Path] = []
+    archives: list[tuple[Path, str | None]] = []
     for _source, path in staged_assets:
         name = path.name
         if not is_gated_ship_archive(name):
             continue
-        if classify_primary_platform_asset(name) is None:
+        platform = classify_primary_platform_asset(name)
+        if platform is None:
             unclassified.append(name)
         else:
-            archives.append(path)
+            linux_arch = platform["arch"] if platform["os"] == "linux" else None
+            archives.append((path, linux_arch))
     if unclassified:
         raise RuntimeError(
             "unclassified shippable archive(s); refusing to collect "
@@ -555,8 +558,8 @@ def verify_staged_primary_archives(staged_assets: list[tuple[str, Path]]) -> Non
     if not archives:
         return
     module = _load_verify_release_btxd()
-    for archive in archives:
-        module.verify_archive(archive)
+    for archive, linux_arch in archives:
+        module.verify_archive(archive, linux_arch=linux_arch)
 
 
 def write_checksum_file(bundle_dir: Path, checksum_name: str) -> None:
