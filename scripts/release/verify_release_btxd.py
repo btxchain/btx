@@ -1361,19 +1361,11 @@ def find_packaged_btxd(root: Path) -> Path:
     return _prefer_bin_then_any(found)
 
 
-def find_packaged_cli(root: Path) -> Path | None:
-    reals = sorted(path for path in root.rglob("btx-cli.real") if path.is_file())
-    if len(reals) == 1:
-        return reals[0]
-    if len(reals) > 1:
-        raise VerifyError(
-            "archive contains multiple libexec/btx-cli.real files: "
-            + ", ".join(str(path) for path in reals)
-        )
+def find_packaged_cli(root: Path) -> Path:
     found = [path for path in root.rglob("btx-cli") if path.is_file()]
     found.extend(path for path in root.rglob("btx-cli.exe") if path.is_file())
     if not found:
-        return None
+        raise VerifyError("archive contains no btx-cli launcher (looked for btx-cli and btx-cli.exe)")
     return _prefer_bin_then_any(found)
 
 
@@ -1433,10 +1425,14 @@ def verify_archive(archive: Path, *, floor: dict[str, str] | None = None,
             problems.append(str(exc).replace(f"{dest}{os.sep}", ""))
         how = ""
         btxd = None
+        cli = None
+        try:
+            cli = find_packaged_cli(dest)
+        except VerifyError as exc:
+            problems.append(str(exc).replace(f"{dest}{os.sep}", ""))
         try:
             btxd = find_packaged_btxd(dest)
             how = verify_path_for_ship(btxd, launch=launch and not problems, clean_env=True)
-            cli = find_packaged_cli(dest)
             if cli is not None:
                 cli = resolve_verify_target(cli)
                 if classify(cli) == "other":
