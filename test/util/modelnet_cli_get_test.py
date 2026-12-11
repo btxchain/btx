@@ -37,6 +37,8 @@ class GetModelFixture(socketserver.StreamRequestHandler):
                 reply["result"] = {"selected": target, "automatic_spend_atoms": 0}
             else:
                 reply["error"] = {"code": "INVALID_PARAMETER", "message": f"unresolved {target}"}
+        elif method == "getmodelaliases":
+            reply["result"] = {"aliases": [{"alias": "legacy-alias", "model_id": MODEL_ID}]}
         else:
             reply["error"] = {"code": "METHOD_NOT_FOUND"}
         self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
@@ -63,9 +65,9 @@ class ModelCliGetTest(unittest.TestCase):
         self.card = self.caller / "model.btx"
         self.card.write_text(json.dumps({"uri": URI}), encoding="utf-8")
 
-    def invoke(self, *args):
+    def invoke(self, *args, verb="get"):
         return subprocess.run(
-            [sys.executable, str(CLI), "--json", "--socket", str(self.socket_path), "get", *args],
+            [sys.executable, str(CLI), "--json", "--socket", str(self.socket_path), verb, *args],
             cwd=self.caller, capture_output=True, text=True, timeout=5, check=False,
         )
 
@@ -79,6 +81,34 @@ class ModelCliGetTest(unittest.TestCase):
     def test_documented_relative_card_uses_callers_file(self):
         self.assert_get(("./model.btx",), os.path.join(os.path.realpath(self.caller), "./model.btx"),
                         "FREE_ONLY", URI)
+
+    def test_pull_relative_card_uses_callers_file(self):
+        result = self.invoke("./model.btx", verb="pull")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"selected": URI, "automatic_spend_atoms": 0})
+        self.assertEqual(self.server.calls, [
+            ("getmodel", [os.path.join(os.path.realpath(self.caller), "./model.btx"), "FREE_ONLY"]),
+        ])
+
+    def test_pull_keeps_direct_names_absolute_cards_and_legacy_aliases(self):
+        for operand, expected in ((str(self.card), URI), ("local-model.btx", "local-model.btx"),
+                                  ("legacy-alias", MODEL_ID)):
+            with self.subTest(operand=operand):
+                self.server.calls.clear()
+                (self.caller / "local-model.btx").write_text("ordinary local file", encoding="utf-8")
+                result = self.invoke(operand, verb="pull")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["selected"], expected)
+                expected_calls = [("getmodel", [operand, "FREE_ONLY"])]
+                if operand == "legacy-alias":
+                    expected_calls += [("getmodelaliases", []), ("getmodel", [MODEL_ID, "FREE_ONLY"])]
+                self.assertEqual(self.server.calls, expected_calls)
+
+    def test_pull_still_rejects_paid_mode_before_helper_call(self):
+        result = self.invoke("./model.btx", "EXPLICIT_PAID", verb="pull")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("pull is FREE_ONLY only", json.loads(result.stdout)["error"])
+        self.assertEqual(self.server.calls, [])
 
     def test_helper_side_card_with_same_name_does_not_win(self):
         (self.helper / self.card.name).write_text(json.dumps({"uri": "btx://decoy"}), encoding="utf-8")
