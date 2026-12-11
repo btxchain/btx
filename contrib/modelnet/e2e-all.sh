@@ -140,7 +140,7 @@ fi
 step "bridge matrix BRIDGE-01..12"
 "$ROOT/contrib/modelnet/e2e-bridge-matrix.sh" || die "e2e-bridge-matrix"
 step "os handler"
-"$ROOT/contrib/modelnet/e2e-os-handler.sh" || die "e2e-os-handler"
+BIN_DIR="$BIN" "$ROOT/contrib/modelnet/e2e-os-handler.sh" || die "e2e-os-handler"
 step "webpki tls"
 "$ROOT/contrib/modelnet/e2e-webpki-tls.sh" || die "e2e-webpki-tls"
 
