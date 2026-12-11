@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_local import generate_gguf
+from generate_local import find_gguf, generate_gguf
 
 
 class GenerateGGUFTest(unittest.TestCase):
@@ -54,6 +54,27 @@ class GenerateGGUFTest(unittest.TestCase):
                 self.assertEqual(call.args[0], [str(executable), "-m", str(self.model), "-p", "test prompt",
                                                 "-n", "8", "-ngl", "0", "--no-display-prompt"])
                 self.assertEqual(result["text"], "result")
+
+    def test_selects_first_shard_of_the_discovered_model(self):
+        first = self.root / "test-00001-of-00003.gguf"
+        second = self.root / "test-00002-of-00003.gguf"
+        first.touch()
+        second.touch()
+        self.model.touch()
+        with patch.object(Path, "rglob", return_value=iter([second, self.model, first])):
+            self.assertEqual(find_gguf(self.root), first)
+
+    def test_missing_first_shard_does_not_select_another_model(self):
+        second = self.root / "test-00002-of-00003.gguf"
+        second.touch()
+        self.model.touch()
+        output = io.StringIO()
+        with patch.object(Path, "rglob", return_value=iter([second, self.model])):
+            with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+                find_gguf(self.root)
+        self.assertEqual(json.loads(output.getvalue()), {
+            "ok": False, "error": "missing first GGUF shard: test-00001-of-00003.gguf", "generated": False,
+        })
 
     def test_failed_backend_returns_json_failure(self):
         completion = self.executable("llama-completion")
