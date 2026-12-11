@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -116,7 +117,9 @@ class BTXAgentSetupTest(unittest.TestCase):
         *,
         include_snapshot_manifest: bool = True,
         include_signature: bool = False,
+        platform_id: str = "linux-x86_64",
     ) -> pathlib.Path:
+        system, arch = platform_id.split("-", 1)
         manifest = {
             "release_tag": "v29.2",
             "checksum_file": "SHA256SUMS",
@@ -129,10 +132,10 @@ class BTXAgentSetupTest(unittest.TestCase):
                 },
             ],
             "platform_assets": {
-                "linux-x86_64": {
-                    "platform_id": "linux-x86_64",
-                    "os": "linux",
-                    "arch": "x86_64",
+                platform_id: {
+                    "platform_id": platform_id,
+                    "os": system,
+                    "arch": arch,
                     "asset_name": archive_path.name,
                     "archive_format": "tar.gz",
                     "kind": "primary_binary_archive",
@@ -172,6 +175,89 @@ class BTXAgentSetupTest(unittest.TestCase):
             )
         (root / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
         return manifest_path
+
+    def _run_macos_replacement(self, failed_signing_path, *, platform_id="macos-arm64", wrapped_cli=True):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = root / "btx-fixture-macos-arm64.tar.gz"
+            launch = b"#!/bin/sh\nexec \"$(dirname \"$0\")/../libexec/%s.real\" \"$@\"\n"
+            program = b"#!/bin/sh\nexec true\n"
+            contents = {
+                "bin/btxd": launch % b"btxd",
+                "bin/btx-cli": launch % b"btx-cli" if wrapped_cli else program,
+                "libexec/btxd.real": program,
+                "libexec/optional-helper": program,
+            }
+            if wrapped_cli:
+                contents["libexec/btx-cli.real"] = program
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name, data in contents.items():
+                    member = tarfile.TarInfo(f"btx-fixture/{name}")
+                    member.mode = 0o755
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            manifest = self._write_manifest(root, archive_path, include_snapshot_manifest=False,
+                                            platform_id=platform_id)
+            install = root / "install"
+            old = install / "btxd"
+            install.mkdir()
+            old.write_text("#!/bin/sh\necho original-release\n", encoding="utf-8")
+            old.chmod(0o755)
+
+            attempts = []
+
+            def run_signer(cmd, **kwargs):
+                self.assertEqual(cmd[0], "/usr/bin/codesign")
+                path = pathlib.Path(cmd[-1])
+                attempts.append(path.name)
+                if path.name == failed_signing_path:
+                    raise subprocess.CalledProcessError(1, cmd, stderr="fixture signing failed")
+                return mock.Mock(returncode=0)
+
+            error = None
+            output = io.StringIO()
+            with mock.patch.object(self.module.sys, "platform", "darwin"), \
+                 mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
+                 mock.patch.object(self.module.subprocess, "run", side_effect=run_signer), \
+                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    self.assertEqual(self.module.main([
+                        "--release-manifest", str(manifest), "--platform", platform_id,
+                        "--install-dir", str(install), "--force", "--json",
+                    ]), 0)
+                except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                    error = exc
+
+            self.assertIn("btxd.real", attempts)
+            self.assertIn("btx-cli", attempts)
+            required_failure = failed_signing_path in {"btxd.real", "btx-cli.real"} or (
+                failed_signing_path == "btx-cli" and not wrapped_cli
+            )
+            if platform_id.startswith("macos-") and required_failure:
+                self.assertTrue(old.is_file(), f"installer removed the original after {failed_signing_path} failed")
+                self.assertEqual(subprocess.check_output([str(old)], text=True).strip(), "original-release")
+                self.assertIsNotNone(error, "installer reported success after required signing failed")
+                self.assertIn(failed_signing_path, str(error))
+                self.assertEqual(output.getvalue(), "")
+            else:
+                self.assertIsNone(error)
+                result = json.loads(output.getvalue())
+                self.assertFalse(old.exists())
+                self.assertEqual(subprocess.run([result["btx_cli"]], check=False).returncode, 0)
+                self.assertEqual(subprocess.run([result["btxd"]], check=False).returncode, 0)
+
+    def test_force_install_preserves_previous_when_macos_signing_fails(self):
+        for name in ("btxd.real", "btx-cli.real", "btx-cli"):
+            with self.subTest(bad=name):
+                self._run_macos_replacement(name, wrapped_cli=name != "btx-cli")
+
+    def test_force_install_macos_signing_preserves_healthy_and_optional_cases(self):
+        for name in (None, "optional-helper"):
+            with self.subTest(optional_error=name):
+                self._run_macos_replacement(name)
+
+    def test_force_install_foreign_archive_keeps_best_effort_signing(self):
+        self._run_macos_replacement("btx-cli", platform_id="linux-x86_64", wrapped_cli=False)
 
     def _fake_urlopen(self, payloads, recorded_requests):
         class Response(io.BytesIO):
