@@ -64,8 +64,21 @@ def find_gguf(root: Path) -> Path | None:
     return first
 
 
-def find_safetensors(root: Path) -> bool:
-    return any(root.rglob("*.safetensors"))
+def find_safetensors(root: Path) -> Path | None:
+    weights = list(root.rglob("*.safetensors"))
+    if not weights:
+        return None
+    if (root / "config.json").is_file():
+        return root
+
+    # Checkout paths are preserved. Load a nested model only when its sole
+    # config and all weights identify one directory.
+    configs = [path for path in root.rglob("config.json") if path.is_file()]
+    if len(configs) == 1:
+        model_dir = configs[0].parent
+        if all(path.is_relative_to(model_dir) for path in weights):
+            return model_dir
+    return root
 
 
 def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
@@ -188,8 +201,9 @@ def main() -> None:
     if gguf is not None:
         generate_gguf(gguf, prompt, max_new)
         return
-    if find_safetensors(root):
-        generate_safetensors(root, prompt, max_new)
+    safetensors = find_safetensors(root)
+    if safetensors is not None:
+        generate_safetensors(safetensors, prompt, max_new)
         return
     fail("no GGUF or SafeTensors weights in checkout")
 
