@@ -451,6 +451,9 @@ def main(argv: list[str]) -> int:
                         print(h, file=out_stream, flush=True)
                 consecutive_errors = 0
 
+        except RpcAuthError as exc:
+            # The implicit cookie may be absent while the daemon restarts.
+            log(err_stream, f"rpc auth reload failed: {exc}")
         except (http.client.HTTPException, OSError, json.JSONDecodeError) as e:
             consecutive_errors += 1
             log(
