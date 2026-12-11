@@ -703,8 +703,7 @@ def snapshot_superseded_by_active_chain(
             capture_output=True,
             text=True,
         )
-        if proc.returncode == 0 and proc.stdout.strip() == str(expected_blockhash):
-            return True
+        return proc.returncode == 0 and proc.stdout.strip().lower() == str(expected_blockhash).lower()
 
     proc = subprocess.run(
         [*cli_cmd, "getblockcount"],
@@ -929,7 +928,10 @@ def main(argv: list[str]) -> int:
         try:
             load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
         except RuntimeError as exc:
-            if "Work does not exceed active chainstate" in str(exc):
+            if "Work does not exceed active chainstate" in str(exc) and (
+                snapshot_entry.get("blockhash") is None
+                or snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry)
+            ):
                 print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
             else:
                 raise
