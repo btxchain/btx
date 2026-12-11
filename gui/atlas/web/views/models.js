@@ -24,23 +24,38 @@ export function modelsView(app){
   };
   return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:showTransfer}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
  }
- let viewPaint=0,sharedPanel=null;
+ let viewPaint=0,cataloguePanel=null,sharedPanel=null;
  const current=ticket=>nodeAlive&&ticket===viewPaint;
- function paintShared(envelope){
-  const {inventory,status}=sharedPanel;
+ function paintInventory(panel,envelope){
+  const {inventory,status}=panel;
   const failed=envelope?.ok===false;
   const message=failed?(envelope.message||'The local catalogue is unavailable.'):envelope==null?'Waiting for the local catalogue…':'';
-  const rows=message?[]:sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING');
+  const rows=message?[]:panel.selectRows(envelope);
   const renderedRows=JSON.stringify(rows);
-  if(renderedRows!==sharedPanel.renderedRows){
+  if(renderedRows!==panel.renderedRows){
    inventory.setRows(rows);
-   sharedPanel.renderedRows=renderedRows;
+   panel.renderedRows=renderedRows;
   }
   status.replaceChildren(...(message?[note(message,failed?'danger':'')]:[]));
   inventory.hidden=message!=='';
  }
- const renderRows=data=>{const rows=Array.isArray(data?.results)?data.results:sourceRows(data);results.replaceChildren(note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.'),table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m)}));};
+ async function loadInventory(panel,ticket){
+  const cached=app.state.state.sources?.listmodels;
+  paintInventory(panel,cached);
+  if(cached!=null)return;
+  let envelope;
+  try{envelope=await app.bridge.read('listmodels');}
+  catch(e){envelope={ok:false,message:e.message};}
+  if(current(ticket))paintInventory(panel,envelope);
+ }
+ const coverageNote=()=>note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.');
+ const modelTable=(rows,rowKey)=>table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m),rowKey});
+ const renderRows=data=>{
+  const rows=Array.isArray(data?.results)?data.results:sourceRows(data);
+  results.replaceChildren(coverageNote(),modelTable(rows));
+ };
  const search=button('Search',async()=>{
+  cataloguePanel=null;
   const ticket=++viewPaint;
   search.disabled=true;
   try{
@@ -61,27 +76,22 @@ export function modelsView(app){
  },'primary');
  const bar=el('div',{class:'row'},query,scope,search,button('Import / host',()=>operationDialog(app,'hostmodel')),button('Open model link',()=>app.openResource()));
  const discovery=el('div',{class:'row'},button('Directory',()=>operationDialog(app,'getmodeldirectory')),button('Browse',()=>operationDialog(app,'browsemodels')),button('Trending',()=>operationDialog(app,'gettrendingmodels')),button('New',()=>operationDialog(app,'getnewmodels')),button('Similar',()=>operationDialog(app,'getsimilarmodels')),button('Search index',()=>operationDialog(app,'listmodelsearchrecords')),button('LAN discovery',()=>operationDialog(app,'getmodellandiscovery')));
- async function show(){const viewTicket=++viewPaint;sharedPanel=null;[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
+ async function show(){const viewTicket=++viewPaint;cataloguePanel=sharedPanel=null;[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
   switch(selected){
    case 'Catalogue':{
-    const reply=app.state.state.sources.listmodels||await app.bridge.read('listmodels');
-    if(current(viewTicket))renderRows(reply);
+    const inventory=modelTable([],row=>row.artifact_id||row.model_id),status=el('div');
+    cataloguePanel={inventory,status,selectRows:sourceRows};
+    results.append(coverageNote(),status,inventory);
+    await loadInventory(cataloguePanel,viewTicket);
     break;
    }
    case 'Downloads':{const ticket=++transferPaint;const r=await app.bridge.read('getmodeltransfers');if(nodeAlive&&ticket===transferPaint&&selected==='Downloads')results.replaceChildren(...transferView(r));break;}
    case 'Shared':{
     const inventory=table([],['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)});
     const status=el('div');
-    sharedPanel={inventory,status};
+    sharedPanel={inventory,status,selectRows:envelope=>sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING')};
     results.append(status,inventory,operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));
-    const cached=app.state.state.sources.listmodels;
-    paintShared(cached);
-    if(cached==null){
-     let envelope;
-     try{envelope=await app.bridge.read('listmodels');}
-     catch(e){envelope={ok:false,message:e.message};}
-     if(current(viewTicket))paintShared(envelope);
-    }
+    await loadInventory(sharedPanel,viewTicket);
     break;
    }
    case 'Collections':{const workbench=operationWorkbench(app,{groups:['Models'],title:'Collections and directory operations'});results.append(operationButtons(app,['subscribemodelcollection','subscribemodelpolicy','joinmodelcircle','leavemodelcircle']),el('details',{},el('summary',{},'Collection operations'),workbench));break;}
@@ -118,9 +128,10 @@ export function modelsView(app){
   if(!nodeAlive)return;
   paintNode();
   if(refreshDownloadsOnObservation(selected,change))paintDownloads();
-  if(sharedPanel&&change&&Object.prototype.hasOwnProperty.call(change,'sources')){
+  const panel=cataloguePanel||sharedPanel;
+  if(panel&&change&&Object.prototype.hasOwnProperty.call(change,'sources')){
    ++viewPaint;
-   paintShared(state.sources?.listmodels);
+   paintInventory(panel,state.sources?.listmodels);
   }
  });
  const earlierCleanup=app.cleanup;

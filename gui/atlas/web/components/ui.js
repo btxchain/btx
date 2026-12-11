@@ -28,13 +28,21 @@ export function dialog(title,body,{actions=[]}={}){
  d.append(el('header',{},el('h2',{},title),button('×',close,'icon',{'aria-label':'Close dialog'})),el('div',{class:'dialog-body'},body),el('footer',{},...actions.map(a=>button(a.label,()=>a.action(close),a.kind||'')),button('Close',close)));
  document.body.append(d);d.addEventListener('cancel',e=>{e.preventDefault();close();});d.showModal();return{element:d,close};
 }
-export function table(rows,columns,{onSelect,pageSize=100,empty='No observed records.',search=true}={}){
+export function table(rows,columns,{onSelect,pageSize=100,empty='No observed records.',search=true,rowKey}={}){
+ const rowKeys=new WeakMap();
  const header=c=>typeof c==='string'?c:(c.label??c.key??'');
  const root=el('div',{class:'data-table'}),filter=el('input',{type:'search',placeholder:'Filter these records…','aria-label':'Filter table'}),body=el('tbody'),table=el('table',{},el('thead',{},el('tr',{},...columns.map(c=>el('th',{scope:'col'},header(c))))),body),count=el('span',{class:'muted'});let page=0,sortKey=null,reverse=false;
  const selected=()=>{const needle=filter.value.toLowerCase();let a=rows.filter(r=>!needle||JSON.stringify(r).toLowerCase().includes(needle));if(sortKey)a=[...a].sort((a,b)=>String(a[sortKey]??'').localeCompare(String(b[sortKey]??''),undefined,{numeric:true})*(reverse?-1:1));return a;};
- const render=()=>{const all=selected();page=Math.max(0,Math.min(page,Math.ceil(all.length/pageSize)-1));const start=page*pageSize;body.replaceChildren();for(const row of all.slice(start,start+pageSize)){const tr=el('tr',{tabindex:onSelect?0:null,onClick:onSelect?()=>onSelect(row):null,onKeydown:onSelect?e=>{if(e.key==='Enter')onSelect(row);}:null});for(const c of columns){const k=typeof c==='string'?c:c.key,v=row[k];tr.append(el('td',{title:short(v,400)},typeof c==='object'&&c.render?c.render(v,row):short(v)));}body.append(tr);}if(!all.length)body.append(el('tr',{},el('td',{colspan:columns.length,class:'empty'},empty)));count.textContent=`${all.length?start+1:0}–${Math.min(start+pageSize,all.length)} of ${all.length.toLocaleString()} shown within the loaded scope`;};
+ const render=()=>{const all=selected();page=Math.max(0,Math.min(page,Math.ceil(all.length/pageSize)-1));const start=page*pageSize;body.replaceChildren();for(const row of all.slice(start,start+pageSize)){const tr=el('tr',{tabindex:onSelect?0:null,onClick:onSelect?()=>onSelect(row):null,onKeydown:onSelect?e=>{if(e.key==='Enter')onSelect(row);}:null});if(rowKey)rowKeys.set(tr,rowKey(row));for(const c of columns){const k=typeof c==='string'?c:c.key,v=row[k];tr.append(el('td',{title:short(v,400)},typeof c==='object'&&c.render?c.render(v,row):short(v)));}body.append(tr);}if(!all.length)body.append(el('tr',{},el('td',{colspan:columns.length,class:'empty'},empty)));count.textContent=`${all.length?start+1:0}–${Math.min(start+pageSize,all.length)} of ${all.length.toLocaleString()} shown within the loaded scope`;};
  filter.addEventListener('input',()=>{page=0;render();});[...table.querySelectorAll('th')].forEach((th,i)=>{const c=columns[i],k=typeof c==='string'?c:c.key;th.replaceChildren(button(header(c),()=>{reverse=sortKey===k?!reverse:false;sortKey=k;render();},'table-sort'));});
- root.setRows=next=>{rows=next;render();};
+ root.setRows=next=>{
+  const key=rowKey?rowKeys.get(document.activeElement):undefined;
+  rows=next;render();
+  if(key!=null){
+   const focused=[...body.children].find(row=>rowKeys.get(row)===key);
+   (focused||(search?filter:null))?.focus({preventScroll:true});
+  }
+ };
  if(search)root.append(filter);root.append(el('div',{class:'table-scroll'},table),el('div',{class:'pager'},count,button('Previous',()=>{page--;render();}),button('Next',()=>{page++;render();})));render();return root;
 }
 export function mountError(root,error){root.append(note(`${error.code?error.code+' · ':''}${error.message||error}`, 'danger'));}
