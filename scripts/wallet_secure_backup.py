@@ -10,6 +10,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import locale
 import os
 from pathlib import Path
 import subprocess
@@ -46,20 +47,21 @@ class CLIContext:
         extra_cli_args: list[str] | None = None,
     ) -> str:
         cmd = self.command(*args, wallet=wallet, extra_cli_args=extra_cli_args)
+        # Keep the existing stdin encoding. The CLI's replies are UTF-8.
+        input_bytes = input_text.encode(locale.getpreferredencoding(False)) if input_text is not None else None
         try:
             proc = subprocess.run(
                 cmd,
                 check=True,
                 capture_output=True,
-                input=input_text,
-                text=True,
+                input=input_bytes,
             )
         except subprocess.CalledProcessError as exc:
-            stderr = (exc.stderr or "").strip()
-            stdout = (exc.stdout or "").strip()
+            stderr = (exc.stderr or b"").decode("utf-8", errors="backslashreplace").strip()
+            stdout = (exc.stdout or b"").decode("utf-8", errors="backslashreplace").strip()
             detail = stderr or stdout or f"command failed: {' '.join(cmd)}"
             raise BackupError(detail) from exc
-        return proc.stdout.strip()
+        return proc.stdout.decode("utf-8").strip()
 
     def run_json(
         self,
@@ -446,6 +448,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Progress and manifest paths may contain the same UTF-8 wallet names.
+    sys.stdout.reconfigure(encoding="utf-8", errors=sys.stdout.errors)
     try:
         raise SystemExit(main())
     except BackupError as exc:
