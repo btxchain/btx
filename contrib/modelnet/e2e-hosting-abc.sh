@@ -2,7 +2,7 @@
 # §28: A full seeder, B partial, C stock btxd (no model CLI flags) retrieves, pins, restarts.
 # Isolated datadirs. Never production btxd.
 set -euo pipefail
-ROOT="${ROOT:-/home/administrator/btx-0.34.7-private}"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 if [[ -n "${BIN:-}" && -d "${BIN}" && -x "${BIN}/btxd" ]]; then
   :
 else
