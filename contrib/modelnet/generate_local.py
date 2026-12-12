@@ -26,13 +26,14 @@ def fail(msg: str, code: int = 2) -> None:
 
 
 def read_request(max_new_default: int) -> tuple[str, int]:
-    raw = sys.stdin.readline()
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+    raw = stream.readline()
     prompt = ""
     max_new = max_new_default
     if raw.strip():
         try:
-            req = json.loads(raw)
-        except json.JSONDecodeError as e:
+            req = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
             fail(f"stdin json: {e}")
         if not isinstance(req, dict):
             fail("stdin must be a JSON object")
@@ -86,10 +87,10 @@ def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
             stdin=subprocess.DEVNULL,
             check=False,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=int(os.environ.get("BTX_GENERATE_TIMEOUT_S", "600")),
         )
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as e:
         fail(f"llama-cli: {e}")
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "llama-cli failed").strip().split("\n")[-1]
