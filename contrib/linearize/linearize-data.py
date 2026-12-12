@@ -164,7 +164,11 @@ class BlockDataCopier:
             else:
                 self.outFname = os.path.join(self.settings['output'], "blk%05d.dat" % self.outFn)
             print("Output file " + self.outFname)
-            self.outF = open(self.outFname, "wb")
+            # Exclusive creation also protects against a concurrent directory export.
+            try:
+                self.outF = open(self.outFname, "wb" if self.fileOutput else "xb")
+            except FileExistsError:
+                sys.exit(f"Refusing to overwrite block export {self.outFname}")
 
         self.outF.write(inhdr)
         self.outF.write(blk_hdr)
@@ -219,6 +223,16 @@ class BlockDataCopier:
         self.writeBlock(extent.inhdr, extent.blkhdr, rawblock)
 
     def run(self):
+        if not self.fileOutput:
+            output = self.settings['output']
+            try:
+                with os.scandir(output) as entries:
+                    if any(re.fullmatch(r"blk[0-9]{5,}\.dat", entry.name, re.IGNORECASE) for entry in entries):
+                        sys.exit(f"Output directory {output} already contains numbered block files. "
+                                 "Choose a different output directory.")
+            except OSError as error:
+                sys.exit(f"Cannot inspect output directory {output}: {error}")
+
         while self.blkCountOut < len(self.blkindex):
             if not self.inF:
                 fname = self.inFileName(self.inFn)
