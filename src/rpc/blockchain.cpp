@@ -5083,6 +5083,10 @@ static RPCHelpMan withdrawattestedutxosnapshot()
     };
 }
 
+//! Upper bound for fetchattestedutxosnapshot timeout_ms. It keeps
+//! steady_clock::now() + timeout in the coordinator waits from overflowing.
+static constexpr int64_t MAX_ATTESTED_SNAPSHOT_FETCH_TIMEOUT_MS{60 * 60 * 1000};
+
 static RPCHelpMan fetchattestedutxosnapshot()
 {
     return RPCHelpMan{
@@ -5100,9 +5104,11 @@ static RPCHelpMan fetchattestedutxosnapshot()
             {"block_hash", RPCArg::Type::STR_HEX, RPCArg::Default{""},
              "Optional base block hash (empty = any offered snapshot)"},
             {"peer_id", RPCArg::Type::NUM, RPCArg::Default{-1},
-             "Optional peer id; default picks any advertising peer"},
+             "Optional peer id; default picks a random advertising peer, "
+             "preferring outbound peers"},
             {"timeout_ms", RPCArg::Type::NUM, RPCArg::Default{120000},
-             "Per-message wait timeout in milliseconds"},
+             strprintf("Per-message wait timeout in milliseconds (1 to %d)",
+                       MAX_ATTESTED_SNAPSHOT_FETCH_TIMEOUT_MS)},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "block_hash", ""},
@@ -5133,6 +5139,19 @@ static RPCHelpMan fetchattestedutxosnapshot()
         AbsPathForConfigVal(args, fs::u8path(self.Arg<std::string>("path")))};
     const fs::path manifest_path{
         AbsPathForConfigVal(args, fs::u8path(self.Arg<std::string>("manifest_path")))};
+    // Both files are staged as "<name>.tmp" and renamed into place, the body
+    // first. If path equals manifest_path or its temp file, the manifest write
+    // replaces the downloaded body. If manifest_path equals the body's temp
+    // file, the unverified body is staged under the manifest's name, whose
+    // presence is the commit marker for the pair.
+    const fs::path body_name{path.lexically_normal()};
+    const fs::path manifest_name{manifest_path.lexically_normal()};
+    if (body_name == manifest_name || body_name == manifest_name + ".tmp" ||
+        manifest_name == body_name + ".tmp") {
+        throw JSONRPCError(
+            RPC_INVALID_PARAMETER,
+            "path and manifest_path must not be equal or each other's .tmp file");
+    }
     if (fs::exists(path) || fs::exists(manifest_path)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Output path already exists");
     }
@@ -5154,6 +5173,12 @@ static RPCHelpMan fetchattestedutxosnapshot()
         request.params.size() > 4 && !request.params[4].isNull()
             ? request.params[4].getInt<int64_t>()
             : 120000};
+    if (timeout_ms < 1 || timeout_ms > MAX_ATTESTED_SNAPSHOT_FETCH_TIMEOUT_MS) {
+        throw JSONRPCError(
+            RPC_INVALID_PARAMETER,
+            strprintf("timeout_ms must be between 1 and %d",
+                      MAX_ATTESTED_SNAPSHOT_FETCH_TIMEOUT_MS));
+    }
     const auto timeout{std::chrono::milliseconds{timeout_ms}};
 
     NodeId peer_id{-1};
