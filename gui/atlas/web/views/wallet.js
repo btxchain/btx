@@ -61,10 +61,11 @@ export function walletView(app,{tab}={}){
   const create=button('Create receiving address — native review',async()=>{
    create.disabled=true;
    try{
-    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(label.value,addressType.value),selectedWallet());
+    const fields={amount:amount.value.trim(),label:label.value,message:message.value};
+    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(fields.label,addressType.value),selectedWallet());
     const response=await app.bridge.execute(prepared.id);
     const address=String(response.result);
-    const request={address,amount:amount.value.trim(),label:label.value,message:message.value};
+    const request={address,...fields};
     let uri;try{uri=paymentRequest(request);}catch(e){out.replaceChildren(el('code',{class:'address'},address),note(e.message,'danger'));return;}
     try{const stored=rememberRequest(localStorage.getItem('atlas.receive.v1'),{...request,at:Date.now()});localStorage.setItem('atlas.receive.v1',JSON.stringify(stored));}catch{}
     const receipt=el('div',{class:'receipt',dataset:{printRoot:'request'}},el('code',{class:'address'},address),el('code',{class:'address'},uri),el('p',{},`Amount: ${request.amount}`),el('p',{},`Label: ${request.label}`),el('p',{},`Message: ${request.message}`));
