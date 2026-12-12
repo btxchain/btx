@@ -20985,11 +20985,21 @@ util::Result<void> ChainstateManager::LoadShieldedSnapshotSection(
     // the dump side) so a forged closed section -- non-zero commitment /
     // nullifier / balance / registry counts -- is REJECTED, not loaded and
     // persisted under a "94343b76-verified" provenance pin (snapfix-audit F1).
-    // Combined with the existing empty-recent-output-window check, this makes
-    // the accepted state provably the canonical empty closed state that the
-    // frozen pin anchors. Still fail-closed: no shielded spend is accepted past
-    // the disable height, so this is defense-in-depth, not a theft window.
-    if (pool_closed_at_snapshot && !header.IsClosedFrozenSection()) {
+    // IsClosedFrozenSection covers the counts only. The closed dumper emits a
+    // default header (GetShieldedSnapshotSectionHeader), so also require the
+    // unshield-velocity log, recent-output counts and account-registry roots
+    // to be empty; otherwise forged velocity entries would be persisted under
+    // the same pin. These table checks are load-only: the dump paths use
+    // IsClosedFrozenSection to choose the closed or live pin. Together they
+    // make the accepted state provably the canonical empty closed state that
+    // the frozen pin anchors. Still fail-closed: no shielded spend is accepted
+    // past the disable height, so this is defense-in-depth, not a theft window.
+    const bool canonical_closed_section{
+        header.IsClosedFrozenSection() &&
+        header.m_unshield_velocity.Empty() &&
+        header.m_recent_output_counts.empty() &&
+        header.m_account_registry_roots.empty()};
+    if (pool_closed_at_snapshot && !canonical_closed_section) {
         return fail("BTX closed-pool shielded snapshot section is not the "
                     "canonical zero-count frozen encoding (forged section refused)");
     }
