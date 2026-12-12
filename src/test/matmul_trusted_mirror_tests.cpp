@@ -4464,6 +4464,53 @@ BOOST_AUTO_TEST_CASE(durable_worker_checkpoints_wal_under_sustained_history)
     BOOST_CHECK_LE(node::matmul_trusted::Stats().stored_blocks, 4096U);
 }
 
+BOOST_AUTO_TEST_CASE(failed_durable_worker_stops_queue_admission)
+{
+    RuntimeReset reset;
+    const CKey signer{NewKey()};
+    const fs::path archive{
+        m_args.GetDataDirNet() / "matmul_attestations_failed_worker.dat"};
+    const fs::path wal{archive + ".wal"};
+
+    matmul::trusted::StoreConfig config;
+    config.chain_id = Hex256('e');
+    config.replay_authority_context = Hex256('f');
+    config.trusted_signers = {signer.GetPubKey()};
+    config.threshold = 1;
+    config.local_signer = signer;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/false,
+        /*serve=*/true, std::chrono::milliseconds{50}, error));
+    BOOST_REQUIRE(node::matmul_trusted::OpenPersistence(archive, error));
+
+    // A directory in place of the WAL makes the next append fail, as a local
+    // disk error would. The worker stores the error and exits.
+    BOOST_REQUIRE(fs::remove(wal));
+    BOOST_REQUIRE(fs::create_directory(wal));
+    const uint256 first{(HashWriter{} << uint64_t{0}).GetHash()};
+    BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(first, 0) ==
+                  matmul::trusted::AddResult::Accepted);
+    BOOST_CHECK(!node::matmul_trusted::FlushPersistence(error));
+    BOOST_REQUIRE(!error.empty());
+    const std::string stored_error{error};
+
+    // Later attestations are still accepted into the hot store. Nothing
+    // drains the persistence queue any more, so they must not be queued.
+    constexpr int32_t LATER_COUNT{64};
+    for (int32_t height{1}; height <= LATER_COUNT; ++height) {
+        const uint256 block{
+            (HashWriter{} << static_cast<uint64_t>(height)).GetHash()};
+        BOOST_CHECK(node::matmul_trusted::SignAuthoritative(block, height) ==
+                    matmul::trusted::AddResult::Accepted);
+        BOOST_CHECK(node::matmul_trusted::HasQuorum(block, height));
+    }
+    BOOST_CHECK_EQUAL(node::matmul_trusted::PersistencePendingForTest(), 0U);
+    error.clear();
+    BOOST_CHECK(!node::matmul_trusted::FlushPersistence(error));
+    BOOST_CHECK_EQUAL(error, stored_error);
+}
+
 BOOST_AUTO_TEST_CASE(truncated_attestation_wal_fails_closed_and_is_preserved)
 {
     RuntimeReset reset;
