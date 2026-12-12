@@ -778,6 +778,16 @@ def main(argv: list[str]) -> int:
             value = str(absolute_path(value))
         validated_mining_args.append(f"{option}={value}")
 
+    if args.preset == "miner" and not any(arg.startswith("--rpcport=") for arg in validated_mining_args):
+        # Bootstrap already mirrors daemon-side port overrides to its CLI.
+        # Carry the same port into the readiness check and detached supervisor.
+        port = next(
+            (arg.partition("=")[2] for arg in reversed(args.daemon_arg) if arg.startswith("-rpcport=")),
+            "",
+        )
+        if port:
+            validated_mining_args.insert(0, f"--rpcport={port}")
+
     manifest_reference_source = args.release_manifest or default_release_manifest_source(
         args.repo,
         args.release_tag,
