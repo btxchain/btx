@@ -322,6 +322,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         for peer in sorted(self.peers):
             if peer!=exclude:self.send(peer,command,raw)
 
+    def _provider_source(self,peer):return self._source_for(peer)
+
     def _source_for(self,peer):
         cached=self._peer_groups.get(peer)
         if cached:return cached

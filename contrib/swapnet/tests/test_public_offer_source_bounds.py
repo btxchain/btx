@@ -98,6 +98,30 @@ def test_a_source_at_the_largest_share_is_refused_rather_than_evicting_its_peers
         book.book.ingest(offer(base.Identity('more'), base.NOW + 1, 1, 300), base.NOW + 1, source='group0')
 
 
+def test_a_second_group_cannot_carry_offers_past_the_first_groups_share(book):
+    # Group a leaves 2,048 replay rows from one-second offers; group f then
+    # sends a later revision of each. They all count against group a.
+    first = []
+    carriers = [base.Identity(f'carrier-{k}') for k in range(MAX_IDENTITIES_PER_SOURCE // MAX_PER_PROVIDER)]
+    for n in range(MAX_IDENTITIES_PER_SOURCE):
+        ident = carriers[n // MAX_PER_PROVIDER]
+        now = base.NOW + n // 256
+        env = offer(ident, now, n % MAX_PER_PROVIDER + 1, 1)
+        assert book.book.ingest(env, now, source='a')
+        first.append((ident, env))
+    later = base.NOW + MAX_IDENTITIES_PER_SOURCE // 256 + 1
+    admitted = 0
+    for ident, env in first:
+        body = dict(env['body'], sequence=env['body']['sequence'] + 1000, issued_at=later, expires_at=later + 300)
+        revision = {'body': body, 'signature': ident.sign(signing_message(body))}
+        try:
+            admitted += book.book.ingest(revision, later, source='f')
+        except SwapError as error:
+            assert error.code in ('OFFER_SOURCE_LIMIT', 'PROVIDER_OFFER_LIMIT')
+    assert admitted == MAX_OFFERS_PER_SOURCE
+    assert group_counts(book.store.db) == {'a': MAX_OFFERS_PER_SOURCE}
+
+
 def test_revision_and_expiry_keep_the_source_row_in_step(book):
     ident = base.Identity('reviser')
     first = offer(ident, base.NOW, 1, 300)
