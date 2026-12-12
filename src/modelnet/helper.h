@@ -160,6 +160,13 @@ std::vector<std::string> AdvertisedNativeHttpPaths();
 
 bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& result, std::string& err_code, std::string& err, std::atomic<bool>* stop = nullptr, bool include_wallet_observation = true);
 
+/** ImportPath demand-seeds a new entry without looking at releases. While a
+ *  local release holds the entry's plaintext back, unseed it, as
+ *  createmodelrelease and DemandSeedIfDownloadable do. Otherwise removemodel
+ *  followed by an import of the same files seeds it again. Returns whether
+ *  the plaintext is held back. */
+bool UnseedIfHeldBack(ModelCatalog& cat, CatalogEntry& entry);
+
 /** The participation tick saves the search records it pulls at most this often. */
 inline constexpr int64_t SEARCH_GOSSIP_SAVE_INTERVAL_MS{60 * 1000};
 /** Store the records of a peer's ext/search reply as the participation tick
