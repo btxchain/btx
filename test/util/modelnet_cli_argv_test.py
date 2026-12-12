@@ -91,5 +91,58 @@ class ModelCliArgvTest(unittest.TestCase):
         self.assertIn("generate requires a prompt", error.getvalue())
 
 
+    def remove_alias(self, rows, *args):
+        cli = runpy.run_path(str(CLI))
+        calls = []
+        def helper(_sock, method, params, **_kwargs):
+            calls.append((method, params))
+            if method == "getmodelaliases":
+                return {"aliases": rows.copy()}, None
+            if method == "removemodelalias":
+                model_id, alias = params
+                rows[:] = [row for row in rows
+                           if (row["model_id"], row["alias"]) != (model_id, alias)]
+                return {"model_id": model_id, "removed": True}, None
+            return {}, None
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with patch.dict(cli["main"].__globals__, {"_try_rpc": helper}):
+                try:
+                    cli["main"](["--json", "--socket", "./test.sock", "rm-alias", *args])
+                    code = 0
+                except SystemExit as exited:
+                    code = exited.code
+        return code, json.loads(output.getvalue()), calls
+
+    def test_remove_ambiguous_alias_changes_neither_model(self):
+        first = {"alias": "qwen-local", "model_id": "12" * 48}
+        second = {"alias": "QWEN-LOCAL", "model_id": "34" * 48}
+        for original in ([first, second], [second, first]):
+            with self.subTest(models=[row["model_id"][:2] for row in original]):
+                rows = original.copy()
+                code, result, calls = self.remove_alias(rows, "qwen-local")
+                self.assertEqual(
+                    (code, rows, calls), (1, original, [("getmodelaliases", [])])
+                )
+                self.assertIn("ambiguous", result["error"])
+                self.assertIn("MODEL_ID", result["error"])
+
+    def test_remove_unique_alias_and_explicit_model_keep_legacy_behavior(self):
+        first = {"alias": "qwen-local", "model_id": "12" * 48}
+        second = {"alias": "QWEN-LOCAL", "model_id": "34" * 48}
+        for original, args, expected, read in (
+            ([first, first], ("Qwen-Local",), first, True),
+            ([first, second], (second["model_id"], second["alias"]), second, False),
+        ):
+            with self.subTest(args=args):
+                rows = original.copy()
+                code, result, calls = self.remove_alias(rows, *args)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["model_id"], expected["model_id"])
+                removed = ("removemodelalias", [expected["model_id"], expected["alias"]])
+                self.assertEqual(calls, ([("getmodelaliases", [])] if read else []) + [removed])
+                self.assertEqual(rows, [row for row in original if row != expected])
+
+
 if __name__ == "__main__":
     unittest.main()

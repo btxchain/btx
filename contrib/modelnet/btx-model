@@ -1584,11 +1584,16 @@ def cmd_rm_alias(sock: str, args: list[str]) -> None:
     alias = args[-1]
     model_id = args[0] if len(args) == 2 else ""
     if not model_id:
+        matches = {}
         for row in _alias_rows(sock):
-            if str(row.get("alias") or "").strip().lower() == alias.strip().lower():
-                model_id = str(row.get("model_id") or "")
-                alias = str(row.get("alias"))
-                break
+            matched_alias = str(row.get("alias") or "")
+            matched_id = str(row.get("model_id") or "")
+            if matched_id and matched_alias.strip().lower() == alias.strip().lower():
+                matches.setdefault(matched_id, matched_alias)
+        if len(matches) > 1:
+            _die(f"rm-alias: ambiguous alias {alias!r}; use 'btx-model rm-alias MODEL_ID ALIAS'")
+        if matches:
+            model_id, alias = next(iter(matches.items()))
     if not model_id:
         model_id = str(_resolve_user(sock, alias).get("model_id") or "")
     if not model_id:
