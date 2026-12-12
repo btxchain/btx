@@ -359,8 +359,9 @@ check_binaries() {
 
 check_live_strict_mining() (
   set -euo pipefail
-  datadir="$(mktemp -d "${TMPDIR:-/tmp}/btx-prod-live.XXXXXX")"
-  rpc_port="$(find_free_port)"
+  # run_check uses an if condition, so propagate failures explicitly.
+  rpc_port="$(find_free_port)" || return 1
+  datadir="$(mktemp -d "${TMPDIR:-/tmp}/btx-prod-live.XXXXXX")" || return 1
   pid=""
   cli() {
     "${BTXCLI_BIN}" -regtest -datadir="${datadir}" -rpcport="${rpc_port}" "$@"
@@ -386,55 +387,64 @@ check_live_strict_mining() (
       >/dev/null 2>&1 &
   pid="$!"
 
+  local rpc_ready=0
   for _ in $(seq 1 60); do
     if ! kill -0 "${pid}" >/dev/null 2>&1; then
       echo "btxd exited before RPC became available" >&2
       return 1
     fi
     if cli getblockcount >/dev/null 2>&1; then
+      rpc_ready=1
       break
     fi
     sleep 1
   done
+  if [[ "${rpc_ready}" -ne 1 ]]; then
+    echo "btxd RPC did not become available" >&2
+    return 1
+  fi
 
   local noncerange
   noncerange="$(cli getblocktemplate '{"rules":["segwit"]}' | \
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["noncerange"])')"
-  [[ "${noncerange}" == "0000000000000000ffffffffffffffff" ]]
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["noncerange"])')" || return 1
+  [[ "${noncerange}" == "0000000000000000ffffffffffffffff" ]] || return 1
 
-  cli generatetodescriptor 5 "raw(51)" >/dev/null
+  cli generatetodescriptor 5 "raw(51)" >/dev/null || return 1
 
   local block_json
-  block_json="$(cli -named generateblock "output=raw(51)" "transactions=[]" "submit=false")"
+  block_json="$(cli -named generateblock "output=raw(51)" "transactions=[]" "submit=false")" || return 1
   local block_hash
-  block_hash="$(printf '%s' "${block_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hash"])')"
+  block_hash="$(printf '%s' "${block_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hash"])')" || return 1
   local block_hex
-  block_hex="$(printf '%s' "${block_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hex"])')"
+  block_hex="$(printf '%s' "${block_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hex"])')" || return 1
 
   local submit_result
-  submit_result="$(cli submitblock "${block_hex}")"
-  [[ -z "${submit_result}" || "${submit_result}" == "null" ]]
+  submit_result="$(cli submitblock "${block_hex}")" || return 1
+  [[ -z "${submit_result}" || "${submit_result}" == "null" ]] || return 1
 
   local best_hash
-  best_hash="$(cli getbestblockhash)"
-  [[ "${best_hash}" == "${block_hash}" ]]
+  best_hash="$(cli getbestblockhash)" || return 1
+  [[ "${best_hash}" == "${block_hash}" ]] || return 1
 
   local header_hex
-  header_hex="$(cli getblockheader "${block_hash}" false)"
+  header_hex="$(cli getblockheader "${block_hash}" false)" || return 1
   local nonce64
-  nonce64="$(python3 -c 'import sys; b=bytes.fromhex(sys.argv[1]); print(int.from_bytes(b[76:84], "little"))' "${header_hex}")"
+  nonce64="$(python3 -c 'import sys; b=bytes.fromhex(sys.argv[1]); print(int.from_bytes(b[76:84], "little"))' "${header_hex}")" || return 1
   local matmul_digest
-  matmul_digest="$(python3 -c 'import sys; b=bytes.fromhex(sys.argv[1]); print(b[84:116][::-1].hex())' "${header_hex}")"
-  [[ -n "${nonce64}" ]]
-  [[ "${matmul_digest}" != "0000000000000000000000000000000000000000000000000000000000000000" ]]
+  matmul_digest="$(python3 -c 'import sys; b=bytes.fromhex(sys.argv[1]); print(b[84:116][::-1].hex())' "${header_hex}")" || return 1
+  [[ -n "${nonce64}" ]] || return 1
+  [[ "${matmul_digest}" != "0000000000000000000000000000000000000000000000000000000000000000" ]] || return 1
 
-  cli generatetodescriptor 4 "raw(51)" >/dev/null
+  cli generatetodescriptor 4 "raw(51)" >/dev/null || return 1
   local count
-  count="$(cli getblockcount)"
-  [[ "${count}" -ge 10 ]]
+  count="$(cli getblockcount)" || return 1
+  if ! [[ "${count}" -ge 10 ]]; then
+    echo "strict readiness expected at least 10 blocks; got ${count}" >&2
+    return 1
+  fi
 
-  cli stop >/dev/null
-  wait "${pid}"
+  cli stop >/dev/null || return 1
+  wait "${pid}" || return 1
   pid=""
 )
 
