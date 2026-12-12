@@ -650,6 +650,18 @@ class BTXAgentSetupTest(unittest.TestCase):
             )
 
     def test_start_mining_runs_supervisor_after_bootstrap(self):
+        self.check_mining_handoff(19000, "--mining-arg=--rpcport=19000")
+
+    def test_start_mining_inherits_bootstrap_rpc_port(self):
+        self.check_mining_handoff(19111, "--daemon-arg=-rpcport=19111")
+
+    def test_start_mining_prefers_explicit_mining_rpc_port(self):
+        self.check_mining_handoff(19000, "--daemon-arg=-rpcport=19111", "--mining-arg=--rpcport=19000")
+
+    def test_start_mining_retains_default_rpc_port(self):
+        self.check_mining_handoff(None)
+
+    def check_mining_handoff(self, port, *port_args):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             archive_path = self._build_fake_archive(root)
@@ -696,7 +708,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                             "worker",
                             "--mining-results-dir",
                             str(results_dir),
-                            "--mining-arg=--rpcport=19000",
+                            *port_args,
                             "--mining-arg=--no-default-bootstrap-peers",
                             "--json",
                         ]
@@ -710,7 +722,13 @@ class BTXAgentSetupTest(unittest.TestCase):
             mining_sync_command, mining_sync_kwargs = recorded[1]
             mining_command, mining_kwargs = recorded[2]
             self.assertIn("btx-faststart.py", faststart_command[1])
+            self.assertEqual(
+                [arg for arg in faststart_command if arg.startswith("--daemon-arg=-rpcport=")],
+                [arg for arg in port_args if arg.startswith("--daemon-arg=-rpcport=")],
+            )
             self.assertTrue(faststart_kwargs["capture_output"])
+            print("Mining sync port:", next((arg for arg in mining_sync_command if arg.startswith("-rpcport=")), "default"))
+            print("Mining supervisor port:", next((arg for arg in mining_command if arg.startswith("--rpcport=")), "default"))
             self.assertEqual(
                 mining_sync_command,
                 [
@@ -719,7 +737,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                     f"-conf={datadir / 'faststart' / 'faststart.conf'}",
                     "-chain=regtest",
                     "-rpcclienttimeout=30",
-                    "-rpcport=19000",
+                    *([f"-rpcport={port}"] if port is not None else []),
                     "getblockchaininfo",
                 ],
             )
@@ -735,7 +753,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                     f"--daemon={pathlib.Path(install_dir / 'btx-29.2' / 'bin' / 'btxd')}",
                     "--wallet=worker",
                     f"--results-dir={results_dir}",
-                    "--rpcport=19000",
+                    *([f"--rpcport={port}"] if port is not None else []),
                     "--no-default-bootstrap-peers",
                 ],
             )
