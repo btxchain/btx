@@ -93,10 +93,12 @@ struct ResolvedRCExactGemm {
 
 /** Apply RC self-qual gate to an already-resolved ExactGemm candidate.
  *  Cached by {provider_label, gemm_s8s8 fn ptr, epoch}. epoch=-1 is the
- *  default (non-height) probe used by miners. */
+ *  default (non-height) probe used by miners. When deficit_out is set it
+ *  receives the cached ProbeRCSelfQual deficit for this key (empty when the
+ *  backend was admitted or had no device GEMM). */
 [[nodiscard]] matmul::v4::lt::ExactGemmBackend GateExactGemmWithRCSelfQualCached(
     matmul::v4::lt::ExactGemmBackend backend, const char* provider_label,
-    int32_t epoch = -1);
+    int32_t epoch = -1, std::string* deficit_out = nullptr);
 
 /** Test hook: clear the F5 resolve/self-qual cache (process-local). */
 void ResetRCExactGemmResolveCacheForTest();
