@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise btx-model get against a scratch Unix-socket helper fixture."""
+"""Exercise btx-model retrieval and inspection against a scratch Unix-socket helper fixture."""
 
 import json
 import os
@@ -37,6 +37,19 @@ class GetModelFixture(socketserver.StreamRequestHandler):
                 reply["result"] = {"selected": target, "automatic_spend_atoms": 0}
             else:
                 reply["error"] = {"code": "INVALID_PARAMETER", "message": f"unresolved {target}"}
+        elif method in {"getmodelmanifest", "exportmodelpath"}:
+            target, = params
+            if target == self.server.refused_target:
+                reply["error"] = {"code": "INVALID_PARAMETER", "message": "no local checkout"}
+            elif target in LOCAL_REFS:
+                reply["result"] = {
+                    "model_id": MODEL_ID,
+                    "artifact_id": "34" * 48,
+                    "source_path": str(self.server.directory),
+                    "files": [{"path": "model.gguf", "size": 7, "sha384": "56" * 48}],
+                }
+            else:
+                reply["error"] = {"code": "INVALID_PARAMETER", "message": f"unresolved {target}"}
         else:
             reply["error"] = {"code": "METHOD_NOT_FOUND"}
         self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
@@ -56,6 +69,7 @@ class ModelCliGetTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.server.directory = self.helper
         self.server.calls = []
+        self.server.refused_target = None
         worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         worker.start()
         self.addCleanup(worker.join)
@@ -63,9 +77,9 @@ class ModelCliGetTest(unittest.TestCase):
         self.card = self.caller / "model.btx"
         self.card.write_text(json.dumps({"uri": URI}), encoding="utf-8")
 
-    def invoke(self, *args):
+    def invoke(self, *args, verb="get"):
         return subprocess.run(
-            [sys.executable, str(CLI), "--json", "--socket", str(self.socket_path), "get", *args],
+            [sys.executable, str(CLI), "--json", "--socket", str(self.socket_path), verb, *args],
             cwd=self.caller, capture_output=True, text=True, timeout=5, check=False,
         )
 
@@ -113,6 +127,51 @@ class ModelCliGetTest(unittest.TestCase):
                 self.assertIn(error, failure["error"])
                 self.assertEqual(failure["automatic_spend_atoms"], 0)
                 self.assertEqual(self.server.calls, [])
+
+
+    def test_inspect_caller_card_matches_uri(self):
+        (self.helper / self.card.name).write_text(json.dumps({"uri": "btx://decoy"}), encoding="utf-8")
+        for verb, method in (("files", "getmodelmanifest"), ("path", "exportmodelpath")):
+            direct = self.invoke(URI, verb=verb)
+            self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+            expected = json.loads(direct.stdout)
+            self.assertEqual(expected["model_id"], MODEL_ID)
+            self.assertEqual(expected["artifact_id"], "34" * 48)
+            self.assertEqual(expected["files"][0]["sha384"], "56" * 48)
+            self.assertEqual(expected["automatic_spend_atoms"], 0)
+            for operand in ("./model.btx", str(self.card)):
+                with self.subTest(verb=verb, operand=operand):
+                    self.server.calls.clear()
+                    result = self.invoke(operand, verb=verb)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(json.loads(result.stdout), expected)
+                    self.assertEqual(self.server.calls, [(method, [URI])])
+
+    def test_inspect_missing_or_noncard_operand_keeps_model_name(self):
+        for verb, method in (("files", "getmodelmanifest"), ("path", "exportmodelpath")):
+            name = "local-model.btx"
+            alias_file = self.caller / name
+            for present in (False, True):
+                with self.subTest(verb=verb, ordinary_file=present):
+                    if present:
+                        alias_file.write_text("ordinary file", encoding="utf-8")
+                    else:
+                        alias_file.unlink(missing_ok=True)
+                    self.server.calls.clear()
+                    result = self.invoke(name, verb=verb)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    reads = [call for call in self.server.calls if call[0] == method]
+                    self.assertEqual(reads, [(method, [name])])
+
+    def test_inspect_card_preserves_refusal_without_filename_retry(self):
+        self.server.refused_target = URI
+        for verb, method in (("files", "getmodelmanifest"), ("path", "exportmodelpath")):
+            with self.subTest(verb=verb):
+                self.server.calls.clear()
+                result = self.invoke("./model.btx", verb=verb)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("no local checkout", result.stdout)
+                self.assertEqual(self.server.calls, [(method, [URI])])
 
 
 if __name__ == "__main__":

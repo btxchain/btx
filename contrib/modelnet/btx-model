@@ -1387,6 +1387,26 @@ def cmd_transfers(sock: str, args: list[str]) -> None:
     _print(rpc(sock, "getmodeltransfers", []), "getmodeltransfers")
 
 
+def _inspect_local_model(sock: str, ref: str, method: str) -> tuple[str, Any, Any]:
+    """Resolve caller-local .btx cards for native methods that take model references."""
+    if ref.lower().endswith(".btx") and not _first_btx_token(ref):
+        path = _resolve_path(ref)
+        if os.path.isfile(path):
+            try:
+                with open(path, "rb") as card:
+                    data = card.read(MAX_SHARE_FILE_BYTES + 1)
+            except OSError:
+                data = b""
+            if len(data) <= MAX_SHARE_FILE_BYTES:
+                token = _first_btx_token(data.decode("utf-8-sig", errors="replace"))
+                if token:
+                    result, err = _try_rpc(sock, method, [token])
+                    return token, result, err
+    resolved = _resolve_user(sock, ref)
+    result, err = _rpc_any(sock, method, [[ref], [_target(resolved)]])
+    return ref, result, err
+
+
 def cmd_files(sock: str, args: list[str]) -> None:
     """aria2 metalink / qBittorrent content tab: per-file size + sha384.
 
@@ -1394,10 +1414,8 @@ def cmd_files(sock: str, args: list[str]) -> None:
     helper state, not a re-hash, not a download, and never a runtime start.
     """
     if len(args) != 1:
-        _die("files requires exactly one local model name, alias, id, or btx:// URI", 2)
-    ref = args[0]
-    resolved = _resolve_user(sock, ref)
-    result, err = _rpc_any(sock, "getmodelmanifest", [[ref], [_target(resolved)]])
+        _die("files requires exactly one local model name, alias, id, btx:// URI, or .btx card", 2)
+    ref, result, err = _inspect_local_model(sock, args[0], "getmodelmanifest")
     if result is None:
         if not _missing_method(err):
             _die(f"getmodelmanifest: {_err_text(err)}")
@@ -1435,10 +1453,8 @@ def cmd_path(sock: str, args: list[str]) -> None:
     never starts a runtime, never re-hashes weights, never spends.
     """
     if len(args) != 1:
-        _die("path requires exactly one local model name, alias, id, or btx:// URI", 2)
-    ref = args[0]
-    resolved = _resolve_user(sock, ref)
-    result, err = _rpc_any(sock, "exportmodelpath", [[ref], [_target(resolved)]])
+        _die("path requires exactly one local model name, alias, id, btx:// URI, or .btx card", 2)
+    ref, result, err = _inspect_local_model(sock, args[0], "exportmodelpath")
     if result is None:
         if _missing_method(err):
             _die("path: this helper has no exportmodelpath; local paths are helper-side state")
