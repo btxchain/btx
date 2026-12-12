@@ -259,6 +259,13 @@ class PublicMarket:
                 require(db.execute('SELECT count(*) FROM sn_public_offers WHERE provider=?',(body['provider'],)).fetchone()[0] < MAX_PER_PROVIDER,
                         'PROVIDER_OFFER_LIMIT','Provider offer quota is full')
                 if not local:
+                    if old:
+                        # A returning offer moves its replay row to this source,
+                        # so it needs room in that share as a new offer does.
+                        stored = db.execute('SELECT source FROM sn_public_sources WHERE provider=? AND offer_id=?',key).fetchone()
+                        if stored is None or stored[0] != source:
+                            require(_source_rows(db,'sn_public_sequences',source) < MAX_IDENTITIES_PER_SOURCE,
+                                    'OFFER_SOURCE_LIMIT', 'Public-offer replay share of this source is full')
                     require(_source_rows(db,'sn_public_offers',source,remote_only=True) < MAX_OFFERS_PER_SOURCE,
                             'OFFER_SOURCE_LIMIT','Public offer share of this source is full')
                     if db.execute('SELECT count(*) FROM sn_public_offers').fetchone()[0] >= MAX_OFFERS:
@@ -267,7 +274,11 @@ class PublicMarket:
                         db.execute('DELETE FROM sn_public_offers WHERE provider=? AND offer_id=?',victim)
             if old is None:
                 db.execute('INSERT OR IGNORE INTO sn_public_sources VALUES(?,?,?)',(*key,source))
-            elif readmit:
+            elif not exists:
+                # An offer that comes back into the catalog, as a readmitted
+                # copy or as a later revision, is stored under the source that
+                # delivered it now; a remote source was checked against its
+                # own share above.
                 db.execute('INSERT INTO sn_public_sources VALUES(?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET source=excluded.source',
                            (*key,source))
             db.execute('INSERT INTO sn_public_sequences VALUES(?,?,?,?,?) ON CONFLICT(provider,offer_id) DO UPDATE SET sequence=excluded.sequence,record_hash=excluded.record_hash,expires=excluded.expires',
