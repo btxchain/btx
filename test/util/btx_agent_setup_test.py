@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -116,7 +117,9 @@ class BTXAgentSetupTest(unittest.TestCase):
         *,
         include_snapshot_manifest: bool = True,
         include_signature: bool = False,
+        platform_id: str = "linux-x86_64",
     ) -> pathlib.Path:
+        system, arch = platform_id.split("-", 1)
         manifest = {
             "release_tag": "v29.2",
             "checksum_file": "SHA256SUMS",
@@ -129,10 +132,10 @@ class BTXAgentSetupTest(unittest.TestCase):
                 },
             ],
             "platform_assets": {
-                "linux-x86_64": {
-                    "platform_id": "linux-x86_64",
-                    "os": "linux",
-                    "arch": "x86_64",
+                platform_id: {
+                    "platform_id": platform_id,
+                    "os": system,
+                    "arch": arch,
                     "asset_name": archive_path.name,
                     "archive_format": "tar.gz",
                     "kind": "primary_binary_archive",
@@ -172,6 +175,89 @@ class BTXAgentSetupTest(unittest.TestCase):
             )
         (root / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
         return manifest_path
+
+    def _run_macos_replacement(self, failed_signing_path, *, platform_id="macos-arm64", wrapped_cli=True):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = root / "btx-fixture-macos-arm64.tar.gz"
+            launch = b"#!/bin/sh\nexec \"$(dirname \"$0\")/../libexec/%s.real\" \"$@\"\n"
+            program = b"#!/bin/sh\nexec true\n"
+            contents = {
+                "bin/btxd": launch % b"btxd",
+                "bin/btx-cli": launch % b"btx-cli" if wrapped_cli else program,
+                "libexec/btxd.real": program,
+                "libexec/optional-helper": program,
+            }
+            if wrapped_cli:
+                contents["libexec/btx-cli.real"] = program
+            with tarfile.open(archive_path, "w:gz") as archive:
+                for name, data in contents.items():
+                    member = tarfile.TarInfo(f"btx-fixture/{name}")
+                    member.mode = 0o755
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            manifest = self._write_manifest(root, archive_path, include_snapshot_manifest=False,
+                                            platform_id=platform_id)
+            install = root / "install"
+            old = install / "btxd"
+            install.mkdir()
+            old.write_text("#!/bin/sh\necho original-release\n", encoding="utf-8")
+            old.chmod(0o755)
+
+            attempts = []
+
+            def run_signer(cmd, **kwargs):
+                self.assertEqual(cmd[0], "/usr/bin/codesign")
+                path = pathlib.Path(cmd[-1])
+                attempts.append(path.name)
+                if path.name == failed_signing_path:
+                    raise subprocess.CalledProcessError(1, cmd, stderr="fixture signing failed")
+                return mock.Mock(returncode=0)
+
+            error = None
+            output = io.StringIO()
+            with mock.patch.object(self.module.sys, "platform", "darwin"), \
+                 mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
+                 mock.patch.object(self.module.subprocess, "run", side_effect=run_signer), \
+                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    self.assertEqual(self.module.main([
+                        "--release-manifest", str(manifest), "--platform", platform_id,
+                        "--install-dir", str(install), "--force", "--json",
+                    ]), 0)
+                except (RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                    error = exc
+
+            self.assertIn("btxd.real", attempts)
+            self.assertIn("btx-cli", attempts)
+            required_failure = failed_signing_path in {"btxd.real", "btx-cli.real"} or (
+                failed_signing_path == "btx-cli" and not wrapped_cli
+            )
+            if platform_id.startswith("macos-") and required_failure:
+                self.assertTrue(old.is_file(), f"installer removed the original after {failed_signing_path} failed")
+                self.assertEqual(subprocess.check_output([str(old)], text=True).strip(), "original-release")
+                self.assertIsNotNone(error, "installer reported success after required signing failed")
+                self.assertIn(failed_signing_path, str(error))
+                self.assertEqual(output.getvalue(), "")
+            else:
+                self.assertIsNone(error)
+                result = json.loads(output.getvalue())
+                self.assertFalse(old.exists())
+                self.assertEqual(subprocess.run([result["btx_cli"]], check=False).returncode, 0)
+                self.assertEqual(subprocess.run([result["btxd"]], check=False).returncode, 0)
+
+    def test_force_install_preserves_previous_when_macos_signing_fails(self):
+        for name in ("btxd.real", "btx-cli.real", "btx-cli"):
+            with self.subTest(bad=name):
+                self._run_macos_replacement(name, wrapped_cli=name != "btx-cli")
+
+    def test_force_install_macos_signing_preserves_healthy_and_optional_cases(self):
+        for name in (None, "optional-helper"):
+            with self.subTest(optional_error=name):
+                self._run_macos_replacement(name)
+
+    def test_force_install_foreign_archive_keeps_best_effort_signing(self):
+        self._run_macos_replacement("btx-cli", platform_id="linux-x86_64", wrapped_cli=False)
 
     def _fake_urlopen(self, payloads, recorded_requests):
         class Response(io.BytesIO):
@@ -747,6 +833,90 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(summary["mining_results_dir"], str(results_dir))
             self.assertEqual(errors.getvalue(), "command output\ncommand output\n")
 
+    def test_standalone_miner_uses_installed_supervisor_pair(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(
+                root,
+                extra_files={
+                    "contrib/faststart/btx-faststart.py": "# installed faststart\n",
+                    "contrib/mining/start-live-mining.sh": "#!/bin/sh\n",
+                    "contrib/mining/stop-live-mining.sh": "#!/bin/sh\n",
+                },
+            )
+            manifest_path = self._write_manifest(root, archive_path)
+            standalone = root / "standalone"
+            standalone.mkdir()
+            install_dir = root / "install"
+            installed = install_dir / "btx-29.2"
+            calls = []
+            output = io.StringIO()
+
+            def launch(command, *, json_mode):
+                script = pathlib.Path(command[1] if command[0] == sys.executable else command[0])
+                self.assertTrue(script.is_file(), f"missing handoff script: {script.name}")
+                calls.append(script)
+
+            def wait_for_sync(command):
+                self.assertEqual(pathlib.Path(command[0]), installed / "bin/btx-cli")
+                calls.append("sync")
+
+            with mock.patch.object(self.module, "SCRIPT_DIR", standalone), \
+                    mock.patch.object(self.module, "run_logged_subprocess", side_effect=launch), \
+                    mock.patch.object(self.module, "wait_for_mining_sync", side_effect=wait_for_sync), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(self.module.main([
+                    "--release-manifest", str(manifest_path),
+                    "--platform", "linux-x86_64",
+                    "--install-dir", str(install_dir),
+                    "--datadir", str(root / "node"),
+                    "--chain", "regtest",
+                    "--preset", "miner",
+                    "--start-mining",
+                    "--json",
+                ]), 0)
+            mining_dir = installed / "contrib/mining"
+            self.assertEqual(calls, [installed / "contrib/faststart/btx-faststart.py",
+                                     "sync", mining_dir / "start-live-mining.sh"])
+            summary = json.loads(output.getvalue())
+            self.assertEqual(pathlib.Path(summary["stop_live_mining_command"][0]),
+                             mining_dir / "stop-live-mining.sh")
+
+    def test_standalone_incomplete_mining_pair_preserves_bootstrap_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(
+                root,
+                extra_files={
+                    "contrib/faststart/btx-faststart.py": "# installed faststart\n",
+                    "contrib/mining/start-live-mining.sh": "#!/bin/sh\n",
+                },
+            )
+            manifest_path = self._write_manifest(root, archive_path)
+            args = [
+                "--release-manifest", str(manifest_path),
+                "--platform", "linux-x86_64",
+                "--datadir", str(root / "node"),
+                "--chain", "regtest",
+                "--preset", "miner",
+                "--json",
+            ]
+            output = io.StringIO()
+            with mock.patch.object(self.module, "SCRIPT_DIR", root / "standalone"), \
+                    mock.patch.object(self.module, "run_logged_subprocess") as launch, \
+                    mock.patch.object(self.module, "wait_for_mining_sync") as sync, \
+                    contextlib.redirect_stdout(output):
+                with self.assertRaisesRegex(FileNotFoundError, "Could not find a matching"):
+                    self.module.main([*args, "--install-dir", str(root / "requested"), "--start-mining"])
+                launch.assert_not_called()
+                sync.assert_not_called()
+                self.assertEqual(self.module.main([*args, "--install-dir", str(root / "bootstrap")]), 0)
+                launch.assert_called_once()
+                sync.assert_not_called()
+            summary = json.loads(output.getvalue())
+            self.assertNotIn("start_live_mining_command", summary)
+            self.assertNotIn("stop_live_mining_command", summary)
+
     def test_start_mining_rejects_incompatible_modes(self):
         cases = (
             ["--start-mining"],
@@ -913,6 +1083,90 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(exit_code, 0)
             self.assertEqual(verified, [("SHA256SUMS", "SHA256SUMS.asc", "gpg")])
 
+    def test_manifest_file_name_accepts_only_one_component(self):
+        for name in ("SHA256SUMS", "SHA256SUMS.asc", "v0.34.17", "btx-0.34.17-x86_64-linux-gnu.tar.gz"):
+            self.assertEqual(self.module.manifest_file_name(name, "checksum_file"), name)
+        # "D:" and "C:x" name a drive on Windows; "%", "?" and "#" would change the asset URL.
+        for name in ("", ".", "..", " SHA256SUMS", "a/b", "a\\b", "/abs", "x\x00", "D:", "C:x",
+                     "%2e%2e%2fx", "x?y", "x#y", None, 7):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "checksum_file must be a bare"):
+                self.module.manifest_file_name(name, "checksum_file")
+
+    def test_manifest_file_names_cannot_leave_the_cache(self):
+        # checksum_file, signature_file and release_tag are read from the manifest before
+        # SHA256SUMS and its signature are checked, so whoever serves the manifest picks them.
+        # Each must be a bare name; nothing may be written outside the cache or ~/.local/btx.
+        def set_platform_asset(manifest, value):
+            manifest["platform_assets"]["linux-x86_64"]["asset_name"] = value
+
+        cases = (
+            ("checksum_file", "../../outside/SHA256SUMS"),
+            ("checksum_file", "ABSOLUTE"),
+            ("checksum_file", ".."),
+            ("checksum_file", ["SHA256SUMS"]),
+            ("signature_file", "../../outside/SHA256SUMS.asc"),
+            ("release_tag", "../../../outside"),
+            ("asset_name", "../../outside/btx.tar.gz"),
+            ("snapshot_manifest", "../../outside/snapshot.manifest.json"),
+        )
+        for field, value in cases:
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                release = root / "srv" / "a" / "release"
+                release.mkdir(parents=True)
+                archive_path = self._build_fake_archive(release)
+                manifest_path = self._write_manifest(release, archive_path, include_signature=True)
+                # The traversal names resolve to root/srv/outside on the server side, so on the
+                # unfixed code the downloads succeed and land in root/home/outside.
+                served = root / "srv" / "outside"
+                served.mkdir()
+                for name in ("SHA256SUMS", "SHA256SUMS.asc"):
+                    (served / name).write_bytes((release / name).read_bytes())
+                (served / "btx.tar.gz").write_bytes(archive_path.read_bytes())
+                (served / "snapshot.manifest.json").write_bytes((release / "snapshot.manifest.json").read_bytes())
+                if value == "ABSOLUTE":
+                    value = str(root / "home" / "outside" / "SHA256SUMS")
+
+                served_for_value = release / "snapshot.manifest.json" if field == "snapshot_manifest" else archive_path
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if field == "asset_name":
+                    set_platform_asset(manifest, value)
+                    manifest["assets"].append({"name": value, "sha256": self.module.sha256_file(archive_path)})
+                else:
+                    manifest[field] = value
+                manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+                sums = [
+                    f"{self.module.sha256_file(manifest_path)}  {manifest_path.name}",
+                    f"{self.module.sha256_file(archive_path)}  {archive_path.name}",
+                    f"{self.module.sha256_file(release / 'snapshot.manifest.json')}  snapshot.manifest.json",
+                    f"{self.module.sha256_file(served_for_value)}  {value}",
+                ]
+                for target in (release / "SHA256SUMS", served / "SHA256SUMS"):
+                    target.write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+                home = root / "home"
+                cache_dir = home / "cache" / "c"
+                argv = [
+                    "--release-manifest",
+                    manifest_path.as_uri(),
+                    "--platform",
+                    "linux-x86_64",
+                    "--cache-dir",
+                    str(cache_dir),
+                    "--json",
+                ]
+                if field != "release_tag":
+                    argv += ["--install-dir", str(home / "install")]
+                with mock.patch.object(self.module, "verify_checksum_signature"), \
+                        mock.patch.object(self.module.Path, "home", return_value=home), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaisesRegex(ValueError, f"{field} must be a bare file name"):
+                        self.module.main(argv)
+
+                self.assertFalse((home / "outside").exists())
+                self.assertFalse((root / "outside").exists())
+                self.assertFalse((home / "install").exists())
+
     def test_repo_release_uses_github_api_asset_downloads_with_token(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
@@ -1070,11 +1324,46 @@ class BTXAgentSetupTest(unittest.TestCase):
                     "00" * 32,
                 )
 
+    def test_failed_asset_refresh_preserves_verified_cache(self):
+        module = self.module
+        for failure in ("interrupted read", "digest mismatch"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                source = root / "verified-release.tar.gz"
+                source.write_bytes(b"original verified archive")
+                original = source.read_bytes()
+                expected = module.sha256_file(source)
+                destination = root / "cache" / "verified-release.tar.gz"
+                module.download_and_verify_asset(str(source), destination, expected)
+
+                if failure == "interrupted read":
+                    response = mock.MagicMock()
+                    response.__enter__.return_value = response
+                    response.read.side_effect = [b"partial", OSError("connection interrupted")]
+                    with mock.patch.object(module, "open_url", return_value=response):
+                        with self.assertRaisesRegex(OSError, "connection interrupted"):
+                            module.download_and_verify_asset("https://example.invalid/archive", destination, expected)
+                else:
+                    source.write_bytes(b"unexpected archive")
+                    with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+                        module.download_and_verify_asset(str(source), destination, expected)
+
+                self.assertEqual(destination.read_bytes(), original)
+                self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+                source.write_bytes(b"replacement verified archive")
+                self.assertEqual(module.download_and_verify_asset(str(source), destination, module.sha256_file(source)),
+                                 destination)
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+                self.assertEqual(list(destination.parent.iterdir()), [destination])
+
     def test_github_asset_download_falls_back_to_curl_on_remote_disconnect(self):
+        token = "ghp_argv_must_not_show_this"
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             destination = root / "archive.tar.gz"
             recorded: list[list[str]] = []
+            stdin: list[str] = []
             original_urlopen = self.module.urllib.request.urlopen
             original_which = self.module.shutil.which
             original_run = self.module.subprocess.run
@@ -1090,6 +1379,7 @@ class BTXAgentSetupTest(unittest.TestCase):
 
                 def fake_run(cmd, check, **kwargs):
                     recorded.append(list(cmd))
+                    stdin.append(kwargs.get("input"))
                     temp_path = pathlib.Path(cmd[cmd.index("--output") + 1])
                     temp_path.write_bytes(b"archive-bytes")
                     class Result:
@@ -1102,7 +1392,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                 output = self.module.download_to_path(
                     "https://api.github.com/repos/example/btx/releases/assets/123",
                     destination,
-                    headers={"Authorization": "Bearer token", "Accept": "application/octet-stream"},
+                    headers={"Authorization": f"Bearer {token}", "Accept": "application/octet-stream"},
                 )
             finally:
                 self.module.urllib.request.urlopen = original_urlopen
@@ -1113,7 +1403,25 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), b"archive-bytes")
             self.assertEqual(recorded[0][0], "/usr/bin/curl")
             self.assertIn("--location", recorded[0])
-            self.assertIn("Authorization: Bearer token", recorded[0])
+            # The token reaches curl on stdin, never on its command line.
+            self.assertFalse(any(token in arg for arg in recorded[0]), "token found in curl argv")
+            self.assertEqual(recorded[0][recorded[0].index("--config") + 1], "-")
+            self.assertIn(f'header = "Authorization: Bearer {token}"\n', stdin[0])
+            self.assertIn('header = "Accept: application/octet-stream"\n', stdin[0])
+
+    def test_curl_fallback_rejects_header_line_breaks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            destination = pathlib.Path(tmpdir) / "archive.tar.gz"
+            with mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/curl"), \
+                    mock.patch.object(self.module.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "unsafe for curl config"):
+                    self.module.download_with_curl(
+                        "https://api.github.com/repos/example/btx/releases/assets/123",
+                        destination,
+                        {"Authorization": "Bearer token\nurl = \"https://example.invalid\""},
+                    )
+            run.assert_not_called()
+            self.assertEqual(list(pathlib.Path(tmpdir).iterdir()), [])
 
     def test_load_json_source_falls_back_to_curl_for_github_asset_api(self):
         recorded: list[list[str]] = []

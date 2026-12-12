@@ -211,3 +211,50 @@ def test_refusal_preserves_local_refund_fences(tmp_path, guard):
         assert p.state('alice')['last_error'] is not None
         assert len(p.a.transactions) == 1 and identities(p) == original and not p.b.records
         assert p.a.records[s['refs']['a']['txid']]['state'] == 'locked'
+
+
+@pytest.mark.parametrize('foreign', ['ltc:' + '22' * 32 + ':0:native', 'evm:' + '22' * 32 + ':1:native'])
+@pytest.mark.parametrize('missing_cookie', [False, True])
+def test_mature_original_refund_for_litecoin_and_evm_counterparty(tmp_path, monkeypatch, foreign, missing_cookie):
+    # The offline refund reads only the local BTX chain, so the family of the
+    # unreachable counterparty chain must not matter.
+    import sys
+    import test_execution_v2
+    monkeypatch.setattr(test_execution_v2, 'B', foreign)
+    monkeypatch.setattr(sys.modules[__name__], 'B', foreign)
+    with funded_pair(tmp_path / 'pair') as p, refused_client(tmp_path, missing_cookie) as client:
+        assert p.state('alice')['agreement']['short_leg']['asset'] == foreign
+        original = identities(p)
+        c = wire(p, client)
+        c.tick()
+        assert p.state('alice')['stage'] == 'refund_broadcast'
+        retry = c._retry.get(p.sid)
+        if retry:
+            p.time.n = max(p.time.n, retry[1])
+        p.a.mine(2); c.tick()
+        assert p.state('alice')['stage'] == 'refunded'
+        assert identities(p) == original
+        assert len(p.a.records) == 1 and not p.b.records
+        assert not p.state('alice')['secret_exposed']
+        refund = next(o for o in p.nodes['alice'][1].operations(p.sid, private=True) if o['kind'] == 'refund')
+        assert p.a.transactions[refund['txid']] == refund['raw']
+
+
+@pytest.mark.parametrize('foreign', ['ltc:' + '22' * 32 + ':0:native', 'evm:' + '22' * 32 + ':1:native'])
+@pytest.mark.parametrize('guard', ['immature', 'incoming', 'secret'])
+def test_litecoin_and_evm_refusal_keeps_refund_fences(tmp_path, monkeypatch, foreign, guard):
+    import sys
+    import test_execution_v2
+    monkeypatch.setattr(test_execution_v2, 'B', foreign)
+    monkeypatch.setattr(sys.modules[__name__], 'B', foreign)
+    with funded_pair(tmp_path / 'pair') as p, refused_client(tmp_path) as client:
+        c = wire(p, client)
+        rev, s = c.journal.load(p.sid)
+        if guard == 'immature': p.a.height -= 1
+        elif guard == 'incoming': s['refs']['b'] = {'txid': '99' * 32, 'vout': 0}
+        elif guard == 'secret': s['secret_exposed'] = True
+        c._save(p.sid, s, rev)
+        original = identities(p); c.tick()
+        assert p.state('alice')['stage'] == 'funded'
+        assert p.state('alice')['last_error'] is not None
+        assert len(p.a.transactions) == 1 and identities(p) == original and not p.b.records

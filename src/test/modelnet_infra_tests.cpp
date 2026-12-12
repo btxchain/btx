@@ -603,4 +603,23 @@ BOOST_AUTO_TEST_CASE(infra_14_packaged_helper_uses_platform_file_name)
     }
 }
 
+BOOST_AUTO_TEST_CASE(helper_argv_allows_wallet_words_in_operator_paths)
+{
+    using namespace modelnet;
+    // A datadir under a folder named "wallets", or an account named "cookie",
+    // must not stop the helper from starting.
+    HelperLaunchConfig cfg;
+    cfg.helper_exe = fs::PathFromString("/opt/wallet-tools/btx-modeld");
+    cfg.modeldir = fs::PathFromString("/home/cookie/wallets/btx/modelnet");
+    cfg.rpc_socket = fs::PathFromString("/home/cookie/wallets/btx/modelnet/rpc.sock");
+    cfg.watch_dir = "/home/cookie/wallets/models";
+    cfg.qualification_file = "/home/cookie/wallets/qualification.json";
+    cfg.crypto_manifest = "/home/cookie/wallets/crypto-manifest.json";
+    BOOST_CHECK(!ArgvContainsWalletMaterial(BuildHelperArgv(cfg)));
+    // Option names and the other values are still checked.
+    BOOST_CHECK(ArgvContainsWalletMaterial({"/usr/bin/btx-modeld", "-walletpassphrase=x"}));
+    BOOST_CHECK(ArgvContainsWalletMaterial({"/usr/bin/btx-modeld", "-modeldir=/x", "-rpccookiefile=/x/c"}));
+    BOOST_CHECK(ArgvContainsWalletMaterial({"/usr/bin/btx-modeld", "-modelpeer=rpcuser:pw@127.0.0.1:19444"}));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

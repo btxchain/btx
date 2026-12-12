@@ -5,8 +5,11 @@
 #include <modelnet/pay02/pay02.h>
 
 #include <modelnet/nifdt_contract/contract.h>
+#include <crypto/sha256.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <script/interpreter.h>
 #include <string>
 
@@ -188,6 +191,18 @@ bool Pay02::ObserveNative(const NativePaymentChainView& chain, const NativePayme
     m_objective = terms.objective;
     m_opened = m_native.funded;
     return true;
+}
+
+std::optional<std::vector<unsigned char>> ClaimPreimageFromWitness(
+    const std::vector<std::vector<unsigned char>>& stack, const std::vector<unsigned char>& claim_hash)
+{
+    if (claim_hash.size() != CSHA256::OUTPUT_SIZE || stack.size() < 3) return std::nullopt;
+    const auto& candidate = stack[stack.size() - 3];
+    if (candidate.size() != 32) return std::nullopt;
+    unsigned char digest[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write(candidate.data(), candidate.size()).Finalize(digest);
+    if (!std::equal(std::begin(digest), std::end(digest), claim_hash.begin())) return std::nullopt;
+    return candidate;
 }
 
 } // namespace modelnet

@@ -1,0 +1,1415 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/management-request.schema.json",
+  "title": "BTX CryptoCore local management request",
+  "description": "Local operator API. Secrets only on stdin. No broadcast or deployment hooks.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "key-create"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key_ref",
+            "algorithm",
+            "purpose",
+            "allowed_contexts_b64"
+          ],
+          "properties": {
+            "key_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "algorithm": {
+              "enum": [
+                "ML-DSA-44",
+                "ML-DSA-87",
+                "SLH-DSA-SHAKE-128s",
+                "ML-KEM-768",
+                "ML-KEM-1024"
+              ]
+            },
+            "purpose": {
+              "enum": [
+                "TREASURY_BCP1",
+                "IDENTITY",
+                "RECEIPT",
+                "RELEASE",
+                "AUTHORIZATION",
+                "TRANSPORT",
+                "ENCRYPTION"
+              ]
+            },
+            "allowed_contexts_b64": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": 340,
+                "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "key-import"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key_ref",
+            "algorithm",
+            "purpose",
+            "allowed_contexts_b64",
+            "private_key_b64",
+            "encoding",
+            "origin_ref"
+          ],
+          "properties": {
+            "key_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "algorithm": {
+              "enum": [
+                "ML-DSA-44",
+                "ML-DSA-87",
+                "SLH-DSA-SHAKE-128s",
+                "ML-KEM-768",
+                "ML-KEM-1024"
+              ]
+            },
+            "purpose": {
+              "enum": [
+                "TREASURY_BCP1",
+                "IDENTITY",
+                "RECEIPT",
+                "RELEASE",
+                "AUTHORIZATION",
+                "TRANSPORT",
+                "ENCRYPTION"
+              ]
+            },
+            "allowed_contexts_b64": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "maxLength": 340,
+                "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+              }
+            },
+            "private_key_b64": {
+              "type": "string",
+              "contentEncoding": "base64",
+              "maxLength": 43692,
+              "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+              "minLength": 4
+            },
+            "encoding": {
+              "enum": [
+                "DER",
+                "NATIVE_RAW"
+              ]
+            },
+            "origin_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "key-retire"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key_ref",
+            "reason"
+          ],
+          "properties": {
+            "key_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "receipt-append"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ledger",
+            "operation_id",
+            "event"
+          ],
+          "properties": {
+            "ledger": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "database",
+                "ledger_id",
+                "key_ref",
+                "key_id",
+                "algorithm"
+              ],
+              "properties": {
+                "database": {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 4096
+                },
+                "ledger_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "key_ref": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "algorithm": {
+                  "enum": [
+                    "ML-DSA-44",
+                    "ML-DSA-87",
+                    "SLH-DSA-SHAKE-128s"
+                  ]
+                }
+              }
+            },
+            "operation_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "event": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "receipt-export"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ledger",
+            "first",
+            "last"
+          ],
+          "properties": {
+            "ledger": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "database",
+                "ledger_id",
+                "key_ref",
+                "key_id",
+                "algorithm"
+              ],
+              "properties": {
+                "database": {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 4096
+                },
+                "ledger_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "key_ref": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "algorithm": {
+                  "enum": [
+                    "ML-DSA-44",
+                    "ML-DSA-87",
+                    "SLH-DSA-SHAKE-128s"
+                  ]
+                }
+              }
+            },
+            "first": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "last": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "receipt-batch"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ledger",
+            "first",
+            "last",
+            "previous_batch_hash"
+          ],
+          "properties": {
+            "ledger": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "database",
+                "ledger_id",
+                "key_ref",
+                "key_id",
+                "algorithm"
+              ],
+              "properties": {
+                "database": {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 4096
+                },
+                "ledger_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "key_ref": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "algorithm": {
+                  "enum": [
+                    "ML-DSA-44",
+                    "ML-DSA-87",
+                    "SLH-DSA-SHAKE-128s"
+                  ]
+                }
+              }
+            },
+            "first": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "last": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "previous_batch_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{96}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "receipt-checkpoint"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ledger",
+            "application_state_digest"
+          ],
+          "properties": {
+            "ledger": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "database",
+                "ledger_id",
+                "key_ref",
+                "key_id",
+                "algorithm"
+              ],
+              "properties": {
+                "database": {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 4096
+                },
+                "ledger_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "key_ref": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,96}$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                "algorithm": {
+                  "enum": [
+                    "ML-DSA-44",
+                    "ML-DSA-87",
+                    "SLH-DSA-SHAKE-128s"
+                  ]
+                }
+              }
+            },
+            "application_state_digest": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{96}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "evidence-verify"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "records",
+            "ledger_id",
+            "trusted_keys",
+            "trusted_observed_at_ms"
+          ],
+          "properties": {
+            "records": {
+              "type": "array",
+              "maxItems": 100000,
+              "items": {
+                "$ref": "evidence-envelope.schema.json"
+              }
+            },
+            "ledger_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "trusted_keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key_id",
+                  "algorithm",
+                  "public_key_b64",
+                  "valid_from_ms",
+                  "valid_until_ms",
+                  "revoked_at_ms",
+                  "purpose"
+                ],
+                "properties": {
+                  "key_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                  },
+                  "algorithm": {
+                    "enum": [
+                      "ML-DSA-44",
+                      "ML-DSA-87",
+                      "SLH-DSA-SHAKE-128s"
+                    ]
+                  },
+                  "public_key_b64": {
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "maxLength": 87384,
+                    "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                  },
+                  "valid_from_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "valid_until_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "revoked_at_ms": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "purpose": {
+                    "const": "EVIDENCE"
+                  }
+                }
+              }
+            },
+            "trusted_observed_at_ms": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "evidence-renew"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "records",
+            "trusted_keys",
+            "trusted_observed_at_ms",
+            "key_ref",
+            "key_id",
+            "algorithm",
+            "anchor_ref"
+          ],
+          "properties": {
+            "records": {
+              "type": "array",
+              "maxItems": 100000,
+              "items": {
+                "$ref": "evidence-envelope.schema.json"
+              }
+            },
+            "trusted_keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key_id",
+                  "algorithm",
+                  "public_key_b64",
+                  "valid_from_ms",
+                  "valid_until_ms",
+                  "revoked_at_ms",
+                  "purpose"
+                ],
+                "properties": {
+                  "key_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                  },
+                  "algorithm": {
+                    "enum": [
+                      "ML-DSA-44",
+                      "ML-DSA-87",
+                      "SLH-DSA-SHAKE-128s"
+                    ]
+                  },
+                  "public_key_b64": {
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "maxLength": 87384,
+                    "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                  },
+                  "valid_from_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "valid_until_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "revoked_at_ms": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "purpose": {
+                    "const": "EVIDENCE"
+                  }
+                }
+              }
+            },
+            "trusted_observed_at_ms": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "key_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "algorithm": {
+              "enum": [
+                "ML-DSA-44",
+                "ML-DSA-87",
+                "SLH-DSA-SHAKE-128s"
+              ]
+            },
+            "anchor_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "artifact-verify"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "kek_ref",
+            "artifact_id"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "artifact_id": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "migration-convert"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "kek_ref",
+            "name",
+            "source_format",
+            "secret_b64",
+            "sodium_library"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$"
+            },
+            "source_format": {
+              "enum": [
+                "BTXENC2",
+                "BTXAUTH1-EXPORT"
+              ]
+            },
+            "secret_b64": {
+              "type": "string",
+              "contentEncoding": "base64",
+              "maxLength": 44,
+              "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+              "minLength": 44
+            },
+            "sodium_library": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^/",
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "migration-status"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "kek_ref"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "migration-recover"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "kek_ref",
+            "migration_id"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "migration_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "migration-rollback"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "kek_ref",
+            "migration_id"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "migration_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "migration-retire-backup"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "kek_ref",
+            "migration_id",
+            "independently_verified_recovery"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "kek_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "migration_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "independently_verified_recovery": {
+              "const": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "release-sign"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "release_manifest",
+            "key_ref",
+            "key_id",
+            "algorithm"
+          ],
+          "properties": {
+            "release_manifest": {
+              "$ref": "release-envelope.schema.json#/properties/manifest"
+            },
+            "key_ref": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,96}$"
+            },
+            "key_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "algorithm": {
+              "enum": [
+                "ML-DSA-44",
+                "ML-DSA-87",
+                "SLH-DSA-SHAKE-128s"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "release-verify"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "envelope",
+            "trusted_keys",
+            "threshold",
+            "loader_version",
+            "product",
+            "channel",
+            "staging_root",
+            "target_provider_manifest"
+          ],
+          "properties": {
+            "envelope": {
+              "$ref": "release-envelope.schema.json"
+            },
+            "trusted_keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key_id",
+                  "algorithm",
+                  "public_key_b64",
+                  "not_before_ms",
+                  "not_after_ms",
+                  "revoked"
+                ],
+                "properties": {
+                  "key_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                  },
+                  "algorithm": {
+                    "enum": [
+                      "ML-DSA-44",
+                      "ML-DSA-87",
+                      "SLH-DSA-SHAKE-128s"
+                    ]
+                  },
+                  "public_key_b64": {
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "maxLength": 87384,
+                    "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                  },
+                  "not_before_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "not_after_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "revoked": {
+                    "type": "boolean"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "ML-DSA-44"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 1752,
+                          "maxLength": 1752
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "ML-DSA-87"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 3456,
+                          "maxLength": 3456
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "SLH-DSA-SHAKE-128s"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 44,
+                          "maxLength": 44
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "loader_version": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "product": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "channel": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "staging_root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "target_provider_manifest": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "parameters"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation": {
+          "const": "release-accept"
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "envelope",
+            "trusted_keys",
+            "threshold",
+            "loader_version",
+            "product",
+            "channel",
+            "staging_root",
+            "target_provider_manifest",
+            "database"
+          ],
+          "properties": {
+            "envelope": {
+              "$ref": "release-envelope.schema.json"
+            },
+            "trusted_keys": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key_id",
+                  "algorithm",
+                  "public_key_b64",
+                  "not_before_ms",
+                  "not_after_ms",
+                  "revoked"
+                ],
+                "properties": {
+                  "key_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+                  },
+                  "algorithm": {
+                    "enum": [
+                      "ML-DSA-44",
+                      "ML-DSA-87",
+                      "SLH-DSA-SHAKE-128s"
+                    ]
+                  },
+                  "public_key_b64": {
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "maxLength": 87384,
+                    "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                  },
+                  "not_before_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "not_after_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "revoked": {
+                    "type": "boolean"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "ML-DSA-44"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 1752,
+                          "maxLength": 1752
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "ML-DSA-87"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 3456,
+                          "maxLength": 3456
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "algorithm": {
+                          "const": "SLH-DSA-SHAKE-128s"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "public_key_b64": {
+                          "minLength": 44,
+                          "maxLength": 44
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "threshold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "loader_version": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "product": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "channel": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,255}$"
+            },
+            "staging_root": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "target_provider_manifest": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "database": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            }
+          }
+        }
+      }
+    }
+  ]
+}

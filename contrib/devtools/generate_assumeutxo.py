@@ -199,7 +199,7 @@ def run_dumptxoutset(
     snapshot_type: str,
     rollback: str | None,
 ) -> dict[str, Any]:
-    command = [cli_path, "-rpcclienttimeout=0", *rpc_args, "-named", "dumptxoutset", str(snapshot_path)]
+    command = [cli_path, "-rpcclienttimeout=0", *rpc_args, "-named", "dumptxoutset", f"path={snapshot_path}"]
     if snapshot_type == "latest":
         command.append("type=latest")
     else:
@@ -244,7 +244,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    snapshot_path = pathlib.Path(args.snapshot)
+    # dumptxoutset otherwise resolves relative paths in the node data directory.
+    snapshot_path = pathlib.Path(args.snapshot).absolute()
     snapshot_path.parent.mkdir(parents=True, exist_ok=True)
 
     dump_result = run_dumptxoutset(

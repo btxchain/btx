@@ -28,10 +28,12 @@
 #include <shielded/nullifier.h>
 #include <shielded/recovery_exit.h>
 #include <shielded/smile2/wallet_bridge.h>
+#include <shielded/unshield_velocity.h>
 #include <shielded/v2_bundle.h>
 #include <span.h>
 #include <streams.h>
 #include <sync.h>
+#include <test/util/logging.h>
 #include <test/util/mining.h>
 #include <test/util/setup_common.h>
 #include <test/util/shielded_account_registry_test_util.h>
@@ -47,6 +49,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -856,6 +859,93 @@ BOOST_FIXTURE_TEST_CASE(recovery_exit_rebuild_preserves_retired_identifiers, Rec
                               chainman.GetConsensus().nShieldedUnshieldVelocityWindowBlocks),
                           v.note.value);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(recovery_exit_velocity_cap_skips_a_block_without_a_shielded_bundle, RecoveryExitRebuildSetup)
+{
+    // Mainnet 126,979 is a coinbase-only block. Its trailing window already held
+    // more than half of the pool left by earlier exits. Through v0.33.2 the cap
+    // was checked only on a block with a shielded bundle, and that block was
+    // accepted, so a sync from genesis has to accept the same shape.
+    const ReVectors& v = Vectors();
+    ChainstateManager& chainman = *Assert(m_node.chainman);
+    const Consensus::Params& consensus = chainman.GetConsensus();
+
+    while (WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) < kRebuildSunsetHeight - 2) {
+        CreateAndProcessBlock({}, CScript() << OP_TRUE, /*chainstate=*/nullptr, /*use_mempool=*/false);
+    }
+    std::vector<CTransactionRef> funding_txs;
+    CAmount seeded_pool{-kRecoverFee};
+    for (int i = 0; i < kRebuildFundingCount; ++i) {
+        funding_txs.push_back(m_coinbase_txns.at(i));
+        seeded_pool += funding_txs.back()->vout[0].nValue;
+    }
+    CreateAndProcessBlock({BuildLegacyShieldOnlyTx(*this, funding_txs, kRecoverFee)}, CScript() << OP_TRUE,
+                          /*chainstate=*/nullptr, /*use_mempool=*/false);
+    CreateAndProcessBlock({BuildRecoveryExitTx()}, CScript() << OP_TRUE,
+                          /*chainstate=*/nullptr, /*use_mempool=*/false);
+    const CAmount pool_after_exit{seeded_pool - v.note.value};
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE_EQUAL(chainman.ActiveChain().Height(), kRebuildSunsetHeight);
+        BOOST_REQUIRE_EQUAL(chainman.GetShieldedPoolBalance(), pool_after_exit);
+        BOOST_REQUIRE(consensus.IsShieldedUnshieldVelocityCapActive(kRebuildSunsetHeight + 1));
+        BOOST_REQUIRE_EQUAL(consensus.ShieldedUnshieldVelocityMinCapForHeight(kRebuildSunsetHeight + 1), 0);
+        BOOST_REQUIRE_GT(v.note.value, ShieldedUnshieldVelocity::WindowCap(
+                                           pool_after_exit, consensus.nShieldedUnshieldVelocityCapBps));
+    }
+
+    CreateAndProcessBlock({}, CScript() << OP_TRUE, /*chainstate=*/nullptr, /*use_mempool=*/false);
+
+    LOCK(cs_main);
+    BOOST_REQUIRE_EQUAL(chainman.ActiveChain().Height(), kRebuildSunsetHeight + 1);
+    BOOST_CHECK_EQUAL(chainman.GetShieldedPoolBalance(), pool_after_exit);
+    BOOST_CHECK_EQUAL(chainman.GetShieldedUnshieldVelocityWindowTotal(
+                          chainman.ActiveChain().Height(), consensus.nShieldedUnshieldVelocityWindowBlocks),
+                      v.note.value);
+    ShieldedUnshieldVelocity persisted;
+    BOOST_REQUIRE(chainman.ReadShieldedUnshieldVelocity(persisted));
+    BOOST_CHECK_EQUAL(persisted.Size(), size_t{2});
+}
+
+BOOST_FIXTURE_TEST_CASE(recovery_exit_velocity_cap_still_rejects_an_exit_above_the_cap, RecoveryExitRebuildSetup)
+{
+    // The cap still applies to a block with a shielded bundle.
+    const ReVectors& v = Vectors();
+    ChainstateManager& chainman = *Assert(m_node.chainman);
+    const Consensus::Params& consensus = chainman.GetConsensus();
+    constexpr int kSmallFundingCount{3};
+
+    while (WITH_LOCK(cs_main, return chainman.ActiveChain().Height()) < kRebuildSunsetHeight - 2) {
+        CreateAndProcessBlock({}, CScript() << OP_TRUE, /*chainstate=*/nullptr, /*use_mempool=*/false);
+    }
+    std::vector<CTransactionRef> funding_txs;
+    CAmount seeded_pool{-kRecoverFee};
+    for (int i = 0; i < kSmallFundingCount; ++i) {
+        funding_txs.push_back(m_coinbase_txns.at(i));
+        seeded_pool += funding_txs.back()->vout[0].nValue;
+    }
+    CreateAndProcessBlock({BuildLegacyShieldOnlyTx(*this, funding_txs, kRecoverFee)}, CScript() << OP_TRUE,
+                          /*chainstate=*/nullptr, /*use_mempool=*/false);
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainman.GetShieldedPoolBalance()), seeded_pool);
+    BOOST_REQUIRE_GT(seeded_pool, v.note.value);
+    BOOST_REQUIRE_GT(v.note.value, ShieldedUnshieldVelocity::WindowCap(seeded_pool,
+                                                                       consensus.nShieldedUnshieldVelocityCapBps));
+
+    {
+        ASSERT_DEBUG_LOG("shielded-unshield-velocity-exceeded");
+        // ConnectBlock rejects the exit. TestBlockValidity does not run this
+        // check, and ProcessNewBlock can report the rejected block without
+        // throwing, so the tip and the pool are the proof.
+        try {
+            CreateAndProcessBlock({BuildRecoveryExitTx()}, CScript() << OP_TRUE,
+                                  /*chainstate=*/nullptr, /*use_mempool=*/false);
+        } catch (const std::runtime_error&) {
+        }
+    }
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(chainman.ActiveChain().Height(), kRebuildSunsetHeight - 1);
+    BOOST_CHECK_EQUAL(chainman.GetShieldedPoolBalance(), seeded_pool);
 }
 
 BOOST_FIXTURE_TEST_CASE(recovery_exit_disconnect_rebuild_fallback_unwinds_retired_identifiers, RecoveryExitRebuildSetup)

@@ -1,0 +1,30 @@
+# BTX CryptoCore integrated source documentation
+
+This directory contains the cumulative package-2 specifications for the optional
+CryptoCore services on BTX 0.34.18 PR #990. Public monetary validation, mining,
+seed derivation and historical signature semantics remain authoritative.
+
+Start with [architecture](architecture.md), [requirements](requirements.md),
+[consensus preservation](consensus-preservation.md), [build/platforms](build-and-platforms.md),
+[qualification](qualification-plan.md), and [integration coordination](COORDINATION.md).
+The [audit](AUDIT.md) and [test scope](test-results.md) distinguish actual software
+execution, synthetic fixtures and target-only gates.
+
+Production bindings are described in [ModelNet](modelnet-integration.md),
+[private application routing](swapnet-private-integration.md),
+[custody and enrollment](custody-deployment-and-revocation.md),
+[native wallet protection](wallet-protection.md), and
+[release/build binding](release-and-build-binding.md).
+
+The source tree includes schemas at `src/cryptocore/schemas`, nonsecret service
+examples and acceptance tools under `contrib/cryptocore`, native CTest cases,
+and the five dedicated full-node functional tests. The external ZIP distribution
+contains the hash-checked source installer, complete cumulative overlay, ordered
+patches and raw execution evidence. Paths to `evidence/`, `changes.json`,
+`MANIFEST.json` or package installation tools in these documents refer to that
+distribution; those archived execution files are not installed into the source tree.
+
+CryptoCore defaults off in ordinary public builds. Enable and qualify the Linux
+service installation explicitly. Source inclusion never issues operational
+qualification, performs a wallet conversion, starts a protected endpoint or
+transfers funds automatically.

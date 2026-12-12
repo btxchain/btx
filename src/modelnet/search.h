@@ -320,8 +320,13 @@ public:
      * `transport_endpoint` is the peer that offered the record. Null publisher
      * identities share that key, or one "anonymous" bucket, at the same 64 limit.
      */
+    /**
+     * `hosted` is set only by a caller that found this model in the local
+     * catalog. A verified record this node signed may then replace a peer
+     * signer. Peer ingest leaves it false.
+     */
     bool Put(const ModelSearchRecord& r, int64_t now_ms, std::string& err,
-             const std::string& transport_endpoint = {});
+             const std::string& transport_endpoint = {}, bool hosted = false);
     bool Tombstone(const Digest48& model_id, uint64_t seq, int64_t now_ms, std::string& err);
     const ModelSearchRecord* Get(const Digest48& model_id) const;
     //! Highest sequence a record of this model signed by \p signer reached

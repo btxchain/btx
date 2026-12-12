@@ -34,6 +34,16 @@ fn refuses_non_loopback_and_hostnames() {
 }
 #[test]
 fn request_and_response_exact_wire() {
+    wallet_wire(Some("research wallet"), "/wallet/research%20wallet");
+}
+
+#[test]
+fn unnamed_wallet_and_node_have_distinct_paths() {
+    wallet_wire(Some(""), "/wallet/");
+    wallet_wire(None, "/");
+}
+
+fn wallet_wire(wallet: Option<&str>, path: &'static str) {
     let d = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = listener.local_addr().unwrap().to_string();
@@ -59,7 +69,7 @@ fn request_and_response_exact_wire() {
                 if received.len() < split + 4 + length {
                     continue;
                 }
-                assert!(h.starts_with("POST /wallet/research%20wallet HTTP/1.1"));
+                assert_eq!(h.lines().next().unwrap(), format!("POST {path} HTTP/1.1"));
                 assert!(h.contains("Authorization: Basic "));
                 let req: Value = serde_json::from_slice(&received[split + 4..]).unwrap();
                 assert_eq!(req["method"], "getbalances");
@@ -80,7 +90,7 @@ fn request_and_response_exact_wire() {
     });
     let rpc = Rpc::new(&endpoint, cookie(&d)).unwrap();
     let reply = rpc
-        .call("getbalances", &json!([]), Some("research wallet"), 5)
+        .call("getbalances", &json!([]), wallet, 5)
         .unwrap();
     assert_eq!(reply["precise"].to_string(), "0.00000001");
     server.join().unwrap();

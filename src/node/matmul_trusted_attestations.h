@@ -316,6 +316,49 @@ static constexpr int SIGNER_GETMMATTEST_CACHED_CATCHUP_WINDOW{256};
  *  because the peer can reconnect and keep filling the accept queue. */
 static constexpr int GETMMATTEST_HAMMER_BAN_AFTER{32};
 
+/** Per-peer ingress allowance shared by GETMMATTEST and GETMMATPQ. It is
+ *  independent of the successful-serve and inbound-attestation buckets:
+ *  queries for work still being validated must not consume serve capacity,
+ *  but even unknown / not-serving / pending probes need a finite bound.
+ *  The caller supplies monotonic elapsed time, independent of NodeClock.
+ *  No peer role or advertised service bit grants a larger allowance. */
+static constexpr double GETMMATTEST_INGRESS_BURST{32.0};
+// Combined existing live and historical serving refills allow 1.25 requests/s.
+// Admission must not be stricter than those independent response budgets.
+static constexpr auto GETMMATTEST_INGRESS_TOKEN_REFILL{std::chrono::milliseconds{500}};
+
+class GetMmAttestIngressBudget {
+public:
+    [[nodiscard]] bool Consume(std::chrono::microseconds now)
+    {
+        if (!m_refilled_at) {
+            m_refilled_at = now;
+        } else if (now > *m_refilled_at) {
+            // Integer time credits keep an exact 500 ms boundary independent
+            // of how many fractional refill probes preceded it. Clamp before
+            // adding; unsigned subtraction also handles the full signed clock
+            // range without overflowing a duration difference.
+            const uint64_t elapsed{static_cast<uint64_t>(now.count()) -
+                                   static_cast<uint64_t>(m_refilled_at->count())};
+            const auto missing{MAX_CREDIT.count() - m_credit.count()};
+            m_credit += std::chrono::microseconds{static_cast<int64_t>(
+                std::min(elapsed, static_cast<uint64_t>(missing)))};
+            m_refilled_at = now;
+        }
+        // Keep the high-water timestamp on a backward clock step. Moving it
+        // back would mint the same elapsed-time tokens again on recovery.
+        if (m_credit < TOKEN_COST) return false;
+        m_credit -= TOKEN_COST;
+        return true;
+    }
+
+private:
+    static constexpr std::chrono::microseconds TOKEN_COST{GETMMATTEST_INGRESS_TOKEN_REFILL};
+    static constexpr auto MAX_CREDIT{TOKEN_COST * static_cast<int64_t>(GETMMATTEST_INGRESS_BURST)};
+    std::chrono::microseconds m_credit{MAX_CREDIT};
+    std::optional<std::chrono::microseconds> m_refilled_at;
+};
+
 /** Per-peer GETMMATTEST serve tokens. Live (tip-adjacent) and historical
  *  must not share a bucket: live 2026-08-16 IBD probes at 185006 / 190041
  *  spent the signer's 16 live tokens so a public CPU archive never received tip MMATTEST.
@@ -534,6 +577,14 @@ static constexpr int GETMMATTEST_CATCHUP_TTL_HEADERS_AHEAD{2};
     if (!catching_up_behind_frontier) return true;
     return TrustedSignerMayServeGetMmAttest(
         /*has_local_signer=*/true, height, tip_height, serve_window);
+}
+
+/** Keep strike debt at the ban threshold. NoBan/manual exceptions can keep
+ *  a peer connected after that threshold, so repeated refusals must not
+ *  overflow the signed counter. A successful logical serve still resets it. */
+[[nodiscard]] inline int AddGetMmAttestRefusalStrike(int consecutive_ignored)
+{
+    return std::clamp(consecutive_ignored, 0, GETMMATTEST_HAMMER_BAN_AFTER - 1) + 1;
 }
 
 /** True once ignored GETMMATTEST / inbound MMATTEST floods reach the

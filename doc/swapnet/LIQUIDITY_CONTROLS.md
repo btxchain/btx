@@ -1,6 +1,29 @@
-# Liquidity controls and new native API
+# Liquidity controls
 
-New methods are added to the same authenticated `swapnet` RPC category. Every call takes the ordinary optional request object. Read scope is not owner scope; peer packets can never call these methods.
+For the native public market, start with the [market CLI guide](CLI_MARKET.md).
+From the matching BTX source checkout, run
+`python3 contrib/swapnet/tools/btx_market.py --regtest status` with `btx-cli`
+on your path to read a local regtest node's wallet, peer and verifier readiness.
+The native RPC is
+`getswapreadiness`. The [market RPC reference](RPC_MARKET.md) lists the request
+fields for `previewswap` and `confirmswap`. To inspect a stored preview, see
+[`getswaptradepreview`](RPC.md#getswaptradepreview).
+
+## Earlier liquidity API
+
+The table below describes the earlier liquidity implementation. Its onboarding,
+preview and confirmation method names differ from the native public market.
+Use the corresponding reference for the implementation you are operating.
+
+At release-0.34.18, the native public market does not expose
+`setswapmakerpolicy` or `getswapmakerpolicies`. The earlier liquidity layer's
+inventory floor, target/skew and per-requester outstanding quote policy are not
+wired into native RFQ admission. Native quote expiry and the global maker quote
+limit do not provide those controls: one requester can occupy the available
+quote capacity or inventory until the holds expire. Treat the controls listed
+below as capabilities of the earlier implementation, not as protection supplied
+by a native maker. This integration gap is tracked in
+[issue #1277](https://github.com/btxchain/btx/issues/1277).
 
 | Method | Scope | Purpose |
 |---|---|---|

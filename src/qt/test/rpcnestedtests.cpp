@@ -108,6 +108,26 @@ void RPCNestedTests::rpcNestedTests()
     RPCConsole::RPCParseCommandLine(nullptr, result, "help(importprivkey(abc), walletpassphrase(def))", false, &filtered);
     QVERIFY(filtered == "help(importprivkey(…), walletpassphrase(…))");
 
+    // BTX wallet bundle, PQ seed and viewing key commands must not reach the history either
+    RPCConsole::RPCParseCommandLine(nullptr, result, "exportwalletbundle wallet.btxwallet walletpass", false, &filtered);
+    QVERIFY(filtered == "exportwalletbundle(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "backupwalletbundle bundle-dir walletpass", false, &filtered);
+    QVERIFY(filtered == "backupwalletbundle(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "backupwalletbundlearchive bundle.btxbundle archivepass walletpass", false, &filtered);
+    QVERIFY(filtered == "backupwalletbundlearchive(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "restorewalletbundle w wallet.btxwallet true true walletpass", false, &filtered);
+    QVERIFY(filtered == "restorewalletbundle(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "restorewalletbundlearchive(w, bundle.btxbundle, archivepass)", false, &filtered);
+    QVERIFY(filtered == "restorewalletbundlearchive(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "importdescriptors '[{\"desc\":\"d\",\"timestamp\":\"now\"}]' '[]' '[\"" + std::string(64, 'a') + "\"]'", false, &filtered);
+    QVERIFY(filtered == "importdescriptors(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "z_importviewingkey aabb ccdd btxs1abc", false, &filtered);
+    QVERIFY(filtered == "z_importviewingkey(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "help(backupwalletbundlearchive(bundle.btxbundle, archivepass))", false, &filtered);
+    QVERIFY(filtered == "help(backupwalletbundlearchive(…))");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "help importdescriptors", false, &filtered);
+    QVERIFY(filtered == "help importdescriptors");
+
     RPCConsole::RPCExecuteCommandLine(m_node, result, "rpcNestedTest");
     QVERIFY(result == "[]");
     RPCConsole::RPCExecuteCommandLine(m_node, result, "rpcNestedTest ''");

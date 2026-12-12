@@ -3,6 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <wallet/crypter.h>
+#ifdef BTX_WALLET_CRYPTOCORE
+#include <wallet/cryptocore_protection.h>
+#include <btx/cryptocore/provider.hpp>
+#endif
 
 #include <common/system.h>
 #include <crypto/aes.h>
@@ -88,6 +92,21 @@ int CCrypter::BytesToKeySHA512AES(const std::span<const unsigned char> salt, con
 
 bool CCrypter::SetKeyFromPassphrase(const SecureString& key_data, const std::span<const unsigned char> salt, const unsigned int rounds, const unsigned int derivation_method)
 {
+    CleanKey();
+    m_cryptocore_master = false;
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (derivation_method != 2 && WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+    if (derivation_method == 2) {
+        try {
+            auto provider = WalletCryptoCoreProvider();
+            if (!provider || salt.size() != 32) return false;
+            auto derived = provider->pbkdf2({reinterpret_cast<const unsigned char*>(key_data.data()), key_data.size()}, salt, rounds);
+            std::copy_n(derived.data(), WALLET_CRYPTO_KEY_SIZE, vchKey.data());
+            std::fill(vchIV.begin(), vchIV.end(), 0);
+            m_cryptocore_master = true; fKeySet = true; return true;
+        } catch (const std::exception&) { CleanKey(); return false; }
+    }
+#endif
     if (rounds < 1 || salt.size() != WALLET_CRYPTO_SALT_SIZE) {
         return false;
     }
@@ -110,6 +129,8 @@ bool CCrypter::SetKeyFromPassphrase(const SecureString& key_data, const std::spa
 
 bool CCrypter::SetKey(const CKeyingMaterial& new_key, const std::span<const unsigned char> new_iv)
 {
+    CleanKey();
+    m_cryptocore_master = false;
     if (new_key.size() != WALLET_CRYPTO_KEY_SIZE || new_iv.size() != WALLET_CRYPTO_IV_SIZE) {
         return false;
     }
@@ -125,6 +146,9 @@ bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned
 {
     if (!fKeySet)
         return false;
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (m_cryptocore_master) return EncryptCryptoCoreSecret(vchKey, vchPlaintext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", vchCiphertext);
+#endif
 
     // max ciphertext len for a n bytes of plaintext is
     // n + AES_BLOCKSIZE bytes
@@ -141,8 +165,12 @@ bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned
 
 bool CCrypter::Decrypt(const std::span<const unsigned char> ciphertext, CKeyingMaterial& plaintext) const
 {
+    plaintext.clear();
     if (!fKeySet)
         return false;
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (m_cryptocore_master) return DecryptCryptoCoreSecret(vchKey, ciphertext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", plaintext);
+#endif
 
     // plaintext will always be equal to or lesser than length of ciphertext
     plaintext.resize(ciphertext.size());
@@ -158,6 +186,9 @@ bool CCrypter::Decrypt(const std::span<const unsigned char> ciphertext, CKeyingM
 
 bool EncryptSecret(const CKeyingMaterial& vMasterKey, const CKeyingMaterial &vchPlaintext, const uint256& nIV, std::vector<unsigned char> &vchCiphertext)
 {
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (WalletCryptoCoreEnabled()) return EncryptCryptoCoreSecret(vMasterKey, vchPlaintext, nIV, "native-private-key", vchCiphertext);
+#endif
     CCrypter cKeyCrypter;
     std::vector<unsigned char> chIV(WALLET_CRYPTO_IV_SIZE);
     memcpy(chIV.data(), &nIV, WALLET_CRYPTO_IV_SIZE);
@@ -168,6 +199,13 @@ bool EncryptSecret(const CKeyingMaterial& vMasterKey, const CKeyingMaterial &vch
 
 bool DecryptSecret(const CKeyingMaterial& master_key, const std::span<const unsigned char> ciphertext, const uint256& iv, CKeyingMaterial& plaintext)
 {
+    plaintext.clear();
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (IsCryptoCoreSecret(ciphertext)) return DecryptCryptoCoreSecret(master_key, ciphertext, iv, "native-private-key", plaintext);
+    if (WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+#else
+    if (ciphertext.size() >= 8 && std::memcmp(ciphertext.data(), "BTXAUTH2", 8) == 0) return false;
+#endif
     CCrypter key_crypter;
     static_assert(WALLET_CRYPTO_IV_SIZE <= std::remove_reference_t<decltype(iv)>::size());
     const std::span iv_prefix{iv.data(), WALLET_CRYPTO_IV_SIZE};
@@ -183,6 +221,9 @@ bool EncryptAuthenticatedSecret(const CKeyingMaterial& master_key,
                                 std::vector<unsigned char>& ciphertext,
                                 const std::string_view purpose)
 {
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (WalletCryptoCoreEnabled()) return EncryptCryptoCoreSecret(master_key, plaintext, iv, purpose, ciphertext);
+#endif
     if (master_key.size() != WALLET_CRYPTO_KEY_SIZE) return false;
 
     std::array<unsigned char, AES_BLOCKSIZE> iv_bytes;
@@ -216,10 +257,23 @@ bool DecryptAuthenticatedSecret(const CKeyingMaterial& master_key,
                                 const std::string_view purpose,
                                 bool* was_authenticated)
 {
+    plaintext.clear();
     if (was_authenticated != nullptr) {
         *was_authenticated = false;
     }
     if (master_key.size() != WALLET_CRYPTO_KEY_SIZE) return false;
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (IsCryptoCoreSecret(ciphertext)) {
+        CKeyingMaterial decoded;
+        if (!DecryptCryptoCoreSecret(master_key, ciphertext, iv, purpose, decoded)) return false;
+        plaintext.assign(decoded.begin(), decoded.end());
+        if (was_authenticated) *was_authenticated = true;
+        return true;
+    }
+    if (WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+#else
+    if (ciphertext.size() >= 8 && std::memcmp(ciphertext.data(), "BTXAUTH2", 8) == 0) return false;
+#endif
 
     std::span<const unsigned char> raw_ciphertext{ciphertext};
     if (IsAuthenticatedSecretPayload(ciphertext)) {

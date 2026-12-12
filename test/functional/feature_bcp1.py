@@ -38,17 +38,6 @@ cross-key signature reports `complete=true` locally and only
 `testmempoolaccept`/consensus rejects the witness. Never treat local `complete`
 as broadcastable.
 
-Known defect pinned by this harness (not fixed here): the documented result
-object of `importdepositpool` in src/wallet/rpc/bcp1.cpp starts with
-`success`/`imported` and ends with an ELISION entry. The node's `-rpcdoccheck`
-treats a non-leading ELISION as a required result key, so every successful
-`importdepositpool` call aborts with "Internal bug detected: RPC call
-\"importdepositpool\" returned incorrect type". Every other BCP/1 result puts
-ELISION first and passes. The custody path still has to be exercised, so the
-coin (node 1) disables its own RPC doc check for this run; node 0 keeps it and
-the harness logs the defect it observes there. Fix by making the first result
-entry an ELISION (or documenting `address_only`).
-
   python3 test/functional/feature_bcp1.py \\
     --configfile=build-gcc13/test/config.ini \\
     --timeout-factor=1
@@ -143,11 +132,6 @@ class BCP1Test(BitcoinTestFramework):
             "-fallbackfee=0.0002",
             "-modelnet=0",
             "-nomodelnet",
-            # See the module docstring: importdepositpool's result doc has a
-            # non-leading ELISION, so the node's own -rpcdoccheck rejects every
-            # successful call. The defect is logged (node 0 keeps the check);
-            # this run must still exercise the custody RPCs.
-            "-rpcdoccheck=0",
         ] + list(REGTEST_GENERIC_P2P_MATMUL_ARGS)
         self.extra_args = [
             ["-txindex=1", "-fallbackfee=0.0002", "-modelnet=0", "-nomodelnet"] + list(REGTEST_GENERIC_P2P_MATMUL_ARGS),
@@ -533,51 +517,6 @@ class BCP1Test(BitcoinTestFramework):
         )
         return pool
 
-    def _note_importdepositpool_doc_defect(self, node):
-        """Record the RPC result-doc defect on the node that keeps -rpcdoccheck.
-
-        Probe only: never fails the run. When the result doc is fixed this logs
-        that the workaround is no longer needed.
-        """
-        name = "doccheck_probe"
-        try:
-            try:
-                node.createwallet(
-                    wallet_name=name,
-                    disable_private_keys=True,
-                    blank=True,
-                    descriptors=True,
-                    load_on_startup=False,
-                )
-            except JSONRPCException as exc:
-                self.log.info("rpc doc-check probe: cannot create %s: %s", name, exc)
-                return
-            probe = node.get_wallet_rpc(name)
-            sample = self._signer_pubkey("m/87h/1h/0h/0/0", "ml_dsa_44")
-            try:
-                probe.importdepositpool([{"index": 0, "label": "deposit/0", "pubkey": sample}])
-            except JSONRPCException as exc:
-                message = str(exc)
-                if "Internal bug detected" in message and "importdepositpool" in message:
-                    self.log.warning(
-                        "KNOWN DEFECT (unfixed here): importdepositpool result docs make "
-                        "-rpcdoccheck reject every successful call; node 1 runs with "
-                        "-rpcdoccheck=0 for this run: %s",
-                        message.splitlines()[0],
-                    )
-                else:
-                    self.log.info("rpc doc-check probe: importdepositpool failed: %s", exc)
-            else:
-                self.log.info(
-                    "rpc doc-check probe: importdepositpool passes -rpcdoccheck; "
-                    "the -rpcdoccheck=0 workaround on node 1 can be removed"
-                )
-        finally:
-            try:
-                node.unloadwallet(name)
-            except JSONRPCException:
-                pass
-
     # --- test -------------------------------------------------------------
 
     def run_test(self):
@@ -653,7 +592,6 @@ class BCP1Test(BitcoinTestFramework):
         if after_caps.get("deposits_ok") is not True and after_caps.get("deposit_pool") is not True:
             raise AssertionError(f"deposit pool must set deposits_ok: {ready_after}")
         self._pass("address generation")
-        self._note_importdepositpool_doc_defect(miner_node)
 
         # Deposits must land on signer-owned P2MR scripts so the watch-only
         # wallet can select them via solvable mr(pubkey) descriptors.

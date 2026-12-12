@@ -1086,7 +1086,7 @@ void V2Transport::StartSendingHandshake() noexcept
 }
 
 namespace {
-/** (BTX PQ) Whether this node advertises and uses the hybrid X25519 + ML-KEM-768 upgrade on v2
+/** (BTX PQ) Whether this node advertises and uses the hybrid secp256k1 ElligatorSwift + ML-KEM-768 upgrade on v2
  *  connections. Hidden debug option, default on; disabling makes the transport behave as a stock
  *  BIP324 v2 peer (empty version packet, no ML-KEM material). Read once per transport construction. */
 bool V2TransportPQEnabled() noexcept
@@ -1344,7 +1344,7 @@ void V2Transport::SendPQCiphertextAndRekey(const mlkem::PublicKey& their_pubkey)
     const mlkem::EncapsResult enc = mlkem::Encaps(their_pubkey);
 
     LOCK(m_send_mutex);
-    // Append the ML-KEM ciphertext as a packet encrypted under the CURRENT (X25519) send cipher,
+    // Append the ML-KEM ciphertext as a packet encrypted under the CURRENT (secp256k1 ElligatorSwift) send cipher,
     // before rekeying. It is the initiator's second packet (after the version packet), so it carries
     // no AAD. Appending preserves any partially-sent handshake bytes already in the buffer; no
     // application packet can be present yet because m_pq_send_gated has held them back.
@@ -1358,7 +1358,7 @@ void V2Transport::SendPQCiphertextAndRekey(const mlkem::PublicKey& their_pubkey)
         /*ignore=*/false,
         /*output=*/MakeWritableByteSpan(m_send_buffer).last(add));
 
-    // Now rekey all four ciphers to the hybrid (X25519 + ML-KEM) keys; every subsequent packet in
+    // Now rekey all four ciphers to the hybrid (secp256k1 ElligatorSwift + ML-KEM) keys; every subsequent packet in
     // both directions uses them. Release held-back application packets.
     m_cipher.RekeyHybridPQ(MakeByteSpan(enc.ss));
     m_pq_send_gated = false;
@@ -1441,7 +1441,7 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                 if (peer_pq && m_initiating &&
                     m_recv_decode_buffer.size() == 1 + mlkem::PUBLICKEYBYTES) {
                     // Initiator: the responder offered its ML-KEM public key. Encapsulate to it,
-                    // send the ciphertext under the current X25519 cipher, and rekey both directions
+                    // send the ciphertext under the current secp256k1 ElligatorSwift cipher, and rekey both directions
                     // to the hybrid keys. This also releases held-back application packets.
                     mlkem::PublicKey their_pk;
                     std::copy(m_recv_decode_buffer.begin() + 1, m_recv_decode_buffer.end(),
@@ -1457,13 +1457,13 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                     // (still holding back our application packets) before entering the app phase.
                     SetReceiveState(RecvState::PQ_CT);
                 } else if (m_pq_only) {
-                    // -v2pqonly: refuse to fall back to an X25519-only session with a non-PQ peer.
+                    // -v2pqonly: refuse to fall back to an secp256k1 ElligatorSwift-only session with a non-PQ peer.
                     LogDebug(BCLog::NET, "v2 transport: rejecting non-post-quantum peer under -v2pqonly, peer=%d\n", m_nodeid);
                     return false;
                 } else {
                     // No mutual PQ support (legacy peer, or shapes did not match): behave exactly
                     // like stock BIP324. Release held-back application packets; channel stays
-                    // X25519-only.
+                    // secp256k1 ElligatorSwift-only.
                     LOCK(m_send_mutex);
                     m_pq_send_gated = false;
                     SetReceiveState(RecvState::APP);
@@ -2562,15 +2562,35 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
         {
             // typical socket buffer is 8K-64K
             uint8_t pchBuf[0x10000];
-            int nBytes = 0;
+            // Some kernels deliver one byte past the length given to recv() when
+            // the segment carries TCP urgent data. Leave one byte of slack in
+            // pchBuf. A paused peer is not selected for read; if it still shows
+            // up, do not pull past -maxreceivebuffer. Disconnect when there is
+            // no room, so a level-triggered exceptional socket cannot spin this
+            // thread.
+            size_t requested{sizeof(pchBuf) - 1};
+            if (pnode->fPauseRecv || (errorSet && !recvSet)) {
+                const size_t room{pnode->GetReceiveFloodRoom()};
+                requested = std::min(requested, room);
+                if (requested == 0) {
+                    LogDebug(BCLog::NET, "receive flood on exceptional socket, %s\n", pnode->DisconnectMsg(fLogIPs));
+                    pnode->CloseSocketDisconnect();
+                    continue;
+                }
+            }
+            ssize_t nBytes{0};
             {
                 LOCK(pnode->m_sock_mutex);
                 if (!pnode->m_sock) {
                     continue;
                 }
-                nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                nBytes = pnode->m_sock->Recv(pchBuf, requested, MSG_DONTWAIT);
             }
-            if (nBytes > 0)
+            if (nBytes > 0 && static_cast<size_t>(nBytes) > requested) {
+                LogDebug(BCLog::NET, "recv exceeded receive bound, %s\n", pnode->DisconnectMsg(fLogIPs));
+                pnode->CloseSocketDisconnect();
+            }
+            else if (nBytes > 0)
             {
                 bool notify = false;
                 if (!pnode->ReceiveMsgBytes({pchBuf, (size_t)nBytes}, notify)) {
@@ -2586,7 +2606,7 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     WakeMessageHandler();
                 }
             }
-            else if (nBytes == 0)
+            else if (requested > 0 && nBytes == 0)
             {
                 // socket closed gracefully
                 if (!pnode->fDisconnect) {
@@ -3778,12 +3798,24 @@ bool CConnman::BindListenPort(const CService& addrBind, bilingual_str& strError,
         return false;
     }
 
+#ifdef WIN32
+    // Prevent another process from binding to the same address and port,
+    // which could allow it to intercept incoming P2P connections. On Windows,
+    // SO_REUSEADDR is NOT exclusive, so another process running under the same
+    // user account could bind to the same port.
+    if (sock->SetSockOpt(SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (sockopt_arg_type)&nOne, sizeof(int)) == SOCKET_ERROR) {
+        strError = Untranslated(strprintf("Error setting SO_EXCLUSIVEADDRUSE on socket: %s", NetworkErrorString(WSAGetLastError())));
+        LogPrintLevel(BCLog::NET, BCLog::Level::Error, "%s\n", strError.original);
+        return false;
+    }
+#else
     // Allow binding if the port is still in TIME_WAIT state after
     // the program was closed and restarted.
     if (sock->SetSockOpt(SOL_SOCKET, SO_REUSEADDR, (sockopt_arg_type)&nOne, sizeof(int)) == SOCKET_ERROR) {
         strError = Untranslated(strprintf("Error setting SO_REUSEADDR on socket: %s, continuing anyway", NetworkErrorString(WSAGetLastError())));
         LogPrintf("%s\n", strError.original);
     }
+#endif
 
     // some systems don't have IPV6_V6ONLY but are always v6only; others do have the option
     // and enable it by default or not. Try to enable it, if possible.
@@ -4322,6 +4354,11 @@ uint32_t CConnman::GetMappedAS(const CNetAddr& addr) const
     return m_netgroupman.GetMappedAS(addr);
 }
 
+std::vector<unsigned char> CConnman::GetGroup(const CNetAddr& addr) const
+{
+    return m_netgroupman.GetGroup(addr);
+}
+
 void CConnman::GetNodeStats(std::vector<CNodeStats>& vstats) const
 {
     vstats.clear();
@@ -4569,6 +4606,13 @@ CNode::CNode(NodeId idIn,
     } else {
         LogDebug(BCLog::NET, "Added connection peer=%d\n", id);
     }
+}
+
+size_t CNode::GetReceiveFloodRoom()
+{
+    LOCK(m_msg_process_queue_mutex);
+    if (m_msg_process_queue_size >= m_recv_flood_size) return 0;
+    return m_recv_flood_size - m_msg_process_queue_size;
 }
 
 void CNode::MarkReceivedMsgsForProcessing()

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/wallet-authenticated-export.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "purpose",
+    "iv_b64",
+    "ciphertext_b64"
+  ],
+  "properties": {
+    "format": {
+      "const": "BTXAUTH1-EXPORT"
+    },
+    "purpose": {
+      "type": "string",
+      "maxLength": 110
+    },
+    "iv_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 44,
+      "maxLength": 44
+    },
+    "ciphertext_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "maxLength": 89478488
+    }
+  }
+}

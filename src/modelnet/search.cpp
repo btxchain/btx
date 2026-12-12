@@ -354,6 +354,14 @@ bool VerifySearchRecord(const ModelSearchRecord& r, int64_t now_ms, std::string&
         err = "wrong signer";
         return false;
     }
+    // Watches, mutes, publisher pages and the feed take publisher_identity as
+    // the publisher. SignSearchRecord sets it to the signer; a record that
+    // names another publisher, or none, would let any key speak for one. (A
+    // v1 signature does not cover the field; Put sets it to the signer.)
+    if (r.record_version >= 2 && r.publisher_identity != r.signer_id) {
+        err = "publisher identity is not the signer";
+        return false;
+    }
     const bool v2 = r.record_version >= 2;
     const auto pre = v2 ? SearchRecordPreimageV2(r) : SearchRecordPreimageV1(r);
     const char* domain = v2 ? "BTX/ModelSearchRecord/v2" : "BTX/ModelSearchRecord/v1";
@@ -1061,7 +1069,7 @@ constexpr int kPublisherQuota = 64;
 
 } // namespace
 
-bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& err, const std::string& transport_endpoint)
+bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& err, const std::string& transport_endpoint, bool hosted)
 {
     const bool has_sig = !r.sig.empty();
     bool verified = false;
@@ -1124,9 +1132,21 @@ bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& e
                 err = "unsigned cannot override signed";
                 return false;
             }
-            if (r.signer_id != it->second.signer_id) {
+            // A model this node hosts may take back a peer signer. An unsigned
+            // record still cannot, and a model this node does not host keeps
+            // the signer already stored.
+            const bool hosted_replacement = hosted && verified && r.local_catalog && !it->second.local_catalog;
+            if (r.signer_id != it->second.signer_id && !hosted_replacement) {
                 err = "wrong signer";
                 return false;
+            }
+            if (hosted_replacement) {
+                const auto charge = m_pub_charge.find(key);
+                if (charge != m_pub_charge.end()) {
+                    const auto window = m_pub_window.find(charge->second);
+                    if (window != m_pub_window.end() && window->second > 0) window->second -= 1;
+                    m_pub_charge.erase(charge);
+                }
             }
             if (r.metadata_sequence < it->second.metadata_sequence) {
                 err = "sequence rollback";
@@ -1136,6 +1156,7 @@ bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& e
                 const auto a = SearchRecordToJson(it->second).write();
                 ModelSearchRecord tmp = r;
                 tmp.signed_ok = it->second.signed_ok;
+                if (tmp.record_version < 2) tmp.publisher_identity = tmp.signer_id; // as stored
                 if (SearchRecordToJson(tmp).write() != a && !r.tombstone) {
                     err = "same sequence conflict";
                     return false;
@@ -1165,6 +1186,7 @@ bool SearchIndex::Put(const ModelSearchRecord& r, int64_t now_ms, std::string& e
     }
     ModelSearchRecord stored = r;
     stored.signed_ok = verified;
+    if (verified && stored.record_version < 2) stored.publisher_identity = stored.signer_id;
     // A newer version of a record this node signed (an alias change, for
     // example) is still its own. A record that only replaces the unsigned
     // catalog stub is not: any key may sign one for the same model.

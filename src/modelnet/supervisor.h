@@ -69,6 +69,7 @@ struct HelperLaunchConfig {
     std::string watch_dir;
     std::string pwc_chain{"regtest"};
     std::string qualification_file;
+    std::string crypto_manifest;
     /** Operator set -modelrpcsocket: connect, do not spawn, do not kill. */
     bool external_socket{false};
     bool required{false};

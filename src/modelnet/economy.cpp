@@ -9,9 +9,60 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 
 namespace modelnet {
+
+std::optional<FundingObservation> LocalChainFundingObservations::Get(const std::string& release_id) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = m_observations.find(release_id);
+    if (it == m_observations.end()) return std::nullopt;
+    return it->second;
+}
+
+void LocalChainFundingObservations::Put(const std::string& release_id, const FundingObservation& observation)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations[release_id] = observation;
+}
+
+void LocalChainFundingObservations::Erase(const std::string& release_id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations.erase(release_id);
+}
+
+void LocalChainFundingObservations::Clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_observations.clear();
+}
+
+bool ShouldForwardLocalChainFundingObservation(const UniValue& observation, bool wallet_restricted)
+{
+    if (wallet_restricted || !observation.isObject() ||
+        !observation["funding_source"].isStr() ||
+        observation["funding_source"].get_str() != "CHAIN_OBSERVATION" ||
+        !observation["confirmed_known"].isBool() || !observation["release_id"].isStr()) {
+        return false;
+    }
+    Digest48 release_id;
+    std::string err;
+    if (!Digest48::FromHex(observation["release_id"].get_str(), release_id, err) || release_id.IsNull()) {
+        return false;
+    }
+    // A negative local observation needs no fabricated confirmed amount. Its
+    // boolean false is the invalidation; the helper removes the old snapshot.
+    if (observation["confirmed_known"].isFalse()) return true;
+    if (!observation["confirmed_funded_atoms"].isNum()) return false;
+    try {
+        return observation["confirmed_funded_atoms"].getInt<int64_t>() >= 0;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 
 const char* ModelLifecycleName(ModelLifecycle s)
 {
@@ -466,7 +517,10 @@ UniValue EconomyReleaseJson(const ModelEconomyEntry& e)
     rel.pushKV("target_atoms", e.campaign.target_atoms);
     rel.pushKV("pledged_atoms", e.campaign.pledged_atoms);
     rel.pushKV("funded_atoms", e.fund.confirmed_known ? e.fund.confirmed_funded_atoms : e.campaign.funded_atoms);
-    rel.pushKV("confirmed_funded_atoms", e.fund.confirmed_funded_atoms);
+    // Without a chain observation the confirmed total is unknown, not zero.
+    // Leave it out instead of printing 0, and say which it is.
+    rel.pushKV("confirmed_known", e.fund.confirmed_known);
+    if (e.fund.confirmed_known) rel.pushKV("confirmed_funded_atoms", e.fund.confirmed_funded_atoms);
     rel.pushKV("pending_funded_atoms", e.fund.pending_funded_atoms);
     rel.pushKV("remaining_atoms", e.remaining_atoms);
     rel.pushKV("value_known", e.value_known);
@@ -633,6 +687,7 @@ void ApplyChainObservationJson(UniValue& card, const UniValue& obs)
                 // Do not paint a miss, or a zero total, as chain-backed funding.
                 rel.pushKV("value_known", false);
             } else {
+            rel.pushKV("confirmed_known", true);
             rel.pushKV("confirmed_funded_atoms", confirmed);
             rel.pushKV("pending_funded_atoms", pending);
             rel.pushKV("funded_atoms", confirmed);

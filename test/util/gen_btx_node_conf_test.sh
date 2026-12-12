@@ -15,11 +15,13 @@ FAST_CONF="${TMP_DIR}/fast.conf"
 ARCH_CONF="${TMP_DIR}/archival.conf"
 STRICT_CONF="${TMP_DIR}/archival-strict.conf"
 MANAGED_CONF="${TMP_DIR}/archival-managed-local.conf"
+DISCOVERY_CONF="${TMP_DIR}/discovery.conf"
 
 "${SCRIPT}" fast > "${FAST_CONF}"
 "${SCRIPT}" archival > "${ARCH_CONF}"
 "${SCRIPT}" archival strict-connect > "${STRICT_CONF}"
 "${SCRIPT}" archival managed-direct local > "${MANAGED_CONF}"
+"${SCRIPT}" discovery > "${DISCOVERY_CONF}"
 
 # Fast/scalable profile checks.
 rg -q '^prune=4096$' "${FAST_CONF}"
@@ -64,6 +66,15 @@ if rg -q '^connect=node\.btx' "${MANAGED_CONF}"; then
   exit 1
 fi
 
+# Every profile keeps the compiled mainnet minimum chain work.
+# -minimumchainwork is a debug-only override.
+for conf in "${FAST_CONF}" "${ARCH_CONF}" "${STRICT_CONF}" "${MANAGED_CONF}" "${DISCOVERY_CONF}"; do
+  if rg -q '^\s*minimumchainwork\s*=' "${conf}"; then
+    echo "unexpected minimumchainwork entry in $(basename "${conf}")" >&2
+    exit 1
+  fi
+done
+
 # Invalid args should fail.
 set +e
 "${SCRIPT}" fast broken-mode >/dev/null 2>&1
@@ -74,12 +85,33 @@ if (( rc == 0 )); then
   exit 1
 fi
 
-set +e
-"${SCRIPT}" archival managed-direct unknown >/dev/null 2>&1
-rc=$?
-set -e
-if (( rc == 0 )); then
-  echo "expected unknown managed node name to fail" >&2
+# The documented command must generate the complete local sample.
+failures=0
+example="$(sed -n 's|.*`\./contrib/devtools/gen-btx-node-conf\.sh \(archival managed-direct[^`]*\)`.*|\1|p' "$ROOT_DIR/doc/btx-public-node-bootstrap.md")"
+read -r -a example_args <<< "$example"
+if "$SCRIPT" "${example_args[@]}" > "$TMP_DIR/documented.conf" 2> "$TMP_DIR/documented.err" &&
+    cmp -s "$TMP_DIR/documented.conf" "$MANAGED_CONF"; then
+  echo "documented managed-direct template: PASS"
+else
+  echo "documented managed-direct template: FAIL" >&2
+  cat "$TMP_DIR/documented.err" >&2
+  failures=$((failures + 1))
+fi
+
+check_invalid_slot() {
+  local label="$1"
+  shift
+  if "$SCRIPT" archival managed-direct "$@" > "$TMP_DIR/invalid.conf" 2> "$TMP_DIR/invalid.err" ||
+      [[ -s "$TMP_DIR/invalid.conf" || ! -s "$TMP_DIR/invalid.err" ]]; then
+    echo "$label slot: FAIL (expected a diagnostic and no config output)" >&2
+    failures=$((failures + 1))
+  else
+    echo "$label slot: PASS"
+  fi
+}
+check_invalid_slot missing
+check_invalid_slot unknown unknown
+if (( failures != 0 )); then
   exit 1
 fi
 

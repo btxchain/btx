@@ -70,6 +70,10 @@
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/crypter.h>
+#ifdef BTX_WALLET_CRYPTOCORE
+#include <wallet/cryptocore_protection.h>
+#include <btx/cryptocore/provider.hpp>
+#endif
 #include <wallet/db.h>
 #include <wallet/external_signer_scriptpubkeyman.h>
 #include <wallet/scriptpubkeyman.h>
@@ -272,6 +276,14 @@ struct PendingBridgeCommitResult
                                                 CTransactionRef& tx,
                                                 std::string& error)
 {
+    // Pending bridge recovery signs and broadcasts. A BCP/1 exchange watch-only
+    // wallet must not sign in-process or through its -signer (see FinishTransaction).
+    bilingual_str refuse_err;
+    if (RefusePrivateSign(wallet, refuse_err)) {
+        // The prefix keeps PendingBridgeNeedsManualAction reporting manual_action_required.
+        error = "Failed to sign bridge PSBT: " + refuse_err.original;
+        return false;
+    }
     bool complete{false};
     if (const auto update_err = wallet.FillPSBT(psbt,
                                                 complete,
@@ -1099,50 +1111,48 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
     return false;
 }
 
-bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
+bool CWallet::ChangeWalletPassphrase(const SecureString& old_password, const SecureString& new_password)
 {
-    bool fWasLocked = IsLocked();
-
-    {
-        LOCK2(m_relock_mutex, cs_wallet);
-        Lock();
-
-        CCrypter crypter;
-        CKeyingMaterial _vMasterKey;
-        for (MasterKeyMap::value_type& pMasterKey : mapMasterKeys)
-        {
-            if(!crypter.SetKeyFromPassphrase(strOldWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
-                return false;
-            if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
-                return false;
-            if (Unlock(_vMasterKey))
-            {
-                constexpr MillisecondsDouble target{100};
-                auto start{SteadyClock::now()};
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = static_cast<unsigned int>(pMasterKey.second.nDeriveIterations * target / (SteadyClock::now() - start));
-
-                start = SteadyClock::now();
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = (pMasterKey.second.nDeriveIterations + static_cast<unsigned int>(pMasterKey.second.nDeriveIterations * target / (SteadyClock::now() - start))) / 2;
-
-                if (pMasterKey.second.nDeriveIterations < 25000)
-                    pMasterKey.second.nDeriveIterations = 25000;
-
-                WalletLogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", pMasterKey.second.nDeriveIterations);
-
-                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
-                    return false;
-                if (!crypter.Encrypt(_vMasterKey, pMasterKey.second.vchCryptedKey))
-                    return false;
-                WalletBatch(GetDatabase()).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-                if (fWasLocked)
-                    Lock();
-                return true;
-            }
+    LOCK2(m_relock_mutex, cs_wallet);
+    const bool was_locked = IsLocked();
+    struct RestoreLock {
+        CWallet& wallet;
+        bool restore;
+        ~RestoreLock() { if (restore) wallet.Lock(); }
+    } restore_lock{*this, was_locked};
+    try {
+        // Validate the new profile before making a locked wallet accessible.
+        for (const auto& [id, master] : mapMasterKeys) {
+            (void)id;
+            if (master.nDerivationMethod == 2 && (new_password.size() < 14 || new_password.size() > 1024)) return false;
         }
-    }
-
+        Lock();
+        for (auto& [id, stored] : mapMasterKeys) {
+            CCrypter crypter;
+            CKeyingMaterial master_key;
+            if (!crypter.SetKeyFromPassphrase(old_password, stored.vchSalt, stored.nDeriveIterations, stored.nDerivationMethod) ||
+                !crypter.Decrypt(stored.vchCryptedKey, master_key) || !Unlock(master_key)) return false;
+            CMasterKey candidate = stored;
+            if (candidate.nDerivationMethod == 2) {
+                candidate.nDeriveIterations = 310000;
+            } else {
+                constexpr MillisecondsDouble target{100};
+                auto start = SteadyClock::now();
+                if (!crypter.SetKeyFromPassphrase(new_password, candidate.vchSalt, candidate.nDeriveIterations, candidate.nDerivationMethod)) return false;
+                candidate.nDeriveIterations = static_cast<unsigned int>(candidate.nDeriveIterations * target / (SteadyClock::now() - start));
+                start = SteadyClock::now();
+                if (!crypter.SetKeyFromPassphrase(new_password, candidate.vchSalt, candidate.nDeriveIterations, candidate.nDerivationMethod)) return false;
+                candidate.nDeriveIterations = (candidate.nDeriveIterations + static_cast<unsigned int>(candidate.nDeriveIterations * target / (SteadyClock::now() - start))) / 2;
+                candidate.nDeriveIterations = std::max(candidate.nDeriveIterations, 25000U);
+            }
+            if (!crypter.SetKeyFromPassphrase(new_password, candidate.vchSalt, candidate.nDeriveIterations, candidate.nDerivationMethod) ||
+                !crypter.Encrypt(master_key, candidate.vchCryptedKey)) return false;
+            if (!WalletBatch(GetDatabase()).WriteMasterKey(id, candidate)) return false;
+            stored = std::move(candidate);
+            WalletLogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", stored.nDeriveIterations);
+            return true;
+        }
+    } catch (const std::exception&) { return false; }
     return false;
 }
 
@@ -1389,15 +1399,30 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
     CKeyingMaterial _vMasterKey;
 
+    CMasterKey kMasterKey;
+    CCrypter crypter;
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (WalletCryptoCoreEnabled()) {
+        try {
+            auto provider = WalletCryptoCoreProvider();
+            if (!provider) return false;
+            auto master = provider->random(WALLET_CRYPTO_KEY_SIZE);
+            _vMasterKey.assign(master.data(), master.data() + master.size());
+            auto salt = provider->random(32);
+            kMasterKey.vchSalt.assign(salt.data(), salt.data() + salt.size());
+            kMasterKey.nDerivationMethod = 2;
+            kMasterKey.nDeriveIterations = 310000;
+        } catch (const std::exception&) { return false; }
+    } else
+#endif
+    {
     _vMasterKey.resize(WALLET_CRYPTO_KEY_SIZE);
     GetStrongRandBytes(_vMasterKey);
 
-    CMasterKey kMasterKey;
 
     kMasterKey.vchSalt.resize(WALLET_CRYPTO_SALT_SIZE);
     GetStrongRandBytes(kMasterKey.vchSalt);
 
-    CCrypter crypter;
     constexpr MillisecondsDouble target{100};
     auto start{SteadyClock::now()};
     crypter.SetKeyFromPassphrase(strWalletPassphrase, kMasterKey.vchSalt, 25000, kMasterKey.nDerivationMethod);
@@ -1409,6 +1434,8 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
     if (kMasterKey.nDeriveIterations < 25000)
         kMasterKey.nDeriveIterations = 25000;
+
+    }
 
     WalletLogPrintf("Encrypting Wallet with an nDeriveIterations of %i\n", kMasterKey.nDeriveIterations);
 
@@ -1437,6 +1464,34 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
                 // We now probably have half of our keys encrypted in memory, and half not...
                 // die and let the user reload the unencrypted wallet.
                 assert(false);
+            }
+        }
+
+        // A bundle restored before encryption stores the PQ master seed in
+        // plaintext. Encrypt that record in this same transaction. A blank
+        // wallet never reaches the later descriptor setup that would do it.
+        {
+            std::vector<unsigned char> plain_seed;
+            if (encrypted_batch->ReadPQMasterSeed(plain_seed) && !plain_seed.empty()) {
+                uint256 iv = GetRandHash();
+                std::vector<unsigned char> encrypted_seed;
+                constexpr std::string_view kPQMasterSeedPurpose{"pqmasterseed"};
+                const bool encrypted = plain_seed.size() == 32 &&
+                    EncryptAuthenticatedSecret(_vMasterKey,
+                                                std::span<const unsigned char>{plain_seed.data(), plain_seed.size()},
+                                                iv,
+                                                encrypted_seed,
+                                                kPQMasterSeedPurpose) &&
+                    !encrypted_seed.empty() &&
+                    encrypted_batch->WriteCryptedPQMasterSeed(iv, encrypted_seed) &&
+                    encrypted_batch->ErasePQMasterSeed();
+                memory_cleanse(plain_seed.data(), plain_seed.size());
+                if (!encrypted) {
+                    encrypted_batch->TxnAbort();
+                    delete encrypted_batch;
+                    encrypted_batch = nullptr;
+                    assert(false);
+                }
             }
         }
 

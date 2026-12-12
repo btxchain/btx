@@ -2547,6 +2547,11 @@ add_library(bitcoin_modelnet STATIC
     hcp_crl12.cpp
     hcp_engine.cpp
 )
+if(BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+  target_sources(bitcoin_modelnet PRIVATE pq1_approved.cpp)
+  target_compile_definitions(bitcoin_modelnet PUBLIC BTX_WITH_CRYPTOCORE=1)
+  target_link_libraries(bitcoin_modelnet PUBLIC btx_cryptocore)
+endif()
 target_compile_definitions(bitcoin_modelnet PRIVATE BTX_MODEL_SECURITY_V2=1)
 target_link_libraries(bitcoin_modelnet PUBLIC bitcoin_model_security)
 
@@ -2649,4 +2654,33 @@ if(NOT BUILD_FOR_FUZZING)
   target_link_btx_linux_archive_group(btx-hosted bitcoin_modelnet ${BTX_BASE_ARCHIVES})
 
   install(TARGETS btx-modeld btx-modelcheck btx-native-qualify btx-open btx-capabilityd btx-capability btx-hcpd btx-hosted RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+# Enrolled transport/storage tools are Linux service components. Public builds
+# retain their original OpenSSL and platform requirements when this is disabled.
+if(BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES AND NOT BUILD_FOR_FUZZING)
+  add_executable(btx-modelnet-crypto ../cryptocore/src/modelnet_tool.cpp)
+  target_link_libraries(btx-modelnet-crypto core_interface)
+  target_link_btx_linux_archive_group(btx-modelnet-crypto bitcoin_modelnet ${BTX_BASE_ARCHIVES})
+  install(TARGETS btx-modelnet-crypto RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  if(BTX_CRYPTOCORE_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(cryptocore_modelnet_runtime_tests ../cryptocore/tests/modelnet_runtime_tests.cpp)
+    target_link_libraries(cryptocore_modelnet_runtime_tests core_interface)
+    target_link_btx_linux_archive_group(cryptocore_modelnet_runtime_tests bitcoin_modelnet ${BTX_BASE_ARCHIVES})
+    add_test(NAME cryptocore_modelnet_runtime COMMAND cryptocore_modelnet_runtime_tests
+      $<TARGET_FILE:btx-modelnet-crypto>)
+    add_test(NAME cryptocore_modelnet_process COMMAND cryptocore_modelnet_runtime_tests
+      $<TARGET_FILE:btx-modelnet-crypto> $<TARGET_FILE:btx-modeld>
+      ${PROJECT_SOURCE_DIR}/contrib/cryptocore/tests/modelnet_process_acceptance.py ${Python3_EXECUTABLE})
+    set_tests_properties(cryptocore_modelnet_process PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(cryptocore_modelnet_approved_runtime_tests ../cryptocore/tests/modelnet_approved_runtime_tests.cpp)
+    target_link_libraries(cryptocore_modelnet_approved_runtime_tests core_interface)
+    target_link_btx_linux_archive_group(cryptocore_modelnet_approved_runtime_tests bitcoin_modelnet ${BTX_BASE_ARCHIVES})
+    set_target_properties(cryptocore_modelnet_approved_runtime_tests PROPERTIES BUILD_RPATH "$ORIGIN/../lib")
+    add_test(NAME cryptocore_modelnet_approved_runtime COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/contrib/cryptocore/qualification/run_modelnet_approved_binding.py
+      --binary $<TARGET_FILE:cryptocore_modelnet_approved_runtime_tests>)
+    set_tests_properties(cryptocore_modelnet_approved_runtime PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
 endif()

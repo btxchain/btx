@@ -275,11 +275,7 @@ bool LocalPieceStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_i
 bool LocalPieceStore::DeletePiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
                                     std::string& err)
 {
-    (void)err;
-    const fs::path path = PiecePath(m_store.Root(), artifact, file_index, piece_index);
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    m_store.RecountUsed();
+    if (!m_store.DeletePiece(artifact, file_index, piece_index, err)) return false;
     EraseResidency(artifact, file_index, piece_index);
     return true;
 }

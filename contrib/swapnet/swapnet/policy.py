@@ -13,13 +13,23 @@ class ChainClock:
     fastest_block_seconds: int
     slowest_block_seconds: int
     stalled: bool = False
+    # Blocks this node already has headers for and has not connected yet.
+    # A reveal waits while that gap is more than a couple of blocks.
+    headers_behind: int = 0
+    # Header time of the tip when timestamp is not it (UTXO planning uses median time past); 0 if it is.
+    tip_time: int = 0
 
     def __post_init__(self):
-        require(self.family in {"btx", "btc", "evm"}, "CHAIN_CLOCK", "Unknown chain")
+        require(self.family in {"btx", "btc", "ltc", "evm"}, "CHAIN_CLOCK", "Unknown chain")
         for v in (self.height, self.timestamp, self.observed_at): integer(v)
         integer(self.fastest_block_seconds, lo=1)
         integer(self.slowest_block_seconds, lo=self.fastest_block_seconds)
         require(type(self.stalled) is bool, "CHAIN_CLOCK", "stalled must be boolean")
+        integer(self.headers_behind)
+        integer(self.tip_time)
+
+    def tip_age(self, now):
+        return max(0, now - (self.tip_time or self.timestamp))
 
 @dataclass(frozen=True)
 class Deadline:
@@ -43,6 +53,8 @@ class Deadline:
 class SafetyPolicy:
     btx_confirmations: int = 20
     btc_confirmations: int = 6
+    # Litecoin targets 150 s blocks; 12 confirmations is about half the time of 6 on Bitcoin.
+    ltc_confirmations: int = 12
     settlement_margin_seconds: int = 7200
     reveal_margin_seconds: int = 3600
     max_observation_age_seconds: int = 60
@@ -58,7 +70,7 @@ class SafetyPolicy:
     rpc_retry_max_seconds: int = 60
 
     def __post_init__(self):
-        for name in ("btx_confirmations", "btc_confirmations", "settlement_margin_seconds", "reveal_margin_seconds", "max_observation_age_seconds", "quote_ttl_seconds", "planning_headroom_seconds", "max_evm_finality_lag_seconds"):
+        for name in ("btx_confirmations", "btc_confirmations", "ltc_confirmations", "settlement_margin_seconds", "reveal_margin_seconds", "max_observation_age_seconds", "quote_ttl_seconds", "planning_headroom_seconds", "max_evm_finality_lag_seconds"):
             integer(getattr(self, name), lo=1)
         integer(self.terminal_recheck_seconds, lo=0)
         integer(self.rpc_retry_max_seconds, lo=0, hi=3600)
@@ -67,6 +79,7 @@ class SafetyPolicy:
     def confirmations(self, family):
         if family == "btx": return self.btx_confirmations
         if family == "btc": return self.btc_confirmations
+        if family == "ltc": return self.ltc_confirmations
         return 1
 
     def check_clocks(self, now, *clocks):
@@ -81,7 +94,10 @@ class SafetyPolicy:
         _, b_max = short.remaining(clock_b)
         require(a_min >= b_max + self.settlement_margin_seconds, "UNSAFE_TIMEOUT", "Long leg does not conservatively outlive short leg")
         confirm_wait=self.confirmations(clock_b.family)*clock_b.fastest_block_seconds
-        require(short.remaining(clock_b)[0] > self.reveal_margin_seconds+confirm_wait, "LATE_REVEAL", "Short leg is too close to expiry")
+        # A node that is cut off or stuck stays below the stall limit for a while, and its
+        # tip then overstates the time left. Count the time since the tip as already spent.
+        left=short.remaining(clock_b)[0]-clock_b.tip_age(now)
+        require(left > self.reveal_margin_seconds+confirm_wait, "LATE_REVEAL", "Short leg is too close to expiry")
         return True
 
 @dataclass(frozen=True)

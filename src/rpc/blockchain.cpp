@@ -155,6 +155,22 @@ static constexpr int64_t SECONDS_PER_DAY{24 * 60 * 60};
     return info;
 }
 
+[[nodiscard]] UniValue GetPQSigningInfo(const Consensus::Params& consensus, int next_block_height)
+{
+    UniValue info(UniValue::VOBJ);
+    if (consensus.nMLDSADisableHeight != std::numeric_limits<int32_t>::max()) {
+        info.pushKV("mldsa_disable_height", consensus.nMLDSADisableHeight);
+    }
+    info.pushKV("mldsa_relay_window_blocks", MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS);
+    if (const auto cutoff_height{GetMLDSAMempoolCutoffHeight(consensus)}) {
+        info.pushKV("mldsa_mempool_cutoff_height", *cutoff_height);
+    }
+    info.pushKV("mldsa_mempool_allowed", !IsMLDSADisallowedForMempool(consensus, next_block_height));
+    info.pushKV("slhdsa_fips205_height", consensus.nShieldedC002ActivationHeight);
+    info.pushKV("slhdsa_fips205_required", IsSLHDSAFips205RequiredForMempool(consensus, next_block_height));
+    return info;
+}
+
 } // namespace
 
 std::tuple<std::unique_ptr<CCoinsViewCursor>, CCoinsStats, const CBlockIndex*>
@@ -1955,6 +1971,14 @@ RPCHelpMan getblockchaininfo()
                     {RPCResult::Type::STR_HEX, "base_blockhash", /*optional=*/true, "the snapshot base block hash while a snapshot-backed chainstate is active"},
                     {RPCResult::Type::NUM, "base_height", /*optional=*/true, "the snapshot base height while a snapshot-backed chainstate is active"},
                 }},
+                {RPCResult::Type::OBJ, "pq_signing", "which post-quantum signature forms the next block (blocks + 1) and this node's mempool accept, so a wallet can switch before a cutoff", {
+                    {RPCResult::Type::NUM, "mldsa_disable_height", /*optional=*/true, "first block height that rejects ML-DSA signatures (only present if a disable height is configured)"},
+                    {RPCResult::Type::NUM, "mldsa_relay_window_blocks", "how many blocks before mldsa_disable_height the mempool already refuses ML-DSA spends"},
+                    {RPCResult::Type::NUM, "mldsa_mempool_cutoff_height", /*optional=*/true, "first next-block height at which the mempool refuses ML-DSA spends, i.e. from tip height mldsa_mempool_cutoff_height - 1 (only present if a disable height is configured)"},
+                    {RPCResult::Type::BOOL, "mldsa_mempool_allowed", "whether the mempool accepts an ML-DSA spend for the next block"},
+                    {RPCResult::Type::NUM, "slhdsa_fips205_height", "first block height (C-002) at which SLH-DSA signatures must be FIPS-205"},
+                    {RPCResult::Type::BOOL, "slhdsa_fips205_required", "whether SLH-DSA signatures must be FIPS-205 in the next block"},
+                }},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "the block challenge (aka. block script), in hexadecimal (only present if the current network is a signet)"},
                 (IsDeprecatedRPCEnabled("warnings") ?
                     RPCResult{RPCResult::Type::STR, "warnings", "any network and blockchain warnings (DEPRECATED)"} :
@@ -2042,6 +2066,7 @@ RPCHelpMan getblockchaininfo()
     }
     obj.pushKV("shielded_retention", GetShieldedRetentionInfo(chainman));
     obj.pushKV("snapshot_sync", GetSnapshotSyncInfo(chainman));
+    obj.pushKV("pq_signing", GetPQSigningInfo(chainman.GetConsensus(), height + 1));
     if (chainman.GetParams().GetChainType() == ChainType::SIGNET) {
         const std::vector<uint8_t>& signet_challenge =
             chainman.GetParams().GetConsensus().signet_challenge;

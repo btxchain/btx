@@ -122,6 +122,8 @@ struct HelperConfig {
     fs::path rpc_socket;
     fs::path tls_cert;
     fs::path tls_key;
+    /** Explicit, authenticated CryptoCore manifest; empty preserves public PQ1. */
+    std::string crypto_manifest;
     bool relay{false};
     /** Operator wants hosting when proven (explicit 1/true or auto). */
     bool host{false};

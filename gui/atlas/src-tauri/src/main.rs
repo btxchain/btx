@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod btxd_start;
 mod commands;
 mod host;
 mod neuronlab;

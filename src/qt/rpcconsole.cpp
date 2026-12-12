@@ -103,7 +103,15 @@ const QStringList historyFilter = QStringList()
     << "sweepprivkeys"
     << "walletpassphrase"
     << "walletpassphrasechange"
-    << "encryptwallet";
+    << "encryptwallet"
+    // BTX commands that take a wallet or bundle passphrase, a master seed or a viewing key
+    << "backupwalletbundle"
+    << "backupwalletbundlearchive"
+    << "exportwalletbundle"
+    << "importdescriptors"
+    << "restorewalletbundle"
+    << "restorewalletbundlearchive"
+    << "z_importviewingkey";
 
 }
 

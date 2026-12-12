@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/storage-header.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "cipher",
+    "wrap",
+    "kek_ref",
+    "wrapped_key_b64",
+    "artifact_id",
+    "chunk_bytes",
+    "source_digest_algorithm",
+    "source_digest",
+    "source_format",
+    "key_origin"
+  ],
+  "properties": {
+    "version": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "cipher": {
+      "const": "AES-256-GCM"
+    },
+    "wrap": {
+      "enum": [
+        "AES-256-KW",
+        "AES-256-KWP"
+      ]
+    },
+    "kek_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+    },
+    "wrapped_key_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "maxLength": 172
+    },
+    "artifact_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+    },
+    "chunk_bytes": {
+      "const": 1048576
+    },
+    "source_digest_algorithm": {
+      "const": "BTXCC-CONTENT-1"
+    },
+    "source_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "source_format": {
+      "enum": [
+        "BTXENC2",
+        "BTXAUTH1-EXPORT",
+        "BTXCCAE1",
+        "PLAINTEXT_IMPORT"
+      ]
+    },
+    "key_origin": {
+      "enum": [
+        "NATIVE_GENERATED",
+        "IMPORTED_LEGACY",
+        "EXTERNAL_VALIDATED",
+        "DATA_ONLY"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "const": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "wrap": {
+            "const": "AES-256-KW"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "wrap": {
+            "const": "AES-256-KWP"
+          }
+        }
+      }
+    }
+  ]
+}

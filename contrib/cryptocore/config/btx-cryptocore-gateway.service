@@ -1,0 +1,32 @@
+[Unit]
+Description=BTX CryptoCore enrolled pure-PQ gateway
+After=btx-cryptocore-policy.service
+Requires=btx-cryptocore-policy.service
+
+[Service]
+Type=simple
+User=btx-gateway
+Group=btx-gateway
+SupplementaryGroups=btx-crypto
+UMask=0077
+ExecStart=/opt/btx-cryptocore-bootstrap/bin/python3 -I -B /opt/btx-cryptocore-bootstrap/app/deploy_entry.py launch --config /etc/btx-cryptocore/gateway-launch.json
+Restart=on-failure
+RestartSec=10
+StateDirectory=btx-cryptocore-gateway
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+ReadWritePaths=/var/lib/btx-cryptocore-gateway
+ReadOnlyPaths=/var/lib/btx-cryptocore-authority
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

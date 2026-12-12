@@ -12,6 +12,7 @@
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
 
+#include <mutex>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -28,6 +29,26 @@
 #include <unistd.h>
 
 namespace modelnet {
+
+bool FitsQuota(uint64_t quota, uint64_t used, uint64_t reserved, uint64_t requested)
+{
+    if (used > quota) return false;
+    const uint64_t remaining = quota - used;
+    if (reserved > remaining) return false;
+    return requested <= remaining - reserved;
+}
+
+namespace {
+bool SafeToken(const std::string& token)
+{
+    if (token.empty() || token.size() > 96) return false;
+    for (char c : token) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        if (!hex) return false;
+    }
+    return true;
+}
+}
 namespace {
 
 fs::path ArtifactDir(const fs::path& root, const Digest48& artifact)
@@ -222,7 +243,7 @@ ModelStore::ModelStore(fs::path root, uint64_t quota_bytes) : m_root(std::move(r
     RecountUsed();
 }
 
-void ModelStore::RecountUsed()
+void ModelStore::RecountUsedUnlocked()
 {
     m_quota.used_bytes = 0;
     const fs::path arts = m_root / "artifacts";
@@ -240,7 +261,47 @@ void ModelStore::RecountUsed()
     }
 }
 
-uint64_t ModelStore::ArtifactBytes(const Digest48& artifact) const
+void ModelStore::RecountUsed()
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    RecountUsedUnlocked();
+}
+
+uint64_t ModelStore::UsedBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return m_quota.used_bytes;
+}
+
+uint64_t ModelStore::ReservedBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return m_reserved;
+}
+
+bool ModelStore::TryReserve(uint64_t bytes, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    if (!m_quota.max_bytes) {
+        err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
+        return false;
+    }
+    if (!FitsQuota(m_quota.max_bytes, m_quota.used_bytes, m_reserved, bytes)) {
+        err = "disk quota";
+        return false;
+    }
+    m_reserved += bytes;
+    return true;
+}
+
+void ModelStore::ReleaseReservation(uint64_t bytes)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    if (bytes >= m_reserved) m_reserved = 0;
+    else m_reserved -= bytes;
+}
+
+uint64_t ModelStore::ArtifactBytesUnlocked(const Digest48& artifact) const
 {
     const fs::path dir = ArtifactDir(m_root, artifact);
     if (!fs::exists(dir)) return 0;
@@ -259,11 +320,18 @@ uint64_t ModelStore::ArtifactBytes(const Digest48& artifact) const
     return bytes;
 }
 
+uint64_t ModelStore::ArtifactBytes(const Digest48& artifact) const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return ArtifactBytesUnlocked(artifact);
+}
+
 bool ModelStore::RemoveArtifact(const Digest48& artifact, std::string& err)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     const fs::path dir = ArtifactDir(m_root, artifact);
     if (!fs::exists(dir)) return true;
-    const uint64_t drop = ArtifactBytes(artifact);
+    const uint64_t drop = ArtifactBytesUnlocked(artifact);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     if (ec) {
@@ -282,6 +350,7 @@ bool ModelStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_index,
         err = "corrupt chunk";
         return false;
     }
+    std::lock_guard<std::mutex> lock(m_mu);
     const fs::path dir = ArtifactDir(m_root, artifact) / std::to_string(file_index).c_str();
     fs::create_directories(dir);
     const fs::path final_path = dir / (std::to_string(piece_index) + ".piece").c_str();
@@ -300,7 +369,7 @@ bool ModelStore::PutVerifiedPiece(const Digest48& artifact, uint32_t file_index,
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
         return false;
     }
-    if (m_quota.used_bytes + bytes.size() > m_quota.max_bytes) {
+    if (!FitsQuota(m_quota.max_bytes, m_quota.used_bytes, 0, bytes.size())) {
         err = "disk quota";
         return false;
     }
@@ -359,6 +428,7 @@ bool ModelStore::HasPiece(const Digest48& artifact, uint32_t file_index, uint32_
 
 bool ModelStore::DeletePiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index, std::string& err)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     const fs::path dir = ArtifactDir(m_root, artifact) / std::to_string(file_index).c_str();
     const fs::path path = dir / (std::to_string(piece_index) + ".piece").c_str();
     std::error_code ec;
@@ -398,6 +468,7 @@ bool ModelStore::IsPinned(const Digest48& model_id) const
 
 void ModelStore::SetQuotaBytes(uint64_t bytes)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     m_quota.max_bytes = bytes;
 }
 
@@ -583,8 +654,86 @@ bool ModelStore::LoadPieceProof(const Digest48& artifact, uint32_t file_index, u
     return true;
 }
 
+bool ModelStore::RetireArtifact(const Digest48& artifact, const std::string& token, std::string& err)
+{
+    if (!SafeToken(token)) {
+        err = "artifact rename failed";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mu);
+    const fs::path src = ArtifactDir(m_root, artifact);
+    std::error_code ec;
+    if (!fs::exists(src)) return true;
+    const fs::path dst = m_root / "retired" / fs::PathFromString(token);
+    if (fs::exists(dst)) {
+        err = "artifact rename failed";
+        return false;
+    }
+    fs::create_directories(dst.parent_path());
+    fs::rename(src, dst, ec);
+    if (ec) {
+        err = "artifact rename failed";
+        return false;
+    }
+    return true;
+}
+
+bool ModelStore::RestoreRetired(const std::string& token, const Digest48& artifact, std::string& err)
+{
+    if (!SafeToken(token)) {
+        err = "artifact rename failed";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mu);
+    const fs::path retired = m_root / "retired" / fs::PathFromString(token);
+    const fs::path canonical = ArtifactDir(m_root, artifact);
+    std::error_code ec;
+    if (!fs::exists(retired)) return true;
+    fs::path aside;
+    if (fs::exists(canonical)) {
+        aside = m_root / "retired" / fs::PathFromString(token + "a");
+        fs::rename(canonical, aside, ec);
+        if (ec) {
+            err = "artifact rename failed";
+            return false;
+        }
+    }
+    fs::create_directories(canonical.parent_path());
+    fs::rename(retired, canonical, ec);
+    if (ec) {
+        if (!aside.empty()) {
+            std::error_code back;
+            fs::rename(aside, canonical, back);
+        }
+        err = "artifact rename failed";
+        return false;
+    }
+    if (!aside.empty()) std::filesystem::remove_all(aside, ec);
+    return true;
+}
+
+bool ModelStore::DropRetired(const std::string& token, std::string& err)
+{
+    if (!SafeToken(token)) {
+        err = "artifact remove failed";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mu);
+    const fs::path retired = m_root / "retired" / fs::PathFromString(token);
+    std::error_code ec;
+    if (!fs::exists(retired)) return true;
+    std::filesystem::remove_all(retired, ec);
+    if (ec) {
+        err = "artifact remove failed";
+        return false;
+    }
+    RecountUsedUnlocked();
+    return true;
+}
+
 bool ModelStore::RenameArtifact(const Digest48& from, const Digest48& to, std::string& err)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     if (from == to) return true;
     const fs::path src = ArtifactDir(m_root, from);
     const fs::path dst = ArtifactDir(m_root, to);

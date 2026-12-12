@@ -27,6 +27,125 @@
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_economy_tests, BasicTestingSetup)
 
+BOOST_AUTO_TEST_CASE(chain_funding_observations_are_value_snapshots)
+{
+    using namespace modelnet;
+    LocalChainFundingObservations observations;
+    FundingObservation original;
+    original.confirmed_known = true;
+    original.confirmed_funded_atoms = 7;
+    original.funding_source = "CHAIN_OBSERVATION";
+    original.claim_txid = "original";
+    observations.Put("release-a", original);
+    original.confirmed_funded_atoms = 99;
+    original.claim_txid = "mutated input";
+    auto copy = observations.Get("release-a");
+    BOOST_REQUIRE(copy.has_value());
+    BOOST_CHECK_EQUAL(copy->confirmed_funded_atoms, 7);
+    BOOST_CHECK_EQUAL(copy->claim_txid, "original");
+    copy->claim_txid = "mutated snapshot";
+    BOOST_CHECK_EQUAL(observations.Get("release-a")->claim_txid, "original");
+    observations.Put("release-b", original);
+    observations.Erase("release-a");
+    BOOST_CHECK(!observations.Get("release-a"));
+    BOOST_CHECK(observations.Get("release-b").has_value());
+    // A reader's value remains valid after removal and another full reset.
+    observations.Clear();
+    BOOST_CHECK(!observations.Get("release-b"));
+    BOOST_CHECK_EQUAL(copy->confirmed_funded_atoms, 7);
+    observations.Put("release-a", original);
+    BOOST_CHECK_EQUAL(observations.Get("release-a")->confirmed_funded_atoms, 99);
+}
+
+BOOST_AUTO_TEST_CASE(chain_funding_observations_concurrent_update_read_remove_reset)
+{
+    using namespace modelnet;
+    LocalChainFundingObservations observations;
+    FundingObservation first, second;
+    first.confirmed_known = second.confirmed_known = true;
+    first.funding_source = second.funding_source = "CHAIN_OBSERVATION";
+    first.confirmed_funded_atoms = 101;
+    first.claim_txid = std::string(64, 'a');
+    second.confirmed_funded_atoms = 202;
+    second.claim_txid = std::string(64, 'b');
+    std::atomic<bool> start{false}, coherent{true};
+    const auto ready = [&] { while (!start.load()) std::this_thread::yield(); };
+    const auto read = [&] {
+        ready();
+        for (int i = 0; i < 4000; ++i) {
+            const auto value = observations.Get("release");
+            if (value && (!value->confirmed_known || value->funding_source != "CHAIN_OBSERVATION" ||
+                          !((value->confirmed_funded_atoms == 101 && value->claim_txid == first.claim_txid) ||
+                            (value->confirmed_funded_atoms == 202 && value->claim_txid == second.claim_txid)))) {
+                coherent = false;
+            }
+        }
+    };
+    std::thread writer_a([&] {
+        ready();
+        for (int i = 0; i < 2000; ++i) observations.Put("release", first);
+    });
+    std::thread writer_b([&] {
+        ready();
+        for (int i = 0; i < 2000; ++i) observations.Put("release", second);
+    });
+    std::thread remover([&] {
+        ready();
+        for (int i = 0; i < 2000; ++i) {
+            observations.Erase("release");
+            if (i % 3 == 0) observations.Clear();
+        }
+    });
+    std::thread reader(read);
+    start = true;
+    read();
+    writer_a.join();
+    writer_b.join();
+    remover.join();
+    reader.join();
+    BOOST_CHECK(coherent.load());
+    observations.Clear();
+    BOOST_CHECK(!observations.Get("release"));
+}
+
+BOOST_AUTO_TEST_CASE(local_chain_funding_forwarding_preserves_scope_and_unknown)
+{
+    using namespace modelnet;
+    UniValue unknown(UniValue::VOBJ);
+    unknown.pushKV("funding_source", "CHAIN_OBSERVATION");
+    unknown.pushKV("release_id", std::string(96, 'a'));
+    unknown.pushKV("confirmed_known", false);
+    const std::string before = unknown.write();
+    BOOST_CHECK(ShouldForwardLocalChainFundingObservation(unknown, /*wallet_restricted=*/false));
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(unknown, /*wallet_restricted=*/true));
+    BOOST_CHECK_EQUAL(unknown.write(), before);
+    BOOST_CHECK(!unknown.exists("confirmed_funded_atoms")); // no invented confirmed zero
+
+    UniValue positive = unknown;
+    positive.pushKV("confirmed_known", true);
+    positive.pushKV("confirmed_funded_atoms", 50);
+    BOOST_CHECK(ShouldForwardLocalChainFundingObservation(positive, false));
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(positive, true));
+    positive.pushKV("confirmed_funded_atoms", 0);
+    BOOST_CHECK(ShouldForwardLocalChainFundingObservation(positive, false)); // helper invalidates zero
+    positive.pushKV("confirmed_funded_atoms", -1);
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(positive, false));
+    positive.pushKV("confirmed_funded_atoms", "50");
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(positive, false));
+    UniValue malformed = unknown;
+    malformed.pushKV("confirmed_known", "false");
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(malformed, false));
+    malformed = unknown;
+    malformed.pushKV("release_id", "not-a-release-id");
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(malformed, false));
+    malformed.pushKV("release_id", std::string(96, '0'));
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(malformed, false));
+    malformed = unknown;
+    malformed.pushKV("funding_source", "OBSERVED_NETWORK_STATE");
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(malformed, false));
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(UniValue(), false));
+}
+
 // The helper's two unix workers both call EnsureEconomy, which loads the feed,
 // the search index and the campaigns the first time a directory is used. It
 // read and set its flags without a lock; under -fsanitize=thread this case
@@ -692,6 +811,32 @@ BOOST_AUTO_TEST_CASE(release_card_keeps_display_name_publisher_and_size)
     BOOST_CHECK_EQUAL(econ["confirmed_funded_atoms"].getInt<int64_t>(), 2'000'000);
     const UniValue still = HelperDispatch(cat, "getfundablemodels", list_params);
     BOOST_REQUIRE(FindReleaseCard(still, rid) != nullptr);
+
+    // The daemon's unrestricted local negative observation invalidates the
+    // helper snapshot. It remains unknown instead of inventing confirmed zero.
+    UniValue unknown(UniValue::VOBJ);
+    unknown.pushKV("confirmed_known", false);
+    unknown.pushKV("funding_source", "CHAIN_OBSERVATION");
+    unknown.pushKV("release_id", rid);
+    BOOST_REQUIRE(ShouldForwardLocalChainFundingObservation(unknown, false));
+    UniValue unknown_params(UniValue::VARR);
+    unknown_params.push_back(unknown);
+    BOOST_CHECK(HelperDispatch(cat, "ingestchainfundingobservation", unknown_params)["accepted"].isFalse());
+    econ = HelperDispatch(cat, "getmodelreleaseeconomics", econ_params);
+    BOOST_CHECK(econ["value_known"].isFalse());
+    BOOST_CHECK(econ["confirmed_known"].isFalse());
+    BOOST_CHECK(!econ.exists("confirmed_funded_atoms"));
+    BOOST_CHECK(!econ.exists("funded_percent"));
+
+    // A restricted negative view must not erase the unrestricted snapshot.
+    BOOST_REQUIRE(HelperDispatch(cat, "ingestchainfundingobservation", hit_params)["accepted"].isTrue());
+    BOOST_CHECK(!ShouldForwardLocalChainFundingObservation(unknown, true));
+    econ = HelperDispatch(cat, "getmodelreleaseeconomics", econ_params);
+    BOOST_CHECK_EQUAL(econ["confirmed_funded_atoms"].getInt<int64_t>(), 2'000'000);
+    BOOST_CHECK(HelperDispatch(cat, "ingestchainfundingobservation", zero_params)["accepted"].isFalse());
+    econ = HelperDispatch(cat, "getmodelreleaseeconomics", econ_params);
+    BOOST_CHECK(econ["confirmed_known"].isFalse());
+    BOOST_CHECK(!econ.exists("confirmed_funded_atoms"));
 }
 
 BOOST_AUTO_TEST_CASE(peer_and_restricted_feeds_omit_local_wallet_observation)
@@ -1023,6 +1168,18 @@ BOOST_AUTO_TEST_CASE(peer_and_restricted_views_omit_local_funding_outpoints)
     BOOST_CHECK(resp.body.find(rid) != std::string::npos);
     BOOST_CHECK(resp.body.find(txid) == std::string::npos);
     BOOST_CHECK(resp.body.find(script) == std::string::npos);
+
+    // pledgemodelrelease is a write that btxd sends unscoped for any RPC user.
+    // Its campaign answer must leave them out as well.
+    UniValue pledge_params(UniValue::VARR);
+    pledge_params.push_back(rid);
+    pledge_params.push_back(0);
+    const UniValue pledged = HelperDispatch(cat, "pledgemodelrelease", pledge_params);
+    BOOST_CHECK_EQUAL(pledged["release_id"].get_str(), rid);
+    BOOST_CHECK_EQUAL(pledged["pledged_atoms"].getInt<int64_t>(), 0);
+    BOOST_CHECK(pledged.write().find(txid) == std::string::npos);
+    BOOST_CHECK(pledged.write().find(script) == std::string::npos);
+    BOOST_CHECK(HelperDispatch(cat, "getmodelrelease", rid_params).write().find(txid) != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(verifycomputereceipt_does_not_persist)
@@ -1306,6 +1463,51 @@ BOOST_AUTO_TEST_CASE(release_lists_respect_local_hide_without_changing_campaigns
         BOOST_CHECK(!HelperDispatch(cat, "unhidesearchmodel", args)["hidden"].get_bool());
     }
     check(false);
+}
+
+BOOST_AUTO_TEST_CASE(econ_unknown_funding_is_not_printed_as_zero)
+{
+    // A campaign card without a chain observation must not show a confirmed
+    // total of 0: the helper has no observation, so the total is unknown.
+    using namespace modelnet;
+    SearchHit h;
+    h.rec.display_name = "Unobserved";
+    ReleaseCampaign c;
+    c.release_id.data[0] = 7;
+    c.model_id.data[0] = 8;
+    c.target_atoms = 500 * COIN_ATOMS;
+    FundingObservation f; // confirmed_known stays false
+    UniValue j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_REQUIRE(j.exists("confirmed_known"));
+    BOOST_CHECK(!j["confirmed_known"].get_bool());
+    BOOST_CHECK(!j.exists("confirmed_funded_atoms"));
+    BOOST_CHECK(!j["value_known"].get_bool());
+
+    f.confirmed_known = true;
+    f.confirmed_funded_atoms = 0;
+    f.funding_source = "CHAIN_OBSERVATION";
+    j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_CHECK(j["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(j["confirmed_funded_atoms"].getInt<int64_t>(), 0);
+
+    f.confirmed_funded_atoms = 200 * COIN_ATOMS;
+    j = EconomyReleaseJson(ComposeEconomyEntry(h, &c, f));
+    BOOST_CHECK(j["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(j["confirmed_funded_atoms"].getInt<int64_t>(), 200 * COIN_ATOMS);
+
+    // A chain observation joined onto a card from a peer marks it known.
+    UniValue card(UniValue::VOBJ);
+    UniValue rel(UniValue::VOBJ);
+    rel.pushKV("target_atoms", 500 * COIN_ATOMS);
+    rel.pushKV("confirmed_known", false);
+    card.pushKV("release", rel);
+    UniValue obs(UniValue::VOBJ);
+    obs.pushKV("funding_source", "CHAIN_OBSERVATION");
+    obs.pushKV("confirmed_known", true);
+    obs.pushKV("confirmed_funded_atoms", 100 * COIN_ATOMS);
+    ApplyChainObservationJson(card, obs);
+    BOOST_CHECK(card["release"]["confirmed_known"].get_bool());
+    BOOST_CHECK_EQUAL(card["release"]["confirmed_funded_atoms"].getInt<int64_t>(), 100 * COIN_ATOMS);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

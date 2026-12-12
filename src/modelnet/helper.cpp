@@ -70,6 +70,7 @@
 #include <util/fs.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 #ifndef _WIN32
 #include <util/subprocess.h>
 #endif
@@ -1768,7 +1769,7 @@ int ListenUnix(fs::path& path, std::string& err)
     ::unlink(p.c_str());
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
-        err = "unix socket";
+        err = std::string("unix socket: ") + std::strerror(errno);
         return -1;
     }
     sockaddr_un addr{};
@@ -2104,8 +2105,9 @@ struct Pq1Session {
             try_err = pinerr.empty() ? "no peer certificate" : pinerr;
             return HandshakeResult::NEXT;
         }
+        if (!ctx.AuthorizeSession(ssl, pin_key, err)) return HandshakeResult::FAIL;
         if (authorize_peer && !authorize_peer(host, port, pin.Hex(), err)) return HandshakeResult::FAIL;
-        if (!pinfile.empty() && !CheckOrStorePin(pinfile, pin_key, pin, pinerr)) {
+        if (!ctx.EnrolledRuntime() && !pinfile.empty() && !CheckOrStorePin(pinfile, pin_key, pin, pinerr)) {
             err = pinerr.empty() ? "peer cert pin mismatch (TOFU)" : pinerr;
             return HandshakeResult::FAIL;
         }
@@ -2246,6 +2248,7 @@ struct Pq1Session {
             if (WholeFileStreamShouldFallBack(expected_size, body_got, elapsed_ms(), PQ1_TRANSFER_MS)) {
                 return give_up();
             }
+            if (!Pq1AuthorizeIo(ssl, err)) return fail_close(err);
             const int n = SSL_read(ssl, buf, sizeof(buf));
             if (n > 0) {
                 if (header_end == std::string::npos) {
@@ -2591,7 +2594,10 @@ static FeedStore g_feed;
 static CampaignIndex g_campaigns;
 static std::recursive_mutex g_campaign_mu;
 static std::mutex g_receipts_mu;
-static std::map<std::string, FundingObservation> g_chain_obs;
+// All access is synchronized internally. Value snapshots release their lock
+// before catalog/campaign/feed work; unrelated search/economy locks do not
+// substitute for this contract (getmodelrelease reads outside g_search_mu).
+static LocalChainFundingObservations g_chain_obs;
 static bool g_feed_loaded{false};
 static fs::path g_econ_dir;
 /** Release ids this node created with createmodelrelease. Only these gate the
@@ -2728,7 +2734,7 @@ void EnsureEconomy(ModelCatalog& cat)
     // feed and the campaigns are read, so check and load under one lock.
     std::lock_guard<std::mutex> econ_lock(g_econ_mu);
     if (g_feed_loaded && dir == g_econ_dir) return;
-    g_chain_obs.clear();
+    g_chain_obs.Clear();
     g_feed.Reset();
     g_econ_dir = dir;
     g_feed_loaded = true;
@@ -2875,10 +2881,9 @@ FundingObservation ObservationFromHit(const SearchHit& h, const ReleaseCampaign*
     f.funding_source = "OBSERVED_NETWORK_STATE";
     f.ciphertext_providers_observed = h.health.providers_observed;
     if (campaign) {
-        auto it = include_wallet_observation ? g_chain_obs.find(campaign->release_id.Hex()) : g_chain_obs.end();
-        if (it != g_chain_obs.end() && it->second.confirmed_known &&
-            it->second.funding_source == "CHAIN_OBSERVATION") {
-            f = it->second;
+        const auto observed = include_wallet_observation ? g_chain_obs.Get(campaign->release_id.Hex()) : std::nullopt;
+        if (observed && observed->confirmed_known && observed->funding_source == "CHAIN_OBSERVATION") {
+            f = *observed;
             f.ciphertext_providers_observed = std::max(f.ciphertext_providers_observed, h.health.providers_observed);
         } else {
             f.confirmed_known = false;
@@ -3148,7 +3153,7 @@ bool ServedPrefixIsCiphertext(ModelCatalog& cat, const CatalogEntry& entry)
     uint64_t file_size = 0;
     std::string err;
     if (!cat.GetVerifiedPiece(entry.artifact_id, 0, 0, bytes, proof, file_size, err)) return false;
-    return LooksLikeBtxEnc2(Span<const unsigned char>{bytes.data(), bytes.size()});
+    return LooksLikeReleaseEnvelope(Span<const unsigned char>{bytes.data(), bytes.size()});
 }
 
 /** downloadable_now=false withholds the plaintext bytes. A distinct ciphertext object may stay seeded. */
@@ -3355,6 +3360,21 @@ bool PeerMayListModel(ModelCatalog& cat, const UniValue& m)
         }
     }
     return true;
+}
+
+// createmodelrelease signs the campaign's search record and marks it
+// local_catalog, while the campaign holds its model back: the model is not
+// seeded and its plaintext is not served, so PeerMayListModel refuses it. The
+// record announces the campaign and carries no model bytes, so it stays
+// visible to peers unless a safety advisory blocks the model or the live path
+// does not admit it.
+bool PeerMaySeeReleaseRecord(const ModelSearchRecord& rec)
+{
+    if (rec.release_id.empty() || !rec.signed_ok) return false;
+    if (GlobalSafety().SubjectBlocked(rec.model_id.Hex())) return false;
+    if (!rec.artifact_id.IsNull() && GlobalSafety().SubjectBlocked(rec.artifact_id.Hex())) return false;
+    std::string admission_code;
+    return LivePathAllowed(rec.model_id.Hex(), false, admission_code);
 }
 } // namespace
 
@@ -4115,7 +4135,9 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         // IngestCatalogIntoSearch adds every local catalog row to the index
         // with no peer filter. A peer may only see the rows PeerMayListModel
         // allows, as the availability and ext/resolve routes already enforce.
-        // Published signed records (not local_catalog) are unaffected.
+        // Records signed by other publishers are not local_catalog and are
+        // unaffected. This node's own signed records are local_catalog; a
+        // release campaign's record passes PeerMaySeeReleaseRecord.
         {
             UniValue listed;
             cat.List(listed);
@@ -4131,7 +4153,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             hits.erase(std::remove_if(hits.begin(), hits.end(),
                            [&](const SearchHit& h) {
                                return h.rec.local_catalog &&
-                                      !listable.count(h.rec.model_id.Hex());
+                                      !listable.count(h.rec.model_id.Hex()) &&
+                                      !PeerMaySeeReleaseRecord(h.rec);
                            }),
                        hits.end());
         }
@@ -4184,6 +4207,23 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             fq.cursor = body["cursor"].get_str();
         }
         fq.scope = SearchScope::LOCAL;
+        // The feed records a model event for every local catalog row that
+        // IngestCatalogIntoSearch put into the index, with no peer filter. A
+        // peer may only see the models PeerMayListModel allows, as ext/search,
+        // query, availability and ext/resolve enforce. Published signed
+        // records are unaffected.
+        std::set<std::string> local_models, listable;
+        {
+            UniValue listed;
+            cat.List(listed);
+            if (listed.exists("models")) {
+                for (const auto& m : listed["models"].getValues()) {
+                    if (!m.exists("model_id") || !m["model_id"].isStr()) continue;
+                    local_models.insert(m["model_id"].get_str());
+                    if (PeerMayListModel(cat, m)) listable.insert(m["model_id"].get_str());
+                }
+            }
+        }
         std::lock_guard<std::mutex> lock(g_search_mu);
         std::string next;
         // This is a peer route. Funding events come only from local pledges and from
@@ -4195,6 +4235,21 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             if (ev.event_type == FeedEventType::RELEASE_FUNDING_CHANGED ||
                 ev.event_type == FeedEventType::RELEASE_FUNDED) continue;
             if (FeedHidesModel(ev.model_id, ev.rec)) continue;
+            // These events carry the model's index row. Release campaign and
+            // funding events stay: a release card is announced to peers before
+            // its model is published.
+            const bool carries_row{ev.event_type == FeedEventType::MODEL_PUBLISHED ||
+                                   ev.event_type == FeedEventType::MODEL_METADATA_UPDATED ||
+                                   ev.event_type == FeedEventType::MODEL_BECAME_AVAILABLE ||
+                                   ev.event_type == FeedEventType::MODEL_BECAME_FRAGILE ||
+                                   ev.event_type == FeedEventType::MODEL_UNLOCKED ||
+                                   ev.event_type == FeedEventType::RELEASE_SECRET_DISCLOSED};
+            const std::string id{(ev.model_id.IsNull() ? ev.rec.model_id : ev.model_id).Hex()};
+            // A local catalog row is unsigned; feed.json does not keep the
+            // local_catalog flag, so an unsigned row for a model in the local
+            // catalog counts as local too. Signed published records stay.
+            const bool local_row{ev.rec.local_catalog || (ev.rec.sig.empty() && local_models.count(id))};
+            if (carries_row && local_row && !listable.count(id)) continue;
             items.push_back(std::move(ev));
         }
         std::vector<ModelEconomyEntry> entries;
@@ -4687,7 +4742,8 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                                       const Digest48& model_id, std::string& err, std::atomic<bool>* stop,
                                       const fs::path& pinfile, RetrieveProgress* progress,
                                       const std::vector<std::string>& extra_peers, bool automatic,
-                                      std::optional<Digest48>* active_artifact);
+                                      std::optional<Digest48>* active_artifact,
+                                      std::optional<Digest48>* created_entry);
 
 namespace {
 
@@ -4997,11 +5053,21 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
     // stay on disk; RetrieveFreeFromPeer skips them via GetPiece.
     auto work = [job, &cat, model_id]() {
         std::optional<Digest48> active_artifact;
+        // The catalog entry this job's manifest added, if it added one.
+        std::optional<Digest48> created_entry;
         auto end_transfer = [&] {
             if (active_artifact) cat.EndTransfer(*active_artifact);
         };
         auto failed = [&](const std::string& e) {
             end_transfer();
+            // An automatic job installs the manifest before any piece comes.
+            // When none came, the FETCHING entry it added would stay and
+            // count against the catalog's MAX_CATALOG_MODELS entries. Only an
+            // entry this job added goes; one that was there before stays.
+            if (job->automatic && created_entry) {
+                std::string forget_err;
+                (void)cat.ForgetEmptyFetch(*created_entry, forget_err);
+            }
             UniValue r(UniValue::VOBJ);
             r.pushKV("schema_version", 2);
             r.pushKV("status", "failed");
@@ -5108,7 +5174,8 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
                     }
                 }
                 if (RetrieveFreeFromPeerScoped(cat, pq, host, port, model_id, rerr, &job->cancel,
-                                               pinfile, &job->progress, extras, job->automatic, &active_artifact)) {
+                                               pinfile, &job->progress, extras, job->automatic, &active_artifact,
+                                               &created_entry)) {
                     std::string seed_err;
                     DemandSeedIfDownloadable(cat, model_id, seed_err);
                     CatalogEntry got;
@@ -5669,7 +5736,7 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
         bool published = false;
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
-            published = g_search_idx.Put(rec, ConnNowMs(), err);
+            published = g_search_idx.Put(rec, ConnNowMs(), err, {}, true);
             if (published) AfterIndexPut(rec, ConnNowMs());
         }
         PersistEconomy(cat);
@@ -5700,9 +5767,85 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     return true;
 }
 
-int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const std::string& dir_override = {},
-                 std::atomic<bool>* stop = nullptr)
+std::mutex g_watch_scan_mu;
+
+/** How long the background scan must see a watched path unchanged before it
+ *  takes it: two scans at least this far apart. A file being copied into the watch
+ *  folder already has its final name, and a model header alone can pass the
+ *  structure check, so the first scan would otherwise import a partial copy. */
+constexpr std::chrono::milliseconds WATCH_SETTLE{5000};
+
+/** Total size and newest modification time of a watched path (a file, or the
+ *  files of a model folder). Only compared, so the clock epoch does not matter. */
+std::pair<int64_t, int64_t> WatchSettleStamp(const fs::path& src)
 {
+    int64_t size = 0;
+    int64_t newest = -1;
+    std::error_code ec;
+    auto add = [&](const fs::path& f) {
+        const auto n = fs::file_size(f, ec);
+        if (ec) return;
+        const auto t = fs::last_write_time(f, ec);
+        if (ec) return;
+        size += static_cast<int64_t>(n);
+        newest = std::max<int64_t>(newest, static_cast<int64_t>(t.time_since_epoch().count()));
+    };
+    if (fs::is_regular_file(src, ec)) {
+        add(src);
+    } else if (fs::is_directory(src, ec)) {
+        std::vector<std::pair<fs::path, std::string>> files;
+        std::string perr;
+        if (CollectPreviewFiles(src, files, perr)) {
+            for (const auto& f : files) {
+                if (fs::is_regular_file(f.first, ec)) add(f.first);
+            }
+        }
+    }
+    return {size, newest};
+}
+
+/** What the background scan last saw of a watched path that is not taken yet. */
+struct WatchSeen {
+    std::pair<int64_t, int64_t> stamp;
+    MockableSteadyClock::time_point since;
+    MockableSteadyClock::time_point last_seen;
+};
+std::mutex g_watch_seen_mu;
+std::map<std::string, WatchSeen> g_watch_seen;
+
+/** Whether background scans at least WATCH_SETTLE apart have seen the same
+ *  `stamp` for `key`. Paths not seen for a while are dropped, so a folder
+ *  with many candidates cannot push out the ones still waiting. */
+bool WatchPathSettled(const std::string& key, const std::pair<int64_t, int64_t>& stamp)
+{
+    const auto now = MockableSteadyClock::now();
+    std::lock_guard<std::mutex> lock(g_watch_seen_mu);
+    if (g_watch_seen.size() > 4096) {
+        for (auto it = g_watch_seen.begin(); it != g_watch_seen.end();) {
+            it = now - it->second.last_seen > 4 * WATCH_SETTLE ? g_watch_seen.erase(it) : std::next(it);
+        }
+    }
+    auto [it, added] = g_watch_seen.try_emplace(key, WatchSeen{stamp, now, now});
+    if (added) return false;
+    it->second.last_seen = now;
+    if (it->second.stamp != stamp) {
+        it->second.stamp = stamp;
+        it->second.since = now;
+        return false;
+    }
+    return now - it->second.since >= WATCH_SETTLE;
+}
+
+void WatchPathTaken(const std::string& key)
+{
+    std::lock_guard<std::mutex> lock(g_watch_seen_mu);
+    g_watch_seen.erase(key);
+}
+
+int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const std::string& dir_override = {},
+                 std::atomic<bool>* stop = nullptr, bool require_settled = false)
+{
+    std::lock_guard<std::mutex> scan_lock(g_watch_scan_mu);
     result.setObject();
     result.pushKV("schema_version", 2);
     const std::string watch = dir_override.empty() ? g_runtime.watch_dir : dir_override;
@@ -5736,18 +5879,53 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
     }
     UniValue seen;
     ReadJsonFile(HelperDir(cat) / "watch-imported.json", seen);
-    std::set<std::string> already;
+    struct WatchRow { int64_t size{-1}; int64_t mtime{-1}; };
+    std::map<std::string, WatchRow> already;
     if (seen.exists("paths") && seen["paths"].isArray()) {
         for (const auto& p : seen["paths"].getValues()) {
-            if (p.isStr()) already.insert(p.get_str());
-            else if (p.isObject() && p.exists("path") && p["path"].isStr()) already.insert(p["path"].get_str());
+            if (p.isStr()) already[p.get_str()] = {};
+            else if (p.isObject() && p.exists("path") && p["path"].isStr()) {
+                WatchRow row;
+                if (p.exists("size") && p["size"].isNum()) row.size = p["size"].getInt<int64_t>();
+                if (p.exists("mtime") && p["mtime"].isNum()) row.mtime = p["mtime"].getInt<int64_t>();
+                already[p["path"].get_str()] = row;
+            }
         }
     }
     auto consider = [&](const fs::path& src) {
         const std::string key = fs::PathToString(src);
-        if (already.count(key)) {
+        int64_t seen_size = -1;
+        int64_t seen_mtime = -1;
+        std::error_code stamp_ec;
+        if (fs::is_regular_file(src, stamp_ec)) {
+            seen_size = static_cast<int64_t>(fs::file_size(src, stamp_ec));
+            const auto mtime = fs::last_write_time(src, stamp_ec);
+            if (!stamp_ec) {
+                seen_mtime = std::chrono::duration_cast<std::chrono::seconds>(mtime.time_since_epoch()).count();
+            }
+        }
+        const auto prior = already.find(key);
+        if (prior != already.end() &&
+            (prior->second.size < 0 || (prior->second.size == seen_size &&
+                                        (prior->second.mtime < 0 || prior->second.mtime == seen_mtime)))) {
             skip_obj(key, "already imported");
             return;
+        }
+        // The background scan takes a new or changed path only once it has
+        // held still for one scan interval. An explicit scanmodelwatch call
+        // still takes it at once: the caller says the file is ready.
+        if (require_settled) {
+            // aria2 writes the final name at full size and keeps its control
+            // file next to it until the download is complete.
+            std::error_code aria_ec;
+            if (std::filesystem::exists(fs::PathFromString(key + ".aria2"), aria_ec)) {
+                skip_obj(key, "still downloading");
+                return;
+            }
+            if (!WatchPathSettled(key, WatchSettleStamp(src))) {
+                skip_obj(key, "still changing");
+                return;
+            }
         }
         uint64_t nbytes = 0;
         std::error_code ec;
@@ -5762,7 +5940,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                 }
             }
         }
-        if (cat.QuotaBytes() > 0 && cat.UsedBytes() + nbytes > cat.QuotaBytes()) {
+        if (cat.QuotaBytes() > 0 && !FitsQuota(cat.QuotaBytes(), cat.UsedBytes(), cat.ReservedBytes(), nbytes)) {
             skip_obj(key, "would not fit quota");
             return;
         }
@@ -5773,7 +5951,8 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
             return;
         }
         imported.push_back(one);
-        already.insert(key);
+        already[key] = WatchRow{seen_size, seen_mtime};
+        if (require_settled) WatchPathTaken(key);
     };
     for (const auto& ent : fs::directory_iterator(root)) {
         if (ent.is_regular_file()) {
@@ -5818,7 +5997,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                     one.pushKV("error", serr.empty() ? "not a share card" : serr);
                 }
                 opened.push_back(one);
-                already.insert(key);
+                already[key] = {};
                 continue;
             }
             if (LooksLikeWatchTemp(lower)) {
@@ -5841,14 +6020,11 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
         }
     }
     UniValue paths(UniValue::VARR);
-    for (const auto& p : already) {
+    for (const auto& [p, row] : already) {
         UniValue o(UniValue::VOBJ);
         o.pushKV("path", p);
-        std::error_code ec;
-        const fs::path fp = fs::PathFromString(p);
-        if (fs::is_regular_file(fp, ec)) {
-            o.pushKV("size", static_cast<int64_t>(fs::file_size(fp, ec)));
-        }
+        if (row.size >= 0) o.pushKV("size", row.size);
+        if (row.mtime >= 0) o.pushKV("mtime", row.mtime);
         paths.push_back(o);
     }
     UniValue store(UniValue::VOBJ);
@@ -7362,6 +7538,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("error", pq.Ready() ? "" : pq.Error());
         result.pushKV("openssl", OpenSSL_version(OPENSSL_VERSION));
         result.pushKV("transport", "pq1");
+        result.pushKV("cryptographic_profile", pq.CryptoProfile());
+        result.pushKV("organization_enrollment_required", pq.EnrolledRuntime());
+        result.pushKV("approved_provider_selected", pq.ApprovedProvider());
+        result.pushKV("new_release_encryption", pq.EnrolledRuntime() ? "BTXENC3_AES_256_GCM" : "BTXENC2_XCHACHA20_POLY1305");
+        result.pushKV("legacy_release_conversion_required", pq.EnrolledRuntime());
         result.pushKV("quic", false);
         result.pushKV("evaluated_transport", [] {
             UniValue o(UniValue::VOBJ);
@@ -8459,8 +8640,10 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             }
         }
         if (rec.canonical_name.empty()) rec.canonical_name = rec.display_name;
+        bool hosted_model = false;
         CatalogEntry local;
         if (cat.Find(rec.model_id, local)) {
+            hosted_model = true;
             if (rec.artifact_id.IsNull()) rec.artifact_id = local.artifact_id;
             if (rec.size_bytes == 0) {
                 for (const auto& f : local.core.files) rec.size_bytes += f.size;
@@ -8482,7 +8665,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         MarkOwnSearchRecord(rec);
         std::lock_guard<std::mutex> lock(g_search_mu);
-        if (!g_search_idx.Put(rec, ConnNowMs(), err)) {
+        if (!g_search_idx.Put(rec, ConnNowMs(), err, {}, hosted_model)) {
             err_code = "REJECTED";
             return false;
         }
@@ -8505,6 +8688,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "INVALID_PARAMETER";
             return false;
         }
+        CatalogEntry hosted;
+        const bool hosted_model = cat.Find(id, hosted);
         std::lock_guard<std::mutex> lock(g_search_mu);
         const auto* existing = g_search_idx.Get(id);
         if (!existing) {
@@ -8531,7 +8716,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "REJECTED";
             return false;
         }
-        if (t.signer_id != sid) {
+        const bool replace_peer = t.signer_id != sid;
+        if (replace_peer && !hosted_model) {
             err_code = "REJECTED";
             err = "wrong signer";
             return false;
@@ -8541,7 +8727,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         MarkOwnSearchRecord(t);
-        if (!g_search_idx.Put(t, ConnNowMs(), err)) {
+        if (!g_search_idx.Put(t, ConnNowMs(), err, {}, replace_peer && hosted_model)) {
             err_code = "REJECTED";
             return false;
         }
@@ -9776,11 +9962,38 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         if (cat.Find(r.digest, local)) c.artifact_id = local.artifact_id;
         c.ciphertext_artifact_id = c.artifact_id;
         if (cat.Find(r.digest, local) && !local.core.files.empty()) {
+            // The campaign must name a ciphertext. The wrap covers one file,
+            // and the wrapped object must still be readable at unlock, which
+            // reads at most RELEASE_WRAP_MAX_BYTES. Anything else used to leave
+            // the plaintext object named as the ciphertext, with no error.
+            if (local.core.files.size() != 1) {
+                err_code = "INVALID_PARAMETER";
+                err = "a release can encrypt a single-file model only; this model has " +
+                      std::to_string(local.core.files.size()) + " files";
+                return false;
+            }
+            if (!ReleasePlaintextAllowed(local.core.files[0].size)) {
+                err_code = "INVALID_PARAMETER";
+                err = "a release can encrypt at most " + std::to_string(RELEASE_PLAINTEXT_MAX_BYTES) +
+                      " bytes; this model has " + std::to_string(local.core.files[0].size);
+                return false;
+            }
             std::vector<unsigned char> plain;
             std::string rerr;
-            if (ReadCatalogBytes(cat, local, plain, rerr) && !LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
+            if (!ReadCatalogBytes(cat, local, plain, rerr)) {
+                err_code = "IO";
+                err = "could not read the model to encrypt it" + (rerr.empty() ? std::string{} : ": " + rerr);
+                return false;
+            }
+            if (LooksLikeReleaseEnvelope(Span<const unsigned char>{plain.data(), plain.size()}) &&
+                ApprovedReleaseStorageSelected() && !LooksLikeBtxEnc3({plain.data(), plain.size()})) {
+                err_code = "CRYPTO_PROFILE";
+                err = "legacy encrypted artifacts require explicit authenticated conversion before a new approved release";
+                return false;
+            }
+            if (!LooksLikeReleaseEnvelope(Span<const unsigned char>{plain.data(), plain.size()})) {
                 std::vector<unsigned char> wrapped;
-                if (WrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
+                if (WrapReleaseArtifact(Span<const unsigned char>{secret->data(), secret->size()},
                                  Span<const unsigned char>{plain.data(), plain.size()}, wrapped, rerr)) {
                     // A directory of its own per call: the two helper RPC workers
                     // can run createmodelrelease at once, and a shared file let
@@ -9806,8 +10019,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                         return false;
                     }
                     c.ciphertext_artifact_id = enc.artifact_id.IsNull() ? enc.model_id : enc.artifact_id;
+                } else {
+                    err_code = "CRYPTO";
+                    err = "could not encrypt the release" + (rerr.empty() ? std::string{} : ": " + rerr);
+                    return false;
                 }
-            } else if (LooksLikeBtxEnc2(Span<const unsigned char>{plain.data(), plain.size()})) {
+            } else {
                 c.ciphertext_artifact_id = local.artifact_id;
             }
         }
@@ -10055,6 +10272,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         *c = next;
         result = CampaignToJson(*c);
+        // btxd sends this write to the helper unscoped for every RPC user, also
+        // one restricted to another wallet or to none (getrestrictedmodelview only
+        // wraps reads). Leave out what the local wallet funding flow recorded, as
+        // the restricted views do; the owner reads it with getmodelrelease.
+        DropLocalFundingFields(result);
         g_feed.NoteFundingChanged(*c, ConnNowMs());
         LiveObserveCampaign(*c, FeedEventType::RELEASE_FUNDING_CHANGED);
         result.pushKV("note", "pledge is local accounting; send BTX with 0.34.6 HTLC separately. pledged is not funded.");
@@ -10112,6 +10334,34 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     return false;
                 }
             }
+            // Save the change before it is applied, as the other campaign RPCs
+            // do (SaveCampaignsWith). A disclosure that only lived in memory was
+            // gone after a restart: the campaign was FUNDING again, so funding it
+            // was no longer refused and its unlocked plaintext was withheld.
+            auto commit_unlock = [&](bool plaintext_verified, std::string& save_err) {
+                std::lock_guard<std::recursive_mutex> camp_lock(g_campaign_mu);
+                auto* live = const_cast<ReleaseCampaign*>(g_campaigns.GetByRelease(camp.release_id));
+                if (!live) live = const_cast<ReleaseCampaign*>(g_campaigns.GetByModel(camp.model_id));
+                if (!live) {
+                    save_err = "the campaign is no longer held";
+                    return false;
+                }
+                ReleaseCampaign next = *live;
+                next.secret_disclosed = true;
+                if (plaintext_verified) next.plaintext_verified = true;
+                if (!SaveCampaignsWith(cat, next, save_err)) return false;
+                *live = next;
+                camp = *live;
+                return true;
+            };
+            if (!camp.secret_disclosed) {
+                std::string save_err;
+                if (!commit_unlock(false, save_err)) {
+                    err_code = "INTERNAL";
+                    err = "cannot save campaigns.json; the release is not marked disclosed: " + save_err;
+                    return false;
+                }
+            }
             ModelSearchRecord rec;
             {
                 std::lock_guard<std::mutex> slock(g_search_mu);
@@ -10129,26 +10379,27 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 fe.rec = rec;
                 LiveObserveFeed(fe);
             }
-            auto commit_unlock = [&](bool plaintext_verified) {
-                std::lock_guard<std::recursive_mutex> camp_lock(g_campaign_mu);
-                auto* live = const_cast<ReleaseCampaign*>(g_campaigns.GetByRelease(camp.release_id));
-                if (!live) live = const_cast<ReleaseCampaign*>(g_campaigns.GetByModel(camp.model_id));
-                if (!live) return;
-                live->secret_disclosed = true;
-                if (plaintext_verified) live->plaintext_verified = true;
-                camp = *live;
-                if (CampaignFileWritable(err)) SaveCampaigns(HelperDir(cat), g_campaigns.List(), err);
-            };
             CatalogEntry local;
             Digest48 cid = camp.ciphertext_artifact_id.IsNull() ? camp.artifact_id : camp.ciphertext_artifact_id;
             bool unlocked = false;
-            if (!cid.IsNull() && (cat.Find(cid, local) || cat.Find(camp.model_id, local))) {
+            // The secret is disclosed either way; these say why nothing was
+            // unlocked here, which used to be silent.
+            std::string unlock_error_code;
+            std::string unlock_error;
+            const auto with_detail = [](std::string msg, const std::string& detail) {
+                return detail.empty() ? msg : msg + ": " + detail;
+            };
+            if (cid.IsNull()) {
+                unlock_error_code = "NO_CIPHERTEXT";
+                unlock_error = "the campaign names no ciphertext";
+            } else if (cat.Find(cid, local) || cat.Find(camp.model_id, local)) {
                 std::vector<unsigned char> wrapped;
-                if (ReadCatalogBytes(cat, local, wrapped, err) &&
-                    LooksLikeBtxEnc2(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
+                std::string uerr;
+                const bool read{ReadCatalogBytes(cat, local, wrapped, uerr)};
+                if (read && LooksLikeReleaseEnvelope(Span<const unsigned char>{wrapped.data(), wrapped.size()})) {
                     std::vector<unsigned char> plain;
-                    if (UnwrapBtxEnc2(Span<const unsigned char>{secret->data(), secret->size()},
-                                       Span<const unsigned char>{wrapped.data(), wrapped.size()}, plain, err)) {
+                    if (UnwrapReleaseArtifact(Span<const unsigned char>{secret->data(), secret->size()},
+                                       Span<const unsigned char>{wrapped.data(), wrapped.size()}, plain, uerr)) {
                         const fs::path tmp_dir = NewHelperTempDir(cat, "tmp-unlock-");
                         const fs::path tmp = tmp_dir / "tmp-unlock.safetensors";
                         bool wrote{false};
@@ -10159,27 +10410,47 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                             wrote = !out.fail();
                         }
                         CatalogEntry pub;
-                        if (wrote && cat.ImportPath(fs::PathToString(tmp), /*pin=*/true, pub, err)) {
+                        if (wrote && cat.ImportPath(fs::PathToString(tmp), /*pin=*/true, pub, uerr)) {
                             unlocked = true;
-                            commit_unlock(true);
+                            std::string save_err;
+                            if (!commit_unlock(true, save_err)) {
+                                unlock_error_code = "SAVE_FAILED";
+                                unlock_error = with_detail("the plaintext is stored but campaigns.json was not saved", save_err);
+                            }
                             DemandSeedIfDownloadable(cat, pub.model_id, err);
                             result.pushKV("plaintext_model_id", pub.model_id.Hex());
                             result.pushKV("plaintext_artifact_id", pub.artifact_id.Hex());
+                        } else {
+                            unlock_error_code = "IMPORT_FAILED";
+                            unlock_error = with_detail("could not store the decrypted model", uerr);
                         }
                         std::error_code remove_ec;
                         if (!tmp_dir.empty()) fs::remove_all(tmp_dir, remove_ec);
+                    } else {
+                        unlock_error_code = "DECRYPT_FAILED";
+                        unlock_error = with_detail("the secret does not decrypt the release ciphertext", uerr);
                     }
-                } else {
+                } else if (read || local.model_id == camp.model_id) {
+                    // A plaintext object: the model itself, or a campaign made
+                    // before a ciphertext was required.
                     unlocked = true;
-                    commit_unlock(false);
                     DemandSeedIfDownloadable(cat, local.model_id, err);
+                } else {
+                    unlock_error_code = "READ_FAILED";
+                    unlock_error = with_detail("could not read the release ciphertext", uerr);
                 }
+            } else {
+                unlock_error_code = "CIPHERTEXT_NOT_LOCAL";
+                unlock_error = "the release ciphertext is not held here; fetch it and call claimmodelrelease again";
             }
-            if (!camp.secret_disclosed) commit_unlock(false);
             PersistEconomy(cat);
             result.pushKV("secret_disclosed", true);
             result.pushKV("secret_retained", false);
             result.pushKV("unlocked_locally", unlocked);
+            if (!unlock_error_code.empty()) {
+                result.pushKV("unlock_error_code", unlock_error_code);
+                result.pushKV("unlock_error", unlock_error);
+            }
             result.pushKV("plaintext_verified", camp.plaintext_verified);
             result.pushKV("lifecycle_state", camp.plaintext_verified ? "PUBLIC_RELEASED" : "SECRET_DISCLOSED");
             return true;
@@ -11161,7 +11432,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             auto forget_named_observation = [&]() {
                 if (!o.exists("release_id") || !o["release_id"].isStr()) return;
                 const std::string named = o["release_id"].get_str();
-                if (!named.empty()) g_chain_obs.erase(named);
+                if (!named.empty()) g_chain_obs.Erase(named);
             };
             if (!(o.exists("confirmed_known") && o["confirmed_known"].isTrue()) ||
                 !o.exists("funding_source") || o["funding_source"].get_str() != "CHAIN_OBSERVATION") {
@@ -11208,7 +11479,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 err = "release_id required";
                 return false;
             }
-            g_chain_obs[rid] = f;
+            g_chain_obs.Put(rid, f);
             Digest48 id;
             if (Digest48::FromHex(rid, id, err)) {
                 // g_search_mu is already held. Campaign lock is taken second.
@@ -11393,7 +11664,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (found_cipher || (have_camp && cat.Find(camp.model_id, local))) {
                 std::vector<unsigned char> bytes;
                 const bool read = ReadCatalogBytes(cat, local, bytes, err);
-                if (read && LooksLikeBtxEnc2(Span<const unsigned char>{bytes.data(), bytes.size()})) {
+                if (read && LooksLikeReleaseEnvelope(Span<const unsigned char>{bytes.data(), bytes.size()})) {
                     result.pushKV("status", "local");
                     result.pushKV("verified_ciphertext", true);
                     result.pushKV("plaintext_unavailable", true);
@@ -11727,6 +11998,8 @@ bool EnsureMlDsaTlsFiles(const fs::path& cert, const fs::path& key, std::string&
 
 bool LoadPq1Identity(Pq1Context& pq, const fs::path& modeldir, std::string& err)
 {
+    if (!pq.Ready()) { err = pq.Error(); return false; }
+    if (pq.EnrolledRuntime()) return true;
     const fs::path cert = modeldir / "tls" / "cert.pem";
     const fs::path key = modeldir / "tls" / "key.pem";
     if (!EnsureMlDsaTlsFiles(cert, key, err)) return false;
@@ -11740,7 +12013,8 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                                       const Digest48& model_id, std::string& err, std::atomic<bool>* stop,
                                       const fs::path& pinfile, RetrieveProgress* progress,
                                       const std::vector<std::string>& extra_peers, bool automatic,
-                                      std::optional<Digest48>* active_artifact)
+                                      std::optional<Digest48>* active_artifact,
+                                      std::optional<Digest48>* created_entry)
 {
     {
         std::string admission_code;
@@ -11834,10 +12108,16 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         cat.BeginTransfer(artifact);
         *active_artifact = artifact;
     }
-    if (!cat.EnforceDownloadQuota(vm, err, stop)) return false;
+    // An automatic job was picked because the peer said the model fits the
+    // free quota. The manifest gives the real size; a larger model must not
+    // remove this node's other models to make room.
+    if (!cat.EnforceDownloadQuota(vm, err, stop, /*may_evict=*/!automatic)) return false;
     {
         std::string ierr;
-        if (!cat.InstallFromManifest(man, ierr, /*complete=*/false)) {
+        bool created = false;
+        const bool installed = cat.InstallFromManifest(man, ierr, /*complete=*/false, &created);
+        if (created && created_entry) *created_entry = vm.model_id;
+        if (!installed) {
             err = ierr.empty() ? "manifest admission" : ierr;
             return false;
         }
@@ -12144,6 +12424,7 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
             const bool stream_read = sess.ReadFileStream(freq, size, on_body, http_status, fell_back, gerr);
             (void)http_status;
             if (!stream_read || fell_back) {
+                if (fell_back) LogDebug(BCLog::MODELNET, "ModelNet whole-file fallback: artifact=%s file=%u quarantined_pieces=%u\n", artifact.Hex(), fi, hyd.Progress().next_piece);
                 // Pieces split out of the stream are checked only against the
                 // whole-file hash and pieces_root in Finish. Leave them in
                 // quarantine: the piece retriever fetches each piece with its
@@ -12714,7 +12995,8 @@ bool RetrieveFreeFromPeer(ModelCatalog& cat, Pq1Context& pq, const std::string& 
                           RetrieveProgress* progress, const std::vector<std::string>& extra_peers)
 {
     return RetrieveFreeFromPeerScoped(cat, pq, host, port, model_id, err, stop, pinfile,
-                                      progress, extra_peers, /*automatic=*/false, /*active_artifact=*/nullptr);
+                                      progress, extra_peers, /*automatic=*/false, /*active_artifact=*/nullptr,
+                                      /*created_entry=*/nullptr);
 }
 
 int UnixRpcReplyTimeoutMs(const std::string& method)
@@ -13049,6 +13331,12 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
         close(cfd);
         return;
     }
+    if (!pq.AuthorizeSession(ssl, "", err)) {
+        CountUnauthAndBump(netgroup);
+        SSL_free(ssl);
+        close(cfd);
+        return;
+    }
     (void)pinfile;
     // Inbound TOFU must not be keyed by IPv4 netgroup: every researcher
     // behind one NAT would collide and the server would close after
@@ -13081,6 +13369,7 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
         ++requests;
         NativeRequest nreq;
         NativeResponse nresp;
+        if (!Pq1AuthorizeIo(ssl, err)) break;
         if (!ParseHttpRequest(raw, nreq, err)) {
             nresp.status = 400;
             nresp.body = JsonError("BAD_HTTP", err);
@@ -13133,6 +13422,7 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
             }
             if (!stream_ok || sent != nresp.stream_file_size) break;
         }
+        if (nresp.splice_tcp && pq.EnrolledRuntime()) break;
         if (nresp.splice_tcp && !nresp.splice_host.empty() && nresp.splice_port) {
             int dfd = -1;
             addrinfo hints{};
@@ -13287,7 +13577,8 @@ static void RefreshAutoStorage(HelperConfig& cfg, ModelCatalog* cat)
     if (!StatFilesystem(cfg.modeldir, fs, err)) {
         fs = {};
     }
-    const AutoQuotaResult q = ComputeAutoQuota(fs, p);
+    const uint64_t owned = cat ? cat->UsedBytes() + cat->ReservedBytes() : 0;
+    const AutoQuotaResult q = ComputeAutoQuota(fs, p, owned);
     cfg.quota_bytes = q.effective_bytes;
     g_runtime.fs_capacity = fs.capacity;
     g_runtime.fs_available = fs.available;
@@ -13612,7 +13903,9 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     }
     if (!got) return;
     std::string err;
-    if (!cat.EnforceQuota(pick.bytes, err)) return;
+    // The pick fits what the peer said; the quota of the store can be smaller
+    // than the policy's, and the size is only the peer's word: do not evict.
+    if (!cat.EnforceQuota(pick.bytes, err, /*may_evict=*/false)) return;
     {
         std::string admission_code;
         if (!LivePathAllowed(pick.model_id.Hex(), false, admission_code)) return;
@@ -13682,6 +13975,18 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     cfg.public_host_reachable = false;
     RefreshAutoStorage(cfg, nullptr);
 
+    std::string crypto_error;
+    if (!ConfigurePq1CryptoRuntime(cfg.crypto_manifest, crypto_error)) {
+        std::cerr << "model subsystem fail-closed: " << crypto_error << "\n";
+        return 2;
+    }
+    if (!cfg.crypto_manifest.empty()) {
+        // Enrolled endpoints never leak private catalogue activity into public
+        // discovery or accept a public TCP relay as an authenticated route.
+        cfg.relay = false;
+        cfg.follow_peers = false;
+        cfg.lan_discovery = false;
+    }
     Pq1Context pq;
     if (!pq.Ready()) {
         std::cerr << "model subsystem fail-closed: strict PQ1 unavailable: " << pq.Error() << "\n";
@@ -13689,19 +13994,23 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         return 2;
     }
     std::string err;
-    if (!EnsureMlDsaTlsFiles(cfg.tls_cert, cfg.tls_key, err)) {
-        std::cerr << "model subsystem fail-closed: " << err << "\n";
-        return 2;
-    }
-    std::ifstream cf(cfg.tls_cert), kf(cfg.tls_key);
-    const std::string cert_pem((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
-    const std::string key_pem((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
-    if (!pq.LoadSelfSignedMlDsa(cert_pem, key_pem, err)) {
-        std::cerr << "model subsystem fail-closed: " << err << "\n";
-        return 2;
+    if (!pq.EnrolledRuntime()) {
+        if (!EnsureMlDsaTlsFiles(cfg.tls_cert, cfg.tls_key, err)) {
+            std::cerr << "model subsystem fail-closed: " << err << "\n";
+            return 2;
+        }
+        std::ifstream cf(cfg.tls_cert), kf(cfg.tls_key);
+        const std::string cert_pem((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        const std::string key_pem((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
+        if (!pq.LoadSelfSignedMlDsa(cert_pem, key_pem, err)) {
+            std::cerr << "model subsystem fail-closed: " << err << "\n";
+            return 2;
+        }
     }
 
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);
+    // This process owns catalogue mutations. capabilityd does not replay the journal.
+    cat.RecoverImportJournal();
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
     LoadRetrieveJobs(cat);
@@ -13960,6 +14269,22 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
               << "\n";
     std::cout.flush();
 
+    std::thread watch_thr([&] {
+        while (!stop->load()) {
+            for (int i = 0; i < 20 && !stop->load(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            if (stop->load() || g_runtime.watch_dir.empty()) continue;
+            try {
+                UniValue wres;
+                std::string werr;
+                ScanWatchDir(cat, wres, werr, {}, stop, /*require_settled=*/true);
+            } catch (const std::exception& e) {
+                LogPrintf("btx-modeld: watch folder scan failed: %s\n", e.what());
+            }
+        }
+    });
+
     std::thread preserve_thr([&] {
         while (!stop->load()) {
             for (int i = 0; i < 20 && !stop->load(); ++i) {
@@ -13975,7 +14300,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     });
 
     auto last_quota = std::chrono::steady_clock::now();
-    auto last_watch = std::chrono::steady_clock::now() - std::chrono::seconds(5);
     auto last_records_save = std::chrono::steady_clock::now();
     while (!stop->load()) {
         std::optional<ProfilePolicy> pending;
@@ -14018,19 +14342,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
             std::chrono::steady_clock::now() - last_quota >= std::chrono::seconds(60)) {
             RefreshAutoStorage(cfg, &cat);
             last_quota = std::chrono::steady_clock::now();
-        }
-        if (!g_runtime.watch_dir.empty() &&
-            std::chrono::steady_clock::now() - last_watch >= std::chrono::seconds(5)) {
-            UniValue wres;
-            std::string werr;
-            // A file in the watch folder must not end the helper; the RPC path
-            // (scanmodelwatch) is already covered by DispatchHelperRpc.
-            try {
-                ScanWatchDir(cat, wres, werr, {}, stop);
-            } catch (const std::exception& e) {
-                LogPrintf("btx-modeld: watch folder scan failed: %s\n", e.what());
-            }
-            last_watch = std::chrono::steady_clock::now();
         }
         if (std::chrono::steady_clock::now() - last_records_save >= std::chrono::seconds(RECORDS_SAVE_INTERVAL_S)) {
             FlushRecords(cat);
@@ -14090,6 +14401,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     }
     unix_qcv.notify_all();
     pq1_qcv.notify_all();
+    if (watch_thr.joinable()) watch_thr.join();
     if (preserve_thr.joinable()) preserve_thr.join();
     for (auto& w : workers) w.join();
     FlushRecords(cat);

@@ -71,16 +71,30 @@ class LocalRPC:
         except SwapError:raise
         except Exception as e:raise SwapError('RPC_UNAVAILABLE','Local chain client unavailable or returned invalid JSON') from e
 
+def _present(check):
+    # pathlib's exists() and is_file() raise PermissionError when a parent
+    # directory cannot be searched, as for a service account whose home is
+    # protected. No cookie can be read there, so discovery treats it as absent.
+    try:return check()
+    except OSError:return False
+
 def bitcoin_cookie_candidates(home,network='main',platform='linux'):
     require(network in {'main','regtest','testnet4','signet'},'NETWORK','Unknown Bitcoin network')
     home=Path(home)
-    base=(home/'Library/Application Support/Bitcoin' if platform=='darwin' else
-          home/'AppData/Roaming/Bitcoin' if platform=='win32' else home/'.bitcoin')
+    if platform == 'win32':
+        roaming = Path(os.environ.get('APPDATA') or home/'AppData/Roaming') / 'Bitcoin'
+        local = Path(os.environ.get('LOCALAPPDATA') or home/'AppData/Local') / 'Bitcoin'
+        # Bitcoin Core keeps an existing Roaming datadir even before its RPC starts.
+        base = roaming if _present(roaming.exists) else local
+    elif platform == 'darwin':
+        base = home/'Library/Application Support/Bitcoin'
+    else:
+        base = home/'.bitcoin'
     directory=base if network=='main' else base/network
     return [directory/'.cookie']
 
 def discover_bitcoin(home,network='main',platform='linux'):
     ports={'main':8332,'regtest':18443,'testnet4':48332,'signet':38332}
     for cookie in bitcoin_cookie_candidates(home,network,platform):
-        if cookie.is_file():return LocalRPC('http://127.0.0.1:'+str(ports[network]),cookie_path=cookie)
+        if _present(cookie.is_file):return LocalRPC('http://127.0.0.1:'+str(ports[network]),cookie_path=cookie)
     return None

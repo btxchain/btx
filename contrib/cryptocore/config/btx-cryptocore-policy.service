@@ -1,0 +1,31 @@
+[Unit]
+Description=BTX CryptoCore scoped custody policy and enrollment authority
+After=local-fs.target
+
+[Service]
+Type=simple
+User=btx-policy
+Group=btx-crypto
+UMask=0077
+ExecStart=/opt/btx-cryptocore-bootstrap/bin/python3 -I -B /opt/btx-cryptocore-bootstrap/app/deploy_entry.py launch --config /etc/btx-cryptocore/policy-launch.json
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=btx-cryptocore-policy
+RuntimeDirectoryMode=0750
+StateDirectory=btx-cryptocore-policy
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+ReadWritePaths=/var/lib/btx-cryptocore-policy /var/lib/btx-cryptocore-authority /run/btx-cryptocore-policy
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

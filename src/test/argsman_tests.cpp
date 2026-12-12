@@ -4,18 +4,24 @@
 
 #include <common/args.h>
 #include <sync.h>
+#include <test/util/environment.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <test/util/str.h>
 #include <univalue.h>
 #include <util/chaintype.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/strencodings.h>
 
 #include <array>
 #include <optional>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -48,6 +54,127 @@ BOOST_AUTO_TEST_CASE(util_datadir)
     args.ClearPathCache();
     BOOST_CHECK_EQUAL(dd_norm, args.GetDataDirBase());
 }
+
+#ifndef WIN32
+namespace {
+//! Give a directory mode 0 for one scope and restore owner access afterwards,
+//! so the test directory can still be removed when a check fails.
+class ScopedNoAccess
+{
+public:
+    explicit ScopedNoAccess(fs::path dir) : m_dir{std::move(dir)}
+    {
+        fs::permissions(m_dir, fs::perms::none);
+    }
+    ~ScopedNoAccess()
+    {
+        std::error_code ec;
+        fs::permissions(m_dir, fs::perms::owner_all, ec);
+    }
+
+private:
+    fs::path m_dir;
+};
+
+//! Whether a path below a mode 0 directory fails with EACCES for this
+//! process. Root and processes with CAP_DAC_READ_SEARCH search it anyway.
+bool CannotSearch(const fs::path& dir)
+{
+    std::error_code ec;
+    const fs::file_status probe{fs::status(dir / "probe", ec)};
+    return probe.type() == fs::file_type::none && ec == std::errc::permission_denied;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(default_datadir_unsearchable_home)
+{
+    // A service started with -datadir can have a HOME it cannot search, for
+    // example under systemd ProtectHome=true. Choosing the default datadir,
+    // which such a node only logs, must not throw. A BTX datadir path whose
+    // status cannot be read is kept and never replaced by a legacy datadir.
+#ifdef __APPLE__
+    const fs::path btx_dir{"Library/Application Support/BTX"};
+    const fs::path legacy_dir{"Library/Application Support/Bitcoin"};
+#else
+    const fs::path btx_dir{".btx"};
+    const fs::path legacy_dir{".bitcoin"};
+#endif
+
+    // Control with normal permissions, where every check succeeds: an empty
+    // legacy datadir is not reused, one holding btx.conf is, and an existing
+    // BTX datadir takes precedence.
+    {
+        const fs::path home{m_path_root / "home-control"};
+        const fs::path legacy{home / legacy_dir};
+        BOOST_REQUIRE(fs::create_directories(legacy));
+        const test::ScopedEnvVar scoped_home{"HOME", fs::PathToString(home).c_str()};
+        BOOST_CHECK_EQUAL(GetDefaultDataDir(), home / btx_dir);
+        BOOST_REQUIRE(std::ofstream{legacy / BITCOIN_CONF_FILENAME}.good());
+        BOOST_CHECK_EQUAL(GetDefaultDataDir(), legacy);
+        BOOST_REQUIRE(fs::create_directories(home / btx_dir));
+        BOOST_CHECK_EQUAL(GetDefaultDataDir(), home / btx_dir);
+    }
+
+    // HOME below a symlink loop: no path under HOME can be checked (ELOOP).
+    // This does not depend on permissions, so it also runs as root.
+    {
+        const fs::path home{m_path_root / "loop" / "home"};
+        fs::create_symlink(fs::path{"loop"}, m_path_root / "loop");
+        const test::ScopedEnvVar scoped_home{"HOME", fs::PathToString(home).c_str()};
+        fs::path datadir;
+        BOOST_CHECK_NO_THROW(datadir = GetDefaultDataDir());
+        BOOST_CHECK_EQUAL(datadir, home / btx_dir);
+    }
+
+    // HOME below a directory with mode 0: no path under HOME can be checked.
+    {
+        const fs::path locked{m_path_root / "locked"};
+        const fs::path home{locked / "home"};
+        BOOST_REQUIRE(fs::create_directories(home));
+        const test::ScopedEnvVar scoped_home{"HOME", fs::PathToString(home).c_str()};
+        const ScopedNoAccess no_access{locked};
+        if (!CannotSearch(locked)) {
+            BOOST_TEST_MESSAGE("Skipping the permission cases of default_datadir_unsearchable_home: this process "
+                               "can search a mode 0 directory (root or CAP_DAC_READ_SEARCH), so the permission "
+                               "error cannot be reproduced");
+            return;
+        }
+        fs::path datadir;
+        BOOST_CHECK_NO_THROW(datadir = GetDefaultDataDir());
+        BOOST_CHECK_EQUAL(datadir, home / btx_dir);
+    }
+
+    // The BTX datadir path is a symlink into a mode 0 directory and the legacy
+    // datadir holds btx.conf: the BTX path cannot be checked, so it is kept
+    // and the legacy datadir is not reused.
+    {
+        const fs::path home{m_path_root / "home-btx-locked"};
+        const fs::path legacy{home / legacy_dir};
+        const fs::path locked{m_path_root / "btx-locked"};
+        BOOST_REQUIRE(fs::create_directories(legacy));
+        BOOST_REQUIRE(std::ofstream{legacy / BITCOIN_CONF_FILENAME}.good());
+        BOOST_REQUIRE(fs::create_directories(locked / "datadir"));
+        fs::create_directory_symlink(locked / "datadir", home / btx_dir);
+        const test::ScopedEnvVar scoped_home{"HOME", fs::PathToString(home).c_str()};
+        const ScopedNoAccess no_access{locked};
+        fs::path datadir;
+        BOOST_CHECK_NO_THROW(datadir = GetDefaultDataDir());
+        BOOST_CHECK_EQUAL(datadir, home / btx_dir);
+    }
+
+    // Searchable HOME without a BTX datadir, and a legacy datadir with mode 0:
+    // it may hold an existing BTX datadir, so it is neither reused nor
+    // skipped, and choosing the default datadir still throws.
+    {
+        const fs::path home{m_path_root / "home-legacy-locked"};
+        const fs::path legacy{home / legacy_dir};
+        BOOST_REQUIRE(fs::create_directories(legacy));
+        const test::ScopedEnvVar scoped_home{"HOME", fs::PathToString(home).c_str()};
+        const ScopedNoAccess no_access{legacy};
+        BOOST_CHECK_THROW(GetDefaultDataDir(), fs::filesystem_error);
+    }
+}
+#endif // WIN32
 
 struct TestArgsManager : public ArgsManager
 {

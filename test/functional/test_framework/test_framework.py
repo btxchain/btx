@@ -50,6 +50,16 @@ TEST_EXIT_SKIPPED = 77
 TMPDIR_PREFIX = "bitcoin_func_test_"
 
 
+def _configure_stdio():
+    # A cp1252 console (no PYTHONUTF8) cannot encode ₿ in the runner temp
+    # directory. The console handler would raise UnicodeEncodeError, and
+    # logging would write that error to stderr. The runner treats any child
+    # stderr as a failure, so escape the character and keep the log line.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 class SkipTest(Exception):
     """This exception is raised to skip a test"""
 
@@ -132,6 +142,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     def main(self):
         """Main function. This should not be overridden by the subclass test scripts."""
 
+        _configure_stdio()
         assert hasattr(self, "num_nodes"), "Test must set self.num_nodes in set_test_params()"
 
         try:
@@ -846,6 +857,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
     def _start_logging(self):
         # Add logger and logging handlers
+        _configure_stdio()
         self.log = logging.getLogger('TestFramework')
         self.log.setLevel(logging.DEBUG)
         # Create file handler to log all messages

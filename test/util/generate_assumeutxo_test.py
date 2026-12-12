@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -28,6 +30,47 @@ def load_module():
 class GenerateAssumeutxoTest(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
+
+    def test_main_resolves_snapshot_path_before_dump(self):
+        with tempfile.TemporaryDirectory() as temp:
+            working_directory = pathlib.Path(temp).resolve()
+            previous_directory = pathlib.Path.cwd()
+            os.chdir(working_directory)
+            try:
+                output = working_directory / "stage" / "snapshot.dat"
+
+                def dump(**kwargs):
+                    self.assertEqual(kwargs["snapshot_path"], output)
+                    self.assertTrue(output.parent.is_dir())
+                    output.write_bytes(b"utxo\xff" + struct.pack("<H", 9))
+                    return {
+                        "base_height": 2,
+                        "txoutset_hash": "11" * 32,
+                        "nchaintx": 3,
+                        "base_hash": "22" * 32,
+                    }
+
+                with patch.object(self.module, "run_dumptxoutset", side_effect=dump), patch("sys.stdout"):
+                    self.assertEqual(
+                        self.module.main(["--snapshot", "stage/snapshot.dat", "--snapshot-type", "latest"]),
+                        0,
+                    )
+            finally:
+                os.chdir(previous_directory)
+
+    def test_dump_sends_path_as_a_named_argument(self):
+        output = pathlib.Path("stage=regtest") / "snapshot.dat"
+        for snapshot_type, rollback, mode in (
+            ("latest", None, "type=latest"),
+            ("rollback", "1", "rollback=1"),
+        ):
+            with self.subTest(snapshot_type=snapshot_type):
+                with patch.object(self.module.subprocess, "check_output", return_value="{}") as run:
+                    self.module.run_dumptxoutset("btx-cli", [], output, snapshot_type, rollback)
+                run.assert_called_once_with(
+                    ["btx-cli", "-rpcclienttimeout=0", "-named", "dumptxoutset", f"path={output}", mode],
+                    text=True,
+                )
 
     def test_build_chainparams_entry_formats_cpp_snippet(self):
         shielded_state_pin = "44" * 32

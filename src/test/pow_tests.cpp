@@ -5449,7 +5449,7 @@ BOOST_AUTO_TEST_CASE(MatMulHeaderPoWGateTarget_pure_fixed_vectors)
     // cover discounts 0, 1, 255, the invalid 256, the disabled sentinel, and the
     // powLimit saturation edge -- values a fixed-target implementation cannot
     // reproduce. No header, no hashing; the target is compared bit-for-bit.
-    const uint256 pow_limit{"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
+    constexpr uint256 pow_limit{"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
     const arith_uint256 limit{UintToArith256(pow_limit)};
 
     // A mid-range base target: top 64 bits zero (well clear of the powLimit ceiling

@@ -194,13 +194,15 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   fi
 fi
 
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG_ROOT="${TMPDIR:-/tmp}/btx-local-mac-matrix"
-RUN_DIR="${LOG_ROOT}/${RUN_ID}"
-WORKTREE_ROOT="${TMPDIR:-/tmp}/btx-local-mac-worktrees/${RUN_ID}"
+WORKTREE_BASE="${TMPDIR:-/tmp}/btx-local-mac-worktrees"
+mkdir -p "${LOG_ROOT}" "${WORKTREE_BASE}"
+RUN_DIR="$(mktemp -d "${LOG_ROOT}/${RUN_STAMP}.XXXXXX")"
+RUN_ID="${RUN_DIR##*/}"
+WORKTREE_ROOT="${WORKTREE_BASE}/${RUN_ID}"
 SUMMARY_FILE="${RUN_DIR}/summary.tsv"
-mkdir -p "${RUN_DIR}/jobs"
-mkdir -p "${WORKTREE_ROOT}"
+mkdir "${RUN_DIR}/jobs" "${WORKTREE_ROOT}"
 
 jobs=()
 index=0
@@ -301,7 +303,6 @@ start_job() {
   local worktree="${WORKTREE_ROOT}/${job_key}"
 
   mkdir -p "${job_dir}"
-  rm -rf "${worktree}"
   git worktree add --detach "${worktree}" "${HEAD_SHA}" >/dev/null 2>&1
 
   local started_iso started_epoch

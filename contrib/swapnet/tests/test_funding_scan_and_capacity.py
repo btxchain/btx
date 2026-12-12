@@ -265,7 +265,11 @@ class ScriptedEVM:
             return "0x1"
         if method == "eth_call":
             return self.view
+        if method == "eth_getBlockByNumber":
+            return {"number": "0x10000", "hash": "0x" + "ab" * 32}
         if method == "eth_getLogs":
+            query = args[0]
+            assert query["fromBlock"] != "0x0"
             return self.logs
         raise AssertionError(method)
 

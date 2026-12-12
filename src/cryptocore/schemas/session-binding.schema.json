@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:session-binding:1",
+  "title": "BTX authenticated native session",
+  "description": "Network-purpose signature binds native TLS exporter, enrolled SPKI, organization, role, node, application, endpoint, profile and short expiry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signer_key_id",
+    "algorithm",
+    "signature_b64"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "organization_id",
+        "node_id",
+        "key_id",
+        "credential_epoch",
+        "application",
+        "endpoint",
+        "role",
+        "profile_id",
+        "exporter_sha384",
+        "expires_at_ms"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "organization_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "node_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "key_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "credential_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "application": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "endpoint": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "profile_id": {
+          "enum": [
+            "PUBLIC",
+            "BTX-PQ1-FIPS-V1",
+            "BTX-PQ1-HIGH-V1"
+          ]
+        },
+        "exporter_sha384": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        }
+      }
+    },
+    "signer_key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "algorithm": {
+      "enum": [
+        "ML-DSA-44",
+        "ML-DSA-87",
+        "SLH-DSA-SHAKE-128s"
+      ]
+    },
+    "signature_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 87384,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 BTX Custody Profile 1 / `BTX_EXCHANGE_PROFILE_V1`: a **regtest** environment that exercises the monetary custody surface without HCP, Model Network, mining, GUI, or GPU.
 
-**Release state.** This harness targets the **0.35.0rc1** tree. The last shipping tag remains **v0.34.15**. It is development tooling, not a listing attestation.
+**Release state.** This harness targets the **0.34.18** tree. The last final shipping tag is **v0.34.16**. It is development tooling, not a listing attestation.
 
 **No listing claim.** Nothing here states or implies that any exchange, custodian, or venue has listed, integrated, or approved BTX.
 
@@ -48,7 +48,7 @@ Compose services (loopback only; never ports **18443/18444**; never **`/var/lib/
 |---|---|
 | `mock-signer` | `mock_signer.py` HTTP adapter on `127.0.0.1:18781` |
 | `webhook` | Test webhook receiver on `127.0.0.1:18782` |
-| `cert-runner` | Runs `./run-certification.sh` → `=== BCP/1 PASS rows ===` and `N/14 PASS` (no CUDA image; mount repo + host `btxd`) |
+| `cert-runner` | Runs `./run-certification.sh` → `=== BCP/1 PASS rows ===` and the final certification verdict (no CUDA image; mount repo + host `btxd`) |
 | `btxd` (profile `node`) | Optional long-running regtest node on **39443/39444** with bind-mounted monetary-only binary |
 
 The functional harness (`test/functional/feature_bcp1.py`) still covers watch-only wallet, deposit/withdrawal generators, reorg simulation, and ZMQ — inside isolated regtest started by the test framework or `run-certification.sh`. Do not point compose at a mainnet datadir. Do not publish signer endpoints beyond loopback.
@@ -90,9 +90,10 @@ A clean run prints a profile summary, for example:
 ```text
 BTX Exchange Integration Profile v1 (BCP/1)
 14/14 PASS
+BCP/1 certification PASSED
 ```
 
-(The count follows the cases actually implemented in `run-certification.sh` / `test/functional/feature_bcp1.py`, not a marketing total.)
+The final verdict includes the child process status. A child that fails during cleanup can log every row and still end with `BCP/1 certification FAILED` and exit 1. A skipped run exits 77.
 
 ---
 

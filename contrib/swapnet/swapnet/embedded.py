@@ -27,12 +27,13 @@ from .drivers import UTXODriver
 from .evm_driver import EVMDriver
 from .rpcclient import LocalRPC,discover_bitcoin
 from .recovery import export_bundle
+from .directory import dial_endpoint, https_contact
 
 NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','getbestblockhash','getblockheader','getblock',
  'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
  'decodescript','decodepsbt','decoderawtransaction','createpsbt','finalizepsbt','sendrawtransaction','testmempoolaccept',
  'listwallets','getwalletinfo','getnewaddress','getaddressinfo','listunspent','listlockunspent','lockunspent','gettransaction','listtransactions',
- 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_import_htlc','_swapnet_connect_peer','_shared_p2p'})
+ 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
 
 class Host:
     def __init__(self,config_json,core_call,send):
@@ -51,7 +52,29 @@ class Host:
         master=keypath.read_bytes();require(len(master)==32,'VAULT_FORMAT','Wrong wrapping key length')
         self.vault=ForeignKeyVault(self.directory/'foreign-vault.json',master)
         if not self.vault.path.exists():self.vault.save()
-        self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet)
+        private_transport=self.config.get('private_transport')
+        self.private_recovery_offline=self.config.get('private_recovery_offline',False)
+        require(type(self.private_recovery_offline) is bool and (not self.private_recovery_offline or
+                (private_transport is not None and self.config.get('market_startup_mode')=='recovery')),
+                'PRIVATE_CONFIG','Offline private recovery requires explicit recovery-only startup')
+        self.private_migration=None
+        if private_transport is not None:
+            from .private_transport import PrivateRoutingPolicy
+            private_policy=PrivateRoutingPolicy(self.network,private_transport)
+            self.private_migration=private_policy.migration_preflight(self.journal)
+            if not self.private_recovery_offline and not self.private_migration['new_private_commitments_permitted']:
+                self.store.close()
+                raise SwapError('PRIVATE_MIGRATION_REQUIRED',
+                    'Active historical signatures or restricted settlement routes require original-profile completion or explicit offline recovery before private financial activation')
+            saved_identity=self.journal.setting('identity')
+            require(saved_identity is None or saved_identity==private_policy.local,
+                    'PRIVATE_IDENTITY','Private local identity differs from the existing durable wallet identity')
+            # Financial identity selection creates no treasury key or authority.
+            # Private financial signing uses the separately enrolled CryptoCore
+            # identity service; public discovery keeps its native wallet binding.
+            if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
+        self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
+                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline)
         native_asset=Asset('btx',self.network).id
         self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
                            network=self.network,confirmations=self.config.get('btx_confirmations',20))}
@@ -67,18 +90,39 @@ class Host:
         if not any(asset.startswith('btc:') for asset in policies):
             try:self.auto_bitcoin()
             except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
+        directory_url=self.config.get('directory_url') or ''
+        directory_endpoint=self.config.get('directory_endpoint') or ''
+        try:
+            if directory_url:https_contact(directory_url)
+        except SwapError as e:
+            self.startup_errors['directory_url']=e.code;directory_url=''
+        try:
+            if directory_endpoint:dial_endpoint(directory_endpoint)
+        except SwapError as e:
+            self.startup_errors['directory_endpoint']=e.code;directory_endpoint=''
         self.app=MarketApplication(self.store,self.network,self.identity,self.vault,self.drivers,self.send,
                              configure_asset=self.configure_asset,wallet_info=self.wallet_info,
-                             clear_startup_error=lambda asset:self.startup_errors.pop(asset,None),
+                             clear_startup_error=self.clear_startup_error,
                              export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
                              client_version=self.config.get('client_version'),
+                             private_transport=private_transport,
                              startup_mode=self.config.get('market_startup_mode') or None,
+                             directory_bootstrap=self.config.get('directory_bootstrap', True),
+                             directory_url=directory_url,
+                             directory_endpoint=directory_endpoint,
                              connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
+                             note_candidate=lambda endpoint:self.native('_swapnet_note_candidate',endpoint),
+                             peer_group=lambda peer:self.native('_swapnet_peer_group',str(peer)),
                              setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
                              shared_core=lambda op,body:self.native('_shared_p2p',op,body))
         # btxd refuses native RPC until this host is built (RPC warmup), so
         # reserved funding inputs are locked again from the first ticks.
         self._relock_pending=set(self.drivers)
+    def clear_startup_error(self, asset):
+        self.startup_errors.pop(asset, None)
+        if asset.startswith('btc:'):
+            self.startup_errors.pop('bitcoin_auto', None)
+
     def native(self,method,*params):return self._call('',method,params)
     def selected_wallet(self):
         wallets=self.native('listwallets')
@@ -104,12 +148,14 @@ class Host:
                 raise SwapError('CHAIN_RPC','Native object is absent') from e
             raise SwapError('NATIVE_RPC','Native chain/wallet operation failed; inspect the node status') from e
         except Exception as e:raise SwapError('NATIVE_RPC','Native chain/wallet operation failed; inspect the node status') from e
-    def _bitcoin(self,rpc,policy=None):
+    def _bitcoin(self,rpc,policy=None,family='btc'):
         policy=policy or {};info=rpc('getblockchaininfo')
         native_chain=self.config.get('chain','main')
-        expected='main' if native_chain=='main' else 'regtest' if native_chain=='regtest' else native_chain
+        # Litecoin Core names its only test network "test".
+        other=native_chain if family=='btc' else 'test'
+        expected='main' if native_chain=='main' else 'regtest' if native_chain=='regtest' else other
         require(info['chain']==expected,'GENESIS_MISMATCH','Automatic Bitcoin discovery must match the native network class')
-        asset=Asset('btc',rpc('getblockhash',0)).id
+        asset=Asset(family,rpc('getblockhash',0)).id
         if policy:require(policy['asset']==asset,'GENESIS_MISMATCH','Configured Bitcoin genesis differs')
         wallets=rpc('listwallets');selected=policy.get('wallet','')
         if selected:require(selected in wallets,'WALLET_UNLOADED','Configured Bitcoin wallet is not loaded')
@@ -123,15 +169,22 @@ class Host:
             watch=LocalRPC(rpc.url.rstrip('/')+'/wallet/'+quote(observer,safe=''),
                            cookie_path=rpc.cookie_path,timeout=rpc.timeout)
             watch_info=watch('getwalletinfo')
-            require(watch_info.get('descriptors') is True and watch_info.get('private_keys_enabled') is False,
+            # Litecoin Core 0.21 has no descriptor wallets; its watch wallet is a legacy
+            # wallet without private keys, and HTLCs are imported with importmulti.
+            require((watch_info.get('descriptors') is True or family=='ltc') and watch_info.get('private_keys_enabled') is False,
                     'WATCH_WALLET','Bitcoin watch wallet must use descriptors and disable private keys')
-        hrp={'main':'bc','regtest':'bcrt'}.get(info['chain'],'tb')
+        if family=='ltc':hrp={'main':'ltc','regtest':'rltc'}.get(info['chain'],'tltc')
+        else:hrp={'main':'bc','regtest':'bcrt'}.get(info['chain'],'tb')
         return UTXODriver(asset,rpc,wrpc,watch,self.journal,self.vault,network=self.network,hrp=hrp,
-                          fee_rate=policy.get('fee_rate',2),confirmations=policy.get('confirmations',6))
+                          fee_rate=policy.get('fee_rate',2),
+                          confirmations=policy.get('confirmations',12 if family=='ltc' else 6))
     def auto_bitcoin(self):
         chain=self.config.get('chain','main')
         if chain not in {'main','regtest','signet','testnet4'}:return
-        rpc=discover_bitcoin(Path.home(),chain,sys.platform)
+        # An account without a resolvable home has no default Bitcoin datadir.
+        try:home=Path.home()
+        except RuntimeError:return
+        rpc=discover_bitcoin(home,chain,sys.platform)
         if rpc:
             driver=self._bitcoin(rpc)
             if driver.asset.id not in self.drivers:self.drivers[driver.asset.id]=driver
@@ -139,9 +192,9 @@ class Host:
         require(type(policy) is dict,'ASSET_POLICY','Asset policy must be an object')
         allowed={'asset','rpc_url','cookie_path','wallet','watch_wallet','fee_rate','confirmations','contract','runtime_hash','deployment'}
         require(set(policy)<=allowed and {'asset','rpc_url'}<=set(policy),'ASSET_POLICY','Unsupported or missing asset policy fields')
-        asset=Asset.parse(policy['asset']);require(asset.family in {'btc','evm'},'ASSET_POLICY','Native BTX binding is immutable')
+        asset=Asset.parse(policy['asset']);require(asset.family in {'btc','ltc','evm'},'ASSET_POLICY','Native BTX binding is immutable')
         rpc=LocalRPC(policy['rpc_url'],cookie_path=policy.get('cookie_path'))
-        if asset.family=='btc':return self._bitcoin(rpc,policy)
+        if asset.family in {'btc','ltc'}:return self._bitcoin(rpc,policy,asset.family)
         require('watch_wallet' not in policy,'ASSET_POLICY','Watch wallet is Bitcoin-only')
         require({'contract','runtime_hash'}<=set(policy),'ASSET_POLICY','EVM requires the deployed address and exact runtime code hash')
         contract=policy['contract'];manifest=policy.get('deployment')
@@ -192,6 +245,10 @@ class Host:
             require(len(params_json)<=65536,'RPC_REQUEST_LIMIT','Request too large')
             params=json.loads(params_json)
             result=self.app.rpc(Principal(principal,owner,wallet or self._wallet),method,params)
+            if self.app.private_transport is not None and method in {'getswapnetworkinfo','getswaphealth','getswapvalidationinfo','getswaprouteinfo'}:
+                result['private_recovery_offline']=self.private_recovery_offline
+                result['private_transport']=self.app.private_transport.info(self.app.peers)
+                result['private_migration']=self.app.private_transport.migration_preflight(self.journal)
             return json.dumps({'result':result},separators=(',',':'),allow_nan=False)
         except SwapError as e:return json.dumps({'error':e.as_dict()},separators=(',',':'))
         except (ValueError,KeyError,TypeError):return json.dumps({'error':{'code':'PARAMS','message':'Malformed request or local state'}})

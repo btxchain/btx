@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:custody-request:1",
+  "title": "BTX BCP/1 prepare request",
+  "description": "Actual 0.34.18 encoder fields. btxd reconstructs digests; coordinator checks current prevouts and raw outputs. Input artifact signatures are not accepted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "operation_id",
+    "idempotency_key",
+    "authorization_id",
+    "action",
+    "terms_id",
+    "package"
+  ],
+  "properties": {
+    "operation_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "authorization_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "action": {
+      "enum": [
+        "SIGN_NATIVE",
+        "RECOVER_NATIVE"
+      ]
+    },
+    "terms_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "format",
+        "version",
+        "profile",
+        "chain",
+        "network",
+        "sighash",
+        "unsigned_tx",
+        "inputs",
+        "change"
+      ],
+      "properties": {
+        "format": {
+          "const": "BTXPSBT"
+        },
+        "version": {
+          "const": 1
+        },
+        "profile": {
+          "const": "BTX_EXCHANGE_PROFILE_V1"
+        },
+        "chain": {
+          "const": "BTX"
+        },
+        "network": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "sighash": {
+          "const": "DEFAULT"
+        },
+        "unsigned_tx": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{2})+$",
+          "maxLength": 4000000
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "txid",
+              "vout",
+              "amount_atoms",
+              "scriptPubKey",
+              "pubkey",
+              "algo",
+              "digest",
+              "p2mr"
+            ],
+            "properties": {
+              "txid": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "vout": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "amount_atoms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2100000000000000
+              },
+              "scriptPubKey": {
+                "type": "string",
+                "pattern": "^5220[0-9a-f]{64}$"
+              },
+              "pubkey": {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{2})+$"
+              },
+              "algo": {
+                "enum": [
+                  "ML-DSA-44",
+                  "SLH-DSA-128s"
+                ]
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "p2mr": {
+                "type": "object",
+                "required": [
+                  "leaf_script",
+                  "control_block",
+                  "leaf_version"
+                ],
+                "properties": {
+                  "leaf_script": {
+                    "type": "string"
+                  },
+                  "control_block": {
+                    "type": "string"
+                  },
+                  "leaf_version": {
+                    "const": 194
+                  }
+                }
+              }
+            }
+          }
+        },
+        "change": {
+          "type": "array"
+        }
+      }
+    }
+  }
+}

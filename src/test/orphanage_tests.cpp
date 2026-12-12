@@ -662,4 +662,35 @@ BOOST_AUTO_TEST_CASE(shielded_v2_manifest_and_settlement_anchor_orphans)
     BOOST_CHECK(!orphanage.HaveTx(rebalance_tx->GetWitnessHash()));
     BOOST_CHECK(!orphanage.HaveTx(settlement_tx->GetWitnessHash()));
 }
+
+BOOST_AUTO_TEST_CASE(orphanage_memory_cap)
+{
+    FastRandomContext rng{true};
+    TxOrphanage orphanage;
+    const auto tx1 = MakeTransactionSpending({}, rng);
+    const auto tx2 = MakeTransactionSpending({}, rng);
+
+    // Weight and proof checks still decide acceptance. The memory ceiling is
+    // applied afterwards, the same way the count ceiling is.
+    BOOST_CHECK(orphanage.AddTx(tx1, 0));
+    BOOST_CHECK(orphanage.AddTx(tx2, 1));
+    const uint64_t used{orphanage.TotalOrphanMemory()};
+    BOOST_CHECK_GT(used, 0U);
+    BOOST_CHECK_LE(used, static_cast<uint64_t>(MAX_STANDARD_TX_WEIGHT));
+    orphanage.SanityCheck();
+
+    orphanage.LimitOrphans(/*max_orphans=*/10, rng);
+    BOOST_CHECK_EQUAL(orphanage.Size(), 2U);
+    BOOST_CHECK_LE(orphanage.TotalOrphanMemory(),
+                   static_cast<uint64_t>(10) * static_cast<uint64_t>(MAX_STANDARD_TX_WEIGHT));
+
+    orphanage.LimitOrphans(/*max_orphans=*/10, rng, /*max_memory=*/0);
+    BOOST_CHECK_EQUAL(orphanage.Size(), 0U);
+    BOOST_CHECK_EQUAL(orphanage.TotalOrphanMemory(), 0U);
+    orphanage.SanityCheck();
+
+    BOOST_CHECK(orphanage.AddTx(tx1, 0));
+    BOOST_CHECK_EQUAL(orphanage.Size(), 1U);
+    orphanage.SanityCheck();
+}
 BOOST_AUTO_TEST_SUITE_END()

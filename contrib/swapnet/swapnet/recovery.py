@@ -52,7 +52,8 @@ def export_bundle(journal,directory,passphrase,network):
 def restore_bundle(bundle,destination,passphrase,expected_network):
     source=Path(bundle);dest=Path(destination)
     require(source.is_file() and not source.is_symlink() and source.stat().st_size<=MAX_BUNDLE*2,'BACKUP_SOURCE','Invalid recovery bundle')
-    require(not dest.is_symlink() and (not dest.exists() or not any(dest.iterdir())),'RESTORE_NONEMPTY','Restore requires an empty, offline data directory')
+    require(not dest.is_symlink() and (not dest.exists() or (dest.is_dir() and not any(dest.iterdir()))),
+            'RESTORE_NONEMPTY','Restore requires an empty, offline directory; choose a new path or an empty directory')
     try:
         env=json.loads(source.read_bytes());require(set(env)=={'version','salt','nonce','ciphertext'} and env['version']==2,'BACKUP_VERSION','Unsupported recovery format')
         salt=bytes.fromhex(env['salt']);nonce=bytes.fromhex(env['nonce']);require(len(salt)==16 and len(nonce)==12,'BACKUP_FORMAT','Invalid encryption parameters')
@@ -83,5 +84,36 @@ def restore_bundle(bundle,destination,passphrase,expected_network):
                 journal.set_setting('restored_session:'+sid, True)
         finally:db.close()
         dest.mkdir(mode=0o700,exist_ok=True)
-        for name in decoded:atomic_private_write(dest/name,(stage/name).read_bytes())
+        require(not dest.is_symlink(),'VAULT_PATH','Restore destination symlink refused')
+        if os.name != 'nt':
+            existing = dest.stat()
+            require(existing.st_uid == os.getuid() and not existing.st_mode & 0o077,
+                    'VAULT_PERMISSIONS','Vault directory must be private')
+        published = {}
+        try:
+            for name in decoded:
+                data = (stage/name).read_bytes()
+                path = dest/name
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+                with os.fdopen(fd, 'wb') as output:
+                    published[path] = os.fstat(output.fileno())
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if os.name != 'nt':
+                parent_fd = os.open(dest, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
+        except OSError:
+            # No legitimate destination files are opened for writing. Only
+            # remove files belonging to this failed, offline restore attempt.
+            for path, created in published.items():
+                try:
+                    if os.path.samestat(path.lstat(), created):
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
     return {'restored':True,'network':expected_network,'native_wallet_backup_also_required':True}

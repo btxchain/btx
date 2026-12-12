@@ -22,6 +22,14 @@ bool WriteAtomic(const fs::path& final_path, const std::string& body, std::strin
             return false;
         }
         file << body;
+        // close() writes the buffered bytes; on a full disk only that fails.
+        file.close();
+        if (!file) {
+            std::error_code ignore;
+            fs::remove(tmp, ignore);
+            err = "WRITE";
+            return false;
+        }
     }
     std::error_code ec;
     fs::rename(tmp, final_path, ec);

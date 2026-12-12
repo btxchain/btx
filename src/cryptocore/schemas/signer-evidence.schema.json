@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/signer-evidence.schema.json",
+  "title": "BTX CryptoCore distinct signer provenance",
+  "description": "Hardware provenance remains separate from the software verifier evidence. Relying parties verify referenced device qualification independently.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "qualification_id",
+        "qualification_sha384",
+        "certificate",
+        "provider_name",
+        "provider_version",
+        "public_key_sha384",
+        "revocation_epoch",
+        "approved_service_reference"
+      ],
+      "properties": {
+        "kind": {
+          "const": "HSM"
+        },
+        "qualification_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "qualification_sha384": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "certificate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "provider_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "provider_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "public_key_sha384": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "revocation_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "approved_service_reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "provider_evidence"
+      ],
+      "properties": {
+        "kind": {
+          "const": "SOFTWARE"
+        },
+        "provider_evidence": {
+          "$ref": "provider-evidence.schema.json"
+        }
+      }
+    }
+  ]
+}

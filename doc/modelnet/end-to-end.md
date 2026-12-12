@@ -11,7 +11,8 @@ a first-run timer. BTX is **not** a remote inference marketplace.
 
 Host, search, retrieve, and local generate use the isolated helper
 (`btx-modeld`). Packaged `btxd` starts that helper when `-modelnet=1` (the
-default). Standalone: `contrib/modelnet/btx-model init`.
+default). For standalone use, [start the helper as shown in the researcher
+quickstart](researcher-quickstart.md) before running the client.
 CLI wrapper: [../../contrib/modelnet/btx-model](../../contrib/modelnet/btx-model)
 (people: stderr hints; agents: `--json`). `btx-modeld` can still be a
 supervised child. That child is separate from the swarm thread.
@@ -44,9 +45,18 @@ token from `btx-model link` / `share.copy_text`.
 
 ## 0. Doctor
 
+For the standalone helper started with `-modeldir=./modelnet-data`, open a
+second terminal at the repository root and select its socket. Use this
+terminal for the remaining standalone commands.
+
 ```bash
+export MODELD_SOCK=./modelnet-data/modeld.sock
 contrib/modelnet/btx-model doctor
-# or, with packaged btxd supervising the helper:
+```
+
+With packaged `btxd` supervising the helper, use `btx-cli`.
+
+```bash
 btx-cli getsetupstatus
 btx-cli checkmodelsetup
 ```
@@ -131,7 +141,7 @@ the model, not the card bytes). That folder is **not** a publisher follow.
 ```bash
 export BTX_MODEL_GENERATE="$PWD/contrib/modelnet/generate_local.py"
 # GGUF only, extra:
-# export BTX_LLAMA_CLI=/path/to/llama-cli
+# export BTX_LLAMA_CLI=/path/to/llama-completion
 # EXL3 only (not llama.cpp):
 # export BTX_EXL3_CLI=/path/to/exl3-generate
 # optional GPU hold (SafeTensors; not generate):

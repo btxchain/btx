@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/provider-evidence.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "approved",
+    "profile_id",
+    "provider_name",
+    "provider_version",
+    "certificate",
+    "self_test_passed",
+    "deployment_qualified"
+  ],
+  "properties": {
+    "approved": {
+      "type": "boolean"
+    },
+    "profile_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+    },
+    "provider_name": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "provider_version": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "library_version": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "certificate": {
+      "type": "string",
+      "maxLength": 16
+    },
+    "self_test_passed": {
+      "type": "boolean"
+    },
+    "deployment_qualified": {
+      "type": "boolean"
+    },
+    "qualification_id": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "module_sha256": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "config_sha256": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "operating_environment": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "build_binding": {
+      "$ref": "build-binding.schema.json"
+    },
+    "release_manifest_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "release_counter": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "qualified_services": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "$ref": "qualified-service.schema.json"
+      }
+    },
+    "provider_policy_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "deployment_qualified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "build_binding",
+          "release_manifest_sha384",
+          "release_counter",
+          "qualified_services",
+          "provider_policy_sha384"
+        ]
+      }
+    }
+  ]
+}

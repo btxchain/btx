@@ -2703,6 +2703,10 @@ target_link_libraries(test_btx
 )
 if(WITH_MODELNET)
   target_link_libraries(test_btx OpenSSL::SSL OpenSSL::Crypto)
+  if(APPLE)
+    # The Homebrew include path from libevent can expose a different OpenSSL.
+    target_include_directories(test_btx SYSTEM BEFORE PRIVATE "${OPENSSL_INCLUDE_DIR}")
+  endif()
 endif()
 if(UNIX AND NOT APPLE)
   if(TARGET bitcoin_wallet)

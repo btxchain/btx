@@ -67,6 +67,7 @@ import pathlib
 import platform
 import sys
 import time
+from enum import Enum, auto
 from typing import Optional
 
 
@@ -76,6 +77,14 @@ DEFAULT_SLEEP_SECS = 1.0
 DEFAULT_RPC_HOST = "127.0.0.1"
 DEFAULT_RPC_PORT = 19334
 DEFAULT_WALLET = "miner"
+RPC_IN_WARMUP = -28
+
+
+class BackendCheck(Enum):
+    READY = auto()
+    REFUSED = auto()
+    RELOAD_AUTH = auto()
+    WARMUP = auto()
 
 
 class RpcAuthError(RuntimeError):
@@ -142,8 +151,8 @@ def parse_btx_conf(conf_path: pathlib.Path) -> dict[str, str]:
 def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
     """
     Build an RpcConfig from CLI flags, falling back to btx.conf and then to
-    the cookie file inside datadir. Flags always win; this matches the
-    precedence ``btx-cli`` itself uses.
+    the cookie file inside datadir. An explicit cookie path takes priority
+    over configured credentials unless both credential flags are supplied.
     """
     conf_path = (
         pathlib.Path(args.conf)
@@ -162,6 +171,8 @@ def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
     cookie_path: Optional[pathlib.Path] = None
     if args.rpccookiefile:
         cookie_path = pathlib.Path(args.rpccookiefile)
+        if not (args.rpcuser and args.rpcpassword):
+            user = password = None
     elif (user is None or password is None) and args.datadir:
         candidate = pathlib.Path(args.datadir) / ".cookie"
         if candidate.is_file():
@@ -320,28 +331,42 @@ def backend_fallback_count(info: dict, backend: str) -> int:
     return 0
 
 
+def is_rpc_warmup(data: bytes) -> bool:
+    try:
+        reply = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    error = reply.get("error") if isinstance(reply, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return type(code) is int and code == RPC_IN_WARMUP
+
+
 def check_backend_requirement(
     conn: http.client.HTTPConnection,
     auth: str,
     req_id: int,
     args: argparse.Namespace,
     err_stream,
-) -> Optional[bool]:
+) -> BackendCheck:
     required = resolved_required_backend(args)
     if not required:
-        return True
+        return BackendCheck.READY
 
     status, data, payload = rpc_post(conn, auth, req_id, "getmininginfo", [])
     if status != 200:
         if status == 401:
             log(err_stream, "backend check auth failed (401), reloading rpc credentials")
-            return None
+            return BackendCheck.RELOAD_AUTH
+        # BTX's legacy JSON-RPC endpoint uses HTTP 500 for RPC_IN_WARMUP.
+        if status == 500 and is_rpc_warmup(data):
+            log(err_stream, "backend check waiting for daemon warmup")
+            return BackendCheck.WARMUP
         log(err_stream, f"backend check HTTP {status}: {data[:200]!r}")
-        return False
+        return BackendCheck.REFUSED
     err_obj = payload.get("error")
     if err_obj:
         log(err_stream, f"backend check rpc error: {err_obj}")
-        return False
+        return BackendCheck.REFUSED
 
     info = payload.get("result") or {}
     runtime = info.get("backend_runtime") or {}
@@ -356,7 +381,7 @@ def check_backend_requirement(
             f"required={required} active={active or 'missing'} "
             f"requested={requested} reason={reason}",
         )
-        return False
+        return BackendCheck.REFUSED
 
     fallback_count = backend_fallback_count(info, required)
     if fallback_count > args.max_backend_fallbacks:
@@ -366,8 +391,8 @@ def check_backend_requirement(
             f"required={required} fallbacks={fallback_count} "
             f"max={args.max_backend_fallbacks}",
         )
-        return False
-    return True
+        return BackendCheck.REFUSED
+    return BackendCheck.READY
 
 
 def main(argv: list[str]) -> int:
@@ -403,8 +428,11 @@ def main(argv: list[str]) -> int:
 
         try:
             if args.require_backend:
-                backend_ok = check_backend_requirement(conn, auth, req_id, args, err_stream)
-                if backend_ok is None:
+                backend = check_backend_requirement(conn, auth, req_id, args, err_stream)
+                if backend is BackendCheck.WARMUP:
+                    time.sleep(args.sleep)
+                    continue
+                if backend is BackendCheck.RELOAD_AUTH:
                     rpc = resolve_rpc_config(args)
                     auth = rpc.auth_header()
                     try:
@@ -414,7 +442,7 @@ def main(argv: list[str]) -> int:
                     conn = http.client.HTTPConnection(rpc.host, rpc.port, timeout=None)
                     time.sleep(args.sleep)
                     continue
-                if not backend_ok:
+                if backend is not BackendCheck.READY:
                     return 1
                 req_id += 1
 
@@ -464,7 +492,7 @@ def main(argv: list[str]) -> int:
             try:
                 rpc = resolve_rpc_config(args)
                 auth = rpc.auth_header()
-            except RpcAuthError as ce:
+            except (RpcAuthError, FileNotFoundError) as ce:
                 log(err_stream, f"rpc auth reload failed: {ce}")
 
         time.sleep(args.sleep)

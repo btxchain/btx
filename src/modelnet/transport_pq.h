@@ -6,12 +6,18 @@
 #define BITCOIN_MODELNET_TRANSPORT_PQ_H
 
 #include <modelnet/types.h>
+#ifdef BTX_WITH_CRYPTOCORE
+#include <btx/cryptocore/provider.hpp>
+#endif
 
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace modelnet {
+#ifdef BTX_WITH_CRYPTOCORE
+class Pq1ApprovedRuntime;
+#endif
 
 struct NegotiatedPq1 {
     std::string tls_version;
@@ -26,15 +32,30 @@ class Pq1Context {
     void* m_ctx{nullptr}; // SSL_CTX*
     std::string m_error;
     bool m_ready{false};
+#ifdef BTX_WITH_CRYPTOCORE
+    std::shared_ptr<btx::cryptocore::Provider> m_provider;
+    std::shared_ptr<Pq1ApprovedRuntime> m_runtime;
+#endif
 
 public:
     Pq1Context();
+#ifdef BTX_WITH_CRYPTOCORE
+    // Explicit provider injection; public default stays independently operable.
+    explicit Pq1Context(std::shared_ptr<btx::cryptocore::Provider> provider);
+    explicit Pq1Context(std::shared_ptr<Pq1ApprovedRuntime> runtime);
+#endif
     ~Pq1Context();
     Pq1Context(const Pq1Context&) = delete;
     Pq1Context& operator=(const Pq1Context&) = delete;
     bool Ready() const { return m_ready; }
     const std::string& Error() const { return m_error; }
     void* SslCtx() const { return m_ctx; }
+    bool EnrolledRuntime() const;
+    bool ApprovedProvider() const;
+    std::string CryptoProfile() const;
+    // Empty endpoint selects an authenticated inbound enrolled peer. Outbound
+    // callers supply the exact configured host:port, before any application I/O.
+    bool AuthorizeSession(void* ssl, const std::string& endpoint, std::string& err);
     bool LoadSelfSignedMlDsa(const std::string& cert_pem, const std::string& key_pem, std::string& err);
 };
 

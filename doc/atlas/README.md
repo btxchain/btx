@@ -5,3 +5,12 @@ AGENT_HANDOFF, BUILD, FEATURE_PARITY, ARCHITECTURE and SECURITY_ASSURANCE docume
 It is a source candidate. Qt retirement depends on full native/functional parity
 qualification, not on the existence of a new visual shell. Monetary consensus and
 native ModelNet remain unchanged by this additive source overlay.
+
+The Peer network page includes **MatMul synchronization**, derived from existing
+`getblockchaininfo` fields. Validation mode, connected/header heights and the
+signed frontier are shown separately. Stale-tip and out-of-chain frontier
+warnings remain visible even at 100% estimated verification. Remote bans and
+replay state are not inferred from these local observations. See
+[attestation availability and recovery](../attestation-refusal-recovery.md) for
+signer and mirror diagnostics and the #1302 correction. All recovery writes
+remain operator-reviewed native operations.

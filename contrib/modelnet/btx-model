@@ -272,7 +272,6 @@ def _die(msg: str, code: int = 1) -> None:
             },
             sys.stdout,
             indent=2,
-            ensure_ascii=False,
         )
         sys.stdout.write("\n")
     else:
@@ -297,6 +296,13 @@ def _resolve_path(path: str) -> str:
     return os.path.abspath(expanded)
 
 
+def _caller_path(path: str) -> str:
+    """Anchor a local operand without resolving symlinks or normalizing '..'."""
+    if not path or os.path.isabs(path):
+        return path
+    return os.path.join(os.getcwd(), path)
+
+
 def _is_forbidden_helper_socket(path: str) -> bool:
     resolved = _resolve_path(path).replace("\\", "/")
     return any(marker in resolved for marker in _FORBIDDEN_SOCKET_MARKERS)
@@ -316,7 +322,7 @@ def _parse_argv(argv: list[str]) -> tuple[str, str, list[str], bool]:
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("-h", "--help", "help"):
+        if a in ("-h", "--help"):
             JSON_MODE = json_mode
             return "", "help", [], False
         if a in ("--json",):
@@ -359,6 +365,8 @@ def _parse_argv(argv: list[str]) -> tuple[str, str, list[str], bool]:
     if not rest:
         _die("missing verb" if JSON_MODE else "missing verb\n" + USAGE, 2)
     verb = rest[0]
+    if verb == "help":
+        return "", "help", [], False
     if verb not in VERBS:
         _die(f"unknown verb {verb!r}" if JSON_MODE else f"unknown verb {verb!r}\n" + USAGE, 2)
     return socket_path, verb, rest[1:], used_default
@@ -642,7 +650,9 @@ def _share_token(source: str, where: str) -> str:
     """
     if source == "-":
         text = sys.stdin.read()
-    elif source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source:
+    elif _BTX_URI_PREFIX not in source and (
+        source.lower().endswith(_SHARE_FILE_SUFFIXES) or os.sep in source
+    ):
         if not os.path.isfile(_resolve_path(source)):
             _die(f"{where}: no such share card: {source}", 2)
         if not source.lower().endswith(_SHARE_FILE_SUFFIXES):
@@ -838,7 +848,8 @@ def _attach_first_run(result: Any) -> Any:
 
 
 def _print(result: Any, where: str = "") -> None:
-    json.dump(result, sys.stdout, indent=2, ensure_ascii=False, sort_keys=False)
+    # Escaped JSON retains Unicode values even on a restricted output stream.
+    json.dump(result, sys.stdout, indent=2, ensure_ascii=JSON_MODE, sort_keys=False)
     sys.stdout.write("\n")
     if JSON_MODE:
         return
@@ -925,11 +936,11 @@ def cmd_host(sock: str, args: list[str]) -> None:
                 "(no hash of the card, no import-as-weights)",
                 file=sys.stderr,
             )
-        target = path if os.path.isfile(_resolve_path(path)) else token
+        target = _caller_path(os.path.expanduser(path)) if os.path.isfile(_resolve_path(path)) else token
         _print(rpc(sock, "getmodel", [target, "FREE_ONLY"], timeout=GET_TIMEOUT_S), "getmodel")
         return
     _refuse_unsafe_path(path)
-    params: list[Any] = [path]
+    params: list[Any] = [_caller_path(path)]
     if len(args) > 1:
         opts = _loads_maybe(args[1])
         if not isinstance(opts, dict):
@@ -959,13 +970,20 @@ def cmd_generate(sock: str, args: list[str]) -> None:
     opts: dict[str, Any] = {"max_new_tokens": 32}
     rest = args[1:]
     if rest and not rest[0].startswith("--"):
-        maybe = _loads_maybe(rest[0])
-        if isinstance(maybe, dict):
-            opts.update(maybe)
-            rest = rest[1:]
+        operand = rest[0]
+        stripped = operand.strip()
+        options = None
+        if stripped.startswith("{"):
+            try:
+                options = json.loads(stripped)
+            except json.JSONDecodeError:
+                # A positional prompt can start with a literal brace.
+                pass
+        if isinstance(options, dict):
+            opts.update(options)
         else:
-            opts["prompt"] = rest[0]
-            rest = rest[1:]
+            opts["prompt"] = operand
+        rest = rest[1:]
     i = 0
     while i < len(rest):
         if rest[i] == "--max-new-tokens" and i + 1 < len(rest):
@@ -993,7 +1011,7 @@ def cmd_preview(sock: str, args: list[str]) -> None:
         _die("preview requires a filesystem path", 2)
     path = args[0]
     _refuse_unsafe_path(path)
-    _print(rpc(sock, "previewmodelimport", [path]), "previewmodelimport")
+    _print(rpc(sock, "previewmodelimport", [_caller_path(path)]), "previewmodelimport")
 
 
 # LM Studio / Hugging Face catalog filters, named on the CLI. The RPC already
@@ -1026,7 +1044,26 @@ def _search_size_bytes(card: dict[str, Any]) -> int | None:
     return _first_int(card.get("size_bytes"), nested.get("size_bytes"), entry_model.get("size_bytes"))
 
 
-def _filter_fits(sock: str, result: Any) -> Any:
+def _bound_local_fit_query(query: dict[str, Any], doctor: Any) -> None:
+    remaining = _as_int(doctor.get("remaining_bytes")) if isinstance(doctor, dict) else None
+    if remaining is None or not 0 < remaining < (1 << 63):
+        return
+    # Use the same object as the helper, including its legacy "filter" spelling.
+    key = "filters"
+    if not isinstance(query.get(key), dict) and (
+        isinstance(query.get("filter"), dict) or ("filters" not in query and "format" in query)
+    ):
+        key = "filter"
+    existing = query.get(key)
+    filters = dict(existing) if isinstance(existing, dict) else {}
+    maximum = filters.get("max_size_bytes", -1)
+    if type(maximum) is not int or not -(1 << 63) <= maximum < (1 << 63):
+        return  # Leave malformed caller filters for the helper to reject.
+    filters["max_size_bytes"] = remaining if maximum < 0 else min(remaining, maximum)
+    query[key] = filters
+
+
+def _filter_fits(result: Any, doctor: Any) -> Any:
     """LM Studio "fits my machine", read-only and local.
 
     A hit fits when its signed `size_bytes` is <= `checkmodelsetup.remaining_bytes`
@@ -1036,7 +1073,6 @@ def _filter_fits(sock: str, result: Any) -> Any:
     """
     if not isinstance(result, dict) or not isinstance(result.get("results"), list):
         return result
-    doctor, _err = _try_rpc(sock, "checkmodelsetup", [])
     remaining = _as_int(doctor.get("remaining_bytes")) if isinstance(doctor, dict) else None
     quota = _as_int(doctor.get("quota")) if isinstance(doctor, dict) else None
     kept: list[Any] = []
@@ -1148,21 +1184,46 @@ def cmd_search(sock: str, args: list[str]) -> None:
         query["limit"] = limit
     if text:
         query.setdefault("text", text)
+    local_fits = fits and isinstance(query["scope"], str) and query["scope"].lower() == "local"
+    doctor = None
+    if local_fits:
+        doctor, _err = _try_rpc(sock, "checkmodelsetup", [])
+        # Apply the capacity bound before the helper advances or truncates a page.
+        _bound_local_fit_query(query, doctor)
     result = rpc(sock, "searchmodels", [query])
-    if fits:
-        result = _filter_fits(sock, result)
+    if fits and isinstance(result, dict) and isinstance(result.get("results"), list):
+        if not local_fits:
+            doctor, _err = _try_rpc(sock, "checkmodelsetup", [])
+        result = _filter_fits(result, doctor)
     _print(result, "searchmodels")
+
+
+def _caller_share_card(ref: str) -> str:
+    # A caller-local .btx card needs an absolute path for the helper to open it.
+    # Only probe for the share marker. The helper still parses the card.
+    if (
+        ref.lower().endswith(".btx")
+        and not os.path.isabs(ref)
+        and not _first_btx_token(ref)
+        and os.path.isfile(ref)
+    ):
+        try:
+            with open(ref, "rb") as card:
+                if _BTX_URI_PREFIX.encode("ascii") in card.read(MAX_SHARE_FILE_BYTES):
+                    return _caller_path(ref)
+        except OSError:
+            pass
+    return ref
 
 
 def cmd_get(sock: str, args: list[str]) -> None:
     if not args:
         _die("get requires a btx:// URI or model id", 2)
-    uri = args[0]
     mode: Any = "FREE_ONLY"
     if len(args) > 1:
         mode = _loads_maybe(args[1])
         _refuse_spend_options(mode, "get")
-    _print(rpc(sock, "getmodel", [uri, mode], timeout=GET_TIMEOUT_S), "getmodel")
+    _print(rpc(sock, "getmodel", [_caller_share_card(args[0]), mode], timeout=GET_TIMEOUT_S), "getmodel")
 
 
 def cmd_share(sock: str, args: list[str]) -> None:
@@ -1189,7 +1250,7 @@ def cmd_pull(sock: str, args: list[str]) -> None:
         mode = "FREE_ONLY"
     # Helper ResolveUserId accepts alias or URI. Client-side resolve is only a
     # fallback when this helper still wants a canonical id.
-    result, err = _try_rpc(sock, "getmodel", [ref, mode], timeout=GET_TIMEOUT_S)
+    result, err = _try_rpc(sock, "getmodel", [_caller_share_card(ref), mode], timeout=GET_TIMEOUT_S)
     if result is not None:
         _print(result, "getmodel")
         return
@@ -1644,15 +1705,16 @@ def cmd_link(sock: str, args: list[str]) -> None:
             out_path = a.split("=", 1)[1]
             i += 1
             continue
-        if a.startswith("-"):
+        if a.startswith("-") and a != "-":
             _die(f"link: unknown argument {a!r}", 2)
         # Documented form: `link NAME ./name.btx`
         if out_path:
             _die(f"link: unexpected extra path {a!r}", 2)
         out_path = a
         i += 1
+    to_stdout = to_stdout or out_path == "-"
     variants: list[list[Any]] = []
-    if out_path:
+    if out_path and not to_stdout:
         # `exportmodellink ID PATH`: the path is a plain string parameter.
         variants.append([ref, out_path])
     variants.append([ref])
@@ -1674,9 +1736,6 @@ def cmd_link(sock: str, args: list[str]) -> None:
         return
     if not out_path:
         out_path = _safe_filename(str(doc.get("name") or doc.get("model_id") or "model")) + ".btx"
-    if out_path == "-":
-        _print(doc, "exportmodellink")
-        return
     resolved_path = _resolve_path(out_path)
     if os.path.exists(resolved_path) and not force:
         _die(f"link: {out_path} exists; pass --force to overwrite (or --stdout)")
@@ -1841,7 +1900,7 @@ def cmd_bounty_draft(sock: str, args: list[str]) -> None:
 def cmd_watch_scan(sock: str, args: list[str]) -> None:
     params: list[Any] = []
     if args:
-        params = [args[0]]
+        params = [_caller_path(args[0])]
     _print(rpc(sock, "scanmodelwatch", params), "scanmodelwatch")
 
 
@@ -2678,7 +2737,7 @@ def cmd_package(sock: str, args: list[str]) -> None:
         target = args[1]
         expanded = os.path.expanduser(target)
         if os.path.exists(expanded) or target.lower().endswith(".btx"):
-            result = _rpc_dev(sock, "inspectbtxpackage", [[{"path": expanded}]])
+            result = _rpc_dev(sock, "inspectbtxpackage", [[{"path": _caller_path(expanded)}]])
         else:
             result = _rpc_dev(sock, "inspectbtxpackage", [[{"hex": target}]])
         method = "inspectbtxpackage"

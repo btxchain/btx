@@ -639,6 +639,7 @@ int RunCapabilityDaemon(const fs::path& modeldir, fs::path socket, std::atomic<b
     if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(fd, 16) != 0) {
         return 2;
     }
+    // Read-only relative to import recovery: do not sweep staging or replay the journal.
     ModelCatalog cat(modeldir, 1 << 20);
     pollfd pfd{};
     pfd.fd = fd;

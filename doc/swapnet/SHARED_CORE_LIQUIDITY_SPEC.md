@@ -69,7 +69,17 @@ A preview binds pricing and authorization, not a promise that negotiated HTLC de
 
 ## 7. Maker policies and admission
 
-Makers can set fee-aware minimum sizes, an inventory floor, target inventory, a capped rational inventory skew/spread and per-requester outstanding quote limits. These are owner policies. No advertisements set them.
+This section specifies the required maker policy behavior. At release-0.34.18,
+the earlier liquidity layer implements these controls, but the native public
+market does not connect them to its RFQ admission or expose the maker policy
+RPCs. Native quote expiry and a global quote limit do not enforce per-requester
+limits or an inventory floor. See [issue #1277](https://github.com/btxchain/btx/issues/1277)
+and [the implementation distinction](LIQUIDITY_CONTROLS.md#earlier-liquidity-api)
+before operating a native maker.
+
+The required controls let makers set fee-aware minimum sizes, an inventory floor,
+target inventory, a capped rational inventory skew/spread and per-requester
+outstanding quote limits. These are owner policies. No advertisements set them.
 
 An inventory-heavy maker may pay more of its outgoing asset; an inventory-light maker may pay less. The signed quote freezes the resulting price. A later inventory observation does not retroactively reprice it. The issued-quote ledger and current strategy digest must validate a dynamic quote at acceptance. A changed owner strategy can refuse an old unfunded offer; already funded recovery remains unchanged.
 

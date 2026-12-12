@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "native_executable": "/opt/btx-cryptocore-bootstrap/bin/btx-cryptocore-tool",
+  "native_manifest": "/etc/btx-cryptocore/bootstrap-provider.json",
+  "staging_root": "/opt/btx-cryptocore/releases/QUALIFIED_RELEASE_ID",
+  "release_envelope_file": "/etc/btx-cryptocore/releases/QUALIFIED_RELEASE_ID.json",
+  "acceptance_file": "/var/lib/btx-cryptocore-release/gateway-accepted.json",
+  "entrypoint_file": "/opt/btx-cryptocore/releases/QUALIFIED_RELEASE_ID/entrypoints/gateway.json",
+  "candidate_provider_manifest": "/etc/btx-cryptocore/gateway.json"
+}

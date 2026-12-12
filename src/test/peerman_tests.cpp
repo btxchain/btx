@@ -34,6 +34,7 @@
 #include <test/util/net.h>
 #include <test/util/setup_common.h>
 #include <util/readwritefile.h>
+#include <util/time.h>
 #include <validation.h>
 
 extern "C" {
@@ -2342,6 +2343,54 @@ BOOST_AUTO_TEST_CASE(getdata_unknown_block_sends_notfound)
     peer.fPauseSend = false;
     (void)connman.ProcessMessagesOnce(peer);
     BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
+}
+
+BOOST_AUTO_TEST_CASE(getdata_unknown_type_does_not_stall_queue)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    ConnmanTestMsg& connman{static_cast<ConnmanTestMsg&>(*m_node.connman)};
+    PeerManager& peerman{*Assert(m_node.peerman)};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    CNode peer{/*id=*/91018, /*sock=*/nullptr, CAddress{},
+               /*nKeyedNetGroupIn=*/0, /*nLocalHostNonceIn=*/0,
+               CAddress{}, /*addrNameIn=*/"unknown-getdata-peer",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false, /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        PeerManager& peerman;
+        ConnmanTestMsg& connman;
+        CNode& peer;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(peer);
+            connman.RemoveTestNode(peer);
+        }
+    } finalize{peerman, connman, peer};
+
+    // Two unknown types, then a block we do not have. The unknowns must be
+    // skipped in the same pass so the block is answered and a later PING is
+    // still read.
+    std::vector<CInv> inv{
+        {7u, uint256::ONE},
+        {9u, uint256::ONE},
+        {MSG_BLOCK | MSG_WITNESS_FLAG, uint256::ONE},
+    };
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::GETDATA, inv)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::NOTFOUND));
+
+    connman.FlushSendBuffer(peer);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::PING, uint64_t{1})));
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(HasQueuedMessageType(peer, NetMsgType::PONG));
 }
 
 BOOST_AUTO_TEST_CASE(catchup_requests_only_lowest_hole_and_fails_over_silent_peer)
@@ -9034,6 +9083,325 @@ BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
     observer.fPauseSend = false;
     (void)connman.ProcessMessagesOnce(observer);
     BOOST_CHECK(HasQueuedMessageType(observer, NetMsgType::MMATTEST));
+}
+
+enum class GetMmAttestPolicyScenario {
+    PendingPolling,
+    PendingPollingClockRollback,
+    PendingFlood,
+    UnknownFlood,
+    NotServingFlood,
+    FailedDebt,
+    PreActivation,
+    ServeReset,
+    InboundDoesNotRefill,
+};
+
+// Exercise the real wire handlers and BanMan, not a copy of refusal policy.
+// A synthetic HAVE_DATA bit below selects the held-body branch without
+// invoking a GPU: GETMMATTEST never reads that pending body from disk.
+static void CheckGetMmAttestRefusalPolicy(
+    node::NodeContext& node, GetMmAttestPolicyScenario scenario,
+    ServiceFlags role = NODE_NONE)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    struct RestoreTestClocks {
+        const std::chrono::seconds wall{GetMockTime()};
+        RestoreTestClocks()
+        {
+            MockableSteadyClock::SetMockTime(MockableSteadyClock::INITIAL_MOCK_TIME);
+        }
+        ~RestoreTestClocks()
+        {
+            SetMockTime(wall);
+            MockableSteadyClock::ClearMockTime();
+        }
+    } restore_clocks;
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(node);
+    CKey signer;
+    signer.MakeNewKey(/*fCompressed=*/true);
+    matmul::trusted::StoreConfig config;
+    config.chain_id = uint256::FromHex(std::string(64, '1')).value();
+    config.replay_authority_context =
+        uint256::FromHex(std::string(64, '2')).value();
+    config.trusted_signers = {signer.GetPubKey()};
+    config.threshold = 1;
+    config.local_signer = signer;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/false,
+        /*serve=*/scenario != GetMmAttestPolicyScenario::NotServingFlood,
+        std::chrono::milliseconds{50}, error));
+    struct ResetSigner {
+        ~ResetSigner() { node::matmul_trusted::ResetForTest(); }
+    } reset_signer;
+
+    auto& connman{static_cast<ConnmanTestMsg&>(*node.connman)};
+    PeerManager& peerman{*node.peerman};
+    ChainstateManager& chainman{*node.chainman};
+    Consensus::Params& consensus{
+        const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    const CBlockIndex* tip{WITH_LOCK(cs_main, return chainman.ActiveTip())};
+    BOOST_REQUIRE(tip != nullptr);
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+    ActivateRcAtTip(consensus, *tip);
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+    // The shared fixture retains failed unconnected headers between calls.
+    // Give each scenario/role a distinct child, so the four-role regression
+    // cannot accidentally re-submit the prior role's neutralized header.
+    const int64_t role_offset{role == NODE_MATMUL_TRUSTED_MIRROR ? 1 :
+                              role == NODE_MATMUL_ATTESTATION_ARCHIVE ? 2 :
+                              role == NODE_MATMUL_CONSENSUS ? 3 : 0};
+    const int64_t extra_time{10 + 4 * static_cast<int64_t>(scenario) + role_offset};
+    CBlock child{MineTipChild(node, *tip, extra_time)};
+    const uint256 child_hash{child.GetHash()};
+    BlockValidationState header_state;
+    BOOST_REQUIRE_MESSAGE(chainman.ProcessNewBlockHeaders(
+        {{child.GetBlockHeader()}}, /*min_pow_checked=*/true, header_state),
+        header_state.ToString());
+    CBlockIndex* index{WITH_LOCK(cs_main,
+        return chainman.m_blockman.LookupBlockIndex(child_hash))};
+    BOOST_REQUIRE(index != nullptr);
+    const auto original_status{index->nStatus};
+    BOOST_REQUIRE(!(original_status & BLOCK_FAILED_MASK));
+    BOOST_REQUIRE(!(original_status & BLOCK_EXACT_REPLAY_VERIFIED));
+    BOOST_REQUIRE(!chainman.ActiveChain().Contains(index));
+    struct RestoreIndex {
+        ChainstateManager& chainman;
+        CBlockIndex& index;
+        uint32_t status;
+        ~RestoreIndex()
+        {
+            LOCK(cs_main);
+            index.nStatus = status;
+            NeutralizeUnconnectedHeaders(chainman);
+        }
+    } restore_index{chainman, *index, original_status};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | role)};
+    CNode requester{/*id=*/1302, /*sock=*/nullptr,
+                    CAddress{PeermanPublicService(), NODE_NETWORK},
+                    /*nKeyedNetGroupIn=*/0x1302, /*nLocalHostNonceIn=*/0,
+                    CAddress{}, /*addrNameIn=*/"attestation-policy-requester",
+                    ConnectionType::INBOUND, /*inbound_onion=*/false,
+                    /*network_key=*/0};
+    BOOST_REQUIRE(!requester.addr.IsLocal());
+    BOOST_REQUIRE(!requester.HasPermission(NetPermissionFlags::NoBan));
+    connman.Handshake(requester, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(requester);
+    connman.FlushSendBuffer(requester);
+    struct FinalizeRequester {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        BanMan& banman;
+        CNode& peer;
+        ~FinalizeRequester()
+        {
+            peerman.FinalizeNode(peer);
+            connman.RemoveTestNode(peer);
+            banman.Unban(peer.addr);
+        }
+    } finalize{connman, peerman, *node.banman, requester};
+    const auto advance = [](std::chrono::seconds interval) {
+        SetMockTime(GetTime<std::chrono::seconds>() + interval);
+        MockableSteadyClock::SetMockTime(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                MockableSteadyClock::now().time_since_epoch()) + interval);
+    };
+    int request_number{0};
+    const auto ask = [&](const uint256& hash) {
+        connman.FlushSendBuffer(requester);
+        requester.fPauseSend = false;
+        // Alternating encodings must spend the same ingress allowance.
+        const char* command{request_number++ % 2 == 0
+                                ? NetMsgType::GETMMATTEST
+                                : NetMsgType::GETMMATPQ};
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            requester, NetMsg::Make(command, hash)));
+        requester.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(requester);
+    };
+    const auto no_answer = [&] {
+        BOOST_CHECK(!HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+        BOOST_CHECK(!HasQueuedMessageType(requester, NetMsgType::MMATTESTPQ));
+    };
+    const auto connected = [&] {
+        BOOST_REQUIRE(!requester.fDisconnect);
+        BOOST_REQUIRE(!node.banman->IsBanned(requester.addr));
+    };
+    const auto mark_failed = [&](bool failed) {
+        LOCK(cs_main);
+        index->nStatus = original_status | BLOCK_HAVE_DATA |
+                         (failed ? uint32_t{BLOCK_FAILED_VALID} : uint32_t{0});
+    };
+    constexpr int strikes{node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER};
+    const int burst{static_cast<int>(node::matmul_trusted::GETMMATTEST_INGRESS_BURST)};
+
+    if (scenario == GetMmAttestPolicyScenario::PendingPolling ||
+        scenario == GetMmAttestPolicyScenario::PendingPollingClockRollback) {
+        // Simulate 13 hours of one request/minute through header-only, held-
+        // body, and exact-but-not-connected states. None authorizes a new
+        // signature. No success or inbound push clears debt.
+        for (int i = 0; i < 13 * 60; ++i) {
+            WITH_LOCK(cs_main, index->nStatus = original_status |
+                (i % 3 != 0 ? uint32_t{BLOCK_HAVE_DATA} : uint32_t{0}) |
+                (i % 3 == 2 ? uint32_t{BLOCK_EXACT_REPLAY_VERIFIED} : uint32_t{0}));
+            advance(std::chrono::seconds{60});
+            if (scenario == GetMmAttestPolicyScenario::PendingPollingClockRollback &&
+                i == burst - 1) {
+                // A two-hour wall-clock correction must not freeze ingress
+                // refills: continued normal polls use steady elapsed time.
+                SetMockTime(GetTime<std::chrono::seconds>() - std::chrono::hours{2});
+            }
+            ask(child_hash);
+            no_answer();
+            connected();
+        }
+        return;
+    }
+
+    if (scenario == GetMmAttestPolicyScenario::PendingFlood ||
+        scenario == GetMmAttestPolicyScenario::UnknownFlood ||
+        scenario == GetMmAttestPolicyScenario::NotServingFlood) {
+        mark_failed(false);
+        const uint256 hash{scenario == GetMmAttestPolicyScenario::UnknownFlood
+                               ? uint256::FromHex(std::string(64, '7')).value()
+                               : child_hash};
+        // Frozen mock time: one shared ingress burst, then exactly 32 misses.
+        for (int i = 0; i < burst + strikes; ++i) {
+            ask(hash);
+            no_answer();
+            if (i + 1 < burst + strikes) connected();
+        }
+    } else if (scenario == GetMmAttestPolicyScenario::PreActivation) {
+        consensus.nMatMulRCHeight = index->nHeight + 1;
+        BOOST_REQUIRE(!consensus.IsMatMulTrustedReplayAttestationActive(index->nHeight));
+        for (int i = 0; i < strikes; ++i) {
+            advance(std::chrono::seconds{60});
+            ask(child_hash);
+            no_answer();
+            if (i + 1 < strikes) connected();
+        }
+    } else if (scenario == GetMmAttestPolicyScenario::FailedDebt ||
+               scenario == GetMmAttestPolicyScenario::ServeReset) {
+        mark_failed(true);
+        for (int i = 0; i < strikes - 1; ++i) {
+            advance(std::chrono::seconds{60});
+            ask(child_hash);
+            connected();
+        }
+        mark_failed(false);
+        advance(std::chrono::seconds{60});
+        ask(child_hash);
+        no_answer();
+        connected();
+        if (scenario == GetMmAttestPolicyScenario::ServeReset) {
+            const uint256 tip_hash{tip->GetBlockHash()};
+            BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(tip_hash, tip->nHeight) ==
+                          matmul::trusted::AddResult::Accepted);
+            advance(std::chrono::seconds{60});
+            ask(tip_hash);
+            BOOST_REQUIRE(HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+            connected();
+            mark_failed(true);
+            for (int i = 0; i < strikes - 1; ++i) {
+                advance(std::chrono::seconds{60});
+                ask(child_hash);
+                connected();
+            }
+        }
+        // Pending did not erase the 31 real strikes; a successful serve did.
+        mark_failed(true);
+        advance(std::chrono::seconds{60});
+        ask(child_hash);
+        no_answer();
+    } else if (scenario == GetMmAttestPolicyScenario::InboundDoesNotRefill) {
+        const uint256 unknown{uint256::FromHex(std::string(64, '7')).value()};
+        for (int i = 0; i < burst; ++i) {
+            ask(unknown);
+            no_answer();
+            connected();
+        }
+        matmul::trusted::ExactReplayAttestation produced;
+        BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(
+            tip->GetBlockHash(), tip->nHeight, &produced) ==
+            matmul::trusted::AddResult::Accepted);
+        const std::vector<matmul::trusted::ExactReplayAttestation> push{produced};
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            requester, NetMsg::Make(NetMsgType::MMATTEST, push)));
+        requester.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(requester);
+        connman.FlushSendBuffer(requester);
+        // The valid inbound message can reset the legacy strike counter but
+        // cannot replenish request admission or produce an extra answer.
+        ask(tip->GetBlockHash());
+        no_answer();
+        connected();
+        advance(std::chrono::seconds{1});
+        ask(tip->GetBlockHash());
+        BOOST_REQUIRE(HasQueuedMessageType(requester, NetMsgType::MMATTEST));
+        connected();
+        return;
+    }
+    BOOST_CHECK(requester.fDisconnect);
+    BOOST_REQUIRE(node.banman->IsBanned(requester.addr));
+    banmap_t bans;
+    node.banman->GetBanned(bans);
+    BOOST_REQUIRE(!bans.empty());
+    const int64_t remaining{bans.begin()->second.nBanUntil - GetTime()};
+    BOOST_CHECK_GE(remaining, DEFAULT_MISBEHAVING_BANTIME - 5);
+    BOOST_CHECK_LE(remaining, DEFAULT_MISBEHAVING_BANTIME);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_validation_polling_all_peer_roles)
+{
+    for (const auto role : {NODE_NONE, NODE_MATMUL_TRUSTED_MIRROR,
+                           NODE_MATMUL_ATTESTATION_ARCHIVE, NODE_MATMUL_CONSENSUS}) {
+        CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingPolling, role);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_polls_survive_wall_clock_rollback)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingPollingClockRollback);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PendingFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_unknown_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::UnknownFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_not_serving_probe_flood_is_banned)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::NotServingFlood);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pending_preserves_failed_block_strikes)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::FailedDebt);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_pre_activation_refusal_still_penalized)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::PreActivation);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_successful_serve_resets_strikes)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::ServeReset);
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_inbound_attestation_does_not_refill_ingress)
+{
+    CheckGetMmAttestRefusalPolicy(m_node, GetMmAttestPolicyScenario::InboundDoesNotRefill);
 }
 
 // Lost twin race with both bodies already HAVE_DATA: FindLowestMissingBody
@@ -16327,6 +16695,207 @@ BOOST_AUTO_TEST_CASE(dropped_deep_holes_stay_fetch_suppressed_across_tip_moves)
     BOOST_CHECK_MESSAGE(after_back == expected_released,
                         "after the tip moved back, released:" << describe(after_back)
                             << "; expected:" << describe(expected_released));
+}
+
+
+// A loose tx payload that cannot be accepted must not be decoded. Each case
+// appends one trailing byte: a decoded payload then trips the trailing-data
+// check and the inbound peer is disconnected, an undecoded one is ignored.
+static std::vector<unsigned char> LooseTxWithTrailingByte(size_t witness_item_bytes)
+{
+    CMutableTransaction mtx;
+    mtx.version = 2;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    mtx.vin[0].scriptWitness.stack.emplace_back(witness_item_bytes, 0x00);
+    mtx.vout.emplace_back(0, CScript{});
+    DataStream ss;
+    ss << TX_WITH_WITNESS(mtx);
+    std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+    out.push_back(0x00);
+    return out;
+}
+
+static bool LooseTxDisconnects(node::NodeContext& node, NodeId id, ServiceFlags their_services,
+                               const std::vector<std::vector<unsigned char>>& payloads)
+{
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*node.connman);
+    PeerManager& peerman = *node.peerman;
+    CNode peer{id,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1600007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/uint64_t(0x1600 + id),
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"loose-tx-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags ours{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, their_services, ours,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    for (const auto& payload : payloads) {
+        if (peer.fDisconnect) break;
+        CSerializedNetMsg msg;
+        msg.m_type = NetMsgType::TX;
+        msg.data = payload;
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+    }
+    const bool disconnected{peer.fDisconnect};
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+    return disconnected;
+}
+
+BOOST_AUTO_TEST_CASE(oversized_loose_tx_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    BOOST_REQUIRE(m_node.mempool->m_opts.require_standard);
+    const ServiceFlags plain{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    const ServiceFlags shielded{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_SHIELDED)};
+    const size_t standard{static_cast<size_t>(MAX_STANDARD_TX_WEIGHT)};
+    const size_t shielded_max{Params().GetConsensus().nMaxShieldedTxSize};
+
+    // A small payload is still decoded.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 820, plain, {LooseTxWithTrailingByte(1000)}));
+    // Over the standard weight from a peer without shielded relay: ignored.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 821, plain, {LooseTxWithTrailingByte(standard + 1000)}));
+    // A shielded relay peer may send a larger payload, up to the shielded cap.
+    BOOST_CHECK(LooseTxDisconnects(m_node, 822, shielded, {LooseTxWithTrailingByte(2 * standard)}));
+    // Over the shielded cap: ignored even from a shielded relay peer.
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 823, shielded, {LooseTxWithTrailingByte(shielded_max + 1000)}));
+
+    // Payloads over the standard weight spend the shielded relay budget before
+    // they are decoded. With the clock held, the burst of one full protocol
+    // message lets seven 2.1 MB payloads through and refuses the eighth.
+    std::vector<std::vector<unsigned char>> burst(7, LooseTxWithTrailingByte(2 * standard - 300'000));
+    for (auto& p : burst) p.pop_back(); // decodable: rejected by policy, not misbehaving
+    burst.push_back(LooseTxWithTrailingByte(2 * standard - 300'000));
+    BOOST_CHECK(!LooseTxDisconnects(m_node, 824, shielded, burst));
+
+    // Without standardness the payload is decoded as before.
+    m_node.mempool->m_opts.require_standard = false;
+    const bool nonstd_decoded{LooseTxDisconnects(m_node, 825, plain, {LooseTxWithTrailingByte(standard + 1000)})};
+    m_node.mempool->m_opts.require_standard = true;
+    BOOST_CHECK(nonstd_decoded);
+}
+
+
+// An addr or addrv2 message announcing more than MAX_ADDR_TO_SEND entries is
+// rejected from its count, before the entries are decoded. The messages below
+// announce their count but carry only a few bytes, so a decoded message ends
+// in a deserialization error while an undecoded one is rejected by its count.
+BOOST_AUTO_TEST_CASE(oversized_addr_count_is_checked_before_decoding)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    const auto disconnects{[&](NodeId id, const std::string& type, std::vector<unsigned char> payload) {
+        CNode peer{id,
+                   /*sock=*/nullptr,
+                   CAddress{PeermanTestService(0x1700007f + (uint32_t(id & 0xff) << 24)), NODE_NETWORK},
+                   /*nKeyedNetGroupIn=*/uint64_t(0x1700 + id),
+                   /*nLocalHostNonceIn=*/0,
+                   CAddress{},
+                   /*addrNameIn=*/"addr-sender",
+                   ConnectionType::INBOUND,
+                   /*inbound_onion=*/false,
+                   /*network_key=*/0};
+        const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+        connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                          PROTOCOL_VERSION, /*relay_txs=*/true);
+        connman.AddTestNode(peer);
+        connman.FlushSendBuffer(peer);
+        CSerializedNetMsg msg;
+        msg.m_type = type;
+        msg.data = std::move(payload);
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        const bool disconnected{peer.fDisconnect};
+        peerman.FinalizeNode(peer);
+        connman.RemoveTestNode(peer);
+        return disconnected;
+    }};
+    const auto truncated{[](uint64_t count) {
+        DataStream ss;
+        WriteCompactSize(ss, count);
+        std::vector<unsigned char> out(UCharCast(ss.data()), UCharCast(ss.data()) + ss.size());
+        out.insert(out.end(), 8, 0x00);
+        return out;
+    }};
+    const uint64_t max_addr{1000}; // MAX_ADDR_TO_SEND in net_processing.cpp
+    {
+        ASSERT_DEBUG_LOG("addrv2 message size = 1001");
+        BOOST_CHECK(disconnects(830, NetMsgType::ADDRV2, truncated(max_addr + 1)));
+    }
+    {
+        ASSERT_DEBUG_LOG("addr message size = 1001");
+        BOOST_CHECK(disconnects(831, NetMsgType::ADDR, truncated(max_addr + 1)));
+    }
+    // A count within the limit is decoded as before.
+    {
+        ASSERT_DEBUG_LOG("deserialization error while parsing addrv2");
+        BOOST_CHECK(disconnects(832, NetMsgType::ADDRV2, truncated(max_addr)));
+    }
+}
+
+// A blocktxn for a block that has no request in flight from this peer is
+// ignored without being decoded. The trailing byte makes a decoded message
+// trip the trailing-data check and disconnect the inbound peer.
+BOOST_AUTO_TEST_CASE(unexpected_blocktxn_is_not_decoded)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    CNode peer{/*id=*/840,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x1800007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x18,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"blocktxn-sender",
+               ConnectionType::INBOUND,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS)};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    BlockTransactions resp;
+    resp.blockhash = uint256::ONE;
+    CSerializedNetMsg msg{NetMsg::Make(NetMsgType::BLOCKTXN, resp)};
+    msg.data.push_back(0x00);
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(!peer.fDisconnect);
+    peerman.FinalizeNode(peer);
+    connman.RemoveTestNode(peer);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_relay_verify_budget_is_one_per_second)
+{
+    // The byte budget is not a CPU budget. Relay may start one full shielded
+    // proof check, then no another until a second has elapsed. A later second
+    // refills a single slot. Block validation does not use this bucket.
+    ShieldedRelayVerifyBucket bucket;
+    const std::chrono::microseconds start{1'000'000};
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::microseconds{500'000}));
+    BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
+    BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

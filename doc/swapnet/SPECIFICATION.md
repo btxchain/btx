@@ -4,7 +4,7 @@
 
 A BTX node discovers providers, requests exact-size prices, selects independently verifiable terms, and settles directly with a counterparty through two chain-enforced SHA-256 HTLCs. The provider is an economic counterparty and liquidity operator, not a privileged validator, custodian or minting authority. Normal BTX networking carries discovery and negotiation; each side's independently configured full nodes determine on-chain truth.
 
-The delivered runtime supports native BTX/BTC and native BTX/ETH. Every route has a native BTX leg. ERC-20 routes, arbitrary bridges, AMM reserve pricing, partial fills, routed economic multihop and wrapped claims are outside the enabled runtime. The Solidity contract's standard-token primitive is not an assertion of token-route qualification.
+The delivered runtime supports native BTX/BTC, native BTX/LTC and native BTX/ETH. Every route has a native BTX leg. ERC-20 routes, arbitrary bridges, AMM reserve pricing, partial fills, routed economic multihop and wrapped claims are outside the enabled runtime. The Solidity contract's standard-token primitive is not an assertion of token-route qualification.
 
 ## 2. Process architecture
 

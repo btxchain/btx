@@ -8,6 +8,7 @@
 #include <node/types.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
+#include <script/interpreter.h>
 #include <util/moneystr.h>
 #include <util/rbf.h>
 #include <util/translation.h>
@@ -118,12 +119,19 @@ static feebumper::Result CheckFeeRate(const CWallet& wallet, const CMutableTrans
     return feebumper::Result::OK;
 }
 
-static CFeeRate EstimateFeeRate(const CWallet& wallet, const CWalletTx& wtx, const CAmount old_fee, const CCoinControl& coin_control)
+static CFeeRate EstimateFeeRate(const CWallet& wallet, const CWalletTx& wtx, const std::map<COutPoint, Coin>& coins, const CAmount old_fee, const CCoinControl& coin_control)
 {
     // Get the fee rate of the original transaction. This is calculated from
     // the tx fee/vsize, so it may have been rounded down. Add 1 satoshi to the
     // result.
-    int64_t txSize = GetVirtualTransactionSize(*(wtx.tx));
+    // Size it as the mempool does, and as the wallet did when it set the
+    // original fee: max(weight, sigop cost * bytes per sigop). SLH-DSA and PQ
+    // multisig leaves cost more in sigops than in weight.
+    int64_t sigop_cost{0};
+    for (const CTxIn& txin : wtx.tx->vin) {
+        sigop_cost += CountWitnessSigOps(txin.scriptSig, coins.at(txin.prevout).out.scriptPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    }
+    int64_t txSize = GetVirtualTransactionSize(*(wtx.tx), sigop_cost, wallet.chain().bytesPerSigOp());
     CFeeRate feerate(old_fee, txSize);
     feerate += CFeeRate(1);
 
@@ -295,7 +303,7 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
         }
     } else {
         // The user did not provide a feeRate argument
-        new_coin_control.m_feerate = EstimateFeeRate(wallet, wtx, old_fee, new_coin_control);
+        new_coin_control.m_feerate = EstimateFeeRate(wallet, wtx, coins, old_fee, new_coin_control);
     }
 
     // Fill in required inputs we are double-spending(all of them)

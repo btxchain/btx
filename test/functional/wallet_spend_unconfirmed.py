@@ -5,6 +5,7 @@
 
 from decimal import Decimal, getcontext
 
+from test_framework.descriptors import descsum_create
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_greater_than_or_equal,
@@ -442,15 +443,30 @@ class UnconfirmedInputTest(BitcoinTestFramework):
         self.log.info("Send funds to an external wallet then build tx that bumps parent by spending external input")
         wallet = self.setup_and_fund_wallet("test_external_wallet")
 
-        external_address = self.def_wallet.getnewaddress()
-        address_info = self.def_wallet.getaddressinfo(external_address)
-        external_descriptor = address_info["desc"]
+        # BTX wallets are P2MR-only, and getaddressinfo has no "desc" for a P2MR
+        # address (InferScript in script/descriptor.cpp infers only addr() for
+        # P2MR). A funder that cannot sign a P2MR input sizes it at its largest
+        # leaf (CalculateMaximumP2MRInputWeight in script/sign.cpp): a default
+        # two-leaf address is sized for its SLH-DSA leaf but signed with ML-DSA,
+        # which overshoots the 1% bound below. As upstream pays to a single-path
+        # wpkh(), pay to a single-leaf ML-DSA address of def_wallet and build its
+        # solving descriptor with exportpqkey.
+        private_desc = next(d["desc"] for d in self.def_wallet.listdescriptors(True)["descriptors"] if d["active"] and not d["internal"])
+        mldsa_key_expr = private_desc.split("#")[0][len("mr("):].split(",pk_slh(")[0]
+        single_leaf_desc = descsum_create(f"mr({mldsa_key_expr})")
+        assert_equal(self.def_wallet.importdescriptors([{"desc": single_leaf_desc, "timestamp": "now", "active": False, "range": [0, 0]}])[0]["success"], True)
+        external_address = self.nodes[0].deriveaddresses(single_leaf_desc, [0, 0])[0]
+        mldsa_key = self.def_wallet.exportpqkey(external_address, "ml-dsa-44")["key"]
+        external_descriptor = self.nodes[0].getdescriptorinfo(f"mr({mldsa_key})")["descriptor"]
+        assert_equal(self.nodes[0].deriveaddresses(external_descriptor), [external_address])
         parent_txid = wallet.sendtoaddress(address=external_address, amount=1, fee_rate=1)
         parent_tx = wallet.gettransaction(txid=parent_txid, verbose=True)
 
         self.assert_undershoots_target(parent_tx)
 
-        spend_res = wallet.send(outputs=[{self.def_wallet.getnewaddress(): 0.5}], fee_rate=self.target_fee_rate, options={"inputs":[{"txid":parent_txid, "vout":find_vout_for_address(self.nodes[0], parent_txid, external_address)}], "solving_data":{"descriptors":[external_descriptor]}})
+        # BTX sizes a P2MR input the funder cannot sign only on an explicit
+        # watch-only request (AllowWatchOnlyP2MRSizingFallback in wallet/spend.cpp).
+        spend_res = wallet.send(outputs=[{self.def_wallet.getnewaddress(): 0.5}], fee_rate=self.target_fee_rate, options={"inputs":[{"txid":parent_txid, "vout":find_vout_for_address(self.nodes[0], parent_txid, external_address)}], "solving_data":{"descriptors":[external_descriptor]}, "include_watching": True})
         signed_psbt = self.def_wallet.walletprocesspsbt(spend_res["psbt"])
         external_tx = self.def_wallet.finalizepsbt(signed_psbt["psbt"])
         ancestor_aware_txid = self.def_wallet.sendrawtransaction(external_tx["hex"])

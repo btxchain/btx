@@ -119,6 +119,69 @@ class ApplyAssumeutxoReportTest(unittest.TestCase):
         self.assertIn(f".shielded_state_commitment = uint256{{\"{shielded_state_pin}\"}}", updated)
         self.assertIn("snapshot v9", updated)
 
+    def test_retains_wrapped_pin_and_preserves_existing_source(self):
+        wrapped = VERSIONED_SOURCE.replace(
+            '.shielded_state_commitment = uint256{"', '.shielded_state_commitment = consteval_ctor(uint256{"',
+        )
+        wrapped = wrapped.replace('fbe9d"},', 'fbe9d"}),')
+        wrapped = wrapped.replace("                // main assumeutxo",
+                                  "                // Release provenance.\n                // main assumeutxo")
+        snapshot = self.snapshot(156000, "11" * 32, "22" * 32, 214000)
+        updated = self.module.replace_assumeutxo_block(wrapped, "main", snapshot, replace_existing=False)
+
+        parsed = self.module.parse_existing_assumeutxo_entries(updated, "main")
+        self.assertEqual([entry.height for entry in parsed], [155700, 156000])
+        self.assertEqual(parsed[0].shielded_state_pin,
+                         "d8abf2d33319a2030c34c68dd50cfda10ececdd95f5a85bdbe05d44b334fbe9d")
+        self.assertIn("                // Release provenance.\n", updated)
+        self.assertIn('consteval_ctor(uint256{"d8abf2d3', updated)
+        self.assertEqual(
+            self.module.replace_assumeutxo_block(updated, "main", snapshot, replace_existing=False),
+            updated,
+        )
+
+    def test_inserting_between_heights_keeps_following_comment_with_its_entry(self):
+        first = self.snapshot(54000, "11" * 32, "22" * 32, 56000)
+        source = BASE_SOURCE.replace("            {", "            // Existing entry provenance with        }; in the comment.\n            {", 1)
+        source = self.module.replace_assumeutxo_block(source, "main", first, replace_existing=False)
+        second = self.snapshot(54500, "33" * 32, "44" * 32, 56100)
+        updated = self.module.replace_assumeutxo_block(source, "main", second, replace_existing=False)
+        entries = self.module.parse_existing_assumeutxo_entries(updated, "main")
+        self.assertEqual([entry.height for entry in entries], [54000, 54500, 55000])
+        self.assertIn("            // Existing entry provenance with        }; in the comment.\n            {\n"
+                      "                // main assumeutxo snapshot at height 55'000", updated)
+
+    def test_can_add_the_first_entry_to_a_compact_empty_assignment(self):
+        source = BASE_SOURCE[:BASE_SOURCE.index("m_assumeutxo_data")] + "m_assumeutxo_data = {};\n    }\n};\n"
+        snapshot = self.snapshot(156000, "11" * 32, "22" * 32, 214000)
+        updated = self.module.replace_assumeutxo_block(source, "main", snapshot, replace_existing=False)
+        self.assertEqual(self.module.parse_existing_assumeutxo_entries(updated, "main"), [snapshot])
+
+    def test_refuses_to_skip_an_unrecognized_entry_when_another_matches(self):
+        unsupported = BASE_SOURCE.replace(".height = 55'000,", ".height = 55'000 + 0,")
+        known = VERSIONED_SOURCE.split("m_assumeutxo_data = {", 1)[1].split("        };", 1)[0]
+        source = unsupported.replace("        };", known.rstrip("\n") + "\n        };", 1)
+        with self.assertRaisesRegex(self.module.AssumeutxoApplyError, "unable to parse all"):
+            self.module.replace_assumeutxo_block(
+                source, "main", self.snapshot(156000, "11" * 32, "22" * 32, 214000), replace_existing=False
+            )
+
+    def test_applies_report_with_opening_brace_on_next_line(self):
+        for chain, class_name in (
+            ("regtest", "CRegTestParams"),
+            ("shieldedv2dev", "CShieldedV2DevParams"),
+        ):
+            with self.subTest(chain=chain):
+                source = BASE_SOURCE.replace("class CMainParams : public CChainParams {",
+                                             f"class {class_name} : public CChainParams\n{{", 1)
+                snapshot = self.module.AssumeutxoSnapshot(
+                    chain=chain, height=55001, txoutset_hash="11" * 32, nchaintx=56458, blockhash="22" * 32,
+                )
+                updated = self.module.replace_assumeutxo_block(source, chain, snapshot, replace_existing=False)
+                entries = self.module.parse_existing_assumeutxo_entries(updated, chain)
+                self.assertEqual([entry.height for entry in entries], [55000, 55001])
+                self.assertEqual(entries[1], snapshot)
+
     def test_versioned_existing_entry_round_trips_exactly(self):
         snapshot = self.snapshot(
             155700,
@@ -147,9 +210,9 @@ class ApplyAssumeutxoReportTest(unittest.TestCase):
             self.module.AssumeutxoApplyError,
             "already has assumeutxo metadata",
         ):
-            self.module.merge_assumeutxo_entries(
+            self.module.replace_assumeutxo_block(
+                VERSIONED_SOURCE,
                 "main",
-                parsed,
                 self.snapshot(
                     155700,
                     snapshot.txoutset_hash,

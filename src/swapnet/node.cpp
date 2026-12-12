@@ -4,6 +4,10 @@
 #include <swapnet/node.h>
 #include <swapnet/embed.h>
 #include <swapnet/runtime.h>
+#ifdef BTX_SWAPNET_CRYPTOCORE
+#include <swapnet/private_router.h>
+#include <swapnet/private_identity.h>
+#endif
 #include <chainparams.h>
 #include <clientversion.h>
 #include <node/context.h>
@@ -17,7 +21,13 @@
 #include <util/strencodings.h>
 #include <logging.h>
 #include <random.h>
+#include <banman.h>
+#include <hash.h>
+#include <net.h>
+#include <netbase.h>
+#include <netgroup.h>
 #include <shared_p2p/runtime.h>
+#include <swapnet/directory_candidates.h>
 #include <algorithm>
 #include <chrono>
 #include <memory>
@@ -33,6 +43,7 @@ namespace swapnet {
 namespace {
 std::mutex g_mutex;
 std::shared_ptr<Runtime> g_runtime;
+std::string g_private_startup_error;
 #if defined(SWAPNET_WITH_WALLET) && defined(USE_SQLITE)
 struct SQLiteRuntime {
     // Runtime stops and closes the Python connection before the guard releases SQLite.
@@ -93,7 +104,8 @@ const std::set<std::string> NATIVE_METHODS={
  "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress",
  "decodescript","decodepsbt","decoderawtransaction","createpsbt","finalizepsbt","sendrawtransaction","testmempoolaccept",
  "listwallets","getwalletinfo","getnewaddress","getaddressinfo","listunspent","listlockunspent","lockunspent","gettransaction","listtransactions",
- "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_shared_p2p"};
+ "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_swapnet_note_candidate","_swapnet_peer_group","_shared_p2p"};
+swapnet::DirectoryCandidates g_directory_candidates;
 std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std::string& method,const std::string& params) {
     if (!NATIVE_METHODS.count(method)||params.size()>4*1024*1024) throw std::runtime_error("Native request rejected");
     JSONRPCRequest r; r.context=&node; r.strMethod=method; r.authUser="__swapnet_internal__";
@@ -110,6 +122,15 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         if (endpoint.empty() || endpoint.size()>300 || std::any_of(endpoint.begin(),endpoint.end(),
             [](unsigned char c){return c<=32||c=='/'||c=='?'||c=='#'||c=='@'||c=='%'||c=='\\';}))
             throw std::runtime_error("Unsafe endpoint");
+        std::string host;
+        uint16_t port{0};
+        if (!SplitHostPort(endpoint, port, host) || port == 0) throw std::runtime_error("Unsafe endpoint");
+        const auto addr = LookupHost(host, /*fAllowLookup=*/false);
+        if (!addr) throw std::runtime_error("Unsafe endpoint");
+        if (node.banman && (node.banman->IsBanned(*addr) || node.banman->IsDiscouraged(*addr))) {
+            throw std::runtime_error("Endpoint is not dialable");
+        }
+        // Owner invitations only. Directory discovery does not call this.
         r.strMethod="addnode";
         r.params=UniValue(UniValue::VARR);
         r.params.push_back(endpoint);
@@ -117,6 +138,47 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         auto text=tableRPC.execute(r).write();
         if (text.size()>4*1024*1024) throw std::runtime_error("Native result exceeds bound");
         return text;
+    }
+    if (method=="_swapnet_note_candidate") {
+        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid candidate");
+        const std::string endpoint=r.params[0].get_str();
+        std::string host;
+        uint16_t port{0};
+        if (!SplitHostPort(endpoint, port, host) || port == 0 || port != Params().GetDefaultPort())
+            throw std::runtime_error("Endpoint is not dialable");
+        const auto addr = LookupHost(host, /*fAllowLookup=*/false);
+        if (!addr || !addr->IsRoutable()) throw std::runtime_error("Endpoint is not dialable");
+        if (node.banman && (node.banman->IsBanned(*addr) || node.banman->IsDiscouraged(*addr)))
+            throw std::runtime_error("Endpoint is not dialable");
+        std::vector<unsigned char> group = node.connman ? node.connman->GetGroup(*addr) : std::vector<unsigned char>{};
+        HashWriter writer{};
+        writer << std::string("BTX/SWAPNET/DEST-GROUP/1");
+        writer << group;
+        const bool queued = g_directory_candidates.Admit(endpoint, writer.GetHash().ToString(), "directory",
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+        UniValue out(UniValue::VOBJ);
+        out.pushKV("queued", queued);
+        out.pushKV("dialed", false);
+        return out.write();
+    }
+    if (method=="_swapnet_peer_group") {
+        if (!wallet.empty() || r.params.size()!=1 || !r.params[0].isStr()) throw std::runtime_error("Invalid peer");
+        std::int64_t id{0};
+        if (!ParseInt64(r.params[0].get_str(), &id)) throw std::runtime_error("Invalid peer");
+        std::string group = "unattributed";
+        if (node.connman) {
+            node.connman->ForNode(static_cast<NodeId>(id), [&](CNode* peer) {
+                const auto bytes = node.connman->GetGroup(peer->addr);
+                HashWriter writer{};
+                writer << std::string("BTX/SWAPNET/SOURCE-GROUP/1");
+                writer << bytes;
+                group = writer.GetHash().ToString();
+                return true;
+            });
+        }
+        UniValue out(UniValue::VOBJ);
+        out.pushKV("group", group);
+        return out.write();
     }
     if (method=="_shared_p2p") {
         if (!wallet.empty() || r.params.size()!=2 || !r.params[0].isStr() || !r.params[1].isObject())
@@ -180,6 +242,12 @@ void SetupArgs(ArgsManager& args) {
     args.AddArg("-swapnetmode=<observe|taker|maker|recovery>", "Participation override (default: taker when unset, and a saved owner choice is kept). taker can request quotes. maker publishes markets. observe is read-only. recovery keeps existing obligations and starts no new trades. Maker and taker still require an owner mandate.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     args.AddArg("-swapnetwallet=<name>", "Bind SwapNet to this already-loaded native wallet; otherwise require exactly one loaded wallet.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     args.AddArg("-swapnetowner=<rpcuser>", "Grant this authenticated RPC username owner-level SwapNet policy authority; repeatable. Cookie and local Qt console are owners.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetprivaterequired", "Require enrolled direct PQ channels for financial messages; requires -swapnetprivateconfig and an approved CryptoCore service build (default: 0). Public discovery remains enabled.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetprivaterecoveryoffline", "Run existing authorized local recovery with all private financial network delivery disabled. Requires -swapnetmode=recovery, -swapnetprivaterequired=1 and the existing routing manifest. Opens no private provider or endpoint; never enables public financial fallback (default: 0).", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetprivateconfig=<path>", "Absolute path to the enrolled CryptoCore private routing manifest. Requires -swapnetprivaterequired=1. Missing qualification or enrollment fails closed; no public financial fallback.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetdirectory", "Exchange a signed SwapNet directory and signed pair references with connected peers (default: 1). Set -swapnetdirectory=0 to keep only peers already connected.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapneturl=<https>", "HTTPS contact published in this node's signed SwapNet directory. Empty publishes no URL.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    args.AddArg("-swapnetendpoint=<host:port>", "Public host:port published in this node's signed SwapNet directory. Peers may dial it. Empty does not publish an endpoint.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 }
 bool StartNode(node::NodeContext& node, std::string& error) {
     if (!node.args) {
@@ -189,9 +257,49 @@ bool StartNode(node::NodeContext& node, std::string& error) {
     }
     auto& args=*node.args;
     if (!args.GetBoolArg("-swapnet", true)) return true;
+    const bool protected_requested=args.GetBoolArg("-swapnetprivaterequired",false)||
+        args.GetBoolArg("-swapnetprivaterecoveryoffline",false)||args.IsArgSet("-swapnetprivateconfig");
+    // Protected application availability is never a monetary-node startup gate.
+    // In degraded mode no SwapNet runtime or financial transport is published.
+    // An explicit offline recovery restart can run the original recovery worker.
+    auto startup_failure=[&](){
+        if(!protected_requested)return false;
+        {std::lock_guard<std::mutex> lock(g_mutex);g_runtime.reset();g_private_startup_error=error;}
+        LogPrintf("SwapNet: private service unavailable; monetary validation continues. No public financial fallback or new authorization. Use getswapnetworkinfo and the explicit offline recovery mode.\n");
+        return true;
+    };
     try {
         UniValue config(UniValue::VOBJ); const auto genesis=Params().GenesisBlock().GetHash().GetHex();
         config.pushKV("network",genesis);
+        const bool private_required=args.GetBoolArg("-swapnetprivaterequired",false);
+        const std::string private_manifest=args.GetArg("-swapnetprivateconfig","");
+        const bool private_recovery_offline=args.GetBoolArg("-swapnetprivaterecoveryoffline",false);
+        if(private_recovery_offline&&(!private_required||args.GetArg("-swapnetmode","")!="recovery"))
+            throw std::runtime_error("Offline private recovery requires an explicit recovery-only startup and private routing scope");
+        if(private_required!=!private_manifest.empty())
+            throw std::runtime_error("SwapNet private mode requires both -swapnetprivaterequired=1 and -swapnetprivateconfig");
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        std::shared_ptr<PrivateRouter> private_router;
+        std::shared_ptr<PrivateIdentity> private_identity;
+        if(private_required){
+            const bool regtest=args.GetChainType()==ChainType::REGTEST;
+            std::string app_config;
+            if(private_recovery_offline)app_config=LoadPrivateRecoveryConfig(private_manifest,genesis,regtest);
+            else {
+                private_identity=LoadPrivateIdentity(private_manifest,genesis,regtest);
+                private_router=LoadPrivateRouter(private_manifest,genesis,regtest);
+                if(private_router->RequiresHighIdentity()&&!private_identity->HighAssurance())
+                    throw std::runtime_error("High private transport requires ML-DSA-87 financial identities for all counterparties");
+                app_config=private_router->ApplicationConfig();
+            }
+            UniValue private_config;
+            if(!private_config.read(app_config))throw std::runtime_error("SwapNet private application configuration");
+            config.pushKV("private_transport",private_config);
+            config.pushKV("private_recovery_offline",private_recovery_offline);
+        }
+#else
+        if(private_required)throw std::runtime_error("This public build does not include qualified CryptoCore private services");
+#endif
         // An unset mode leaves the saved owner choice, or taker on a new journal.
         // Passing a default here would wipe a maker or observe choice on every restart.
         if (args.IsArgSet("-swapnetmode")) {
@@ -208,6 +316,9 @@ bool StartNode(node::NodeContext& node, std::string& error) {
         config.pushKV("chain",ChainTypeToString(args.GetChainType()));
         // getswapvalidationinfo reports the build, since the SwapNet source version alone does not change per release.
         config.pushKV("client_version",FormatFullVersion());
+        config.pushKV("directory_bootstrap", args.GetBoolArg("-swapnetdirectory", true));
+        config.pushKV("directory_url", args.GetArg("-swapneturl", ""));
+        config.pushKV("directory_endpoint", args.GetArg("-swapnetendpoint", ""));
         config.pushKV("datadir",fs::PathToString(args.GetDataDirNet()));config.pushKV("wallet",args.GetArg("-swapnetwallet",""));
         try {
             btx::p2p::StartRuntime(genesis, args.GetDataDirNet() / "shared-p2p", GetRandHash().GetHex());
@@ -215,36 +326,50 @@ bool StartNode(node::NodeContext& node, std::string& error) {
             LogPrintf("SwapNet: shared control plane did not start (%s). Peer discovery continues. No funds were authorized by startup.\n", e.what());
         }
         Callbacks callbacks;
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        callbacks.core=[&node,private_identity](const auto& wallet,const auto& method,const auto& params){
+            if(method=="_swapnet_private_sign"||method=="_swapnet_private_verify"||method=="_swapnet_private_verify_evidence"){
+                if(!wallet.empty()||!private_identity)throw std::runtime_error("qualified private financial signer unavailable");
+                return private_identity->Call(method,params);
+            }
+            return CoreCall(node,wallet,method,params);
+        };
+#else
         callbacks.core=[&node](const auto& wallet,const auto& method,const auto& params){return CoreCall(node,wallet,method,params);};
+#endif
 #if defined(SWAPNET_WITH_WALLET) && defined(USE_SQLITE)
         auto state = std::make_shared<SQLiteRuntime>(genesis, config.write(), std::move(callbacks));
         std::shared_ptr<Runtime> runtime(state, &state->runtime);
 #else
         auto runtime=std::make_shared<Runtime>(genesis,config.write(),std::move(callbacks));
 #endif
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        if(private_router)runtime->SetPrivateRouter(std::move(private_router));
+        else if(private_recovery_offline)runtime->Wire().SetPrivateRequired(true);
+#endif
         runtime->Start();
-        {std::lock_guard<std::mutex> lock(g_mutex);g_owners.clear();for(const auto& user:args.GetArgs("-swapnetowner"))g_owners.insert(user);g_runtime=runtime;}
+        {std::lock_guard<std::mutex> lock(g_mutex);g_owners.clear();for(const auto& user:args.GetArgs("-swapnetowner"))g_owners.insert(user);g_runtime=runtime;g_private_startup_error.clear();}
         LogPrintf("SwapNet: embedded runtime started; discovery enabled; no implicit spending authorization\n");return true;
     } catch (const UniValue& e) {
         btx::p2p::StopRuntime();
         error = e.write();
         LogPrintf("SwapNet: startup failed (%s). No funds were authorized by startup.\n", error);
-        return false;
+        return startup_failure();
     } catch (const std::exception& e) {
         btx::p2p::StopRuntime();
         error = e.what();
         LogPrintf("SwapNet: startup failed (%s). No funds were authorized by startup.\n", error);
-        return false;
+        return startup_failure();
     } catch (...) {
         btx::p2p::StopRuntime();
         error = "inspect local dependency/wallet/state configuration";
         LogPrintf("SwapNet: startup failed; inspect local dependency/wallet/state configuration. No funds were authorized by startup.\n");
-        return false;
+        return startup_failure();
     }
 }
 void StopNode() {
     std::shared_ptr<Runtime> runtime;
-    {std::lock_guard<std::mutex> lock(g_mutex);runtime=std::move(g_runtime);}
+    {std::lock_guard<std::mutex> lock(g_mutex);runtime=std::move(g_runtime);g_private_startup_error.clear();}
     if(runtime) runtime->Stop();
     btx::p2p::StopRuntime();
 }
@@ -255,7 +380,24 @@ std::vector<Frame> Drain(PeerId peer) {
     std::vector<Frame> frames;if(auto r=Current())for(int i=0;i<8;++i){auto f=r->Wire().TakeOutboundForPeer(peer);if(!f)break;frames.push_back(std::move(*f));}return frames;
 }
 UniValue ExecuteRPC(const JSONRPCRequest& request,const std::string& method,const UniValue& params) {
-    auto runtime=Current();if(!runtime)throw JSONRPCError(RPC_MISC_ERROR,"SwapNet is disabled or not initialized");
+    auto runtime=Current();
+    if(!runtime){
+        bool private_failure,migration_required;
+        {std::lock_guard<std::mutex> lock(g_mutex);private_failure=!g_private_startup_error.empty();
+         migration_required=g_private_startup_error.find("PRIVATE_MIGRATION_REQUIRED")!=std::string::npos;}
+        if(private_failure&&(method=="getswapnetworkinfo"||method=="getswapvalidationinfo")){
+            UniValue status(UniValue::VOBJ);status.pushKV("status","PRIVATE_SERVICE_UNAVAILABLE");
+            status.pushKV("runtime_active",false);status.pushKV("private_required",true);
+            status.pushKV("financial_public_fallback",false);status.pushKV("new_financial_authorization",false);
+            status.pushKV("monetary_node_independent",true);status.pushKV("automatic_spend_atoms","0");
+            status.pushKV("recovery_worker_active",false);
+            status.pushKV("legacy_obligations_recovery_required",migration_required);
+            status.pushKV("private_migration",migration_required?"MIGRATION_RECOVERY_REQUIRED":"PREFLIGHT_UNAVAILABLE");
+            status.pushKV("recovery_action","Restore qualified endpoints or explicitly restart with -swapnetmode=recovery -swapnetprivaterecoveryoffline=1 using the existing routing scope");
+            return status;
+        }
+        throw JSONRPCError(RPC_MISC_ERROR,private_failure?"SwapNet private service unavailable; monetary validation continues. Inspect getswapnetworkinfo and local logs.":"SwapNet is disabled or not initialized");
+    }
     if(!params.isObject())throw JSONRPCError(RPC_INVALID_PARAMETER,"SwapNet request must be an object");
     Auth auth;auth.wallet=RequestWallet(request);
     // An -rpcauth wallet restriction is not a SwapNet owner and cannot name another wallet.

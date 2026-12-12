@@ -1238,6 +1238,10 @@ struct Peer {
      * reorgs) **/
     std::unique_ptr<HeadersSyncState> m_headers_sync PT_GUARDED_BY(m_headers_sync_mutex) GUARDED_BY(m_headers_sync_mutex) {};
 
+    /** Last time this peer's low-work presync window advanced. A window that
+     *  stays quiet is released without a ban or a disconnect. */
+    std::chrono::microseconds m_headers_sync_progress GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
+
     /** Whether we've sent our peer a sendheaders message. **/
     std::atomic<bool> m_sent_sendheaders{false};
 
@@ -1279,9 +1283,14 @@ struct Peer {
         node::matmul_trusted::GETMMATTEST_HEARD_BURST};
     std::chrono::microseconds m_matmul_heard_serve_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
     uint32_t m_matmul_heard_serve_cursor GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
-    /** Consecutive ignored GETMMATTEST / over-budget MMATTEST. Reset on
-     *  a successful serve or accepted mmattest. Aggressive P2P is
-     *  penalized once this hits GETMMATTEST_HAMMER_BAN_AFTER. */
+    /** All GETMMATTEST / GETMMATPQ probes share an ingress bound, including
+     *  unknown hashes and work whose local validation is still pending. */
+    node::matmul_trusted::GetMmAttestIngressBudget m_matmul_attestation_ingress
+        GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    /** Consecutive peer-attributable refusals / over-budget MMATTEST.
+     *  Reset on a successful logical serve or admitted inbound attestation.
+     *  Local validation and shared-budget deferrals leave existing strikes
+     *  unchanged. Penalize once this hits GETMMATTEST_HAMMER_BAN_AFTER. */
     int m_matmul_protocol_ignored GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
     /** Consecutive unconnecting HEADERS messages. Reset when headers connect. */
     int m_unconnecting_headers GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0};
@@ -2161,6 +2170,17 @@ private:
     bool PeerSupportsShieldedRelay(const Peer& peer, const CNode& node) const;
     bool ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::chrono::microseconds now)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    /** Node-wide cap on relay-path shielded proof checks. Block validation
+     *  does not call this. */
+    bool ConsumeShieldedRelayVerifySlot(std::chrono::microseconds now)
+        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+    ShieldedRelayVerifyBucket m_shielded_relay_verify GUARDED_BY(g_msgproc_mutex);
+    /** Decide before decoding whether a tx or dltx payload of this size could be accepted.
+     *  Sets shielded_budget_charged when the payload can only be a shielded transaction and
+     *  the shielded relay budget was charged for it here. */
+    bool AdmitLooseTxPayload(Peer& peer, const CNode& node, const std::string& msg_type,
+                             size_t payload_size, bool& shielded_budget_charged)
+        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     bool ConsumeShieldedDataRelayBudget(Peer& peer, size_t bytes, std::chrono::microseconds now)
         EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     bool ConsumeShieldedDataRequestBudget(Peer& peer, std::chrono::microseconds now)
@@ -2300,6 +2320,12 @@ private:
     void UnmarkMatMulAsyncVerification(
         const node::MatMulBlockLifecycle::Token& token) NO_THREAD_SAFETY_ANALYSIS;
     void UnmarkMatMulAsyncVerification(const uint256& hash) NO_THREAD_SAFETY_ANALYSIS;
+    /** Drop pin_progress when `hash` is neither the followed tip-child nor
+     *  the root-first lowest missing body. A live replay keeps its pin. */
+    bool ClearStaleMatMulProgressPin(const uint256& hash)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** Tip moved: clear inactive pins that no longer mark progress. */
+    void ClearStaleMatMulProgressPins() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     bool IsMatMulAsyncVerificationPending(const uint256& hash) const NO_THREAD_SAFETY_ANALYSIS;
     /** Competing ticketless RC bodies deferred to HEADER_ONLY. Followed-chain
      *  ticketless deliveries persist or retain instead; this cooldown is the
@@ -3614,17 +3640,105 @@ PeerManagerImpl::MarkMatMulAsyncVerification(const uint256& hash)
     return m_matmul_block_lifecycle.Begin(hash);
 }
 
+/** Root-first hole used by the retained-body pin. Same selection as the
+ *  store-time and async pin sites: ClampLastCommonToRootFirst(tip,
+ *  best_header, tip). Empty when there is no tip or no best header. */
+static uint256 MatMulRootFirstLowestMissing(const ChainstateManager& chainman)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    if (tip == nullptr || chainman.m_best_header == nullptr) return uint256{};
+    const LastCommonRootFirstResult root_first{ClampLastCommonToRootFirst(
+        tip, chainman.m_best_header, tip, &chainman.ActiveChain())};
+    if (root_first.lowest_missing == nullptr) return uint256{};
+    return root_first.lowest_missing->GetBlockHash();
+}
+
+/** Keep pin_progress only for the followed tip-child or the root-first
+ *  lowest missing body. hashPrevBlock == tip at queue time is not enough:
+ *  that pin is what a no-verdict replay used to hold until the 45-minute
+ *  age prune. */
+static bool MatMulRetainedBodyStillPinsProgress(
+    const ChainstateManager& chainman, const uint256& hash,
+    const uint256& root_first_hole) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    const CBlockIndex* const idx{chainman.m_blockman.LookupBlockIndex(hash)};
+    if (tip != nullptr && idx != nullptr &&
+        chainman.IndexIsFollowedTipChild(tip, idx)) {
+        return true;
+    }
+    return !root_first_hole.IsNull() && hash == root_first_hole;
+}
+
+static bool ClearStaleMatMulProgressPinWithHole(
+    node::MatMulBlockLifecycle& lifecycle, const ChainstateManager& chainman,
+    const uint256& hash, const uint256& root_first_hole)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (!lifecycle.IsRetainedPinProgress(hash)) return false;
+    if (MatMulRetainedBodyStillPinsProgress(chainman, hash, root_first_hole)) {
+        return false;
+    }
+    // ClearRetainedPinProgress refuses a live replay. OldestEvictable skips
+    // IsActive either way, so the body being replayed is not evicted.
+    if (!lifecycle.ClearRetainedPinProgress(hash)) return false;
+    LogDebug(BCLog::NET,
+             "Cleared retained progress pin %s: no longer followed tip-child "
+             "or root-first hole\n",
+             hash.ToString());
+    return true;
+}
+
+bool PeerManagerImpl::ClearStaleMatMulProgressPin(const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    return ClearStaleMatMulProgressPinWithHole(
+        m_matmul_block_lifecycle, m_chainman, hash,
+        MatMulRootFirstLowestMissing(m_chainman));
+}
+
+void PeerManagerImpl::ClearStaleMatMulProgressPins()
+{
+    AssertLockHeld(cs_main);
+    const uint256 root_first_hole{MatMulRootFirstLowestMissing(m_chainman)};
+    const std::vector<uint256> pinned{
+        m_matmul_block_lifecycle.RetainedPinProgressHashes()};
+    for (const uint256& hash : pinned) {
+        (void)ClearStaleMatMulProgressPinWithHole(
+            m_matmul_block_lifecycle, m_chainman, hash, root_first_hole);
+    }
+}
+
 void PeerManagerImpl::UnmarkMatMulAsyncVerification(
     const node::MatMulBlockLifecycle::Token& token)
 {
-    // pin_progress is the followed tip-child. Refresh already schedules it
-    // on the short cadence; Retry() must not put that body back on the 60s
-    // budget backstop or catch-up stays at one block per minute while
-    // mapBlocksInFlight is empty (wallet_basic economic CPU-diagnostic IBD).
-    const auto delay{m_matmul_block_lifecycle.IsRetainedPinProgress(token.hash)
-                         ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                         : MATMUL_BUDGET_DEFER_COOLDOWN};
+    // pin_progress is the followed tip-child or the root-first hole. Refresh
+    // already schedules that body on the short cadence; Retry() must not put
+    // it back on the 60s budget backstop or catch-up stays at one block per
+    // minute while mapBlocksInFlight is empty (wallet_basic economic
+    // CPU-diagnostic IBD). A pin whose replay ends with no verdict, and which
+    // is no longer either of those blocks, must not keep the short cadence
+    // or the eviction exemption.
+    bool pin_progress{false};
+    {
+        LOCK(cs_main);
+        const uint256 root_first_hole{MatMulRootFirstLowestMissing(m_chainman)};
+        pin_progress =
+            m_matmul_block_lifecycle.IsRetainedPinProgress(token.hash) &&
+            MatMulRetainedBodyStillPinsProgress(m_chainman, token.hash,
+                                                root_first_hole);
+    }
+    const auto delay{pin_progress ? MATMUL_PIN_PROGRESS_RETRY_DELAY
+                                  : MATMUL_BUDGET_DEFER_COOLDOWN};
     (void)m_matmul_block_lifecycle.Retry(token, delay);
+    // Retry() ends the live generation. The tip may have moved during the
+    // replay, when ClearRetainedPinProgress refused to touch an active body.
+    LOCK(cs_main);
+    (void)ClearStaleMatMulProgressPin(token.hash);
 }
 
 void PeerManagerImpl::UnmarkMatMulAsyncVerification(const uint256& hash)
@@ -3636,6 +3750,8 @@ void PeerManagerImpl::UnmarkMatMulAsyncVerification(const uint256& hash)
     if (m_matmul_block_lifecycle.ExpireActiveWithoutBody(hash)) return;
     (void)m_matmul_block_lifecycle.RetryInactive(
         hash, MATMUL_BUDGET_DEFER_COOLDOWN);
+    LOCK(cs_main);
+    (void)ClearStaleMatMulProgressPin(hash);
 }
 
 bool PeerManagerImpl::IsMatMulAsyncVerificationPending(const uint256& hash) const
@@ -3727,6 +3843,13 @@ bool PeerManagerImpl::StoreMatMulDeferredBody(const uint256& hash,
              hash.ToString(),
              static_cast<unsigned>(m_matmul_block_lifecycle.RetainedCountForTest()),
              static_cast<unsigned>(m_matmul_block_lifecycle.RetainedBytesForTest() >> 20));
+    // The pin was sampled before Retain. If the tip moved in that window, or
+    // the body is not actually the followed tip-child / root-first hole, drop
+    // it now. A live replay keeps the pin until Unmark.
+    {
+        LOCK(cs_main);
+        (void)ClearStaleMatMulProgressPin(hash);
+    }
     return true;
 }
 
@@ -4296,11 +4419,7 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
                     hash, "disconnected source retryable accelerator failure");
                 if (auto pin{source_pin_weak.lock()}) pin->Release();
                 if (token) {
-                    const auto delay{
-                        m_matmul_block_lifecycle.IsRetainedPinProgress(hash)
-                            ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                            : MATMUL_BUDGET_DEFER_COOLDOWN};
-                    (void)m_matmul_block_lifecycle.Retry(*token, delay);
+                    UnmarkMatMulAsyncVerification(*token);
                 } else {
                     UnmarkMatMulAsyncVerification(hash);
                 }
@@ -9556,7 +9675,7 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_banman(banman),
       m_chainman(chainman),
       m_mempool(pool),
-      m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.max_orphan_txs, opts.deterministic_rng,
+      m_txdownloadman(node::TxDownloadOptions{pool, opts.max_orphan_txs, opts.deterministic_rng,
                                               [this](const GenTxid& gtxid) { return OwnStemTx(gtxid) != nullptr; }}),
       m_warnings{warnings},
       m_opts{opts}
@@ -9813,6 +9932,11 @@ void PeerManagerImpl::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
     ReleaseHeaderOnlySkipOnTipMove(m_header_only_competing, m_chainman, new_tip);
     m_header_only_followed_skip.clear();
     g_configured_claimed_tip_child.SetNull();
+    // A retained body pinned because hashPrevBlock equaled the previous tip
+    // stays eviction-protected until this runs. Inactive bodies that are no
+    // longer the followed tip-child and no longer the root-first hole lose
+    // the pin; the live replay is left untouched.
+    ClearStaleMatMulProgressPins();
 
     // Tip-first trusted-mirror ranking: keep the verify worker's tip cache in
     // lockstep with ActivateBestChain (same sync delivery as SetBestBlock).
@@ -10987,10 +11111,24 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
         return;
     }
 
+    // Unknown inventory types are not served. Drop every one of them, including
+    // while fPauseSend is set: skipping does not need send-buffer space, and a
+    // leftover entry keeps ProcessMessages from polling further inbound messages.
+    auto skip_unknown = [&]() {
+        while (it != peer.m_getdata_requests.end() &&
+               !it->IsGenTxMsg() && !it->IsGenBlkMsg()) {
+            LogDebug(BCLog::NET, "unknown getdata type \"%s\" peer=%d\n",
+                     it->ToString(), pfrom.GetId());
+            ++it;
+        }
+    };
+
     // Process as many TX items from the front of the getdata queue as
     // possible, since they're common and it's efficient to batch process
-    // them.
-    while (it != peer.m_getdata_requests.end() && it->IsGenTxMsg()) {
+    // them. An unknown type between transactions is skipped.
+    while (it != peer.m_getdata_requests.end()) {
+        skip_unknown();
+        if (it == peer.m_getdata_requests.end() || !it->IsGenTxMsg()) break;
         if (interruptMsgProc) return;
         // The send buffer provides backpressure. If there's no space in
         // the buffer, pause processing until the next call.
@@ -11058,18 +11196,20 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
             drain_archive_blocks)};
     if (!skip_archive_blocks) {
         int served{0};
-        while (it != peer.m_getdata_requests.end() && !pfrom.fPauseSend) {
+        while (it != peer.m_getdata_requests.end()) {
+            skip_unknown();
+            if (it == peer.m_getdata_requests.end() || !it->IsGenBlkMsg()) break;
             if (interruptMsgProc) break;
-            if (!it->IsGenBlkMsg()) {
-                ++it;
-                break;
-            }
+            if (pfrom.fPauseSend) break;
+            if (block_serve_cap >= 0 && served >= block_serve_cap) break;
             const CInv& inv = *it++;
             (void)ProcessGetBlockData(pfrom, peer, inv, /*try_cs_main=*/false,
                                       /*hold_g_msgproc=*/true);
             ++served;
-            if (block_serve_cap >= 0 && served >= block_serve_cap) break;
         }
+    } else {
+        // The archive worker serves blocks. An unknown entry must not sit in front of them.
+        skip_unknown();
     }
 
     peer.m_getdata_requests.erase(peer.m_getdata_requests.begin(), it);
@@ -11126,9 +11266,14 @@ bool PeerManagerImpl::ServeArchiveBlockGetData(std::atomic<bool>& interrupt)
             ++it;
         }
         const auto first_block{it};
-        while (it != peer->m_getdata_requests.end() && !pnode->fPauseSend &&
-               it->IsGenBlkMsg()) {
-            if (interrupt) break;
+        while (it != peer->m_getdata_requests.end()) {
+            if (!it->IsGenTxMsg() && !it->IsGenBlkMsg()) {
+                // Unknown type. Skip it even when the send buffer is full so
+                // it cannot pin the blocks queued behind it.
+                ++it;
+                continue;
+            }
+            if (!it->IsGenBlkMsg() || pnode->fPauseSend || interrupt) break;
             const GetBlockDataOutcome outcome{ProcessGetBlockData(
                 *pnode, *peer, *it, /*try_cs_main=*/true,
                 /*hold_g_msgproc=*/false)};
@@ -11203,6 +11348,53 @@ bool PeerManagerImpl::ConsumeShieldedRelayBudget(Peer& peer, size_t bytes, std::
     }
 
     peer.m_shielded_relay_token_bucket -= requested;
+    return true;
+}
+
+bool PeerManagerImpl::ConsumeShieldedRelayVerifySlot(std::chrono::microseconds now)
+{
+    AssertLockHeld(g_msgproc_mutex);
+    return ConsumeShieldedRelayVerify(m_shielded_relay_verify, now);
+}
+
+/** Read the leading CompactSize of a message without consuming it, or
+ *  nullopt if the message is too short to hold one. */
+static std::optional<uint64_t> PeekLeadingCompactSize(const DataStream& stream)
+{
+    DataStream head{std::span{stream}.first(std::min<size_t>(stream.size(), 9))};
+    try {
+        return ReadCompactSize(head, /*range_check=*/false);
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+}
+
+bool PeerManagerImpl::AdmitLooseTxPayload(Peer& peer, const CNode& node, const std::string& msg_type,
+                                          size_t payload_size, bool& shielded_budget_charged)
+{
+    shielded_budget_charged = false;
+    // Without standardness a larger transaction may still be accepted.
+    if (!m_mempool.m_opts.require_standard) return true;
+    // Weight equals serialized size here, so a transparent transaction larger
+    // than MAX_STANDARD_TX_WEIGHT is non-standard. Decoding it is wasted work,
+    // and a payload of many tiny witness items expands to far more memory than
+    // its wire size.
+    if (payload_size <= static_cast<size_t>(MAX_STANDARD_TX_WEIGHT)) return true;
+    // A larger payload can only be accepted as a shielded transaction, which
+    // needs a shielded relay peer and fits nMaxShieldedTxSize.
+    if (!PeerSupportsShieldedRelay(peer, node) ||
+        payload_size > m_chainparams.GetConsensus().nMaxShieldedTxSize) {
+        LogDebug(BCLog::NET, "Ignoring oversized %s (%u bytes) before decoding, peer=%d\n",
+                 msg_type, static_cast<unsigned int>(payload_size), node.GetId());
+        return false;
+    }
+    // Charge the shielded relay budget before decoding, as shieldedtx does.
+    if (!ConsumeShieldedRelayBudget(peer, payload_size, GetTime<std::chrono::microseconds>())) {
+        LogDebug(BCLog::NET, "Rate-limited inbound %s (%u bytes) before decoding, peer=%d\n",
+                 msg_type, static_cast<unsigned int>(payload_size), node.GetId());
+        return false;
+    }
+    shielded_budget_charged = true;
     return true;
 }
 
@@ -11456,6 +11648,7 @@ bool PeerManagerImpl::IsContinuationOfLowWorkHeadersSync(Peer& peer, CNode& pfro
         // HeadersSyncState is one-request-per-batch by design: also clear
         // the send clock so IBD presync is not stalled for 2 minutes.
         if (result.success) {
+            peer.m_headers_sync_progress = GetTime<std::chrono::microseconds>();
             peer.m_last_getheaders_timestamp = {};
             peer.m_last_getheaders_sent = {};
             peer.m_unknown_attested_header_requests.clear();
@@ -15268,6 +15461,14 @@ bool PeerManagerImpl::ProcessOrphanTx(Peer& peer)
     LOCK2(::cs_main, m_tx_download_mutex);
 
     if (CTransactionRef porphanTx = m_txdownloadman.GetTxToReconsider(peer.m_id)) {
+        // A shielded orphan still runs the full proof check. The work-set
+        // entry is already taken; leaving it for a later parent is cheaper
+        // than verifying with no slot. The orphan itself stays stored.
+        if (porphanTx->HasShieldedBundle() &&
+            !ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+            LogDebug(BCLog::NET, "Shielded orphan verification deferred, peer=%d\n", peer.m_id);
+            return false;
+        }
         const MempoolAcceptResult result = m_chainman.ProcessTransaction(porphanTx);
         const TxValidationState& state = result.m_state;
         const Txid& orphanHash = porphanTx->GetHash();
@@ -16323,12 +16524,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                             source_pin->Release();
                         }
                         if (lifecycle_token) {
-                            const auto delay{
-                                m_matmul_block_lifecycle.IsRetainedPinProgress(hash)
-                                    ? MATMUL_PIN_PROGRESS_RETRY_DELAY
-                                    : MATMUL_BUDGET_DEFER_COOLDOWN};
-                            (void)m_matmul_block_lifecycle.Retry(
-                                *lifecycle_token, delay);
+                            UnmarkMatMulAsyncVerification(*lifecycle_token);
                         } else {
                             UnmarkMatMulAsyncVerification(hash);
                         }
@@ -19098,6 +19294,18 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             CAddress::V1_NETWORK,
         };
 
+        // Check the entry count before decoding: a decoded address takes
+        // several times its wire size, so a message of a million entries
+        // costs hundreds of MB before the count check below rejects it.
+        if (const auto count{PeekLeadingCompactSize(vRecv)}; count && *count > MAX_ADDR_TO_SEND) {
+            if (!SetupAddressRelay(pfrom, *peer)) {
+                LogDebug(BCLog::NET, "ignoring %s message from %s peer=%d\n", msg_type, pfrom.ConnectionTypeAsString(), pfrom.GetId());
+                return;
+            }
+            Misbehaving(*peer, strprintf("%s message size = %u", msg_type, *count));
+            return;
+        }
+
         std::vector<CAddress> vAddr;
 
         vRecv >> ser_params(vAddr);
@@ -19850,6 +20058,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (m_chainman.IsInitialBlockDownload()) return;
 
         const size_t tx_payload_size = vRecv.size();
+        bool shielded_budget_charged{false};
+        if (!AdmitLooseTxPayload(*peer, pfrom, msg_type, tx_payload_size, shielded_budget_charged)) {
+            return;
+        }
         CTransactionRef ptx;
         vRecv >> TX_WITH_WITNESS(ptx);
         if (!vRecv.empty()) {
@@ -19876,7 +20088,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // Dandelion stems can carry full shielded transactions. Apply the same inbound shielded
             // bandwidth guard before mempool test-accept so DLTX cannot bypass the shielded proof
             // verification budget used by TX/SHIELDEDTX relay.
-            if (!ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
+            if (!shielded_budget_charged &&
+                !ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
                 LogDebug(BCLog::NET,
                          "Rate-limited inbound shielded payload over %s (%u bytes), peer=%d\n",
                          NetMsgType::DLTX,
@@ -19895,11 +20108,26 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // node originated the parent.
         if (SpendsStemTransaction(tx)) return;
 
-        // Validate before adding to stem pool (DoS protection)
+        // Validate before adding to stem pool (DoS protection).
+        // A shielded stem pays the same node-wide verification slot as tx.
+        if (tx.HasShieldedBundle()) {
+            if (m_banman && m_banman->IsDiscouraged(pfrom.addr)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            if (!ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+                LogDebug(BCLog::NET, "Shielded relay verification budget exhausted, peer=%d\n", pfrom.GetId());
+                return;
+            }
+        }
         {
             LOCK(cs_main);
             const MempoolAcceptResult result = m_chainman.ProcessTransaction(ptx, /*test_accept=*/true);
             if (result.m_result_type != MempoolAcceptResult::ResultType::VALID) {
+                if (tx.HasShieldedBundle() &&
+                    result.m_state.GetRejectReason().find("bad-shielded-proof") != std::string::npos) {
+                    Misbehaving(*peer, "invalid shielded proof");
+                }
                 // If missing inputs and a parent is in the stempool, reject the
                 // child rather than force-fluffing the parent. This prevents an
                 // adversary from deanonymizing stempool transactions by crafting
@@ -19988,6 +20216,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // is not considered a protocol violation, so don't punish the peer.
         if (m_chainman.IsInitialBlockDownload()) return;
         const size_t tx_payload_size = vRecv.size();
+        bool shielded_budget_charged{false};
+        if (msg_type == NetMsgType::TX &&
+            !AdmitLooseTxPayload(*peer, pfrom, msg_type, tx_payload_size, shielded_budget_charged)) {
+            return;
+        }
 
         CTransactionRef ptx;
         vRecv >> TX_WITH_WITNESS(ptx);
@@ -20014,7 +20247,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // Legacy `tx` transport can carry shielded payloads. Apply shielded
             // inbound bandwidth guards here too so peers cannot bypass the
             // `shieldedtx` pre-decode rate limiter via command downgrades.
-            if (!ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
+            if (!shielded_budget_charged &&
+                !ConsumeShieldedRelayBudget(*peer, tx_payload_size, GetTime<std::chrono::microseconds>())) {
                 LogDebug(BCLog::NET,
                          "Rate-limited inbound shielded payload over %s (%u bytes), peer=%d\n",
                          NetMsgType::TX,
@@ -20027,6 +20261,20 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (msg_type == NetMsgType::SHIELDEDTX && !tx.HasShieldedBundle()) {
             Misbehaving(*peer, "shieldedtx without shielded bundle");
             return;
+        }
+
+        // One full SMILE check per second for the whole node, on the relay
+        // path only. A discouraged address does not get another one. The
+        // transaction is left unknown so an honest peer can offer it again.
+        if (tx.HasShieldedBundle()) {
+            if (m_banman && m_banman->IsDiscouraged(pfrom.addr)) {
+                pfrom.fDisconnect = true;
+                return;
+            }
+            if (!ConsumeShieldedRelayVerifySlot(GetTime<std::chrono::microseconds>())) {
+                LogDebug(BCLog::NET, "Shielded relay verification budget exhausted, peer=%d\n", pfrom.GetId());
+                return;
+            }
         }
 
         const uint256& txid = ptx->GetHash();
@@ -20105,7 +20353,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             pfrom.m_last_tx_time = GetTime<std::chrono::seconds>();
         }
         if (state.IsInvalid()) {
+            const bool shielded_proof_failure{
+                tx.HasShieldedBundle() &&
+                state.GetRejectReason().find("bad-shielded-proof") != std::string::npos};
             if (auto package_to_validate{ProcessInvalidTx(pfrom.GetId(), ptx, state, /*first_time_failure=*/true)}) {
+                // The proof already failed. Do not run it again inside a package.
+                if (shielded_proof_failure) {
+                    pfrom.fDisconnect = true;
+                    return;
+                }
                 const auto package_result{ProcessNewPackage(m_chainman.ActiveChainstate(), m_mempool, package_to_validate->m_txns, /*test_accept=*/false, /*client_maxfeerate=*/std::nullopt)};
                 LogDebug(BCLog::TXPACKAGES, "package evaluation for %s: %s\n", package_to_validate->ToString(),
                          package_result.m_state.IsValid() ? "package accepted" : "package rejected");
@@ -20566,6 +20822,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
     if (msg_type == NetMsgType::BLOCKTXN)
     {
+        // A blocktxn for a block this peer has no request in flight for is
+        // ignored below. Look at the block hash first so such a message is not
+        // decoded: its transactions can expand to far more memory than their
+        // wire size. Any request in flight counts, as a blocktxn also credits
+        // the received bytes of a block request (NoteInFlightRequestPayload).
+        if (vRecv.size() >= uint256::size()) {
+            uint256 hash;
+            std::copy_n(UCharCast(vRecv.data()), uint256::size(), hash.begin());
+            const bool in_flight{WITH_LOCK(cs_main, {
+                const CNodeState* state{State(pfrom.GetId())};
+                if (state == nullptr) return false;
+                return std::any_of(state->vBlocksInFlight.begin(), state->vBlocksInFlight.end(),
+                                   [&](const QueuedBlock& entry) {
+                                       return entry.pindex != nullptr && entry.pindex->GetBlockHash() == hash;
+                                   });
+            })};
+            if (!in_flight) {
+                LogDebug(BCLog::NET, "Peer %d sent us block transactions for block we weren't expecting\n", pfrom.GetId());
+                return;
+            }
+        }
         BlockTransactions resp;
         const size_t payload_bytes{vRecv.size()};
         vRecv >> resp;
@@ -21573,6 +21850,29 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
         const auto now{GetTime<std::chrono::microseconds>()};
+        int32_t height{-1};
+        auto note_ignored = [&](const char* reason) {
+            MaybeLogAttestationServe(
+                reason, block_hash, height, pfrom.GetId());
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
+            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
+                    peer->m_matmul_protocol_ignored)) {
+                BanHammeringPeer(pfrom, *peer, "aggressive getmmattest");
+            }
+        };
+        // Charge before the block-index/store lookup and before the cheap
+        // not-serving/unknown returns. Successful serves, received pushes,
+        // and alternating request encodings cannot replenish this bucket.
+        // Monotonic elapsed time avoids a system-clock correction freezing
+        // refills and turning ordinary retries into chargeable rate misses.
+        const auto ingress_now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
+        if (!peer->m_matmul_attestation_ingress.Consume(ingress_now)) {
+            note_ignored("ingress_rate_limited");
+            return;
+        }
         if (peer->m_matmul_attestation_last_refill != 0us) {
             const auto elapsed{
                 now - peer->m_matmul_attestation_last_refill};
@@ -21609,7 +21909,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
-        int32_t height{-1};
         int32_t tip_height{-1};
         bool known{false};
         bool failed{false};
@@ -21684,15 +21983,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             }
         }
         if (!known) return;
-        auto note_ignored = [&](const char* reason) {
-            MaybeLogAttestationServe(
-                reason, block_hash, height, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
-            if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
-                    peer->m_matmul_protocol_ignored)) {
-                BanHammeringPeer(pfrom, *peer, "aggressive getmmattest");
-            }
-        };
         if (failed) {
             note_ignored("not_validated");
             return;
@@ -21943,7 +22233,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 note_ignored("reverify_rate_limited");
                 return;
             } else {
-                note_ignored("not_validated");
+                // This eligible, nonfailed hash is not yet both locally
+                // exact and on the active chain.
+                // A tip-child may be header-only or its body may still be
+                // replaying. That local state is not requester misconduct
+                // (#1302); repeated normal polls must not accumulate a ban.
+                // Ingress above still bounds floods. Neither spend a serve
+                // token nor clear strikes earned by earlier abusive probes.
+                MaybeLogAttestationServe(
+                    "validation_pending", block_hash, height, pfrom.GetId());
                 return;
             }
         }
@@ -22001,7 +22299,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 BCLog::NET,
                 "Ignoring rate-limited mmattest count=%u peer=%d\n",
                 count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmattest");
@@ -22417,7 +22717,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             LogDebug(BCLog::NET,
                      "Ignoring rate-limited mmattestpq count=%u peer=%d\n",
                      count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmattestpq");
@@ -22630,7 +22932,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 BCLog::NET,
                 "Ignoring rate-limited mmatrefute count=%u peer=%d\n",
                 count, pfrom.GetId());
-            peer->m_matmul_protocol_ignored += 1;
+            peer->m_matmul_protocol_ignored =
+                node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                    peer->m_matmul_protocol_ignored);
             if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                     peer->m_matmul_protocol_ignored)) {
                 BanHammeringPeer(pfrom, *peer, "aggressive mmatrefute");
@@ -22689,7 +22993,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     "block=%s peer=%d\n",
                     refutation.statement.block_hash.ToString(),
                     pfrom.GetId());
-                peer->m_matmul_protocol_ignored += 1;
+                peer->m_matmul_protocol_ignored =
+                    node::matmul_trusted::AddGetMmAttestRefusalStrike(
+                        peer->m_matmul_protocol_ignored);
                 if (node::matmul_trusted::AggressiveGetMmAttestShouldBan(
                         peer->m_matmul_protocol_ignored)) {
                     BanHammeringPeer(pfrom, *peer, "aggressive mmatrefute");
@@ -25230,6 +25536,18 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 // disconnect later.
                 peer->m_headers_sync_timeout = std::chrono::microseconds::max();
             }
+        }
+        // Eight low-work windows can be open at once. One that stops advancing
+        // keeps its slot until the peer leaves. Release only the window.
+        if (peer->m_headers_sync && peer->m_headers_sync_progress > 0us &&
+            current_time > peer->m_headers_sync_progress + 10min) {
+            LogDebug(BCLog::NET, "Releasing idle headers presync window for peer=%d\n", pto->GetId());
+            {
+                LOCK(peer->m_headers_sync_mutex);
+                peer->m_headers_sync.reset();
+            }
+            LOCK(m_headers_presync_mutex);
+            m_headers_presync_stats.erase(pto->GetId());
         }
 
         // Check that outbound peers have reasonable chains

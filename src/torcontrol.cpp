@@ -41,6 +41,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -80,6 +81,17 @@ static const int MAX_LINE_LENGTH = 100000;
 /** Maximum number of lines per reply to bound aggregate reply memory. */
 static const int MAX_LINE_COUNT = 1000;
 static const uint16_t DEFAULT_TOR_SOCKS_PORT = 9050;
+constexpr std::string_view PRIVATE_KEY_NEW{"NEW:ED25519-V3"};
+constexpr std::string_view PRIVATE_KEY_PREFIX{"ED25519-V3:"};
+
+/** Whether the value requests a new Ed25519 v3 key or has the expected key format */
+static bool IsWellFormedPrivateKey(std::string_view key)
+{
+    if (key == PRIVATE_KEY_NEW) return true;
+    if (!key.starts_with(PRIVATE_KEY_PREFIX)) return false;
+    const auto decoded{DecodeBase64(key.substr(PRIVATE_KEY_PREFIX.size()))};
+    return decoded && decoded->size() == 64; // A 32-byte secret scalar followed by a 32-byte PRF secret
+}
 
 /****** Low-level TorControlConnection ********/
 
@@ -476,23 +488,37 @@ void TorController::add_onion_cb(TorControlConnection& _conn, const TorControlRe
 {
     if (reply.code == 250) {
         LogDebug(BCLog::TOR, "ADD_ONION successful (PoW defenses %s)\n", pow_was_enabled ? "enabled" : "disabled");
+        // Keep the reply's fields local until they are validated
+        std::string reply_service_id;
+        std::string reply_private_key;
         for (const std::string &s : reply.lines) {
             std::map<std::string,std::string> m = ParseTorReplyMapping(s);
             std::map<std::string,std::string>::iterator i;
             if ((i = m.find("ServiceID")) != m.end())
-                service_id = i->second;
-            if ((i = m.find("PrivateKey")) != m.end())
-                private_key = i->second;
+                reply_service_id = i->second;
+            if ((i = m.find("PrivateKey")) != m.end()) {
+                if (!IsWellFormedPrivateKey(i->second)) { // Never adopt or cache such a key
+                    LogPrintf("tor: ADD_ONION returned a malformed private key\n");
+                    return;
+                }
+                reply_private_key = i->second;
+            }
         }
-        if (service_id.empty()) {
+        if (reply_service_id.empty()) {
             LogPrintf("tor: Error parsing ADD_ONION parameters:\n");
             for (const std::string &s : reply.lines) {
                 LogPrintf("    %s\n", SanitizeString(s));
             }
             return;
         }
-        service = LookupNumeric(std::string(service_id+".onion"), Params().GetDefaultPort());
-        LogInfo("Got tor service ID %s, advertising service %s\n", service_id, service.ToStringAddrPort());
+        const CService reply_service{LookupNumeric(reply_service_id + ".onion", Params().GetDefaultPort())};
+        if (!reply_service.IsTor()) {
+            LogPrintf("tor: ADD_ONION returned an invalid service ID\n");
+            return;
+        }
+        if (!reply_private_key.empty()) private_key = std::move(reply_private_key);
+        service = reply_service;
+        LogInfo("Got tor service ID %s, advertising service %s\n", reply_service_id, service.ToStringAddrPort());
         if (WriteBinaryFile(GetPrivateKeyFile(), private_key)) {
             LogDebug(BCLog::TOR, "Cached service private key to %s\n", fs::PathToString(GetPrivateKeyFile()));
         } else {
@@ -537,7 +563,11 @@ void TorController::auth_cb(TorControlConnection& _conn, const TorControlReply& 
 
         // Finally - now create the service
         if (private_key.empty()) { // No private key, generate one
-            private_key = "NEW:ED25519-V3"; // Explicitly request key type - see issue #9214
+            private_key = PRIVATE_KEY_NEW; // Explicitly request key type - see issue #9214
+        } else if (!IsWellFormedPrivateKey(private_key)) {
+            // add_onion_cb() never adopts such a key, so it can only come from the cache file
+            LogPrintf("tor: Refusing to use cached private key %s because it is malformed; remove the file to generate a new key\n", fs::PathToString(GetPrivateKeyFile()));
+            return;
         }
         _conn.Command(MakeAddOnionCmd(private_key, m_target.ToStringAddrPort(), /*enable_pow=*/true),
                       [this](TorControlConnection& conn, const TorControlReply& onion_reply) {

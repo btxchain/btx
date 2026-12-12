@@ -136,14 +136,31 @@ they do not cover Windows.
   signing, local-model inference, and Windows were not part of that run.
   The 26 Qt method names above are still templates, not workflows.
 
-## Not executed here
+## Limits of the original authoring run
 
-Rust compilation, Cargo dependency resolution, native unit/integration tests,
+The initial authoring run did not execute Rust compilation, Cargo dependency resolution, native unit/integration tests,
 real BTX regtest, native wallet/PSBT approval, physical hardware signing, real
 local-model inference/capture, Windows/macOS/Linux package runs, GPU frame timing,
 whole-app RSS/startup/idle profiling, accessibility conformance, signed installer
 or update tests, complete Qt behavioral equivalence and physical distributed
-swarm/economy qualification. Native reports are explicitly NOT_RUN.
+swarm/economy qualification. Its native reports were NOT_RUN. Later native
+observations are recorded separately above; do not treat either historical
+section as a result for a new integration commit.
+
+## #1302 diagnostic integration, 2026-12-10
+
+The working changes based on release commit
+`6baa4fdd1493fcebb4b835882c20a92fc576871f` were tested with Node 24.22.3:
+`node --test tests/*.test.mjs` passed **360 tests**, zero failures/skips. Six
+new cases exercise attestation diagnostic fields, validation-tier distinctions,
+malformed/missing observations, stale-tip visibility at estimated 100%, warning
+arrays and the rendered Network panel's update without an RPC write.
+
+This records frontend behavior in Node's test harness, not a native desktop
+build, a production signer/mirror experiment, a real 13-hour stall reproduction
+or final-commit release qualification. Retain the raw test log and record the
+final integrated Git SHA when the package is applied. The daemon correction has
+its own C++/P2P acceptance tests and evidence.
 
 ## Interpreting benchmarks
 

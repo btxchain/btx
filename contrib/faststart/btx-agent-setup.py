@@ -141,6 +141,28 @@ def default_asset_base(source: str) -> str:
     return str(Path(source).resolve().parent)
 
 
+def manifest_file_name(value: Any, field: str) -> str:
+    """Return a name from the release manifest that is safe to join to a directory.
+
+    checksum_file, signature_file and release_tag are read before SHA256SUMS
+    and its signature are checked, so whoever serves the manifest picks them.
+    The archive and snapshot manifest names come from the manifest after the
+    checksum check, but an unsigned release has SHA256SUMS from the same host.
+    An absolute name, a ".." component or a Windows drive ("D:") would put
+    the download outside the cache, or the install outside ~/.local/btx, so
+    only a single plain path component is accepted. "%", "?" and "#" are
+    refused as well, because the name is also appended to the asset URL.
+    """
+    if (
+        not isinstance(value, str)
+        or value in {"", ".", ".."}
+        or value.strip() != value
+        or any(ch in value for ch in ("/", "\\", ":", "\x00", "%", "?", "#"))
+    ):
+        raise ValueError(f"release manifest {field} must be a bare file name: {value!r}")
+    return value
+
+
 def resolve_asset_source(asset_base: str, asset_name: str) -> str:
     if is_url(asset_base):
         return asset_base.rstrip("/") + "/" + asset_name
@@ -194,6 +216,18 @@ def is_github_api_url(source: str) -> bool:
     return source.startswith(f"{GITHUB_API_BASE}/")
 
 
+def curl_header_config(headers: dict[str, str]) -> str:
+    # Headers go to curl on stdin so the token never appears in its command
+    # line, where other local users can read it.
+    lines = []
+    for header_name, header_value in headers.items():
+        header = f"{header_name}: {header_value}"
+        if any(character in header for character in ("\r", "\n", "\x00", '"', "\\")):
+            raise ValueError("HTTP header contains characters unsafe for curl config input")
+        lines.append(f'header = "{header}"\n')
+    return "".join(lines)
+
+
 def download_with_curl(source: str, destination: Path, headers: dict[str, str]) -> Path:
     curl_bin = shutil.which("curl")
     if curl_bin is None:
@@ -202,20 +236,21 @@ def download_with_curl(source: str, destination: Path, headers: dict[str, str]) 
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_destination = destination.with_suffix(destination.suffix + ".part")
+    config = curl_header_config(headers)
     command = [
         curl_bin,
+        "--config",
+        "-",
         "--fail",
         "--location",
         "--silent",
         "--show-error",
         "--output",
         str(temp_destination),
+        source,
     ]
-    for header_name, header_value in headers.items():
-        command.extend(["--header", f"{header_name}: {header_value}"])
-    command.append(source)
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, input=config, text=True)
         temp_destination.replace(destination)
     finally:
         temp_destination.unlink(missing_ok=True)
@@ -248,13 +283,17 @@ def download_and_verify_asset(
     *,
     headers: dict[str, str] | None = None,
 ) -> Path:
-    download_to_path(source, destination, headers=headers)
-    if expected_sha256 is not None:
-        actual = sha256_file(destination)
-        if actual.lower() != expected_sha256.lower():
-            raise ValueError(
-                f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
-            )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".btx-download-", dir=destination.parent) as staging_dir:
+        staged = Path(staging_dir) / destination.name
+        download_to_path(source, staged, headers=headers)
+        if expected_sha256 is not None:
+            actual = sha256_file(staged)
+            if actual.lower() != expected_sha256.lower():
+                raise ValueError(
+                    f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
+                )
+        staged.replace(destination)
     return destination
 
 
@@ -370,7 +409,9 @@ def extract_archive(archive_path: Path, install_dir: Path) -> None:
     raise ValueError(f"unsupported archive format: {archive_path.name}")
 
 
-def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
+def adhoc_codesign_macos_binaries(
+    install_dir: Path, *, required: tuple[Path, ...] = (),
+) -> None:
     """On macOS, ad-hoc sign extracted binaries to prevent SIGKILL on launch.
 
     The published BTX release archives for darwin contain unsigned Mach-O
@@ -409,22 +450,26 @@ def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
     ]
     signed_count = 0
     failed: list[str] = []
+    failed_required: list[str] = []
+    candidates = set(required)
     for candidate_dir in sorted(candidate_dirs):
-        for entry in sorted(candidate_dir.iterdir()):
-            if not entry.is_file() or not os.access(entry, os.X_OK):
-                continue
-            try:
-                subprocess.run(
-                    [codesign, "--force", "--deep", "--sign", "-", str(entry)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-                signed_count += 1
-            except subprocess.CalledProcessError as exc:
-                failed.append(
-                    f"{entry.name}: {(exc.stderr or '').strip() or exc}"
-                )
+        candidates.update(candidate_dir.iterdir())
+    for entry in sorted(candidates):
+        if not entry.is_file() or not os.access(entry, os.X_OK):
+            continue
+        try:
+            subprocess.run(
+                [codesign, "--force", "--deep", "--sign", "-", str(entry)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            signed_count += 1
+        except subprocess.CalledProcessError as exc:
+            problem = f"{entry.name}: {(exc.stderr or '').strip() or exc}"
+            failed.append(problem)
+            if entry in required:
+                failed_required.append(problem)
 
     if signed_count:
         suffix = f" ({len(failed)} failures)" if failed else ""
@@ -434,9 +479,13 @@ def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
         )
     for failure in failed:
         print(f"warning: codesign failed for {failure}", file=sys.stderr)
+    if failed_required:
+        raise RuntimeError(f"could not sign required macOS binaries: {'; '.join(failed_required)}")
 
 
-def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tuple[Path, Path]:
+def install_archive(
+    archive_path: Path, install_dir: Path, *, force: bool, prepare_macos: bool = False,
+) -> tuple[Path, Path]:
     parent_dir = install_dir.parent
     parent_dir.mkdir(parents=True, exist_ok=True)
     def check_destination() -> bool:
@@ -460,6 +509,15 @@ def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tu
         extract_archive(archive_path, staged)
         daemon = find_binary(staged, ("btxd", "btxd.exe")).relative_to(staged)
         cli = find_binary(staged, ("btx-cli", "btx-cli.exe")).relative_to(staged)
+        if prepare_macos and sys.platform == "darwin":
+            required = []
+            for launcher in (daemon, cli):
+                real = staged / launcher.parent.parent / "libexec" / f"{launcher.name}.real"
+                if launcher.parent.name == "bin" and real.is_file() and os.access(real, os.X_OK):
+                    required.append(real)
+                else:
+                    required.append(staged / launcher)
+            adhoc_codesign_macos_binaries(staged, required=tuple(required))
         if check_destination():
             install_dir.replace(previous)
         staged.replace(install_dir)
@@ -528,6 +586,18 @@ def find_faststart_script(install_dir: Path, btxd_path: Path) -> Path:
     raise FileNotFoundError(
         "could not find btx-faststart.py beside this script, on PATH, or next to the installed binaries"
     )
+
+
+def find_mining_helper_dir(install_dir: Path, btxd_path: Path) -> Path | None:
+    """Prefer a start/stop pair bundled with the selected daemon."""
+    for directory in (
+        btxd_path.parent.parent / "contrib" / "mining",
+        install_dir / "contrib" / "mining",
+        SCRIPT_DIR.parent / "mining",
+    ):
+        if (directory / "start-live-mining.sh").is_file() and (directory / "stop-live-mining.sh").is_file():
+            return directory
+    return None
 
 
 def run_logged_subprocess(cmd: list[str], *, json_mode: bool) -> None:
@@ -753,6 +823,8 @@ def main(argv: list[str]) -> int:
     manifest = load_json_source(manifest_source, headers=github_asset_headers)
     platform_id = args.platform or detect_platform_id()
     release_tag = args.release_tag or manifest.get("release_tag") or "current"
+    if not args.release_tag and manifest.get("release_tag"):
+        manifest_file_name(release_tag, "release_tag")
     install_dir = absolute_path(
         Path(args.install_dir).expanduser()
         if args.install_dir
@@ -766,7 +838,10 @@ def main(argv: list[str]) -> int:
     asset_base = args.asset_base_url or default_asset_base(manifest_reference_source)
     def resolved_asset_source(asset_name: str) -> str:
         return github_asset_urls.get(asset_name, resolve_asset_source(asset_base, asset_name))
-    checksum_name = manifest.get("checksum_file") or DEFAULT_CHECKSUM_FILE_NAME
+    checksum_name = manifest_file_name(
+        manifest.get("checksum_file") or DEFAULT_CHECKSUM_FILE_NAME,
+        "checksum_file",
+    )
     checksum_path = download_to_path(
         resolved_asset_source(checksum_name),
         cache_dir / checksum_name,
@@ -781,6 +856,7 @@ def main(argv: list[str]) -> int:
     )
     signature_name = manifest.get("signature_file")
     if signature_name:
+        manifest_file_name(signature_name, "signature_file")
         signature_path = download_to_path(
             resolved_asset_source(signature_name),
             cache_dir / signature_name,
@@ -795,8 +871,10 @@ def main(argv: list[str]) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     archive_info = resolve_platform_asset(manifest, platform_id)
-    archive_name = archive_info["asset_name"]
+    archive_name = manifest_file_name(archive_info["asset_name"], "asset_name")
     snapshot_manifest_name = manifest.get("snapshot_manifest")
+    if snapshot_manifest_name:
+        manifest_file_name(snapshot_manifest_name, "snapshot_manifest")
     if args.preset and not snapshot_manifest_name:
         raise KeyError("release manifest does not advertise snapshot_manifest; cannot bootstrap with --preset")
 
@@ -820,8 +898,12 @@ def main(argv: list[str]) -> int:
             headers=github_asset_headers,
         )
 
-    btxd_path, btx_cli_path = install_archive(archive_path, install_dir, force=args.force)
-    adhoc_codesign_macos_binaries(install_dir)
+    macos_archive = platform_id.startswith("macos-")
+    btxd_path, btx_cli_path = install_archive(
+        archive_path, install_dir, force=args.force, prepare_macos=macos_archive,
+    )
+    if not macos_archive:
+        adhoc_codesign_macos_binaries(install_dir)
 
     summary: dict[str, Any] = {
         "manifest_source": manifest_source,
@@ -873,27 +955,34 @@ def main(argv: list[str]) -> int:
         summary["faststart_conf"] = str(faststart_conf)
         summary["faststart_command"] = faststart_cmd
         if args.preset == "miner":
+            mining_helper_dir = find_mining_helper_dir(install_dir, btxd_path)
+            if args.start_mining and mining_helper_dir is None:
+                raise FileNotFoundError(
+                    "Could not find a matching start-live-mining.sh and stop-live-mining.sh pair "
+                    "in the installation or the installer checkout"
+                )
             results_dir = absolute_path(
                 Path(args.mining_results_dir).expanduser()
                 if args.mining_results_dir
                 else datadir / "mining-ops"
             )
             summary["mining_results_dir"] = str(results_dir)
-            summary["start_live_mining_command"] = [
-                str(SCRIPT_DIR.parent / "mining" / "start-live-mining.sh"),
-                f"--datadir={datadir}",
-                f"--conf={faststart_conf}",
-                f"--chain={args.chain}",
-                f"--cli={btx_cli_path}",
-                f"--daemon={btxd_path}",
-                f"--wallet={args.mining_wallet}",
-                f"--results-dir={results_dir}",
-                *validated_mining_args,
-            ]
-            summary["stop_live_mining_command"] = [
-                str(SCRIPT_DIR.parent / "mining" / "stop-live-mining.sh"),
-                f"--results-dir={results_dir}",
-            ]
+            if mining_helper_dir is not None:
+                summary["start_live_mining_command"] = [
+                    str(mining_helper_dir / "start-live-mining.sh"),
+                    f"--datadir={datadir}",
+                    f"--conf={faststart_conf}",
+                    f"--chain={args.chain}",
+                    f"--cli={btx_cli_path}",
+                    f"--daemon={btxd_path}",
+                    f"--wallet={args.mining_wallet}",
+                    f"--results-dir={results_dir}",
+                    *validated_mining_args,
+                ]
+                summary["stop_live_mining_command"] = [
+                    str(mining_helper_dir / "stop-live-mining.sh"),
+                    f"--results-dir={results_dir}",
+                ]
         run_logged_subprocess(faststart_cmd, json_mode=args.json)
         if args.start_mining:
             mining_sync_cmd = [

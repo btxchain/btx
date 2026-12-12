@@ -28,7 +28,7 @@ const VIEWS=[['network','◎','Network'],['atlas','◈','Atlas'],['models','▤'
 const READS=['getblockchaininfo','getnetworkinfo','getmodelnetworkinfo','getpeerinfo','listmodels','getmodeltransfers','getmodelhostprofile','getmininginfo','getmempoolinfo','getsetupstatus','getnettotals'];
 function preferences(){const defaults={privacy:true,unit:'BTX',pollSeconds:10,endpoint:'',camera:{},displayAddresses:true,coinControl:true,peerStripes:false,subtractFee:false,txExplorer:'',language:'en',fontMoney:'',fontQr:''};try{const raw=localStorage.getItem('atlas.preferences.v1');if(!raw||raw.length>8192)return defaults;const p=JSON.parse(raw);const flag=(value,fallback)=>typeof value==='boolean'?value:fallback;const language=typeof p.language==='string'&&(CATALOG_LANGS.includes(p.language)||p.language==='en')?p.language:'en';return{privacy:p.privacy!==false,unit:['BTX','mBTX','atoms'].includes(p.unit)?p.unit:'BTX',pollSeconds:[5,10,30].includes(p.pollSeconds)?p.pollSeconds:10,endpoint:typeof p.endpoint==='string'&&p.endpoint.length<100?p.endpoint:'',camera:p.camera&&typeof p.camera==='object'?p.camera:{},displayAddresses:flag(p.displayAddresses,true),coinControl:flag(p.coinControl,true),peerStripes:flag(p.peerStripes,false),subtractFee:flag(p.subtractFee,false),txExplorer:txExplorerTemplate(p.txExplorer),language,fontMoney:fontFamily(p.fontMoney),fontQr:fontFamily(p.fontQr)};}catch{return defaults;}}
 class Application{
- constructor(){this.bridge=new Bridge();this.preferences=preferences();this.state=new Store({sources:{},privacy:this.preferences.privacy,wallet:'',view:'network'});this.events=new Ring(256);this.cleanup=()=>{};this.assistantElement=null;this.selectedCoins=[];this.mempoolSamples=[];this.alive=true;this.sequence=0;this.poller=new Poller(live=>this.refresh(live),{interval:this.preferences.pollSeconds*1000,onError:e=>this.event('read_error',e.message)});this.shell();this.navigate('network');
+ constructor(){this.bridge=new Bridge();this.preferences=preferences();this.state=new Store({sources:{},privacy:this.preferences.privacy,wallet:null,view:'network'});this.events=new Ring(256);this.cleanup=()=>{};this.assistantElement=null;this.selectedCoins=[];this.mempoolSamples=[];this.alive=true;this.sequence=0;this.poller=new Poller(live=>this.refresh(live),{interval:this.preferences.pollSeconds*1000,onError:e=>this.event('read_error',e.message)});this.shell();this.navigate('network');
   document.addEventListener('visibilitychange',()=>{if(document.hidden)this.poller.stop();else if(this.bridge.connected)this.poller.start();});window.addEventListener('pagehide',()=>this.dispose(),{once:true});document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();this.commandPalette();}if(e.key==='Escape'&&this.assistantElement){this.assistantElement.remove();this.assistantElement=null;}});
   this.bridge.status().then(s=>{if(s.connected){this.poller.start();this.bridge.discover().catch(()=>{});}this.status();}).catch(e=>this.event('status_error',e.message));
  }
@@ -53,7 +53,20 @@ class Application{
   root.append(el('div',{class:'panel'},note(isNative?'Connect with a native-selected RPC cookie. The source candidate has not yet passed release qualification.':'This browser preview has no RPC transport and cannot access a wallet. The demo is explicit synthetic data, never a live fallback.','warning'),el('p',{},'No observations are available until you connect. The application will not invent peers, model quality, compute capacity, or payment liquidity.')));return root;
  }
  connectDialog(){const endpoint=el('input',{value:this.preferences.endpoint,placeholder:'127.0.0.1:RPC_PORT',spellcheck:false}),error=el('div');const d=dialog('Connect to your BTX node',el('div',{class:'surface-stack'},note('Use the RPC port configured in btx.conf. A native file dialog selects the cookie; it never enters this page.'),field('Loopback endpoint',endpoint),error),{actions:[{label:'Choose cookie and connect',kind:'primary',action:async close=>{try{await this.connect(endpoint.value);close();}catch(e){error.replaceChildren(note(e.message,'danger'));}}}]});}
- async connect(endpoint){this.poller.stop();await this.bridge.connect(endpoint);this.preferences.endpoint=endpoint;this.savePreferences();this.state.update({sources:{},wallet:''});await this.bridge.discover().catch(e=>this.event('method_discovery',e.message));await this.refresh(()=>true);this.navigate('network');this.poller.start();}
+ async connect(endpoint){
+  this.poller.stop();
+  await this.bridge.connect(endpoint);
+  this.preferences.endpoint=endpoint;
+  this.savePreferences();
+  this.trafficBaseline=null;
+  this.mempoolSamples=[];
+  this.lastMempoolObservation=null;
+  this.state.update({sources:{},wallet:null});
+  await this.bridge.discover().catch(e=>this.event('method_discovery',e.message));
+  await this.refresh(()=>true);
+  this.navigate('network');
+  this.poller.start();
+ }
  async refresh(live){if(!this.bridge.connected)return;const generation=++this.sequence,epoch=this.bridge.epoch;const results=await boundedMap(READS,2,async method=>{try{return{method,envelope:await this.bridge.read(method)};}catch(e){return{method,envelope:{ok:false,error:e.code||'UNAVAILABLE',message:e.message,observed_at:Date.now()}};}});if(!this.alive||!live()||epoch!==this.bridge.epoch||generation!==this.sequence)return;const sources=Object.fromEntries(results.map(x=>[x.method,x.envelope]));this.state.update({sources});this.lastObserved=Date.now();this.status();if(isNative){const links=await this.bridge.invoke('atlas_pending_links').catch(()=>[]);for(const link of links)this.openResource(link);}}
  refreshSoon(){if(this.bridge.connected)this.refresh(()=>this.alive).catch(e=>this.event('refresh_error',e.message));}
  openAssistant(model=null){if(this.assistantElement){this.assistantElement.remove();this.assistantElement=null;}assistant(this,model);}

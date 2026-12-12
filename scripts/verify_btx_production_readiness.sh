@@ -327,34 +327,41 @@ PY
 }
 
 check_binaries() {
-  [[ -x "${BTXD_BIN}" ]]
-  [[ -x "${BTXCLI_BIN}" ]]
-  [[ -x "${BUILD_DIR}/bin/test_btx" ]]
-  [[ -x "${BUILD_DIR}/bin/btx-genesis" ]]
-  [[ -x "${ROOT_DIR}/scripts/test_btx_parallel.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/verify_btx_production_loop.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/codex_swarm.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m7_mining_readiness.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m7_miner_pool_e2e.py" ]]
-  [[ -x "${ROOT_DIR}/scripts/m5_verify_genesis_freeze.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/verify_btx_launch_blockers.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m9_btx_benchmark_suite.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m10_validation_checklist.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m8_pow_scaling_suite.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m11_matmul_perf_envelope.sh" ]]
-  [[ -x "${ROOT_DIR}/scripts/m12_dual_node_p2p_readiness.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m7_mining_readiness_timeout_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m8_pow_scaling_suite_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m9_btx_benchmark_suite_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m10_validation_checklist_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/verify_btx_production_readiness_timeout_guard_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/verify_btx_production_loop_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m7_parallel_readiness_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/test_btx_parallel_timeout_guard_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/verify_btx_production_readiness_parallel_lock_isolation_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/codex_swarm_timeout_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/m5_verify_genesis_freeze_test.sh" ]]
-  [[ -x "${ROOT_DIR}/test/util/verify_btx_launch_blockers_test.sh" ]]
+  local path
+  for path in \
+      "${BTXD_BIN}" \
+      "${BTXCLI_BIN}" \
+      "${BUILD_DIR}/bin/test_btx" \
+      "${BUILD_DIR}/bin/btx-genesis" \
+      "${ROOT_DIR}/scripts/test_btx_parallel.sh" \
+      "${ROOT_DIR}/scripts/verify_btx_production_loop.sh" \
+      "${ROOT_DIR}/scripts/codex_swarm.sh" \
+      "${ROOT_DIR}/scripts/m7_mining_readiness.sh" \
+      "${ROOT_DIR}/scripts/m7_miner_pool_e2e.py" \
+      "${ROOT_DIR}/scripts/m5_verify_genesis_freeze.sh" \
+      "${ROOT_DIR}/scripts/verify_btx_launch_blockers.sh" \
+      "${ROOT_DIR}/scripts/m9_btx_benchmark_suite.sh" \
+      "${ROOT_DIR}/scripts/m10_validation_checklist.sh" \
+      "${ROOT_DIR}/scripts/m8_pow_scaling_suite.sh" \
+      "${ROOT_DIR}/scripts/m11_matmul_perf_envelope.sh" \
+      "${ROOT_DIR}/scripts/m12_dual_node_p2p_readiness.sh" \
+      "${ROOT_DIR}/test/util/m7_mining_readiness_timeout_test.sh" \
+      "${ROOT_DIR}/test/util/m8_pow_scaling_suite_test.sh" \
+      "${ROOT_DIR}/test/util/m9_btx_benchmark_suite_test.sh" \
+      "${ROOT_DIR}/test/util/m10_validation_checklist_test.sh" \
+      "${ROOT_DIR}/test/util/verify_btx_production_readiness_timeout_guard_test.sh" \
+      "${ROOT_DIR}/test/util/verify_btx_production_loop_test.sh" \
+      "${ROOT_DIR}/test/util/m7_parallel_readiness_test.sh" \
+      "${ROOT_DIR}/test/util/test_btx_parallel_timeout_guard_test.sh" \
+      "${ROOT_DIR}/test/util/verify_btx_production_readiness_parallel_lock_isolation_test.sh" \
+      "${ROOT_DIR}/test/util/codex_swarm_timeout_test.sh" \
+      "${ROOT_DIR}/test/util/m5_verify_genesis_freeze_test.sh" \
+      "${ROOT_DIR}/test/util/verify_btx_launch_blockers_test.sh"; do
+    if [[ ! -x "${path}" ]]; then
+      printf 'Required executable missing or not executable: %s\n' "${path}" >&2
+      return 1
+    fi
+  done
 }
 
 check_live_strict_mining() (

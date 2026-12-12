@@ -3,6 +3,7 @@ import {buildGraph} from '../core/graph.js';
 import {JsonNumber} from '../core/json.js';
 import {banDurationSeconds,banSubnet,blockHeights,headerBars,moneyPeers,networkWarnings,sessionSamples,trafficDelta} from '../core/network.js';
 import {operationDialog} from './operations.js';
+import {attestationStatus} from '../core/attestation.js';
 
 function sessionBytes(text) {
   if (typeof text !== 'string' || !/^(0|[1-9]\d*)$/.test(text)) return '—';
@@ -16,12 +17,16 @@ export function networkView(app) {
   const banHours = el('input', {type:'number', min:1, max:8760, value:24, 'aria-label':'Ban duration in hours'});
   let warningNote = null;
   const sessionHost = el('div');
+  const attestationHost = el('div', {class:'surface-stack'});
   const moneyHost = el('div');
   const modelHost = el('div');
   const blocksHost = el('div');
   const mempoolHost = el('div');
   let blockGeneration = 0;
   let shownTip = null;
+  let shownTipHash = null;
+  let lastChainObservation = null;
+  let recentBlocksIncomplete = false;
   root.append(
     el('div', {class:'row'},
       button('Open a BTX link', () => app.openResource()),
@@ -29,6 +34,10 @@ export function networkView(app) {
       button('Banned peers', () => operationDialog(app, 'listbanned')),
       button('Open the network map', () => app.navigate('atlas'))),
     metricsHost,
+    el('section', {class:'panel'}, el('h2', {}, 'MatMul synchronization'), attestationHost,
+      el('details', {}, el('summary', {}, 'Diagnose a missing attestation'),
+        note('If a trusted mirror stops advancing, compare its tip and signed frontier with its signer. The signer may still be replaying the next block. To investigate a suspected ban, inspect the signer’s logs and ban list; this node cannot report a remote ban.'),
+        button('Inspect chain status', () => operationDialog(app, 'getblockchaininfo')))),
     el('section', {class:'panel'}, el('h2', {}, 'This session'), note('Counts since this page first read totals.'), sessionHost),
     el('section', {class:'panel'}, el('h2', {}, 'Money peers'), note('Disconnect and ban open a native review. They do not run from this table.'), field('Ban duration (hours)', banHours), moneyHost),
     el('section', {class:'panel'}, el('h2', {}, 'Model peers'), note('A model peer is another participant this node has observed. It is not permission to train, seed, or spend.'), modelHost),
@@ -49,7 +58,14 @@ export function networkView(app) {
       warningNote.remove();
       warningNote = null;
     }
-    const chain = sources.getblockchaininfo?.result || {};
+    const chainObservation = sources.getblockchaininfo;
+    const chain = chainObservation?.result || {};
+    const attestation = attestationStatus(chain);
+    attestationHost.replaceChildren(
+      note(attestation.explanation),
+      el('div', {class:'metrics'}, ...attestation.metrics.map(item => metric(item.label, item.value))),
+      note(attestation.frontierNote),
+      ...(attestation.attention ? [note(attestation.attention.detail, 'warning')] : []));
     const network = sources.getnetworkinfo?.result || {};
     const modelnet = sources.getmodelnetworkinfo?.result || {};
     const totals = sources.getnettotals?.result || {};
@@ -107,22 +123,33 @@ export function networkView(app) {
     const graph = buildGraph(sources, {privacy});
     const models = graph.nodes.filter(node => node.network === 'models').map(node => ({label: node.label, state: node.state, id: node.id}));
     modelHost.replaceChildren(table(models, ['label', 'state'], {onSelect: row => app.focus(row.id), empty:'No model peers observed.'}));
-    app.mempoolSamples = sessionSamples(app.mempoolSamples, info, Date.now());
+    const observation = sources.getmempoolinfo;
+    if (observation && observation !== app.lastMempoolObservation) {
+      app.mempoolSamples = sessionSamples(app.mempoolSamples, info, Date.now());
+      app.lastMempoolObservation = observation;
+    }
     const samples = app.mempoolSamples;
     const peak = Math.max(1, ...samples.map(sample => sample.size));
     mempoolHost.replaceChildren(samples.length ? el('div', {class:'mempool-bars', role:'img', 'aria-label':`${samples.length} mempool samples this session`}, ...samples.map(sample => el('span', {style:`height:${Math.max(4, Math.round(sample.size / peak * 48))}px`, title:`${sample.size} transactions`}))) : note('No mempool sample yet.'));
     const tip = chain.blocks;
-    if (tip !== shownTip) {
+    const tipHash = chain.bestblockhash;
+    const tipChanged = tip !== shownTip || tipHash !== shownTipHash;
+    const newObservation = chainObservation !== lastChainObservation;
+    lastChainObservation = chainObservation;
+    if (tipChanged || (newObservation && recentBlocksIncomplete)) {
       shownTip = tip;
-      loadBlocks(tip);
+      shownTipHash = tipHash;
+      recentBlocksIncomplete = false;
+      loadBlocks(tip, tipChanged);
     }
   }
-  async function loadBlocks(tip) {
+  async function loadBlocks(tip, tipChanged) {
     const generation = ++blockGeneration;
     const heights = blockHeights(tip, 8);
     if (!heights.length) { blocksHost.replaceChildren(note('Block height is not available from this node.')); return; }
-    blocksHost.replaceChildren(note('Reading recent block headers from this node.'));
+    if (tipChanged) blocksHost.replaceChildren(note('Reading recent block headers from this node.'));
     const rows = [];
+    let incomplete = false;
     for (const height of heights) {
       if (generation !== blockGeneration) return;
       try {
@@ -130,12 +157,15 @@ export function networkView(app) {
         const id = typeof hash.result === 'string' ? hash.result : '';
         const block = id ? await app.bridge.read('getblock', [id, new JsonNumber('1')]) : null;
         const body = block?.result || {};
+        if (!id || !block?.result) incomplete = true;
         rows.push({height, time: body.time ?? '', transactions: body.nTx ?? '', hash: body.hash || id});
       } catch (error) {
+        incomplete = true;
         rows.push({height, time:'', transactions:'', hash: error.message || 'Unreadable'});
       }
     }
     if (generation !== blockGeneration) return;
+    recentBlocksIncomplete = incomplete;
     if (!rows.some(row => row.hash)) { blocksHost.replaceChildren(note('This node did not return recent block hashes.')); return; }
     const bars = headerBars(rows);
     const peak = bars.reduce((max, bar) => Math.max(max, bar.transactions), 1);

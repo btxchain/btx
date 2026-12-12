@@ -1,0 +1,29 @@
+{
+  "mode": "connect",
+  "ip": "192.0.2.20",
+  "port": 9444,
+  "profile": "BTX-PQ1-FIPS-V1",
+  "certificate_file": "/etc/btx-cryptocore/swapnet-cert.pem",
+  "private_key_file": "/var/lib/btx-cryptocore/swapnet-key.pem",
+  "trust_roots_file": "/etc/btx-cryptocore/organization-roots.pem",
+  "tls_qualification_id": "REQUIRES_SERVICE_QUALIFICATION",
+  "tls_qualification_file": "/etc/btx-cryptocore/swapnet-tls-qualification.json",
+  "tls_qualification_sha384": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+  "expected_peer": {
+    "organization": "counterparty-organization",
+    "node": "counterparty-node",
+    "service": "swapnet",
+    "endpoint": "192.0.2.20:9444",
+    "application": "BTX-SWAPNET-V1",
+    "spki_sha384_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "credential_version": 1,
+    "revocation_epoch": 1,
+    "not_before": 0,
+    "not_after": 1,
+    "revoked": false
+  },
+  "enrollment_snapshot": "/var/lib/btx-policy/enrollment/counterparty.json",
+  "enrollment_state_file": "/var/lib/btx-cryptocore/swapnet-state/counterparty.state",
+  "enrollment_authority_checkpoint": "/var/lib/btx-policy/enrollment/counterparty.checkpoint",
+  "enrollment_authority_uid": 1001
+}

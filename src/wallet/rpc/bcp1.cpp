@@ -456,6 +456,10 @@ CTxDestination WatchOmnibus(const CWallet& wallet)
     for (const auto& [dest, entry] : wallet.m_address_book) {
         if (!IsValidDestination(dest)) continue;
         const std::string label = entry.GetLabel();
+        // importdepositpool labels every entry without an index bcp1-deposit, so
+        // here that label names no slot: the first such entry is just the first
+        // customer deposit address in address-book order.
+        if (label == "bcp1-deposit") continue;
         if (LabelMatchesPool(label, 0, bcp1::BRANCH_CHANGE, 0)) return dest;
         if (!deposit0 && LabelMatchesPool(label, 0, bcp1::BRANCH_DEPOSIT, 0)) deposit0 = dest;
     }
@@ -754,6 +758,8 @@ RPCHelpMan getexchangereadiness()
             UniValue o(UniValue::VOBJ);
             o.pushKV("profile", bcp1::PROFILE_ID);
             o.pushKV("custody_profile", "BCP/1");
+            o.pushKV("cryptocore_bcp1_slh_fips205", true);
+            o.pushKV("cryptocore_package_completion_is_chain_acceptance", false);
             o.pushKV("chain", bcp1::CHAIN_ID);
             o.pushKV("network", Params().GetChainTypeString());
             o.pushKV("walletname", pwallet->GetName());
@@ -977,14 +983,13 @@ RPCHelpMan importdepositpool()
             }},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
-            {RPCResult::Type::ELISION, "", "BCP/1 fields"},
             {RPCResult::Type::BOOL, "success", "true if imported"},
             {RPCResult::Type::NUM, "imported", "Number of descriptors added"},
             {RPCResult::Type::BOOL, "solvable", "false when any entry was address-only (addr()) and cannot fill signing digests"},
-            {RPCResult::Type::BOOL, "address_only", "true when any entry was address-only"},
+            {RPCResult::Type::NUM, "address_only", "Number of address-only (addr()) entries"},
             {RPCResult::Type::BOOL, "public_child_derivation", "Always false"},
             {RPCResult::Type::BOOL, "rescan", "Whether a rescan ran"},
-            {RPCResult::Type::ELISION, "", "warnings"},
+            {RPCResult::Type::STR, "warning", /*optional=*/true, "Present when address_only is above 0: addr() entries cannot fill signing digests"},
         }},
         RPCExamples{HelpExampleCli("importdepositpool", "'[\"btxrt1z...\"]'")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {

@@ -5,6 +5,7 @@ settlement authority. This layer adds discovery, public offers and explicit UX.
 """
 from __future__ import annotations
 from dataclasses import asdict
+from itertools import islice
 import secrets
 
 from .application import Application as BaseApplication, METHODS as BASE_METHODS
@@ -15,9 +16,13 @@ from .errors import require,SwapError
 from .marketmaker import Market
 from .quote import Quote,SignedQuote
 from .market_lifecycle import Participation
-from .public_market import PublicMarket,MAX_RECORD
+from .public_market import (PublicMarket,MAX_RECORD,STANDING_TTL,STANDING_MAX_SECONDS,
+                            STANDING_MIN_EXTENSION)
 from .store import apply_script
 from . import node_invites,market_receipts
+from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
+                        dial_endpoint, dialable_endpoint, directory_message, https_contact, mark_sequence,
+                        reference_cursor, reference_message, representative_rate)
 
 MARKET_METHODS={
  'getswapmode':'read','setswapmode':'owner','getswapreadiness':'read','getswapauthinfo':'read',
@@ -28,18 +33,34 @@ MARKET_METHODS={
  'exportswapreceipt':'owner','verifyswapreceipt':'owner',
  'listswaprefusals':'audit','setswapexecutionpolicy':'owner',
  'getswapexecutionpolicy':'owner','setupswapbitcoin':'owner',
- 'setswapmarkets':'owner','getsharedp2pinfo':'read'
+ 'setswapmarkets':'owner','getsharedp2pinfo':'read',
+ 'getswapdirectory':'read','getswappairreference':'read',
+ 'publishswapdirectory':'owner','setswappairreference':'owner'
 }
 MARKET_COMMANDS=frozenset({'swcap','swoget','swopage','swoffer','sworeq'})
+OFFER_PAGE_INTERVAL = 10
+OFFER_PAGE_TIMEOUT = 30
+OFFER_PAGE_MAX_ATTEMPTS = 3
+OFFER_PAGE_MAX_PAGES = 256
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
+READINESS_PAIR_LIMIT = 100
 
 class Application(BaseApplication):
-    def __init__(self,*args,startup_mode=None,connect_peer=None,setup_bitcoin=None,
-                 shared_core=None,**kwargs):
+    def __init__(self,*args,startup_mode=None,connect_peer=None,note_candidate=None,peer_group=None,
+                 setup_bitcoin=None,
+                 shared_core=None,directory_bootstrap=True,directory_url='',directory_endpoint='',**kwargs):
         super().__init__(*args,**kwargs)
+        self.directory_bootstrap=directory_bootstrap is True or directory_bootstrap is None
+        self.directory_url=https_contact(directory_url) if directory_url else ''
+        self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
+        self._verify_budget=VerificationBudget()
+        self._directory_follow={};self._reference_follow={}
+        self._directory_pulls={};self._directory_pending={};self._directory_relay_at={}
+        self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
         self.public=PublicMarket(self.store,self.journal,self.network,self.identity)
-        self.connect_peer=connect_peer;self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
+        self.connect_peer=connect_peer;self.note_candidate=note_candidate;self.peer_group=peer_group
+        self._peer_groups={};self.setup_bitcoin=setup_bitcoin;self.shared_core=shared_core
         self.market_peers=set();self.offer_pages={};self.alternatives={};self.route_attempts={}
         self._incoming_envelope=None;self._next_offer_refresh=0
         with self.store.lock:
@@ -50,7 +71,15 @@ CREATE TABLE IF NOT EXISTS sn_trade_previews(
 CREATE TABLE IF NOT EXISTS sn_invite_connections(
  id TEXT PRIMARY KEY, principal TEXT NOT NULL, provider TEXT NOT NULL,
  endpoint TEXT NOT NULL, expires INTEGER NOT NULL, requested INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sn_directory_rows(
+ book TEXT NOT NULL, rkey TEXT NOT NULL, envelope BLOB,
+ source TEXT NOT NULL, is_local INTEGER NOT NULL, sequence INTEGER NOT NULL,
+ expires INTEGER NOT NULL, rank TEXT NOT NULL, PRIMARY KEY(book, rkey));
+CREATE TABLE IF NOT EXISTS sn_directory_sequences(
+ book TEXT NOT NULL, rkey TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(book, rkey));
 ''')
+        self.directory_book=self._load_directory_book('directory', DirectoryBook)
+        self.reference_book=self._load_directory_book('reference', ReferenceBook)
 
     def rpc(self,ctx,method,params=None):
         require(type(ctx) is Principal,'AUTH','Native authenticated context required')
@@ -65,23 +94,342 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
     def rpc_getswapmode(self,ctx):return self.participation.info()
     def rpc_setswapmode(self,ctx,mode):
         self.authority.owner(ctx)
+        was_recovering=self.participation.mode=='recovery'
         result=self.participation.set(mode)
+        if self.participation.mode == 'recovery':
+            self.offer_pages.clear()
         if not self.participation.may_make():
             self.journal.set_setting('own_advertisement',None)
             # Existing signed quotes/agreements and their reservations are not
             # revoked. Advertisements expire; no new capacity is allocated.
         else:
             self._last_advertisement=0
+        if was_recovering and self.participation.mode!='recovery':
+            for peer in sorted(self.peers):
+                self._announce_market_capability(peer)
+                if self.directory_bootstrap:
+                    self.send(peer,'swdget',dumps({'version':1}).decode())
+                    self.send(peer,'swrget',dumps({'version':1}).decode())
         return {**result,'pending_authorized_swaps_continue':True}
 
     def rpc_getswaphealth(self,ctx):
-        return {**super().rpc_getswaphealth(ctx),'database_schema':3,'downgrade_requires_explicit_migration':True}
+        health = super().rpc_getswaphealth(ctx)
+        with self.store.lock:
+            health['database_schema'] = self.store.db.execute('PRAGMA user_version').fetchone()[0]
+        health['downgrade_requires_explicit_migration'] = True
+        return health
 
     def rpc_getswapquotes(self,ctx,request_id):
         result=self.service.rpc_getswapquotes(self._context(ctx),request_id)
         decline=self.journal.setting('decline:'+request_id)
         if decline:result={**result,'declined':decline}
         return result
+
+    def rpc_getswapbootstrapinfo(self,ctx):
+        info = super().rpc_getswapbootstrapinfo(ctx)
+        if not self.participation.info()['discovery_enabled']:
+            info['discovery'] = 'paused'
+        info['directory_default']=True
+        info['directory_enabled']=bool(self.directory_bootstrap)
+        info['directory_contacts']=self.directory_book.count(self.now()) if self.directory_bootstrap else 0
+        info['pair_reference']='median of at least three signatures within a factor of two; not an executable quote'
+        return info
+
+    def rpc_getswapdirectory(self,ctx):
+        now=self.now()
+        contacts=[]
+        if self.directory_bootstrap:
+            for envelope in self.directory_book.live(now,limit=8):
+                body=envelope['body']
+                contacts.append({'identity':body['identity'],'endpoint':body['endpoint'],'url':body['url'],
+                                 'expires_at':body['expires_at'],'signed':True})
+        return {'enabled':bool(self.directory_bootstrap),'default_on':True,
+                'separate_transport':False,'contacts':contacts,'spend_authority':False}
+
+    def _pair_votes(self, *, sell_asset=None, buy_asset=None):
+        votes={}
+        if hasattr(self,'public'):
+            after=''
+            for _ in range(4):
+                # Spend the page budget on offers for the requested assets.
+                page=self.public.page(self.now(),after=after,limit=32,sell_asset=sell_asset,buy_asset=buy_asset)
+                for envelope in page['offers']:
+                    body=envelope['body']
+                    if body.get('withdrawn'):continue
+                    try:coin=coin_atoms(body['sell_asset'])
+                    except SwapError:continue
+                    rate=representative_rate(body['tiers'],coin)
+                    if rate is None:continue
+                    pair=(body['sell_asset'],body['buy_asset'])
+                    votes.setdefault(pair,{}).setdefault(body['provider'],rate)
+                if not page['next_cursor']:break
+                after=page['next_cursor']
+        for pair,identities in self.reference_book.votes(self.now()).items():
+            bucket=votes.setdefault(pair,{})
+            bucket.update(identities)
+        return votes
+
+    def rpc_getswappairreference(self,ctx,sell_asset=None,buy_asset=None):
+        if sell_asset is not None:Asset.parse(sell_asset)
+        if buy_asset is not None:Asset.parse(buy_asset)
+        ranked=[]
+        for (sell,buy),identities in self._pair_votes(sell_asset=sell_asset,buy_asset=buy_asset).items():
+            if sell_asset is not None and sell!=sell_asset:continue
+            if buy_asset is not None and buy!=buy_asset:continue
+            kept=agreeing_cluster(list(identities.values()))
+            rate=kept[(len(kept)-1)//2] if kept else None
+            ranked.append((rate is not None,sell,buy,len(kept),rate))
+        ranked.sort(key=lambda row: (not row[0], row[1], row[2]))
+        rows=[]
+        for sufficient,sell,buy,count,rate in ranked[:32]:
+            rows.append({'sell_asset':sell,'buy_asset':buy,'signatures':count,
+                         'buy_atoms_per_coin':str(rate) if rate is not None else None,
+                         'sufficient':sufficient})
+        return {'pairs':rows,'minimum_signatures':3,'executable_quote':False,'spend_authority':False}
+
+    def _watermark(self,key):
+        stored=self.journal.setting(key,{})
+        return stored if type(stored) is dict else {}
+
+    def _reserve_publication_sequence(self,name,rkey):
+        """Burn the next local sequence before signing, so a crash cannot reuse it."""
+        book=self.directory_book if name=='directory' else self.reference_book
+        with self.store.transaction() as db:
+            row=db.execute('SELECT n FROM sn_directory_sequences WHERE book=? AND rkey=?',(name,rkey)).fetchone()
+            sequence=max(row[0] if row else 0, mark_sequence(book.watermarks.get(rkey,0)))+1
+            db.execute(
+                'INSERT INTO sn_directory_sequences(book,rkey,n) VALUES(?,?,?) '
+                'ON CONFLICT(book,rkey) DO UPDATE SET n=excluded.n',
+                (name,rkey,sequence))
+        return sequence
+
+    def _directory_snapshot(self,book):
+        return {key: row.get('sequence') for key, row in book.records.items()}
+
+    def _directory_rkey(self,name,key):
+        if name=='directory':return key
+        return key[0]+'\n'+key[1]+'\n'+key[2]
+
+    def _save_directory_delta(self,name,book,before):
+        """Persist the admitted envelope and any watermark left by an eviction.
+        Restoring a row later does not dial, relay, or extend its lifetime."""
+        with self.store.transaction() as db:
+            for key,sequence in before.items():
+                if key in book.records and book.records[key].get('sequence')==sequence:continue
+                if key in book.records:continue
+                rkey=self._directory_rkey(name,key)
+                mark=book.watermarks.get(rkey)
+                if type(mark) is not dict:continue
+                db.execute(
+                    'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
+                    'VALUES(?,?,NULL,?,0,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
+                    'envelope=NULL,source=excluded.source,is_local=0,sequence=excluded.sequence,expires=excluded.expires',
+                    (name,rkey,mark.get('source') or 'unattributed',mark['sequence'],mark['expires_at'],''))
+            for key,row in book.records.items():
+                if before.get(key)==row.get('sequence'):continue
+                db.execute(
+                    'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
+                    'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
+                    'envelope=excluded.envelope,source=excluded.source,is_local=excluded.is_local,'
+                    'sequence=excluded.sequence,expires=excluded.expires,rank=excluded.rank',
+                    (name,self._directory_rkey(name,key),dumps(row['envelope']),row.get('source') or 'unattributed',
+                     1 if row.get('local') else 0,row['sequence'],row['expires_at'],row.get('rank') or ''))
+
+    def _load_directory_book(self,name,cls):
+        blob_key='directory_watermarks' if name=='directory' else 'reference_watermarks'
+        blob=self._watermark(blob_key)
+        with self.store.lock:
+            stored=list(self.store.db.execute(
+                'SELECT rkey,envelope,source,is_local,sequence,expires FROM sn_directory_rows WHERE book=?',(name,)))
+        rows={item[0]: item for item in stored}
+        marks={}
+        for key,mark in blob.items():
+            row=rows.get(key)
+            sequence=mark_sequence(mark)
+            if row and row[1] is not None and row[4] >= sequence:continue
+            if row and row[4] >= sequence:
+                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
+                continue
+            marks[key]=mark
+        for key,row in rows.items():
+            if key not in marks and row[1] is None:
+                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
+        book=cls(marks)
+        now=self.now()
+        for key,row in rows.items():
+            if row[1] is None:continue
+            try:envelope=loads(row[1])
+            except SwapError:continue
+            try:book.ingest(envelope,self.network,now,self.identity.verify,source=row[2],local=bool(row[3]))
+            except SwapError:continue
+        return book
+
+    def _refresh_own_directory(self):
+        if not self.directory_bootstrap or self.participation.mode=='recovery':return
+        if not (self.directory_url or self.directory_endpoint):return
+        own=self._own_directory
+        if own and own['body']['expires_at']>self.now()+120:return
+        try:envelope=self._sign_directory()
+        except SwapError:return
+        self._send_signed_batch('swdir',[envelope],exclude=None)
+
+    def _sign_directory(self):
+        require(self.directory_url or self.directory_endpoint,'DIRECTORY_CONTACT','Set -swapneturl or -swapnetendpoint before publishing')
+        now=self.now();ident=self.identity.address()
+        sequence=self._reserve_publication_sequence('directory',ident)
+        body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
+              'issued_at':now,'expires_at':now+600,'endpoint':self.directory_endpoint,'url':self.directory_url}
+        envelope={'body':body,'signature':self.identity.sign(directory_message(body))}
+        before=self._directory_snapshot(self.directory_book)
+        self.directory_book.ingest(envelope,self.network,now,self.identity.verify,source='local',local=True)
+        self._save_directory_delta('directory',self.directory_book,before)
+        self._own_directory=envelope
+        return envelope
+
+    def _sign_reference(self,sell_asset,buy_asset,buy_atoms):
+        now=self.now();ident=self.identity.address()
+        sell_asset,buy_asset=Asset.parse(sell_asset).id,Asset.parse(buy_asset).id
+        sequence=self._reserve_publication_sequence('reference',ident+'\n'+sell_asset+'\n'+buy_asset)
+        body={'version':1,'network':self.network,'identity':ident,'sequence':sequence,
+              'issued_at':now,'expires_at':now+600,'sell_asset':sell_asset,'buy_asset':buy_asset,
+              'sell_atoms':str(coin_atoms(sell_asset)),'buy_atoms':buy_atoms}
+        atoms(buy_atoms,positive=True)
+        envelope={'body':body,'signature':self.identity.sign(reference_message(body))}
+        before=self._directory_snapshot(self.reference_book)
+        self.reference_book.ingest(envelope,self.network,now,self.identity.verify,source='local',local=True)
+        self._save_directory_delta('reference',self.reference_book,before)
+        return envelope
+
+    def rpc_publishswapdirectory(self,ctx):
+        self.authority.owner(ctx)
+        require(self.directory_bootstrap,'DIRECTORY_DISABLED','-swapnetdirectory=0 leaves the directory unpublished')
+        envelope=self._sign_directory()
+        self._send_signed_batch('swdir',[envelope],exclude=None)
+        return {'published':True,'endpoint':envelope['body']['endpoint'],'url':envelope['body']['url'],'spend_authority':False}
+
+    def rpc_setswappairreference(self,ctx,sell_asset,buy_asset,buy_atoms):
+        self.authority.owner(ctx)
+        require(self.directory_bootstrap,'DIRECTORY_DISABLED','-swapnetdirectory=0 does not broadcast pair references')
+        envelope=self._sign_reference(sell_asset,buy_asset,buy_atoms)
+        self._send_signed_batch('swref',[envelope],exclude=None)
+        return {'published':True,'sell_asset':envelope['body']['sell_asset'],'buy_asset':envelope['body']['buy_asset'],
+                'buy_atoms_per_coin':envelope['body']['buy_atoms'],'executable_quote':False}
+
+    def _send_signed_batch(self,command,envelopes,exclude):
+        envelopes=envelopes[:8]
+        if not envelopes:return
+        raw=dumps({'version':1,'envelopes':envelopes}).decode()
+        for peer in sorted(self.peers):
+            if peer!=exclude:self.send(peer,command,raw)
+
+    def _source_for(self,peer):
+        cached=self._peer_groups.get(peer)
+        if cached:return cached
+        group='unattributed'
+        if self.peer_group:
+            try:
+                found=self.peer_group(peer)
+                if type(found) is str and found and found!='local':group=found
+                elif type(found) is dict and type(found.get('group')) is str and found['group'] and found['group']!='local':
+                    group=found['group']
+            except SwapError:group='unattributed'
+        self._peer_groups[peer]=group
+        return group
+
+    def _maybe_dial(self,endpoint):
+        # A signed directory record is not authority to open a manual connection.
+        # The candidate queue records the endpoint. It does not dial.
+        if not dialable_endpoint(endpoint) or not self.note_candidate:return
+        try:self.note_candidate(endpoint)
+        except SwapError:pass
+
+    def _directory_pull_ok(self,peer,command):
+        now=self.now()
+        slot=(peer,command)
+        stamps=[stamp for stamp in self._directory_pulls.get(slot,()) if now-stamp<600]
+        if len(stamps)>=16:
+            self._directory_pulls[slot]=stamps
+            return False
+        stamps.append(now)
+        self._directory_pulls[slot]=stamps
+        if len(self._directory_pulls)>1024:self._directory_pulls.pop(next(iter(self._directory_pulls)))
+        return True
+
+    def _queue_directory_relay(self,command,key,envelope,expires):
+        marker=digest('BTX/SWAPNET/DIR-RELAY/1',envelope)
+        if not self._remember(marker,expires):return
+        slot=(command,key)
+        now=self.now()
+        last=self._directory_relay_at.get(slot,0)
+        earliest=now if now>=last+30 else last+30
+        self._directory_pending[slot]=(envelope,expires,earliest)
+        if len(self._directory_pending)>2048:
+            oldest=min(self._directory_pending,key=lambda item:self._directory_pending[item][1])
+            self._directory_pending.pop(oldest,None)
+
+    def _flush_directory_relays(self):
+        now=self.now()
+        batches={'swdir':[],'swref':[]}
+        done=[]
+        pending=sorted(self._directory_pending.items(),key=lambda item:item[1][2])
+        for slot,(envelope,expires,earliest) in pending:
+            if expires<=now:
+                done.append(slot);continue
+            if earliest>now:continue
+            if len(batches[slot[0]])>=8:continue
+            batches[slot[0]].append(envelope)
+            done.append(slot)
+        for slot in done:
+            row=self._directory_pending.pop(slot,None)
+            if row and row[1]>now:self._directory_relay_at[slot]=now
+        if len(self._directory_relay_at)>4096:
+            oldest=min(self._directory_relay_at,key=self._directory_relay_at.get)
+            self._directory_relay_at.pop(oldest,None)
+        for command,envelopes in batches.items():
+            self._send_signed_batch(command,envelopes,exclude=None)
+
+    def _on_directory(self,peer,command,raw):
+        payload=loads(raw)
+        if command in {'swdget','swrget'}:
+            if not self._directory_pull_ok(peer,command):return
+            exact_fields(payload,{'version'},{'after'})
+            require(payload['version']==1,'VERSION','Unsupported directory request')
+            after=payload.get('after','')
+            require(type(after) is str and len(after)<=580,'CURSOR','Invalid directory cursor')
+            book=self.directory_book if command=='swdget' else self.reference_book
+            reply='swdir' if command=='swdget' else 'swref'
+            envelopes=book.live(self.now(),after=after)
+            if envelopes:self.send(peer,reply,dumps({'version':1,'envelopes':envelopes}).decode())
+            return
+        exact_fields(payload,{'version','envelopes'})
+        require(payload['version']==1 and type(payload['envelopes']) is list and 1<=len(payload['envelopes'])<=8,
+                'DIRECTORY_PAGE','Invalid directory page')
+        book=self.directory_book if command=='swdir' else self.reference_book
+        fresh=False;last=None;accepted_tail=None
+        for envelope in payload['envelopes']:
+            source=self._source_for(peer)
+            def verify(identity,signature,message,source=source):
+                self._verify_budget.charge(source,self.now())
+                return self.identity.verify(identity,signature,message)
+            before=self._directory_snapshot(book)
+            try:body=book.ingest(envelope,self.network,self.now(),verify,source=source)
+            except SwapError as error:
+                last=error;continue
+            accepted_tail=envelope['body']['identity'] if command=='swdir' else reference_cursor(envelope['body'])
+            if body is None:continue
+            fresh=True
+            self._save_directory_delta('directory' if command=='swdir' else 'reference',book,before)
+            if command=='swdir' and dialable_endpoint(body['endpoint']):self._maybe_dial(body['endpoint'])
+            self._queue_directory_relay(command,accepted_tail,envelope,body['expires_at'])
+        if not fresh and last and accepted_tail is None:raise last
+        self._flush_directory_relays()
+        if len(payload['envelopes'])==8 and type(accepted_tail) is str and accepted_tail:
+            follows=self._directory_follow if command=='swdir' else self._reference_follow
+            seen=follows.get(peer,0)
+            if seen<4:
+                follows[peer]=seen+1
+                ask='swdget' if command=='swdir' else 'swrget'
+                self.send(peer,ask,dumps({'version':1,'after':accepted_tail}).decode())
 
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
@@ -100,14 +448,15 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         assets=super().rpc_listswapassets(ctx)
         ready={a['asset'] for a in assets['assets'] if a['ready']}
         advertised=[]
-        for env in self.public.page(self.now(),limit=100)['offers']:
-            b=env['body']
-            advertised.append({'sell_asset':b['sell_asset'],'buy_asset':b['buy_asset'],
-                               'verifiers_ready':b['sell_asset'] in ready and b['buy_asset'] in ready})
+        pairs = self.public.offer_counts_by_pair(self.now())
+        for sell_asset, buy_asset in islice(pairs, READINESS_PAIR_LIMIT):
+            advertised.append({'sell_asset': sell_asset, 'buy_asset': buy_asset,
+                               'verifiers_ready': sell_asset in ready and buy_asset in ready})
         return {'participation':self.participation.info(),'wallet_loaded':wallet.get('wallet_loaded',False),
                 'wallet_warning':wallet.get('wallet_warning'),'assets':assets['assets'],
                 'advertised_pairs':advertised,'peer_count':len(self.peers),
-                'configured_verifiers_required':True,'public_offer_count':len(advertised),
+                'configured_verifiers_required':True,'public_offer_count':sum(pairs.values()),
+                'advertised_pair_count':len(pairs),'advertised_pairs_truncated':len(pairs)>READINESS_PAIR_LIMIT,
                 'automatic_spend_atoms':'0','fiat_supported':False}
 
     def rpc_listswappublicoffers(self,ctx,after='',limit=32,sell_asset=None,buy_asset=None):
@@ -115,35 +464,122 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if buy_asset is not None:Asset.parse(buy_asset)
         return self.public.page(self.now(),after=after,limit=limit,sell_asset=sell_asset,buy_asset=buy_asset)
 
-    def rpc_publishswapoffer(self,ctx,sell_asset,buy_asset,sizes,kind='indicative',slots=1,ttl=120,offer_id=None):
+    def rpc_publishswapoffer(self,ctx,sell_asset,buy_asset,sizes,kind='indicative',slots=1,ttl=None,offer_id=None,
+                             renew_until=None):
         self.authority.owner(ctx);self.participation.require_make()
         policies=[p for p in self.markets() if p['principal']==ctx.name and
                   (p['market']['sell_asset'],p['market']['buy_asset'])==(sell_asset,buy_asset)]
         require(len(policies)==1,'MARKET_MISSING','Install one owner-authorized maker policy for this pair first')
         policy=policies[0]
+        if renew_until is None and ttl is None:ttl=120
+        if renew_until is not None:
+            # A standing offer is indicative only: it reserves nothing, and each
+            # quote still runs the finality, inventory and mandate checks.
+            require(kind=='indicative','RENEW_KIND','Only an indicative offer can stand')
+            require(offer_id is None,'RENEW_OFFER_ID','A standing offer starts with a new offer identifier')
+            # Every standing offer lives STANDING_TTL; that bounds its local rows.
+            if ttl is None:ttl=STANDING_TTL
+            require(ttl==STANDING_TTL,'RENEW_TTL','A standing offer uses a ttl of %d seconds'%STANDING_TTL)
+            now=self.now()
+            integer(renew_until,lo=now+ttl,hi=min(now+STANDING_MAX_SECONDS,policy['market']['expires_at']))
         self.coordinator.check_finality(sell_asset,buy_asset)
         driver=self.coordinator._driver(buy_asset);driver.ready()
         self._maker()  # create the production quote ledger before reserving public capacity
         env=self.public.publish(policy,sizes,kind,slots,ttl,str(driver.inventory()),self.now(),offer_id=offer_id)
-        self._publish_offer(env)
-        return {'offer':env,'advertised':True,'remote_liquidity_guaranteed':False}
+        if renew_until is not None:
+            self.public.set_standing(policy,sizes,slots,ttl,renew_until,env)
+        delivery = self._publish_offer(env)
+        return {'offer':env,'advertised':delivery['peers_queued'] > 0,'remote_liquidity_guaranteed':False,
+                'committed_locally':True,'dissemination':delivery,'renew_until':renew_until}
 
     def rpc_withdrawswapoffer(self,ctx,offer_id):
         self.authority.owner(ctx)
-        env=self.public.withdraw(hex32(offer_id),self.now());self._publish_offer(env)
-        return {'withdrawal':env,'requester_bound_commitments_preserved':True}
+        # Stop the renewal first: a crash before the withdrawal then leaves an
+        # offer that only runs out, never one that keeps being renewed.
+        others=self.public.stop_standing_offer(hex32(offer_id),'WITHDRAWN')
+        env=self.public.withdraw(offer_id,self.now())
+        result={'withdrawal':env,'requester_bound_commitments_preserved':True,
+                'committed_locally':True,'dissemination':self._publish_offer(env)}
+        also=[]
+        for other in others:
+            try:
+                live=self.public.get(self.identity.address(),other,self.now())
+            except SwapError:
+                continue
+            tombstone=self.public.withdraw(live['body']['offer_id'],self.now())
+            self._publish_offer(tombstone);also.append(other)
+        if also:result['standing_offers_withdrawn']=also
+        return result
 
     def rpc_getswapmakercapacity(self,ctx):
-        self.authority.owner(ctx);return self.public.local_capacity(self.now())
+        self.authority.owner(ctx)
+        return {**self.public.local_capacity(self.now()),'standing_offers':self.public.standing_info()}
+
+    def _renew_standing_offers(self):
+        """Replace owner-enabled standing indicative offers from journal and
+        store state only. No chain driver is called here; a quote on such an
+        offer is checked like any RFQ."""
+        now=self.now()
+        for entry in self.public.standing_due(now):
+            try:
+                policies=[p for p in self.markets() if p['principal']==entry['principal'] and
+                          (p['market']['sell_asset'],p['market']['buy_asset'])==(entry['sell_asset'],entry['buy_asset'])]
+                if len(policies)!=1:
+                    self.public.standing_stopped(entry,'MARKET_MISSING');continue
+                policy=policies[0]
+                if not self.public.mandate_live(policy['mandate_id'],now):
+                    self.public.standing_stopped(entry,'MANDATE_UNAVAILABLE');continue
+                if self.participation.mode!='maker':
+                    self.public.standing_held(entry,'MODE_DISABLED',now);continue
+                expires=min(now+entry['ttl'],entry['until'],policy['market']['expires_at'])
+                if expires-max(entry['expires'],now)<STANDING_MIN_EXTENSION:
+                    # Too little left before renew_until or the policy end to be
+                    # worth a new offer, also after a node was down past either:
+                    # let the last one run out.
+                    self.public.standing_stopped(entry,'RENEW_UNTIL_REACHED' if expires==entry['until'] else 'MARKET_ENDING')
+                    continue
+                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now)
+                self.public.standing_renewed(entry,env)
+                self._publish_offer(env)
+            except SwapError as error:
+                self.public.standing_held(entry,error.code,now)
+            except Exception as error:
+                # Never let one entry stop the rest of the tick.
+                self.public.standing_held(entry,'RENEW_FAILED',now)
+                self.last_tick_error={'code':'RENEW_FAILED','message':type(error).__name__}
 
     def _publish_offer(self,env,exclude=None):
         raw=dumps(env).decode()
-        for peer in sorted(self.market_peers):
-            if peer!=exclude:self.send(peer,'swoffer',raw)
+        # Local publish and withdrawal have already committed. Return their signed
+        # identity even when native dissemination fails. For forwarded records,
+        # preserve the existing receive-side error handling.
+        peers = self.market_peers.difference({exclude})
+        queued = 0
+        errors = 0
+        for peer in sorted(peers):
+            try:
+                if self.send(peer, 'swoffer', raw):
+                    queued += 1
+            except RuntimeError:
+                if exclude is not None:
+                    raise
+                errors += 1
+        catalog = 'unavailable'
         if self.shared_core:
             b=env['body']
-            self.shared_core('record',{'service':'swapnet','key':b['provider']+'|'+b['offer_id'],
-                                      'sequence':b['sequence'],'expires_at':b['expires_at'],'record':raw})
+            try:
+                result = self.shared_core('record', {'service':'swapnet','key':b['provider']+'|'+b['offer_id'],
+                                                     'sequence':b['sequence'],'expires_at':b['expires_at'],'record':raw})
+                catalog = 'recorded' if result.get('recorded') is True else 'refused'
+            except SwapError:
+                if exclude is not None:
+                    raise
+                catalog = 'error'
+        return {'peers_attempted':len(peers), 'peers_queued':queued, 'peer_errors':errors,
+                'shared_catalog':catalog}
+
+    def _announce_market_capability(self,peer):
+        self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
 
     def peer_connected(self,peer):
         integer(peer,lo=0,hi=(1<<53)-1)
@@ -151,13 +587,17 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         require(len(self.peers)<128,'PEER_LIMIT','Peer limit reached');self.peers.add(peer)
         if self.participation.mode!='recovery':
             self.send(peer,'swget',dumps({'after':'','limit':32}).decode())
-            self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
+            self._announce_market_capability(peer)
+            if self.directory_bootstrap:
+                self.send(peer,'swdget',dumps({'version':1}).decode())
+                self.send(peer,'swrget',dumps({'version':1}).decode())
         if self.participation.may_make():
             ad=self.journal.setting('own_advertisement')
             if ad and ad['body']['expires_at']>self.now():self.send(peer,'swprov',dumps(ad).decode())
 
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
+        self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None);self._peer_groups.pop(peer,None)
         for identity in list(self.alternatives):
             self.alternatives[identity].pop(peer,None)
             if not self.alternatives[identity]:del self.alternatives[identity]
@@ -173,6 +613,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if peer in candidates or len(candidates)<4:candidates[peer]=expires
 
     def _route(self,recipient,command,packet,hops=4,exclude=None):
+        if self.private_transport:return super()._route(recipient,command,packet,0,exclude)
         raw=dumps({'packet':packet,'hops':hops}).decode()
         key=digest('BTX/SWAPNET/ROUTE-ATTEMPT/1',packet)
         attempt=self.route_attempts.get(key,0);self.route_attempts[key]=attempt+1
@@ -195,22 +636,47 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         for p in targets:sent=bool(self.send(p,command,raw)) or sent
         return sent
 
-    def _start_offer_page(self,peer,after='',pages=0):
-        if pages>=256:return
-        token=secrets.token_hex(16)
-        self.offer_pages[peer]={'token':token,'pages':pages,'after':after,'expires':self.now()+30}
-        self.send(peer,'swoget',dumps({'version':1,'token':token,'after':after,'limit':8}).decode())
+    def _schedule_offer_page(self, peer, *, after='', pages=0, delay=0):
+        if pages >= OFFER_PAGE_MAX_PAGES:
+            self.offer_pages.pop(peer, None)
+            return
+        self.offer_pages[peer] = {
+            'after': after, 'pages': pages, 'attempts': 0,
+            'token': None, 'due': self.now() + delay,
+        }
+
+    def _send_due_offer_pages(self, now):
+        for peer, pending in list(self.offer_pages.items()):
+            if now < pending['due']:
+                continue
+            if pending['attempts'] >= OFFER_PAGE_MAX_ATTEMPTS:
+                del self.offer_pages[peer]
+                continue
+            # An unanswered or locally refused request keeps the same cursor.
+            # Only an accepted response can move the sweep to the next page.
+            pending['attempts'] += 1
+            pending['token'] = None
+            pending['due'] = now + OFFER_PAGE_INTERVAL
+            token = secrets.token_hex(16)
+            request = {'version': 1, 'token': token, 'after': pending['after'], 'limit': 8}
+            if self.send(peer, 'swoget', dumps(request).decode()):
+                pending['token'] = token
+                pending['due'] = now + OFFER_PAGE_TIMEOUT + 1
 
     def on_message(self,peer,command,raw):
         require(peer in self.peers,'PEER_NOT_ADMITTED','Peer handshake is incomplete')
+        if self.private_transport:self.private_transport.ingress(peer,command,raw)
+        if command in {'swdget','swdir','swrget','swref'}:
+            if not self.directory_bootstrap:return
+            self._on_directory(peer,command,raw);return
         if command=='swcap':
             p=loads(raw);exact_fields(p,{'version','network','public_offers'})
             require(p['version']==1 and p['network']==self.network and p['public_offers']==1,
                     'CAPABILITY','Unsupported public market capability')
             first=peer not in self.market_peers;self.market_peers.add(peer)
             if first and self.participation.mode!='recovery':
-                self.send(peer,'swcap',dumps({'version':1,'network':self.network,'public_offers':1}).decode())
-                self._start_offer_page(peer)
+                self._announce_market_capability(peer)
+                self._schedule_offer_page(peer)
             return
         if command in {'swoget','swopage','swoffer','sworeq'}:
             require(peer in self.market_peers,'CAPABILITY','Public market capability not negotiated')
@@ -233,21 +699,28 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         if command=='swopage':
             p=loads(raw);exact_fields(p,{'version','token','offers','next_cursor'})
             pending=self.offer_pages.get(peer)
-            require(pending and pending['token']==p['token'] and self.now()<=pending['expires'],'PAGE','Unsolicited or stale page')
+            require(pending and pending['token'] is not None and pending['token'] == p['token']
+                    and self.now() < pending['due'], 'PAGE', 'Unsolicited or stale page')
             require(type(p['offers']) is list and len(p['offers'])<=8,'PAGE','Too many page records')
             last=pending['after']
             for env in p['offers']:
                 b=env['body'];key=b['provider']+'|'+b['offer_id']
                 require(key>last,'PAGE','Page is not strictly ordered');last=key
-                self.public.ingest(env,self.now());self._learn_route(b['provider'],peer,b['expires_at'])
+                try:
+                    self.public.ingest(env,self.now(),source=self._source_for(peer));self._learn_route(b['provider'],peer,b['expires_at'])
+                except SwapError:
+                    continue
             cursor=p['next_cursor']
             require(cursor is None or (p['offers'] and cursor==last),'PAGE','Invalid continuation cursor')
-            if cursor:self._start_offer_page(peer,cursor,pending['pages']+1)
-            else:self.offer_pages.pop(peer,None)
+            if cursor:
+                self._schedule_offer_page(peer, after=cursor, pages=pending['pages'] + 1,
+                                          delay=OFFER_PAGE_INTERVAL)
+            else:
+                self.offer_pages.pop(peer, None)
             return
         if command=='swoffer':
             env=loads(raw)
-            added=self.public.ingest(env,self.now());b=env['body']
+            added=self.public.ingest(env,self.now(),source=self._source_for(peer));b=env['body']
             self._learn_route(b['provider'],peer,b['expires_at'])
             if added:self._publish_offer(env,exclude=peer)
             return
@@ -288,9 +761,15 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             else:
                 policies=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])==(rfq['sell_asset'],rfq['buy_asset'])]
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
-            self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
-            driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
-            maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(driver.inventory()),self.now())
+            try:
+                self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
+                driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
+                inventory=driver.inventory()
+            except SwapError:
+                if slot:
+                    self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
+                raise
+            maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
             market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
             signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot)
             if slot:self.public.bind_quote(slot,signed.quote,self.now())
@@ -338,6 +817,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
 
     def rpc_requestpublicswapquote(self,ctx,provider,offer_id,tier=0):
         env=self.public.get(provider,hex32(offer_id),self.now());b=env['body']
+        self.coordinator.check_route(b['sell_asset'],b['buy_asset'])
         integer(tier,lo=0,hi=len(b['tiers'])-1);t=b['tiers'][tier]
         nonce=secrets.token_hex(32);identity=self.identity.address();now=self.now()
         rfq={'network':self.network,'requester':digest('BTX/SWAPNET/REQUESTER/2',{'identity':identity,'nonce':nonce}),
@@ -352,7 +832,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
                        (rid,ctx.name,provider,dumps({'rfq':rfq,'offer':env,'tier':tier}),rfq['expires_at'],now))
         self._send_public_requests()
         return {'request_id':rid,'provider':provider,'expires_at':rfq['expires_at'],
-                'spending_authority':False,'privacy':'addressed request; relays may observe its contents'}
+                'spending_authority':False,'privacy':'enrolled direct PQ channel' if self.private_transport else 'addressed request; relays may observe its contents'}
 
     def _send_public_requests(self):
         now=self.now()
@@ -368,13 +848,17 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
             # Directed routes are tried before bounded relay. The original RFQ
             # id remains stable so retries cannot allocate additional capacity.
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
-            if candidates and attempt<len(candidates):
+            if self.private_transport:
+                self._route(provider,'sworeq',packet,0)
+            elif candidates and attempt<len(candidates):
                 self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
-            else:
-                sent=0
-                for peer in sorted(self.market_peers):
-                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode());sent+=1
-                    if sent==8:break
+            elif self.market_peers:
+                peers = sorted(self.market_peers)
+                # After directed attempts, try the next group on each bounded retry.
+                fanout = 8
+                start = (attempt - len(candidates)) * fanout % len(peers)
+                for peer in (peers[start:] + peers[:start])[:fanout]:
+                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode())
             with self.store.transaction() as db:
                 db.execute('UPDATE sn_public_requests SET attempts=attempts+1,next_try=? WHERE request_id=?',(now+min(20,3*(attempt+1)),rid))
 
@@ -385,16 +869,21 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
     def tick(self):
         # Preserve the maintained coordinator, its per-swap backoff, complete
         # history reader and deep-reorg recovery. No new-offer preflight runs here.
+        # A standing indicative offer is replaced here from journal state only.
         super().tick()
         self.public.close_expired(self.now())
         if self.participation.mode!='recovery':
+            self._renew_standing_offers()
             self._send_public_requests()
-            if self.now()>=self._next_offer_refresh:
+            now = self.now()
+            if now >= self._next_offer_refresh:
                 for peer in sorted(self.market_peers):
-                    if peer not in self.offer_pages:self._start_offer_page(peer)
-                self._next_offer_refresh=self.now()+60
-        for peer,pending in list(self.offer_pages.items()):
-            if pending['expires']<self.now():self.offer_pages.pop(peer,None)
+                    if peer not in self.offer_pages:
+                        self._schedule_offer_page(peer)
+                self._next_offer_refresh = now + 60
+            self._send_due_offer_pages(now)
+        self._refresh_own_directory()
+        self._flush_directory_relays()
 
     def rpc_acceptswapquote(self,ctx,quote_id,mandate_id,max_local_fee_atoms,refund_fee_atoms=None,claim_fee_atoms=None):
         self.participation.require_trade()
@@ -413,11 +902,13 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         for entry in markets:
             exact_fields(entry,{'market','mandate_id','max_local_fee_atoms','refund_fee_atoms','claim_fee_atoms'})
             m=Market(**entry['market']);mid=hex32(entry['mandate_id'])
+            self.coordinator.check_route(m.sell_asset,m.buy_asset)
             self.coordinator._driver(m.sell_asset).ready();self.coordinator._driver(m.buy_asset).ready()
             with self.store.lock:r=self.store.db.execute('SELECT body,revoked FROM mandates WHERE id=?',(mid,)).fetchone()
             require(r and not r[1] and loads(r[0])['principal']==ctx.name and loads(r[0])['asset']==m.buy_asset,'MANDATE_SCOPE','Maker mandate scope mismatch')
             for fee in ('max_local_fee_atoms','refund_fee_atoms','claim_fee_atoms'):atoms(entry[fee],positive=True)
             require(atoms(entry['refund_fee_atoms'])<=atoms(entry['max_local_fee_atoms']),'FEE_CAP','Refund exceeds cap')
+            self.coordinator.check_funding_budget(m.buy_asset,entry['max_local_fee_atoms'],entry['refund_fee_atoms'])
             updates.append({**entry,'market':asdict(m),'principal':ctx.name,'wallet':ctx.wallet})
         pairs=[(x['market']['sell_asset'],x['market']['buy_asset']) for x in updates]
         require(len(set(pairs))==len(pairs),'MARKETS','Duplicate pair')
@@ -441,6 +932,7 @@ CREATE TABLE IF NOT EXISTS sn_invite_connections(
         refund=atoms(refund_fee_atoms if refund_fee_atoms is not None else str(outgoing//2),positive=True)
         claim=atoms(claim_fee_atoms if claim_fee_atoms is not None else q.max_receive_network_fee_atoms)
         require(refund<=outgoing and claim<=atoms(q.max_receive_network_fee_atoms),'FEE_CAP','Preview fee exceeds quote or local cap')
+        self.coordinator.check_funding_budget(q.sell_asset,str(outgoing),str(refund))
         minimum=atoms(min_receive_atoms if min_receive_atoms is not None else str(q.net_buy),positive=True)
         require(q.net_buy>=minimum,'PRICE_PROTECTION','Quote does not meet minimum consideration')
         now=self.now();token=secrets.token_hex(32)

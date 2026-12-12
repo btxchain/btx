@@ -909,7 +909,11 @@ BOOST_AUTO_TEST_CASE(p2mr_backup_estimator_covers_actual_weight)
     const CTransaction tx_signed{tx};
     const int64_t actual_weight = GetTransactionWeight(tx_signed);
     const int64_t actual_vsize = GetVirtualTransactionSize(tx_signed);
-    const int64_t actual_input_vsize = GetVirtualTransactionSize(GetTransactionInputWeight(tx.vin[0]), 0, 0);
+    // Only the SLH-DSA key is available, and its 500 sigops set the input's
+    // policy vsize, so compare with the sigop-adjusted size.
+    const int64_t actual_sigops = CountWitnessSigOps(
+        tx.vin[0].scriptSig, prev_coin.out.scriptPubKey, &tx.vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    const int64_t actual_input_vsize = GetVirtualTransactionSize(GetTransactionInputWeight(tx.vin[0]), actual_sigops, DEFAULT_BYTES_PER_SIGOP);
     BOOST_CHECK_GE(provider_estimate, actual_input_vsize);
     BOOST_CHECK_LT(provider_estimate - actual_input_vsize, 100);
     BOOST_CHECK_GE(estimated.weight, actual_weight);
@@ -958,11 +962,11 @@ BOOST_AUTO_TEST_CASE(p2mr_primary_estimator_covers_actual_weight)
     const int64_t actual_vsize = GetVirtualTransactionSize(tx_signed);
     const int64_t actual_input_vsize = GetVirtualTransactionSize(GetTransactionInputWeight(tx.vin[0]), 0, 0);
     BOOST_CHECK_GE(provider_estimate, actual_input_vsize);
-    // Provider-only sizing deliberately chooses the larger SLH-DSA leaf when
-    // key availability is unknown; the wallet-aware estimator above selects
-    // the actual default ML-DSA path.
-    BOOST_CHECK_LE(provider_estimate - actual_input_vsize,
-                   static_cast<int64_t>(SLHDSA128S_SIGNATURE_SIZE - MLDSA44_SIGNATURE_SIZE + 500));
+    // Provider-only sizing deliberately covers the SLH-DSA leaf when key
+    // availability is unknown. That leaf's 500 sigops outweigh its witness,
+    // so the bound is its sigop-adjusted vsize; the wallet-aware estimator
+    // above selects the actual default ML-DSA path.
+    BOOST_CHECK_EQUAL(provider_estimate, VALIDATION_WEIGHT_PER_SLHDSA_SIGOP * DEFAULT_BYTES_PER_SIGOP);
     BOOST_CHECK_GE(estimated.weight, actual_weight);
     BOOST_CHECK_GE(estimated.vsize, actual_vsize);
     // The estimator intentionally uses a conservative worst-case P2MR input bound.
@@ -1010,6 +1014,55 @@ BOOST_AUTO_TEST_CASE(p2mr_fee_sizing_counts_pq_sigops)
     BOOST_CHECK_LT(estimated.vsize - policy_vsize, 100);
     BOOST_CHECK_GE(estimated.weight, weight);
     BOOST_CHECK_GE(input_estimate, sigops * DEFAULT_BYTES_PER_SIGOP);
+}
+
+BOOST_AUTO_TEST_CASE(p2mr_watch_only_fee_sizing_counts_pq_sigops)
+{
+    // The wallet holds one key of a 2-of-3 ML-DSA multisig, so it has no
+    // signing path and watch-only funding sizes the input from the committed
+    // tree's structural maximum. The leaf costs 1,050 sigops, i.e. 21,000
+    // vbytes under the default -bytespersigop, far more than its weight, so
+    // that maximum must count sigops the way the mempool does.
+    const auto seed = MakePQSeed(0x63);
+    const std::string cosigner_a = HexStr(MakePattern(MLDSA44_PUBKEY_SIZE, 0x71));
+    const std::string cosigner_b = HexStr(MakePattern(MLDSA44_PUBKEY_SIZE, 0x72));
+    const std::string receive_desc = AddChecksum("mr(multi_pq(2," + cosigner_a + "," + cosigner_b + "," + MakeP2MRKeyPathExpr(seed, /*internal=*/false) + "))");
+    const std::string change_desc = AddChecksum("mr(multi_pq(2," + cosigner_a + "," + cosigner_b + "," + MakeP2MRKeyPathExpr(seed, /*internal=*/true) + "))");
+    const auto wallet = CreateP2MRDescriptorWalletFromStrings(*this, receive_desc, change_desc);
+
+    const CTxDestination from_dest = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    const CTxDestination to_dest = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    const COutPoint prevout{Txid::FromUint256(uint256{25}), 0};
+    const CAmount input_value{10 * COIN};
+    const CTxOut prev_out{input_value, GetScriptForDestination(from_dest)};
+
+    CMutableTransaction tx;
+    tx.vin.emplace_back(prevout);
+    tx.vout.emplace_back(input_value - 30000, GetScriptForDestination(to_dest));
+
+    // One OP_CHECKSIG_MLDSA and two OP_CHECKSIGADD_MLDSA.
+    const int64_t sigops{VALIDATION_WEIGHT_PER_MLDSA_SIGOP + 2 * VALIDATION_WEIGHT_PER_MLDSA_MULTISIG_SIGOP};
+    const int64_t policy_vsize{sigops * DEFAULT_BYTES_PER_SIGOP};
+
+    CCoinControl watch_only;
+    watch_only.fAllowWatchOnly = true;
+    LOCK(wallet->cs_wallet);
+    BOOST_CHECK_EQUAL(CalculateMaximumSignedInputSize(prev_out, wallet.get(), /*coin_control=*/nullptr), -1);
+
+    const int input_estimate{CalculateMaximumSignedInputSize(prev_out, wallet.get(), &watch_only)};
+    const TxSize estimated{CalculateMaximumSignedTxSize(CTransaction{tx}, wallet.get(), std::vector<CTxOut>{prev_out}, &watch_only)};
+    BOOST_REQUIRE_GT(input_estimate, 0);
+    BOOST_REQUIRE_GT(estimated.vsize, 0);
+    // The sigop term, not the weight, sets this spend's vsize.
+    BOOST_CHECK_LT(estimated.weight, policy_vsize);
+    BOOST_CHECK_EQUAL(input_estimate, policy_vsize);
+    BOOST_CHECK_EQUAL(estimated.vsize, policy_vsize);
+
+    // An external input with the same solving data is sized the same way.
+    const std::unique_ptr<SigningProvider> provider{wallet->GetSolvingProvider(prev_out.scriptPubKey)};
+    BOOST_REQUIRE(provider);
+    BOOST_CHECK_EQUAL(CalculateMaximumSignedInputSize(
+        prev_out, prevout, provider.get(), wallet->CanGrindR(), &watch_only), policy_vsize);
 }
 
 BOOST_AUTO_TEST_CASE(p2mr_transaction_weight_calculation)

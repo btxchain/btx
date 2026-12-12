@@ -94,6 +94,29 @@ const UniValue* FindField(const UniValue& obj, std::initializer_list<const char*
     return nullptr;
 }
 
+/** The vout and amount of a change entry. A missing or out-of-range one is
+ *  WRONG_CHANGE: read as 0, it would name another output or amount. */
+bool ParseChangeVoutAmount(const UniValue& cv, ChangeOutput& c, std::string& error)
+{
+    const UniValue* vout_v = FindField(cv, {"vout", "index"});
+    const UniValue* amt = FindField(cv, {"amount_atoms", "amount"});
+    if (!vout_v || !amt) {
+        error = ERR_WRONG_CHANGE;
+        return false;
+    }
+    const int64_t vout = vout_v->getInt<int64_t>();
+    if (vout < 0 || vout > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
+        error = ERR_WRONG_CHANGE;
+        return false;
+    }
+    c.vout = static_cast<uint32_t>(vout);
+    if (!ParseAmountAtoms(*amt, c.amount, error)) {
+        error = ERR_WRONG_CHANGE;
+        return false;
+    }
+    return true;
+}
+
 CTxOut PrevoutOf(const Input& in)
 {
     return CTxOut{in.amount, in.script_pub_key};
@@ -152,7 +175,13 @@ bool VerifyInputSig(const Input& in, const uint256& digest, std::string& error)
         return false;
     }
     const CPQPubKey pk(*in.algo, in.pubkey);
-    if (!pk.Verify(digest, raw)) {
+    // Package completeness is not chain acceptance. Current FIPS 205 and historical
+    // encodings are both recognized here; the unchanged consensus interpreter
+    // decides which is valid at the candidate block height. Never feed an OpenSSL
+    // verifier into block validation or rewrite historical signatures.
+    const bool valid = (*in.algo == PQAlgorithm::SLH_DSA_128S && pk.Verify(digest, raw, true)) ||
+                       pk.Verify(digest, raw, false);
+    if (!valid) {
         error = ERR_CORRUPT_SIGNATURE;
         return false;
     }
@@ -306,7 +335,7 @@ UniValue Encode(const Package& pkg)
         const Input& in = pkg.inputs[idx];
         UniValue i(UniValue::VOBJ);
         i.pushKV("txid", in.txid.GetHex());
-        i.pushKV("vout", static_cast<int>(in.vout));
+        i.pushKV("vout", static_cast<int64_t>(in.vout));
         i.pushKV("amount_atoms", in.amount);
         i.pushKV("amount", in.amount);
         i.pushKV("scriptPubKey", HexStr(in.script_pub_key));
@@ -351,7 +380,7 @@ UniValue Encode(const Package& pkg)
     UniValue change(UniValue::VARR);
     for (const ChangeOutput& c : pkg.change) {
         UniValue cobj(UniValue::VOBJ);
-        cobj.pushKV("vout", static_cast<int>(c.vout));
+        cobj.pushKV("vout", static_cast<int64_t>(c.vout));
         cobj.pushKV("amount_atoms", c.amount);
         cobj.pushKV("scriptPubKey", HexStr(c.script_pub_key));
         if (c.derivation_path) cobj.pushKV("path", *c.derivation_path);
@@ -549,19 +578,12 @@ bool Decode(const UniValue& in, Package& pkg, std::string& error)
                 const UniValue* spk = FindField(cv, {"scriptPubKey", "script_pubkey"});
                 if (!spk) continue;
                 ChangeOutput c;
-                const UniValue* vout_v = FindField(cv, {"vout", "index"});
-                if (vout_v) {
-                    const int64_t vout = vout_v->getInt<int64_t>();
-                    if (vout > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
-                        error = ERR_WRONG_CHANGE;
-                        return false;
-                    }
-                    if (vout >= 0) c.vout = static_cast<uint32_t>(vout);
-                }
-                const UniValue* amt = FindField(cv, {"amount_atoms", "amount"});
-                if (amt) ParseAmountAtoms(*amt, c.amount, error);
+                if (!ParseChangeVoutAmount(cv, c, error)) return false;
                 std::vector<unsigned char> raw;
-                if (!ParseHexBytes(spk->get_str(), raw, error, "scriptPubKey")) continue;
+                if (!ParseHexBytes(spk->get_str(), raw, error, "scriptPubKey")) {
+                    error = ERR_WRONG_CHANGE;
+                    return false;
+                }
                 c.script_pub_key = CScript(raw.begin(), raw.end());
                 const UniValue* path_v = FindField(cv, {"path", "derivation_path"});
                 if (path_v && path_v->isStr() && !path_v->get_str().empty()) c.derivation_path = path_v->get_str();
@@ -574,23 +596,15 @@ bool Decode(const UniValue& in, Package& pkg, std::string& error)
                 const bool is_change = ov.exists("role") && ov["role"].isStr() && ov["role"].get_str() == "change";
                 if (!is_change) continue;
                 ChangeOutput c;
-                const UniValue* vout_v = FindField(ov, {"vout", "index"});
-                if (vout_v) {
-                    const int64_t vout = vout_v->getInt<int64_t>();
-                    if (vout > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
-                        error = ERR_WRONG_CHANGE;
-                        return false;
-                    }
-                    if (vout >= 0) c.vout = static_cast<uint32_t>(vout);
-                }
-                const UniValue* amt = FindField(ov, {"amount_atoms", "amount"});
-                if (amt) ParseAmountAtoms(*amt, c.amount, error);
+                if (!ParseChangeVoutAmount(ov, c, error)) return false;
                 const UniValue* spk = FindField(ov, {"scriptPubKey", "script_pubkey"});
                 if (spk && spk->isStr() && !spk->get_str().empty()) {
                     std::vector<unsigned char> raw;
-                    if (ParseHexBytes(spk->get_str(), raw, error, "scriptPubKey")) {
-                        c.script_pub_key = CScript(raw.begin(), raw.end());
+                    if (!ParseHexBytes(spk->get_str(), raw, error, "scriptPubKey")) {
+                        error = ERR_WRONG_CHANGE;
+                        return false;
                     }
+                    c.script_pub_key = CScript(raw.begin(), raw.end());
                 }
                 const UniValue* path_v = FindField(ov, {"path", "derivation_path"});
                 if (path_v && path_v->isStr() && !path_v->get_str().empty()) c.derivation_path = path_v->get_str();
@@ -620,9 +634,16 @@ bool ValidateStructure(const Package& pkg, std::string& error)
         return false;
     }
     std::set<COutPoint> seen_prevouts;
+    CAmount in_total{0};
     for (size_t i = 0; i < pkg.inputs.size(); ++i) {
         const Input& in = pkg.inputs[i];
         if (in.amount < 0 || !MoneyRange(in.amount)) {
+            error = ERR_MISSING_AMOUNT;
+            return false;
+        }
+        // Each amount is at most MAX_MONEY, so the sum does not overflow.
+        in_total += in.amount;
+        if (!MoneyRange(in_total)) {
             error = ERR_MISSING_AMOUNT;
             return false;
         }
@@ -661,9 +682,22 @@ bool ValidateStructure(const Package& pkg, std::string& error)
             return false;
         }
     }
+    CAmount out_total{0};
+    for (const CTxOut& out : pkg.unsigned_tx.vout) {
+        if (!MoneyRange(out.nValue)) {
+            error = ERR_INVALID_STRUCTURE;
+            return false;
+        }
+        out_total += out.nValue;
+        if (!MoneyRange(out_total)) {
+            error = ERR_INVALID_STRUCTURE;
+            return false;
+        }
+    }
     for (const ChangeOutput& change : pkg.change) {
         if (change.vout >= pkg.unsigned_tx.vout.size() ||
-            change.script_pub_key != pkg.unsigned_tx.vout[change.vout].scriptPubKey) {
+            change.script_pub_key != pkg.unsigned_tx.vout[change.vout].scriptPubKey ||
+            change.amount != pkg.unsigned_tx.vout[change.vout].nValue) {
             error = ERR_WRONG_CHANGE;
             return false;
         }
@@ -679,6 +713,23 @@ bool FillCanonicalDigests(Package& pkg, std::string& error)
     for (const Input& in : pkg.inputs) prevouts.push_back(PrevoutOf(in));
     for (size_t i = 0; i < pkg.inputs.size(); ++i) {
         Input& in = pkg.inputs[i];
+        // Watch-only PSBT providers can supply the committed leaf/control path
+        // without a BIP32 key-origin map. Recover the public signing identity
+        // from that already-validated single-checksig leaf, never by guessing
+        // the algorithm or matching an arbitrary substring. This affects local
+        // package metadata only; the canonical sighash and consensus rules are
+        // unchanged. Explicitly supplied conflicting key metadata is rejected.
+        PQAlgorithm leaf_algo;
+        std::vector<unsigned char> leaf_pubkey;
+        if (ExtractP2MRChecksigPubkey(in.p2mr->leaf_script, leaf_algo, leaf_pubkey) &&
+            BuildP2MRScript(leaf_algo, leaf_pubkey) == in.p2mr->leaf_script) {
+            if (!in.pubkey.empty() && (in.pubkey != leaf_pubkey || (in.algo && *in.algo != leaf_algo))) {
+                error = ERR_CORRUPT_SIGNATURE;
+                return false;
+            }
+            in.pubkey = std::move(leaf_pubkey);
+            in.algo = leaf_algo;
+        }
         const auto digest = ComputeInputDigest(pkg.unsigned_tx, prevouts, static_cast<uint32_t>(i),
                                                in.p2mr->leaf_script, in.p2mr->leaf_version, pkg.sighash);
         if (!digest) {

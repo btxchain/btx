@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:revocation:1",
+  "title": "BTX monotonic revocation snapshot",
+  "description": "Root signature, monotonic serial, at most seven days validity, monotonic key revocation through minimum_epoch.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signer_key_id",
+    "algorithm",
+    "signature_b64"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "organization_id",
+        "serial",
+        "issued_at_ms",
+        "expires_at_ms",
+        "revoked"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "organization_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "serial": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "issued_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "revoked": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key_id",
+              "minimum_epoch"
+            ],
+            "properties": {
+              "key_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+              },
+              "minimum_epoch": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9223372036854775807
+              }
+            }
+          }
+        }
+      }
+    },
+    "signer_key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "algorithm": {
+      "enum": [
+        "ML-DSA-44",
+        "ML-DSA-87",
+        "SLH-DSA-SHAKE-128s"
+      ]
+    },
+    "signature_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 87384,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    }
+  }
+}

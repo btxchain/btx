@@ -146,6 +146,10 @@ std::string OpensslBin();
 void Pq1SanitizeOpenSslEnv();
 /** OPENSSL_INIT_NO_LOAD_CONFIG after sanitize. Safe to call more than once. */
 void Pq1InitOpenSsl();
+/** Explicit helper startup selection. Empty retains the public PQ1 profile. */
+bool ConfigurePq1CryptoRuntime(const std::string& manifest_file, std::string& err);
+/** No application bytes are released by an enrolled context before binding. */
+bool Pq1AuthorizeIo(void* ssl, std::string& err);
 bool Pq1OpenSslEnvIsClean();
 /**
  * PQ-19 test hook: apply OPENSSL_CONF-equivalent SSL_CONF (X25519, AES-128,
