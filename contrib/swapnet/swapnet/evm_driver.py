@@ -231,11 +231,16 @@ class EVMDriver:
                     'WITHDRAW_CREDIT_UNKNOWN','Cannot attribute the exact credit to the original settled lock')
         require(int(latest['number'],16)-int(funding['blockNumber'],16)<=20_000,
                 'WITHDRAW_CREDIT_UNKNOWN','Original withdrawal history exceeds the supported scan range')
-        spends=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':funding['blockNumber'],
-                        'toBlock':latest['number'],'topics':[
-                            '0x'+keccak256(b'Withdrawn(address,address,address,uint256)').hex(),
-                            '0x'+abi_word(address_bytes(beneficiary)).hex(),'0x'+abi_word(address_bytes(ZERO)).hex()]})
-        require(spends==[],'WITHDRAW_CREDIT_UNKNOWN','Beneficiary has withdrawals in the original lock history')
+        # One read per CLAIM_LOG_RANGE window, as for claim logs: one call over the
+        # whole history fails on nodes that cap the eth_getLogs block range.
+        topics=['0x'+keccak256(b'Withdrawn(address,address,address,uint256)').hex(),
+                '0x'+abi_word(address_bytes(beneficiary)).hex(),'0x'+abi_word(address_bytes(ZERO)).hex()]
+        start,tip=int(funding['blockNumber'],16),int(latest['number'],16)
+        while start<=tip:
+            stop=min(tip,start+CLAIM_LOG_RANGE-1)
+            spends=self.rpc('eth_getLogs',{'address':self.contract,'fromBlock':hex(start),'toBlock':hex(stop),'topics':topics})
+            require(spends==[],'WITHDRAW_CREDIT_UNKNOWN','Beneficiary has withdrawals in the original lock history')
+            start=stop+1
 
     def _withdrawal_retry_budget(self,sid,t,ref,beneficiary,original,*,refund):
         self.adapter.check_chain(force=True)

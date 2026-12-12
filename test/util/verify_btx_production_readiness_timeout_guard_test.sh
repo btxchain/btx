@@ -28,8 +28,14 @@ sleep 30
 EOF
 chmod +x "${HANG_STUB}"
 
+BUILD_DIR="${TMP_DIR}/build"
+mkdir -p "${BUILD_DIR}/bin"
+for binary in btxd btx-cli test_btx btx-genesis; do
+  ln -s "${SUCCESS_STUB}" "${BUILD_DIR}/bin/${binary}"
+done
+
 common_args=(
-  --build-dir "${ROOT_DIR}/build-btx"
+  --build-dir "${BUILD_DIR}"
   --log-dir "${TMP_DIR}/logs"
   --skip-parallel-gate
   --skip-lint
@@ -91,5 +97,35 @@ assert checks[0]["status"] == "fail", checks
 PY
 
 rg -q 'timeout after 3s' "${TMP_DIR}/logs/binaries.log"
+
+check_binaries_verdict() {
+  local scenario="$1"
+  local expected="$2"
+  local artifact="${TMP_DIR}/${scenario}.json"
+  local rc=0
+  "${SCRIPT}" "${common_args[@]}" --artifact "${artifact}" || rc=$?
+  python3 - "${artifact}" "${rc}" "${expected}" "${scenario}" <<'PYTHON'
+import json
+import sys
+
+path, rc, expected, scenario = sys.argv[1:]
+with open(path, encoding="utf-8") as fh:
+    data = json.load(fh)
+
+checks = [(row["id"], row["status"]) for row in data["checks"]]
+print(f"{scenario}: exit={rc}, overall={data['overall_status']}, checks={checks}")
+assert checks == [("binaries", expected)], data
+assert data["overall_status"] == expected, data
+assert int(rc) == (0 if expected == "pass" else 1), rc
+PYTHON
+}
+
+check_binaries_verdict canonical-binaries pass
+mv "${BUILD_DIR}/bin/btxd" "${BUILD_DIR}/bin/bitcoind"
+mv "${BUILD_DIR}/bin/btx-cli" "${BUILD_DIR}/bin/bitcoin-cli"
+check_binaries_verdict legacy-binaries pass
+rm "${BUILD_DIR}/bin/bitcoind"
+check_binaries_verdict missing-daemon fail
+rg -Fqx "Required executable missing or not executable: ${BUILD_DIR}/bin/btxd" "${TMP_DIR}/logs/binaries.log"
 
 echo "verify_btx_production_readiness_timeout_guard_test: PASS"

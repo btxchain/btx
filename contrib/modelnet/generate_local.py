@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -47,12 +48,37 @@ def read_request(max_new_default: int) -> tuple[str, int]:
 
 
 def find_gguf(root: Path) -> Path | None:
-    hits = list(root.rglob("*.gguf"))
-    return hits[0] if hits else None
+    path = next(root.rglob("*.gguf"), None)
+    if path is None:
+        return None
+    split = re.fullmatch(r"(.+)-[0-9]{5}-of-([0-9]{5})\.gguf", path.name)
+    if split is None:
+        return path
+
+    # llama.cpp opens a split model from its first shard, regardless of the
+    # order in which the files were written or discovered.
+    stem, count = split.groups()
+    first = path.with_name(f"{stem}-00001-of-{count}.gguf")
+    if not first.is_file():
+        fail(f"missing first GGUF shard: {first.name}")
+    return first
 
 
-def find_safetensors(root: Path) -> bool:
-    return any(root.rglob("*.safetensors"))
+def find_safetensors(root: Path) -> Path | None:
+    weights = list(root.rglob("*.safetensors"))
+    if not weights:
+        return None
+    if (root / "config.json").is_file():
+        return root
+
+    # Checkout paths are preserved. Load a nested model only when its sole
+    # config and all weights identify one directory.
+    configs = [path for path in root.rglob("config.json") if path.is_file()]
+    if len(configs) == 1:
+        model_dir = configs[0].parent
+        if all(path.is_relative_to(model_dir) for path in weights):
+            return model_dir
+    return root
 
 
 def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
@@ -175,8 +201,9 @@ def main() -> None:
     if gguf is not None:
         generate_gguf(gguf, prompt, max_new)
         return
-    if find_safetensors(root):
-        generate_safetensors(root, prompt, max_new)
+    safetensors = find_safetensors(root)
+    if safetensors is not None:
+        generate_safetensors(safetensors, prompt, max_new)
         return
     fail("no GGUF or SafeTensors weights in checkout")
 

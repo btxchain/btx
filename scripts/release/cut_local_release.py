@@ -110,6 +110,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--publish", action="store_true", help="Publish the bundle to GitHub Releases after staging and validation.")
     parser.add_argument("--prerelease", action="store_true", help="Mark the GitHub Release as a prerelease when publishing.")
     parser.add_argument("--draft", action="store_true", help="Keep the GitHub Release in draft state when publishing.")
+    parser.add_argument("--windows-python-runtime", type=Path,
+                        help="Prepared matching x64 embeddable Python and dependencies for the Windows archive.")
+    parser.add_argument("--windows-openmp-runtime", type=Path,
+                        help="Explicit redistributable x64 LLVM OpenMP runtime and licence for the Windows archive.")
     parser.add_argument("--smoke-platform", help="Optional platform id to smoke-install from the staged bundle with btx-agent-setup.py before publish.")
     parser.add_argument("--smoke-install-dir", help="Optional install directory used by the btx-agent-setup smoke install.")
     return parser.parse_args(argv)
@@ -200,6 +204,8 @@ def build_package_command(
     version: str,
     source_root: Path,
     spec: dict[str, Path | str],
+    windows_python_runtime: Path | None = None,
+    windows_openmp_runtime: Path | None = None,
 ) -> list[str]:
     command = [
         sys.executable,
@@ -219,6 +225,11 @@ def build_package_command(
     ]
     if "btx_util" in spec:
         command.extend(["--btx-util", str(spec["btx_util"])])
+    if spec["platform_id"] == "windows-x86_64":
+        if windows_python_runtime is not None:
+            command.extend(["--windows-python-runtime", str(windows_python_runtime.expanduser().resolve())])
+        if windows_openmp_runtime is not None:
+            command.extend(["--windows-openmp-runtime", str(windows_openmp_runtime.expanduser().resolve())])
     return command
 
 
@@ -353,6 +364,8 @@ def main(argv: list[str]) -> int:
                     version=derive_version_from_tag(args.tag),
                     source_root=source_root,
                     spec=spec,
+                    windows_python_runtime=args.windows_python_runtime,
+                    windows_openmp_runtime=args.windows_openmp_runtime,
                 ),
                 cwd=repo_root,
             )
