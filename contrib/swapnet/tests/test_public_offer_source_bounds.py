@@ -111,6 +111,98 @@ def test_revision_and_expiry_keep_the_source_row_in_step(book):
     assert db.execute('SELECT count(*) FROM sn_public_sources').fetchone() == (0,)
 
 
+def revise(ident, envelope, now, ttl):
+    body = dict(envelope['body'], sequence=envelope['body']['sequence'] + 1000, issued_at=now,
+                expires_at=now + ttl)
+    return {'body': body, 'signature': ident.sign(signing_message(body))}
+
+
+def short_offers(book, group, count, now, prefix):
+    """count one-second offers from group, MAX_PER_PROVIDER per identity."""
+    sent = []
+    carriers = [base.Identity(f'{prefix}-{k}') for k in range(-(-count // MAX_PER_PROVIDER))]
+    for n in range(count):
+        ident = carriers[n // MAX_PER_PROVIDER]
+        envelope = offer(ident, now, n % MAX_PER_PROVIDER + 1, 1)
+        assert book.book.ingest(envelope, now, source=group)
+        sent.append((ident, envelope))
+    return sent
+
+
+def send_revisions(book, sent, now, group):
+    admitted = 0
+    for ident, envelope in sent:
+        try:
+            admitted += book.book.ingest(revise(ident, envelope, now, 300), now, source=group)
+        except SwapError as error:
+            assert error.code in ('OFFER_SOURCE_LIMIT', 'PROVIDER_OFFER_LIMIT')
+    return admitted
+
+
+def test_a_second_group_cannot_carry_dropped_offers_past_its_own_share(book):
+    # Group a leaves 2,048 replay rows from one-second offers. Group f then
+    # sends a later revision of each; they come back under f's share only.
+    sent = []
+    for start in range(0, MAX_IDENTITIES_PER_SOURCE, 256):
+        sent += short_offers(book, 'a', 256, base.NOW + start // 256, f'carrier{start}')
+    later = base.NOW + MAX_IDENTITIES_PER_SOURCE // 256 + 1
+    assert send_revisions(book, sent, later, 'f') == MAX_OFFERS_PER_SOURCE
+    assert group_counts(book.store.db) == {'f': MAX_OFFERS_PER_SOURCE}
+
+
+def test_a_full_first_group_does_not_block_revisions_from_another_group(book):
+    # Group a first delivers 512 offers that drop out, then fills its share
+    # again. Later revisions of the dropped offers from group f still count
+    # against f, not against the group that delivered them first.
+    sent = short_offers(book, 'a', MAX_OFFERS_PER_SOURCE, base.NOW, 'early')
+    fill(book, {'a': MAX_OFFERS_PER_SOURCE}, base.NOW + 2)
+    assert group_counts(book.store.db) == {'a': MAX_OFFERS_PER_SOURCE}
+    assert send_revisions(book, sent, base.NOW + 3, 'f') == MAX_OFFERS_PER_SOURCE
+    assert group_counts(book.store.db) == {'a': MAX_OFFERS_PER_SOURCE, 'f': MAX_OFFERS_PER_SOURCE}
+
+
+def test_a_group_with_a_full_replay_share_still_revises_its_own_dropped_offers(book):
+    # The replay rows stay with group a, so its later revisions need no room.
+    sent = []
+    for start in range(0, MAX_IDENTITIES_PER_SOURCE, 256):
+        sent += short_offers(book, 'a', 256, base.NOW + start // 256, f'own{start}')
+    later = base.NOW + MAX_IDENTITIES_PER_SOURCE // 256 + 1
+    assert send_revisions(book, sent, later, 'a') == MAX_OFFERS_PER_SOURCE
+    assert group_counts(book.store.db) == {'a': MAX_OFFERS_PER_SOURCE}
+
+
+def test_two_groups_cannot_pass_replay_rows_between_them_past_a_share(book):
+    # Group a fills its replay share with one-second offers, and group f sends
+    # one-second revisions of them; then a fills its share again. Moving a
+    # replay row to f needs room in f's replay share, as a new offer does.
+    now = base.NOW
+    for _ in range(3):
+        sent = []
+        for n in range(MAX_IDENTITIES_PER_SOURCE):
+            if n % 256 == 0:
+                now += 1
+            ident = base.Identity(f'flood-{now}-{n}')
+            envelope = offer(ident, now, 1, 1)
+            try:
+                if book.book.ingest(envelope, now, source='a'):
+                    sent.append((ident, envelope))
+            except SwapError as error:
+                assert error.code == 'OFFER_SOURCE_LIMIT'
+        for n, (ident, envelope) in enumerate(sent):
+            if n % 256 == 0:
+                now += 2
+            try:
+                book.book.ingest(revise(ident, envelope, now, 1), now, source='f')
+            except SwapError as error:
+                assert error.code == 'OFFER_SOURCE_LIMIT'
+        now += 2
+    shares = dict(book.store.db.execute(
+        'SELECT s.source,count(*) FROM sn_public_sequences q JOIN sn_public_sources s '
+        'ON s.provider=q.provider AND s.offer_id=q.offer_id GROUP BY s.source').fetchall())
+    assert shares == {'a': MAX_IDENTITIES_PER_SOURCE, 'f': MAX_IDENTITIES_PER_SOURCE}
+    assert book.book.ingest(offer(base.Identity('honest'), now, 1, 300), now, source='h')
+
+
 def fill(book, sizes, now, ttl=300):
     """Fill the catalog with remote offers; sizes maps group -> count."""
     for group, count in sizes.items():
