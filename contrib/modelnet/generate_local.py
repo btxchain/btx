@@ -85,15 +85,16 @@ def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
     cli = os.environ.get("BTX_LLAMA_CLI", "")
     if not cli or not os.path.isfile(cli) or not os.access(cli, os.X_OK):
         fail("GGUF checkout but BTX_LLAMA_CLI is not an executable; NOT_RUN")
+    # Run the same configured file we checked, without a second lookup on PATH.
+    executable = Path(cli).absolute()
     # Current llama.cpp distributions separate the interactive CLI from the
     # completion program. Keep accepting standalone or custom CLI backends.
-    executable = Path(cli)
     if executable.name in ("llama-cli", "llama-cli.exe"):
         completion = executable.with_name("llama-completion" + executable.suffix)
         if completion.is_file() and os.access(completion, os.X_OK):
-            cli = str(completion.absolute())
+            executable = completion
     cmd = [
-        cli,
+        str(executable),
         "-m",
         str(gguf),
         "-p",
@@ -104,7 +105,7 @@ def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
         os.environ.get("BTX_LLAMA_NGL", "99"),
         "--no-display-prompt",
     ]
-    if Path(cli).name in ("llama-completion", "llama-completion.exe"):
+    if executable.name in ("llama-completion", "llama-completion.exe"):
         cmd.append("--no-conversation")
     try:
         proc = subprocess.run(
