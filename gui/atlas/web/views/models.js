@@ -4,6 +4,18 @@ import {presentObservation} from '../core/observe.js';
 import {operationDialog,operationWorkbench} from './operations.js';
 import {modelPanels} from './model-panels.js';
 import {modelNodeStatus,modelRecordRows} from '../core/model-status.js';
+
+const nativeSearchRecord=Symbol('native search record');
+function searchResultRow(record){
+ const local=record?.local?.known===true?record.local:null;
+ return {
+  ...record,
+  bytes_verified:typeof local?.downloaded==='boolean'?local.downloaded:undefined,
+  incomplete:typeof local?.partial==='boolean'?local.partial:undefined,
+  [nativeSearchRecord]:record,
+ };
+}
+
 export function refreshDownloadsOnObservation(selected,change){
  return selected==='Downloads'&&!!change&&typeof change==='object'&&Object.prototype.hasOwnProperty.call(change,'sources');
 }
@@ -51,7 +63,7 @@ export function modelsView(app){
  const coverageNote=()=>note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.');
  const modelTable=(rows,rowKey)=>table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m),rowKey});
  const renderRows=data=>{
-  const rows=Array.isArray(data?.results)?data.results:sourceRows(data);
+  const rows=Array.isArray(data?.results)?data.results.map(searchResultRow):sourceRows(data);
   results.replaceChildren(coverageNote(),modelTable(rows));
  };
  const search=button('Search',async()=>{
@@ -159,4 +171,4 @@ function recordObservation(rows,preferred,envelope,title){
  return [view,el('details',{},el('summary',{},'Native record'),jsonView(envelope,{open:true,title}))];
 }
 export function operationButtons(app,methods){return el('div',{class:'actions'},...methods.map(m=>button(m,()=>operationDialog(app,m),'',{disabled:app.bridge.supported(m)===false})));}
-export function modelDetails(app,m){const id=m.model_id||m.id||m.uri||m.share?.uri;if(!id)return;const body=el('div',{class:'surface-stack'},badge(m.bytes_verified===true&&m.incomplete===false?'Verified local bytes':'Verification incomplete / unknown'),note('Byte verification is not quality evaluation, software admission or permission to execute.'),jsonView(m,{open:true}),el('div',{class:'actions'},...['showmodel','getmodel','getmodelavailability','getmodelproviders','getmodelpeercount','getmodeldirectoryentry','getmodelsearchrecord','getmodelsharecard','loadmodel','generatemodel','unloadmodel'].map(method=>button(method,()=>operationDialog(app,method,[id])))),button('Configure local assistant',()=>app.openAssistant(id),'primary'));dialog(m.name||String(id).slice(0,64),body);}
+export function modelDetails(app,m){const id=m.model_id||m.id||m.uri||m.share?.uri;if(!id)return;const body=el('div',{class:'surface-stack'},badge(m.bytes_verified===true&&m.incomplete===false?'Verified local bytes':'Verification incomplete / unknown'),note('Byte verification is not quality evaluation, software admission or permission to execute.'),jsonView(m[nativeSearchRecord]??m,{open:true}),el('div',{class:'actions'},...['showmodel','getmodel','getmodelavailability','getmodelproviders','getmodelpeercount','getmodeldirectoryentry','getmodelsearchrecord','getmodelsharecard','loadmodel','generatemodel','unloadmodel'].map(method=>button(method,()=>operationDialog(app,method,[id])))),button('Configure local assistant',()=>app.openAssistant(id),'primary'));dialog(m.name||String(id).slice(0,64),body);}
