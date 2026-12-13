@@ -73,7 +73,30 @@ class Application{
  inspectOperation(method){operationDialog(this,method);}
  focus(id){this.navigate('atlas');const n=buildGraph(this.state.state.sources).nodes.find(n=>n.id===id);if(n)dialog(n.label,jsonView(n,{open:true}));else toast('Object is absent from the current observation scope','warning');}
  async exportGraph(){try{const graph=buildGraph(this.state.state.sources,{privacy:true});const redact=n=>({id:n.kind==='peer'?`peer-redacted-${n.label}`:n.id,label:n.label,kind:n.kind,state:n.state,source:n.source});const data={schema:'btx.atlas.export/1',synthetic:this.bridge.mode==='demo',scope:'partial local view',observed_at:this.lastObserved,nodes:graph.nodes.map(redact),note:'Peer endpoints, details and edges omitted from privacy-preserving export.'};await this.bridge.export(JSON.stringify(data,null,2),'atlas-observations.json');}catch(e){toast(e.message,'danger');}}
- openResource(value=''){const input=el('textarea',{rows:3,value,placeholder:'btx:// model resource or btx: payment URI',spellcheck:false}),preview=el('div');dialog('Preview BTX resource',el('div',{class:'surface-stack'},note('Opening a URI never starts inference, joins a swarm, mines, or spends.'),input,button('Parse locally',()=>{try{const r=parseBTXUri(input.value.trim());preview.replaceChildren(jsonView(r,{open:true}));if(r.kind==='model')preview.append(button('Ask native node to validate resource',()=>operationDialog(this,'openbtxuri',[input.value.trim()])));else if(r.kind==='peer')preview.append(note('This names a peer. Opening it does not connect.'),button('Review addnode',()=>operationDialog(this,'addnode',[r.endpoint,'onetry'])));else if(r.kind==='payment')preview.append(button('Copy into unsigned payment draft',()=>{this.pendingPayment={address:r.address,amount:r.amount||''};this.navigate('wallet');toast('Payment parameters staged locally. Open Wallet → Send. No payment executed.');}));}catch(e){preview.replaceChildren(note(e.message,'danger'));}}),preview));}
+ openResource(value=''){
+  const input=el('textarea',{rows:3,value,placeholder:'btx:// model resource or btx: payment URI',spellcheck:false}),preview=el('div');
+  let previewedModelUri=null;
+  input.addEventListener('input',()=>{
+   if(previewedModelUri===null||input.value.trim()===previewedModelUri)return;
+   previewedModelUri=null;
+   preview.replaceChildren();
+  });
+  const parse=button('Parse locally',()=>{
+   previewedModelUri=null;
+   try{
+    const r=parseBTXUri(input.value.trim());
+    preview.replaceChildren(jsonView(r,{open:true}));
+    if(r.kind==='model'){
+     previewedModelUri=r.uri;
+     preview.append(button('Ask native node to validate resource',()=>{
+      if(previewedModelUri===r.uri&&input.value.trim()===r.uri)operationDialog(this,'openbtxuri',[r.uri]);
+     }));
+    }else if(r.kind==='peer')preview.append(note('This names a peer. Opening it does not connect.'),button('Review addnode',()=>operationDialog(this,'addnode',[r.endpoint,'onetry'])));
+    else if(r.kind==='payment')preview.append(button('Copy into unsigned payment draft',()=>{this.pendingPayment={address:r.address,amount:r.amount||''};this.navigate('wallet');toast('Payment parameters staged locally. Open Wallet → Send. No payment executed.');}));
+   }catch(e){preview.replaceChildren(note(e.message,'danger'));}
+  });
+  dialog('Preview BTX resource',el('div',{class:'surface-stack'},note('Opening a URI never starts inference, joins a swarm, mines, or spends.'),input,parse,preview));
+ }
  launchNode(){const chain=el('select',{},...['main','test','signet','regtest'].map(x=>el('option',{value:x,selected:x==='regtest'},x)));dialog('Start the existing BTX daemon',el('div',{class:'surface-stack'},note('Select the chain, then select the executable and data directory in native dialogs. Atlas does not add a swarm daemon.'),chain),{actions:[{label:'Review native launch',kind:'warning',action:async()=>{try{const r=await this.bridge.invoke('atlas_launch',{chain:chain.value});toast(`Started process ${r.pid}; readiness is not yet observed.`);}catch(e){toast(e.message,'danger');}}}]});}
  commandPalette(){const search=el('input',{type:'search',placeholder:'Workspace, native method, or model…','aria-label':'Command search'}),results=el('div',{class:'command-list'});const d=dialog('Navigate & inspect',el('div',{},search,results));const render=()=>{results.replaceChildren();for(const i of paletteEntries(VIEWS,OPERATIONS,search.value))results.append(button(i.title,()=>{d.close();if(i.kind==='view')this.navigate(i.view);else if(i.kind==='send')this.navigate('wallet',{tab:'Send'});else operationDialog(this,i.method);},'subtle'));};search.addEventListener('input',render);search.addEventListener('keydown',e=>{if(e.key==='Enter')results.querySelector('button')?.click();});render();search.focus();}
  surfaceLibrary(){const list=el('div',{class:'surface-stack'}),editor=el('textarea',{rows:9,class:'mono',spellcheck:false,placeholder:'Paste a btx.atlas.surface/1 JSON document'}),out=el('div');const refresh=()=>{list.replaceChildren(...loadSurfaces().map(s=>el('section',{class:'panel'},el('h3',{},`${s.doc.title} / r${s.doc.revision}`),el('small',{class:'mono'},s.digest),el('div',{class:'row'},button('Preview',()=>out.replaceChildren(renderSurface(s.doc,this.state.state.sources,v=>this.navigate(v),id=>this.focus(id)))),button('Load revision',()=>{editor.value=JSON.stringify(s.doc,null,2);}),button('Remove',()=>{deleteSurface(s.doc.id,s.doc.revision);refresh();})))));};refresh();dialog('Read-only interface surfaces',el('div',{class:'surface-stack'},note('A model may propose these bounded documents. They cannot submit RPCs, change policy, execute scripts, or spend.'),list,editor,el('div',{class:'row'},button('Validate and preview',()=>{try{const doc=validateSurface(plainNumbers(parseJsonExact(editor.value)));out.replaceChildren(renderSurface(doc,this.state.state.sources,v=>this.navigate(v),id=>this.focus(id)));}catch(e){out.replaceChildren(note(e.message,'danger'));}}),button('Save reviewed revision',async()=>{try{await saveSurface(validateSurface(plainNumbers(parseJsonExact(editor.value))));refresh();toast('Read-only surface revision saved');}catch(e){toast(e.message,'danger');}})),out,note('An OpenUI program is a view of this node and cannot spend or change peers.'),openuiSection(this)));}
