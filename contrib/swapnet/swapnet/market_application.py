@@ -22,7 +22,7 @@ from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
                         dial_endpoint, dialable_endpoint, directory_message, https_contact, mark_sequence,
-                        reference_cursor, reference_message, representative_rate)
+                        reference_cursor, reference_message, representative_rate, MAX_TTL as DIRECTORY_MAX_TTL)
 
 MARKET_METHODS={
  'getswapmode':'read','setswapmode':'owner','getswapreadiness':'read','getswapauthinfo':'read',
@@ -234,6 +234,12 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                     'sequence=excluded.sequence,expires=excluded.expires,rank=excluded.rank',
                     (name,self._directory_rkey(name,key),dumps(row['envelope']),row.get('source') or 'unattributed',
                      1 if row.get('local') else 0,row['sequence'],row['expires_at'],row.get('rank') or ''))
+
+    def _close_expired_directory_rows(self,now):
+        # A row outlives the envelope or watermark it holds by one lifetime, as
+        # in close_expired, so removing it cannot readmit an old envelope.
+        with self.store.transaction() as db:
+            db.execute('DELETE FROM sn_directory_rows WHERE expires<?',(now-DIRECTORY_MAX_TTL,))
 
     def _load_directory_book(self,name,cls):
         blob_key='directory_watermarks' if name=='directory' else 'reference_watermarks'
@@ -872,6 +878,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         # A standing indicative offer is replaced here from journal state only.
         super().tick()
         self.public.close_expired(self.now())
+        self._close_expired_directory_rows(self.now())
         if self.participation.mode!='recovery':
             self._renew_standing_offers()
             self._send_public_requests()
