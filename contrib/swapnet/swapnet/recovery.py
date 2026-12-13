@@ -42,10 +42,21 @@ def export_bundle(journal,directory,passphrase,network):
         plaintext=json.dumps(body,separators=(',',':')).encode();require(len(plaintext)<=MAX_BUNDLE,'BACKUP_LIMIT','Recovery bundle too large')
         salt=os.urandom(16);nonce=os.urandom(12);cipher=AESGCM(_key(passphrase,salt)).encrypt(nonce,plaintext,AAD)
         envelope=json.dumps({'version':2,'salt':salt.hex(),'nonce':nonce.hex(),'ciphertext':base64.b64encode(cipher).decode()},separators=(',',':')).encode()
-        filename='swapnet-recovery-'+hashlib.sha256(envelope).hexdigest()[:24]+'.snr'
-        path=out/filename;atomic_private_write(path,envelope)
-        journal.store.audit({'type':'recovery_exported','sha256':hashlib.sha256(envelope).hexdigest()})
-        return {'path':str(path),'sha256':hashlib.sha256(envelope).hexdigest(),'encrypted':True,
+        sha256=hashlib.sha256(envelope).hexdigest()
+        path=out/('swapnet-recovery-'+sha256[:24]+'.snr')
+        with journal.store.lock:
+            require(not os.path.lexists(path),'BACKUP_EXISTS','Recovery backup already exists')
+            atomic_private_write(path,envelope)
+            try:
+                journal.store.audit({'type':'recovery_exported','sha256':sha256})
+            except sqlite3.Error as audit_error:
+                # Only this export created the file while the store was locked.
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    raise audit_error from cleanup_error
+                raise
+        return {'path':str(path),'sha256':sha256,'encrypted':True,
                 'native_wallet_backup_also_required':True,'secrets_in_rpc_result':False}
     finally:Path(name).unlink(missing_ok=True)
 
