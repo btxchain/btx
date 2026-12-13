@@ -30,7 +30,10 @@ class GetModelFixture(socketserver.StreamRequestHandler):
             target, _mode = params
             # The helper checks a relative operand in its own working directory.
             card = self.server.directory / target
-            if card.is_file():
+            retrieval_error = getattr(self.server, "retrieval_error", None)
+            if retrieval_error is not None:
+                reply["error"] = retrieval_error
+            elif card.is_file():
                 selected = json.loads(card.read_text(encoding="utf-8"))["uri"]
                 reply["result"] = {"selected": selected, "automatic_spend_atoms": 0}
             elif target in LOCAL_REFS:
@@ -103,6 +106,25 @@ class ModelCliGetTest(unittest.TestCase):
                 if operand == "legacy-alias":
                     expected_calls += [("getmodelaliases", []), ("getmodel", [MODEL_ID, "FREE_ONLY"])]
                 self.assertEqual(self.server.calls, expected_calls)
+
+    def test_pull_and_resume_preserve_authoritative_helper_refusals(self):
+        for verb in ("pull", "resume"):
+            for target, error in (
+                (URI, {"code": "HELPER_BUSY", "message": "too many retrieve jobs; wait for one to end or cancel one"}),
+                ("legacy-alias", {"code": "IO", "message": "cannot reopen the local model checkout"}),
+            ):
+                with self.subTest(verb=verb, target=target):
+                    self.server.calls.clear()
+                    self.server.retrieval_error = error
+                    result = self.invoke(target, verb=verb)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(
+                        (payload["error"], self.server.calls),
+                        (f"getmodel: {error['code']}: {error['message']}",
+                         [("getmodel", [target, "FREE_ONLY"])]),
+                    )
+                    self.assertEqual(payload["automatic_spend_atoms"], 0)
 
     def test_pull_still_rejects_paid_mode_before_helper_call(self):
         result = self.invoke("./model.btx", "EXPLICIT_PAID", verb="pull")

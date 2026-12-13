@@ -1254,6 +1254,8 @@ def cmd_pull(sock: str, args: list[str]) -> None:
     if result is not None:
         _print(result, "getmodel")
         return
+    if not isinstance(err, dict) or err.get("code") != "INVALID_PARAMETER":
+        _die(f"getmodel: {_err_text(err)}")
     resolved = _resolve_user(sock, ref)
     if resolved["how"] == "unresolved":
         _die(
