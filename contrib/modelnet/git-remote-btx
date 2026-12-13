@@ -377,13 +377,16 @@ def capabilities() -> None:
     write_block("option\npush\nfetch\nlist\nconnect\n\n")
 
 
-def list_refs(directory: Path) -> None:
+def list_refs(directory: Path, *, for_push: bool = False) -> bool:
     try:
         tips = load_tips(directory)
     except StateError as exc:
         sys.stderr.write(f"error: {exc.code}\n")
+        if not for_push:
+            return False
+        # Let Git submit the push so it receives a refusal for each ref.
         write_block("\n")
-        return
+        return True
     shas = load_shas(directory)
     lines = []
     head_ref = "refs/heads/main" if "refs/heads/main" in shas else ("refs/heads/master" if "refs/heads/master" in shas else "")
@@ -397,6 +400,7 @@ def list_refs(directory: Path) -> None:
             lines.append(f"? {ref} sequence:{sequence} id:{record_id}")
     lines.append("")
     write_block("\n".join(lines) + "\n")
+    return True
 
 
 def set_option(line: str) -> None:
@@ -689,7 +693,8 @@ def serve(directory: Path, repository: str, caller: str) -> int:
             capabilities()
             continue
         if line == "list" or line == "list for-push":
-            list_refs(directory)
+            if not list_refs(directory, for_push=line == "list for-push"):
+                return 1
             continue
         if line == "option" or line.startswith("option "):
             set_option(line)
