@@ -1,12 +1,15 @@
 """Check the qualification runner's restart verdict with controlled participants."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+EXECUTABLE_NAME = 'btxd.exe' if os.name == 'nt' else 'btxd'
 
 RUNNER = Path(__file__).resolve().parents[1] / 'qualification' / 'live_market.py'
 with patch.object(sys, 'path', sys.path.copy()):
@@ -16,8 +19,21 @@ with patch.object(sys, 'path', sys.path.copy()):
 class RestartQualificationTest(unittest.TestCase):
     def preflight(self, cases, restart):
         with tempfile.TemporaryDirectory() as tmp:
-            binary = Path(tmp) / 'btxd'
+            binary = Path(tmp) / EXECUTABLE_NAME
             binary.write_bytes(b'fixture')
+            binary.chmod(0o700)
+            alias_dir = binary.parent / 'alias'
+            alias_dir.mkdir()
+            alias = alias_dir / binary.name
+            try:
+                alias.symlink_to(binary)
+            except OSError:
+                alias = binary
+            stale = binary.with_name('older-' + binary.name)
+            stale.write_bytes(b'older fixture')
+            stale.chmod(0o700)
+            executables = {'pinned': str(binary), 'alias': str(alias), 'stale': str(stale)}
+            restart = {key: [executables.get(arg, arg) for arg in argv] for key, argv in restart.items()}
             cfg = {'a': {'url':'http://127.0.0.1:1','wallet':'a'},
                    'b': {'url':'http://127.0.0.1:2','wallet':'b'}, 'miners': {},
                    'candidate_build': {'btxd':str(binary), 'sha256':hashlib.sha256(b'fixture').hexdigest(),
@@ -40,7 +56,7 @@ class RestartQualificationTest(unittest.TestCase):
 
     def test_full_schedule_is_checked_before_maker_mode(self):
         switches = [{'name':'first'}, {'name':'later','scenario':'restart'}]
-        good = {'a':[sys.executable], 'b':[sys.executable]}
+        good = {'a':['pinned'], 'b':['alias']}
         for cases, restart in ((switches, {'a':[sys.executable]}),
                                (switches, dict(good, b=['/no/such/fixture-btxd'])),
                                (switches, dict(good, a=[sys.executable, None])),
@@ -52,6 +68,16 @@ class RestartQualificationTest(unittest.TestCase):
         calls, error = self.preflight(switches, good)
         self.assertEqual((calls.count('setswapmode'), error), (2, ''))
 
+    def test_stale_restart_executable_refuses_before_rpc_for_either_party(self):
+        cases = [{'name': 'settle'}, {'name': 'restart', 'scenario': 'restart'}]
+        for participant in ('a', 'b'):
+            with self.subTest(participant=participant):
+                commands = {'a': ['pinned'], 'b': ['pinned']}
+                commands[participant] = ['stale']
+                calls, error = self.preflight(cases, commands)
+                print(f'stale restart {participant}: {len(calls)} RPC calls, error={error!r}')
+                self.assertEqual((calls, error), ([], f'Restart executable for {participant} must match candidate btxd'))
+
     def test_missing_duplicate_and_reserved_report_names_refuse_before_maker_mode(self):
         for later in ({}, {'name': '  '}, {'name': 'first'}, {'name': 'refund_matrix'}):
             with self.subTest(later=later):
@@ -59,7 +85,7 @@ class RestartQualificationTest(unittest.TestCase):
                 self.assertNotIn('setswapmode', calls)
                 self.assertIn('name', error)
 
-    def exercise(self, states, exits):
+    def exercise(self, states, exits, *, replace_binary=False, replace_on_close=False, launch_from_alias=False):
         # The old process keeps answering getblockchaininfo throughout shutdown.
         lab = object.__new__(Lab)
         lab.a, lab.b = Mock(), Mock()
@@ -72,7 +98,22 @@ class RestartQualificationTest(unittest.TestCase):
                 'getswap':{'funding_broadcast':True,'stage':'complete'},
                 'listswapoperations':{'operations':[{'kind':'fund'}]},'exportswapreceipt':{}
             }[method])
-        lab.cfg = {'restart': {'a':['start-a'], 'b':['start-b']}}
+        binary = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / EXECUTABLE_NAME
+        binary.write_bytes(b'candidate fixture')
+        binary.chmod(0o700)
+        launch_path = binary
+        if launch_from_alias:
+            alias_dir = binary.parent / 'alias'
+            alias_dir.mkdir()
+            launch_path = alias_dir / binary.name
+            try:
+                launch_path.symlink_to(binary)
+            except OSError:
+                self.skipTest('creating a symlink needs additional permissions on this platform')
+        lab.cfg = {'candidate_build': {'btxd': str(binary), 'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()},
+                   'restart': {'a': [str(launch_path), '-profile=a'], 'b': [str(launch_path), '-profile=b']}}
+        if replace_binary:
+            binary.write_bytes(b'newer fixture')
         lab.start = Mock(return_value=(lab.a, lab.b, 'swap'))
         lab.record = Mock()
         seen = []
@@ -80,13 +121,17 @@ class RestartQualificationTest(unittest.TestCase):
             value = next(states[address[1]])
             seen.append(value)
             if value == 'closed':
+                if replace_on_close:
+                    binary.write_bytes(b'newer fixture after shutdown')
                 raise ConnectionRefusedError()
             if value == 'unknown':
                 raise TimeoutError('endpoint state unknown')
             from contextlib import nullcontext
             return nullcontext()
         def launch(argv, **kwargs):
-            index = 0 if argv == ['start-a'] else 1
+            if launch_from_alias:
+                seen.append('canonical launcher' if argv[0] == str(binary) else 'alias launcher')
+            index = 0 if argv[1] == '-profile=a' else 1
             seen.append('launch-' + str(index))
             return Mock(poll=Mock(return_value=exits[index]))
         def bounded(fn, timeout, step=None):
@@ -113,6 +158,26 @@ class RestartQualificationTest(unittest.TestCase):
             result, events = self.exercise({port:iter(['up','closed']) for port in (10001,10002)}, [code,code])
             self.assertEqual(result, 'PASS')
             self.assertEqual(events, ['up','closed','launch-0','up','closed','launch-1'])
+
+    def test_replaced_candidate_refuses_before_stopping_a_node(self):
+        result, events = self.exercise({port: iter(['closed']) for port in (10001, 10002)},
+                                       [None, None], replace_binary=True)
+        print(f'replaced candidate: result={result!r}, shutdown and launch events={events!r}')
+        self.assertEqual((result, events), ('Candidate binary hash mismatch', []))
+
+    def test_rechecks_candidate_after_shutdown_before_spawn(self):
+        result, events = self.exercise({port: iter(['closed']) for port in (10001, 10002)},
+                                       [None, None], replace_on_close=True)
+        print(f'replacement during shutdown: result={result!r}, events={events!r}')
+        self.assertEqual((result, events), ('Candidate binary hash mismatch', ['closed']))
+
+    def test_alias_launch_uses_the_canonical_candidate_directory(self):
+        result, events = self.exercise({port: iter(['closed']) for port in (10001, 10002)},
+                                       [None, None], launch_from_alias=True)
+        print(f'alias launch: result={result!r}, events={events!r}')
+        self.assertEqual(result, 'PASS')
+        self.assertEqual(events, ['closed', 'canonical launcher', 'launch-0',
+                                  'closed', 'canonical launcher', 'launch-1'])
 
     def test_failed_replacement_and_unknown_endpoint_state_refuse(self):
         for values, code, reason in ((['closed'], 7, 'exited with status 7'),

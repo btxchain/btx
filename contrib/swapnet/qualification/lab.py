@@ -286,7 +286,9 @@ def refund(args):
     d=Path(args.dir).resolve();cfg=json.loads((d/'lab.json').read_text())
     out=d/'refund';out.mkdir(exist_ok=True)
     case=dict(cfg['cases'][0],name='refund_both_funded',scenario='settle');cfg['cases']=[case]
-    lab=live_market.Lab(cfg,out);lab.preflight()
+    lab=live_market.Lab(cfg,out)
+    lab.restart_argv('a')
+    lab.preflight()
     foreign=next(k for k in lab.miners if k!='btx')
     height=lambda:(int(lab.miners[foreign].call('eth_blockNumber'),16) if foreign=='evm' else lab.miners[foreign].call('getblockcount'))
     lab.miners['btx']=live_market.RPC(cfg['b']);cfg['miners']['btx']=dict(cfg['b'],address=cfg['miners']['btx']['address'])
@@ -297,6 +299,7 @@ def refund(args):
             if 'NOT_FOUND' in str(e):return {}
             raise
     live_market.wait(lambda:get(b).get('funding_broadcast'),600,lab.step)
+    lab.restart_argv('a', recheck_hash=True)
     lab.stop_node(a)
     lab.record('a_stopped',heights={foreign:height(),'btx':b.call('getblockcount')})
     sb=live_market.wait(lambda:get(b) if get(b).get('stage')=='refunded' else None,1800,lab.step)

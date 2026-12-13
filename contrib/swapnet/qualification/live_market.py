@@ -99,12 +99,25 @@ class Lab:
     raise ValueError('Qualification case needs a unique nonempty name outside reserved report gates')
    names.add(name)
    if case.get('scenario') == 'restart':
-    commands = self.cfg.get('restart')
     for key in ('a', 'b'):
-     argv = commands.get(key) if isinstance(commands, dict) else None
-     if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and '\x00' not in arg for arg in argv)
-         or not argv[0] or not shutil.which(argv[0])):
-      raise ValueError(f'Restart case needs an executable local argv for {key}')
+     self.restart_argv(key)
+
+ def restart_argv(self, key, *, recheck_hash=False):
+  commands = self.cfg.get('restart')
+  argv = commands.get(key) if isinstance(commands, dict) else None
+  if (not isinstance(argv, list) or not argv or not all(isinstance(arg, str) and '\x00' not in arg for arg in argv)
+      or not argv[0]):
+   raise ValueError(f'Restart case needs an executable local argv for {key}')
+  executable = shutil.which(argv[0])
+  if executable is None:
+   raise ValueError(f'Restart case needs an executable local argv for {key}')
+  build = self.cfg['candidate_build']
+  binary = Path(build['btxd']).resolve()
+  if Path(executable).resolve() != binary:
+   raise ValueError(f'Restart executable for {key} must match candidate btxd')
+  if recheck_hash and sha(binary) != build['sha256']:
+   raise RuntimeError('Candidate binary hash mismatch')
+  return [str(binary), *argv[1:]]
 
  def stop_node(self, node):
   node.call('stop')
@@ -118,7 +131,7 @@ class Lab:
   wait(stopped, 120)
 
  def start_node(self, node, key):
-  launcher = subprocess.Popen(self.cfg['restart'][key], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+  launcher = subprocess.Popen(self.restart_argv(key, recheck_hash=True), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=True)
   def ready():
    code = launcher.poll()
@@ -131,6 +144,7 @@ class Lab:
   wait(ready, 120)
 
  def restart_node(self, node, key):
+  self.restart_argv(key, recheck_hash=True)
   self.stop_node(node)
   self.start_node(node, key)
 
