@@ -34,7 +34,7 @@ class ModelSearchFitsTest(unittest.TestCase):
             self.assertEqual(method, "searchmodels")
             query, = params
             filters = query.get("filters", query.get("filter", {}))
-            selected_format = filters.get("format", query.get("format"))
+            selected_format = filters.get("format", query.get("format") if "filters" not in query else None)
             largest = filters.get("max_size_bytes", -1) if apply_size_filter else -1
             matching = [
                 card for card in catalog
@@ -72,6 +72,29 @@ class ModelSearchFitsTest(unittest.TestCase):
         self.assertEqual([row["model_id"] for row in result["results"]], ["tiny"])
         actual, = next(params for method, params in calls if method == "searchmodels")
         self.assertEqual(actual, {"scope": "LOCAL", **query})
+
+    def test_flags_preserve_saved_legacy_size_limit(self):
+        saved = json.dumps({"filter": {"max_size_bytes": 45}, "limit": 1})
+        result, calls = self.search("--fits", "--format", "gguf", "--sort", "size_desc", saved)
+        self.assertEqual([row["model_id"] for row in result["results"]], ["tiny"])
+        self.assertEqual(calls[1][1][0]["filter"], {"format": "gguf", "max_size_bytes": 45})
+
+    def test_size_flag_preserves_saved_top_level_format(self):
+        saved = json.dumps({"format": "gguf", "limit": 1})
+        result, calls = self.search("--max-size-bytes", "45", "--sort", "size_desc", saved)
+        self.assertEqual([row["model_id"] for row in result["results"]], ["tiny"])
+        self.assertNotIn("filters", calls[0][1][0])
+
+    def test_flags_preserve_canonical_filter_precedence(self):
+        saved = json.dumps({
+            "format": "safetensors",
+            "filter": {"max_size_bytes": 20},
+            "filters": {"format": "gguf", "max_size_bytes": 45},
+            "limit": 1,
+        })
+        result, calls = self.search("--fits", "--max-size-bytes", "50", "--sort", "size_desc", saved)
+        self.assertEqual([row["model_id"] for row in result["results"]], ["small"])
+        self.assertEqual(calls[1][1][0]["filters"], {"format": "gguf", "max_size_bytes": 50})
 
     def test_plain_local_and_remote_fits_keep_the_original_search(self):
         result, calls = self.search("--limit", "1")

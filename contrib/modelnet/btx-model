@@ -1044,16 +1044,21 @@ def _search_size_bytes(card: dict[str, Any]) -> int | None:
     return _first_int(card.get("size_bytes"), nested.get("size_bytes"), entry_model.get("size_bytes"))
 
 
+def _search_filter_key(query: dict[str, Any]) -> str:
+    # Match ParseSearchQuery: prefer a canonical object, then its legacy alias.
+    # Keep top-level format active when adding a filter to an older query.
+    if not isinstance(query.get("filters"), dict) and (
+        isinstance(query.get("filter"), dict) or ("filters" not in query and "format" in query)
+    ):
+        return "filter"
+    return "filters"
+
+
 def _bound_local_fit_query(query: dict[str, Any], doctor: Any) -> None:
     remaining = _as_int(doctor.get("remaining_bytes")) if isinstance(doctor, dict) else None
     if remaining is None or not 0 < remaining < (1 << 63):
         return
-    # Use the same object as the helper, including its legacy "filter" spelling.
-    key = "filters"
-    if not isinstance(query.get(key), dict) and (
-        isinstance(query.get("filter"), dict) or ("filters" not in query and "format" in query)
-    ):
-        key = "filter"
+    key = _search_filter_key(query)
     existing = query.get(key)
     filters = dict(existing) if isinstance(existing, dict) else {}
     maximum = filters.get("max_size_bytes", -1)
@@ -1174,10 +1179,11 @@ def cmd_search(sock: str, args: list[str]) -> None:
         query.setdefault("scope", scope)
     if filters:
         merged = dict(filters)
-        existing = query.get("filters")
+        key = _search_filter_key(query)
+        existing = query.get(key)
         if isinstance(existing, dict):
             merged = {**existing, **merged}
-        query["filters"] = merged
+        query[key] = merged
     if sort:
         query["sort"] = sort
     if limit is not None:
