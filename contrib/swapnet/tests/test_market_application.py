@@ -197,6 +197,33 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(maker.store.db.execute('SELECT rfq FROM maker_quotes').fetchall(), [(second,)])
         self.assertEqual(maker.store.db.execute('SELECT count(*) FROM sn_operations').fetchone()[0], 0)
 
+    def test_firm_slot_maker_refusal_releases_unquoted_capacity(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        params = {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0}
+        slot_query = 'SELECT slot_id,state,rfq_id,requester,quote_id FROM sn_public_slots WHERE offer_id=?'
+        slot_params = (offer['offer_id'],)
+        original, = maker.store.db.execute(slot_query, slot_params).fetchall()
+        self.assertEqual(original[1:], ('available', None, None, None))
+
+        # The verified balance drops below the slot after the offer is published.
+        with patch.object(maker.drivers[BTC], 'inventory', return_value=10):
+            first = taker.rpc(self.owner, 'requestpublicswapquote', params)['request_id']
+            self.pump()
+        refused = taker.rpc(self.owner, 'getswapquotes', {'request_id': first})
+        self.assertEqual(refused['quotes'], [])
+        self.assertEqual(refused['declined']['code'], 'INSUFFICIENT_LIQUIDITY')
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 0)
+        self.assertEqual(maker.store.db.execute(slot_query, slot_params).fetchall(), [original])
+
+        second = taker.rpc(self.owner, 'requestpublicswapquote', params)['request_id']
+        self.pump()
+        accepted = taker.rpc(self.owner, 'getswapquotes', {'request_id': second})
+        self.assertNotIn('declined', accepted, accepted)
+        quote, = accepted['quotes']
+        held, = maker.store.db.execute(slot_query, slot_params).fetchall()
+        self.assertEqual((held[0], held[1], held[2], held[4]), (original[0], 'quoted', second, quote['id']))
+
     def test_firm_slot_verifier_refusal_preserves_durable_unsigned_quote(self):
         maker, taker = self.apps
         offer = self.offer()['body']

@@ -765,13 +765,13 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
                 driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
                 inventory=driver.inventory()
+                maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
+                market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
+                signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot)
             except SwapError:
                 if slot:
                     self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
                 raise
-            maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
-            market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
-            signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot)
             if slot:self.public.bind_quote(slot,signed.quote,self.now())
             self._quote_within_mandate(policy,signed.quote,sender)
             self.emit(sender,'quote',rid,{'request_id':rid,'quote':signed.as_dict()})
