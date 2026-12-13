@@ -794,7 +794,8 @@ def _share_preview(sock: str, source: str, where: str) -> dict[str, Any]:
     Preview only: no fetch, no inference, no wallet, no spend.
     """
     token = _share_token(source, where)
-    result, err = _rpc_any(sock, "openmodelshare", [[source], [token]])
+    # A helper may resolve a file argument in a different working directory.
+    result, err = _try_rpc(sock, "openmodelshare", [token])
     degraded = ""
     if result is None:
         if not _missing_method(err):
