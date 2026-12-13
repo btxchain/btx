@@ -1611,24 +1611,44 @@ def cmd_unhost(sock: str, args: list[str]) -> None:
     if len(args) != 1:
         _die("unhost requires exactly one model name, alias, id, or btx:// URI", 2)
     ref = args[0]
-    resolved = _resolve_user(sock, ref)
-    if resolved["how"] == "unresolved":
-        _die(f"unhost {ref!r}: no local alias, model name, id, or btx:// URI; run 'btx-model ls'")
-    result, err = _rpc_any(sock, "unhostmodel", [[ref], [_target(resolved)]])
-    if result is not None:
+    uri = _first_btx_token(ref)
+    model_id = ref if _looks_like_model_id(ref) else ""
+    if not uri and not model_id:
+        local = rpc(sock, "listmodels", [])
+        if not isinstance(local, dict) or not isinstance(local.get("models"), list):
+            _die("unhost: local catalog did not return a model list")
+        # Choose from the local catalog. Search can rank or omit valid matches.
+        needle = ref.strip().lower()
+        matches = set()
+        for row in local["models"]:
+            if not isinstance(row, dict) or not isinstance(row.get("model_id"), str):
+                continue
+            aliases = row.get("aliases")
+            names = [row.get("label"), row.get("name")]
+            if isinstance(aliases, list):
+                names.extend(aliases)
+            if any(isinstance(name, str) and name.strip().lower() == needle for name in names):
+                matches.add(row["model_id"])
+        if len(matches) > 1:
+            _die(f"unhost {ref!r}: {len(matches)} local models match; pass one model id: {', '.join(sorted(matches))}")
+        if not matches:
+            _die(f"unhost {ref!r}: no local model has this alias, name, or label; run 'btx-model ls' and use the model id")
+        model_id = next(iter(matches))
+    idarg = model_id or uri
+    result, err = _try_rpc(sock, "unhostmodel", [idarg])
+    if err is None:
         _print(result, "unhostmodel")
         return
     if not _missing_method(err):
         _die(f"unhostmodel: {_err_text(err)}")
     # Older helper: unpinmodel + unseedmodel are the two halves of unhost.
-    idarg = str(resolved.get("model_id") or _target(resolved))
     unpin = rpc(sock, "unpinmodel", [idarg])
     unseed = rpc(sock, "unseedmodel", [idarg])
-    row = _row_for(resolved, _local_rows(sock))
+    row = _row_for({"model_id": model_id, "uri": uri}, _local_rows(sock))
     _print(
         {
             "schema_version": 2,
-            "uri": str(resolved.get("uri") or (row or {}).get("uri") or ""),
+            "uri": str(uri or (row or {}).get("uri") or ""),
             "model_id": idarg,
             "pinned": (row or {}).get("pinned"),
             "seeded": (row or {}).get("seeded"),
