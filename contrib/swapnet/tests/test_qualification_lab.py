@@ -246,10 +246,13 @@ def refund_restart_fixture(tmp_path, monkeypatch):
     globals_ = LAB['main'].__globals__
     runner = globals_['live_market']
     cfg = config('btc', tmp_path)
-    cfg['candidate_build'] = {**cfg['candidate_build'], 'sha256': runner.sha(sys.executable)}
+    binary = str(Path(sys.executable).resolve())
+    cfg['candidate_build'] = {**cfg['candidate_build'], 'btxd': binary, 'sha256': runner.sha(binary)}
+    for command in cfg['restart'].values():
+        command[0] = binary
     (tmp_path / 'lab.json').write_text(json.dumps(cfg), encoding='utf-8')
     state = SimpleNamespace(now=0, stop_at=None, close_after=5, launch_exit=0,
-                            launches=[], responder_steps=[], restart_reads=0)
+                            launches=[], responder_steps=[], restart_reads=0, starts=0)
     initiator = urlsplit(cfg['a']['url'])
     responder = urlsplit(cfg['b']['url'])
     address = (initiator.hostname, initiator.port)
@@ -310,9 +313,32 @@ def refund_restart_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, 'socket', SimpleNamespace(create_connection=connect))
     monkeypatch.setattr(globals_['subprocess'], 'Popen', launch)
     monkeypatch.setattr(runner, 'RPC', FixtureRPC)
-    monkeypatch.setattr(runner.Lab, 'start', lambda lab, _case, _public: (lab.a, lab.b, 'fixture-swap'))
+    def start(lab, _case, _public):
+        state.starts += 1
+        return lab.a, lab.b, 'fixture-swap'
+
+    monkeypatch.setattr(runner.Lab, 'start', start)
     monkeypatch.setattr(runner.Lab, 'step', step)
     return cfg, state
+
+
+def test_refund_refuses_wrong_restart_executable_before_funding(tmp_path, refund_restart_fixture):
+    cfg, state = refund_restart_fixture
+    other = tmp_path / ('stale-btxd.exe' if sys.platform == 'win32' else 'stale-btxd')
+    other.write_bytes(b'older fixture')
+    other.chmod(0o700)
+    cfg['restart']['a'][0] = str(other)
+    (tmp_path / 'lab.json').write_text(json.dumps(cfg))
+    caught = None
+    try:
+        LAB['main'](['refund', '--dir', str(tmp_path)])
+    except ValueError as error:
+        caught = str(error)
+    print(f'refund mismatch: error={caught!r}, starts={state.starts}, stopped={state.stop_at is not None}, '
+          f'launches={len(state.launches)}')
+    assert (caught, state.starts, state.stop_at, state.launches) == (
+        'Restart executable for a must match candidate btxd', 0, None, [],
+    )
 
 
 def test_refund_waits_for_initiator_rpc_listener_to_close(tmp_path, refund_restart_fixture):
