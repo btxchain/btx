@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+from itertools import count
 import json
 import mimetypes
 import os
@@ -516,6 +517,23 @@ def ensure_bundle(bundle_dir: Path) -> tuple[list[Path], dict[str, Any], dict[st
     return assets, manifest, checksums
 
 
+def find_draft_release(repo: str, tag: str, token: str) -> dict[str, Any] | None:
+    # The REST tag endpoint only sees published releases.
+    found = None
+    for page in count(1):
+        releases = curl_json(
+            "GET", f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}",
+            token=token,
+        )
+        for entry in releases:
+            if entry.get("draft") is True and entry.get("tag_name") == tag:
+                if found is not None:
+                    raise RuntimeError(f"Multiple draft releases use tag {tag}")
+                found = entry
+        if len(releases) < 100:
+            return found
+
+
 def get_release(repo: str, tag: str, token: str) -> dict[str, Any] | None:
     url = f"https://api.github.com/repos/{repo}/releases/tags/{quote(tag, safe='')}"
     result = run_curl(
@@ -537,10 +555,17 @@ def get_release(repo: str, tag: str, token: str) -> dict[str, Any] | None:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or f"curl failed for {url}")
     body, _, http_code = result.stdout.rpartition("\n")
     if http_code == "404":
-        return None
+        return find_draft_release(repo, tag, token)
     if http_code != "200":
         raise RuntimeError(f"Unexpected HTTP {http_code} for {url}: {body.strip()}")
     return json.loads(body)
+
+
+def read_staged_draft(repo: str, release_id: int, token: str) -> dict[str, Any]:
+    release = curl_json("GET", f"https://api.github.com/repos/{repo}/releases/{release_id}", token=token)
+    if not isinstance(release, dict) or release.get("id") != release_id or release.get("draft") is not True:
+        raise RuntimeError(f"GitHub release {release_id} is no longer the staged draft")
+    return release
 
 
 def require_repository_commit(repo: str, commit: str, token: str) -> None:
@@ -767,11 +792,8 @@ def main(argv: list[str]) -> int:
         upload_asset(args.repo, release, asset, token)
 
     if strict_public_release:
-        refreshed = get_release(args.repo, args.tag, token)
-        if refreshed is None:
-            raise RuntimeError("GitHub release disappeared while verifying staged assets")
-        validate_uploaded_assets(refreshed, expected_uploads)
-        release = refreshed
+        release = read_staged_draft(args.repo, int(release["id"]), token)
+        validate_uploaded_assets(release, expected_uploads)
         if args.publish:
             final_payload = dict(release_payload)
             final_payload["draft"] = False

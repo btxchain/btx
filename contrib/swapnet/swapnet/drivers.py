@@ -417,6 +417,14 @@ class UTXODriver:
         if seen:self.journal.set_setting(key,{'txid':seen['txid']});return seen
         tip=self.rpc('getblockcount')
         cursor=cached.get('height')
+        # A reorg can replace the blocks already walked, and the spend can then be
+        # mined below the cursor. Walk again from the funding block, as after a
+        # stored spend that is no longer canonical.
+        walked=cached.get('hash')
+        if type(cursor) is int and type(walked) is str:
+            try:canonical=self.rpc('getblockheader',walked).get('confirmations',0)>0
+            except SwapError:canonical=False
+            if not canonical:cursor=None
         if type(cursor) is int and cursor>tip:return None
         start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
         if start>tip:return None
@@ -436,7 +444,7 @@ class UTXODriver:
             if not isinstance(txid,str):continue
             found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
             self.journal.set_setting(key,{'txid':txid,'height':start});return found
-        self.journal.set_setting(key,{'height':start+1})
+        self.journal.set_setting(key,{'height':start+1,'hash':blockhash})
         return None
     def observe(self,terms,ref,*,seek_spend=True):
         clock=self.clock();now=self.now()

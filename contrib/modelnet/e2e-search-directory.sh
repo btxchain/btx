@@ -24,8 +24,6 @@ cleanup() {
   done
   wait 2>/dev/null || true
   rm -rf "$BASE"
-  rm -rf /tmp/test_runner_*
-  rm -rf /tmp/btx-search-e2e-*
   exit "$rc"
 }
 trap cleanup EXIT

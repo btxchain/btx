@@ -769,6 +769,15 @@ def stage_release_tree(
         *resolve_optional_sibling_binaries(btxd_path, config["exe_suffix"]),
         *model_helpers,
     ]
+    windows_bundle = None
+    if platform_id.startswith("windows-"):
+        script = Path(__file__).with_name("bundle_windows_python_runtime.py")
+        spec = importlib.util.spec_from_file_location("bundle_windows_python_runtime", script)
+        windows_bundle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(windows_bundle)
+        for source, _ in binary_pairs:
+            windows_bundle.require_x64(source)
+
     # Mac build inputs still name the linked CPython framework. Verify the
     # finished native images after relocation, as the Qt deployment does.
     # Other platforms retain their existing input admission order.
@@ -844,13 +853,9 @@ def stage_release_tree(
                               if not name.startswith(("btx-qt", "btx-atlas"))],
             )
 
-    if platform_id.startswith("windows-"):
-        script = Path(__file__).with_name("bundle_windows_python_runtime.py")
-        spec = importlib.util.spec_from_file_location("bundle_windows_python_runtime", script)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        included += module.bundle_windows_python(release_root, windows_python_runtime)
-        included += module.bundle_windows_openmp(release_root, windows_openmp_runtime)
+    if windows_bundle is not None:
+        included += windows_bundle.bundle_windows_python(release_root, windows_python_runtime)
+        included += windows_bundle.bundle_windows_openmp(release_root, windows_openmp_runtime)
 
     if "cuda" in platform_id:
         # libcublasLt has to sit next to btxd.real before the Python bundler

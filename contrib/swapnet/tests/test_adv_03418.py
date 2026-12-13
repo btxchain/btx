@@ -99,6 +99,8 @@ def test_spend_lookup_reads_one_block_without_a_per_tx_rpc():
         if method == 'getblockhash':
             heights.append(args[0])
             return 'bb' * 32
+        if method == 'getblockheader':
+            return {'confirmations': 1}
         if method == 'getblock':
             blocks.append(args)
             assert args[1] == 2

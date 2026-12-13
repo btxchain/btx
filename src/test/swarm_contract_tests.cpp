@@ -11,6 +11,11 @@
 
 #include <test/util/process.h>
 
+#ifndef WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 BOOST_FIXTURE_TEST_SUITE(swarm_contract_tests, BasicTestingSetup)
 
 namespace {
@@ -109,5 +114,82 @@ BOOST_AUTO_TEST_CASE(command_log_persists_vote_and_keeps_the_prefix)
     BOOST_CHECK_EQUAL(restored.Entries().size(), 2U);
     fs::remove_all(dir);
 }
+
+#ifndef WIN32
+namespace {
+/** A small file size limit stands in for a full disk: the stream keeps the
+ *  bytes in its buffer, and the write fails only when the file is closed. */
+class FileSizeLimit
+{
+public:
+    explicit FileSizeLimit(rlim_t bytes)
+    {
+        m_have_old = getrlimit(RLIMIT_FSIZE, &m_old) == 0;
+        if (!m_have_old) return;
+        m_signal = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit lower = m_old;
+        lower.rlim_cur = bytes;
+        m_ok = setrlimit(RLIMIT_FSIZE, &lower) == 0;
+    }
+    ~FileSizeLimit()
+    {
+        if (!m_have_old) return;
+        setrlimit(RLIMIT_FSIZE, &m_old);
+        std::signal(SIGXFSZ, m_signal);
+    }
+    bool Ok() const { return m_ok; }
+
+private:
+    rlimit m_old{};
+    void (*m_signal)(int){SIG_DFL};
+    bool m_have_old{false};
+    bool m_ok{false};
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(command_log_refuses_a_write_it_could_not_finish)
+{
+    const fs::path dir = Scratch("btx-swarm-raft-short");
+    modelnet::SwarmCommandLog log;
+    std::string err;
+    BOOST_REQUIRE(log.Open(dir, 3, err));
+    BOOST_REQUIRE(log.Append(1, 0, 0, "join", err));
+    const fs::path path = dir / "swarm" / "raft-log.json";
+    const auto before = fs::file_size(path);
+    bool appended;
+    {
+        FileSizeLimit limit{64};
+        BOOST_REQUIRE(limit.Ok());
+        appended = log.Append(1, 1, 1, std::string(512, 'x'), err);
+    }
+    BOOST_CHECK(!appended);
+    BOOST_CHECK_EQUAL(fs::file_size(path), before);
+    modelnet::SwarmCommandLog restored;
+    BOOST_CHECK(restored.Load(dir, err));
+    BOOST_CHECK_EQUAL(restored.Entries().size(), 1U);
+    fs::remove_all(dir);
+}
+
+BOOST_AUTO_TEST_CASE(timescale_refuses_a_write_it_could_not_finish)
+{
+    const fs::path dir = Scratch("btx-swarm-time-short");
+    std::string err;
+    BOOST_REQUIRE(modelnet::SwarmRecordTimescale(dir, "immediate", "finding", "use the public parser", "", "", err));
+    const fs::path path = dir / "swarm" / "timescales.json";
+    const auto before = fs::file_size(path);
+    bool recorded;
+    {
+        FileSizeLimit limit{64};
+        BOOST_REQUIRE(limit.Ok());
+        recorded = modelnet::SwarmRecordTimescale(dir, "short", "strategy", std::string(512, 'y'), "", "", err);
+    }
+    BOOST_CHECK(!recorded);
+    BOOST_CHECK_EQUAL(fs::file_size(path), before);
+    std::string found;
+    BOOST_CHECK(modelnet::SwarmReuseFinding(dir, "public parser", found, err));
+    BOOST_CHECK_EQUAL(found, "use the public parser");
+    fs::remove_all(dir);
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

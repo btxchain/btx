@@ -18,9 +18,19 @@ uses `/var/lib/bitcoind` and the BTX unit uses `/var/lib/btxd`.
 Native Model Network helper (separate process)
 ----------------------------------------------
 
-`btx-modeld` is **not** started by `btxd` or the stock `btxd.service`
-unit. Run it as its own service or foreground process. If the helper exits,
-model RPCs fail closed; **monetary `btxd` must keep running**.
+If the helper binary is available, `btxd` starts and supervises `btx-modeld`
+when compiled with ModelNet support and using `modelnet=1` (the default).
+The stock `btxd.service` leaves helper management to `btxd`. Set `modelnet=0`
+to disable ModelNet.
+
+To run `btx-modeld` as a separate service or foreground process, set
+`modelrpcsocket=<path>` in `btx.conf` and pass the same path to the helper
+with `-modelrpcsocket=<path>`. In this mode, `btxd` connects to the socket
+and leaves helper startup and shutdown to the operator.
+
+With ModelNet enabled, if the helper is unavailable, model RPCs fail closed
+and the monetary node keeps running by default. Setting `modelnetrequired=1`
+makes startup fail when the helper cannot initialize.
 
 Example unit (adjust paths): [contrib/modelnet/btx-modeld.service.example](../contrib/modelnet/btx-modeld.service.example).
 Bridge settings for `btxd`: [share/examples/modelnet.conf.example](../share/examples/modelnet.conf.example)

@@ -206,8 +206,17 @@ void ApplyHelperNetworkInfo(HelperStatus& st, const UniValue& result)
 
 bool ArgvContainsWalletMaterial(const std::vector<std::string>& argv)
 {
-    for (const auto& a : argv) {
-        const std::string l = ToLower(a);
+    for (size_t i = 0; i < argv.size(); ++i) {
+        // argv[0] and the path options name places the operator chose: a
+        // folder called "wallets" or an account called "Cookie" is not wallet
+        // material. Their option names and every other value are still checked.
+        if (i == 0) continue;
+        const std::string& a = argv[i];
+        const std::string key = a.substr(0, a.find('='));
+        const bool path_option = key != a && (key == "-modeldir" || key == "-modelrpcsocket" ||
+                                              key == "-modelwatch" || key == "-computequalificationfile" ||
+                                              key == "-modelcryptomanifest");
+        const std::string l = ToLower(path_option ? key : a);
         if (l.find("wallet") != std::string::npos) return true;
         if (l.find("cookie") != std::string::npos) return true;
         if (l.find("rpcpassword") != std::string::npos || l.find("rpcuser") != std::string::npos) return true;

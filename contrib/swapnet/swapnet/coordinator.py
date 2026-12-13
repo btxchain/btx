@@ -116,6 +116,9 @@ class Coordinator:
         # A retry after interrupted setup reuses the already-created secret.
         secret_id='secret_'+sid
         if secret_id in self.vault.entries:
+            # The entry can be a cache left by a failed new_secret() save, and
+            # new_key() above need not write the vault. Persist before proposing.
+            self.vault.save()
             h=hashlib.sha256(bytes.fromhex(self.vault.entries[secret_id]['preimage'])).hexdigest()
         else:h=self.vault.new_secret(sid)
         proposal={'quote':envelope,'rfq':rfq,'hashlock':h,'nonce':secrets.token_hex(32),
@@ -322,7 +325,8 @@ class Coordinator:
         self.policy.validate_deadlines(Deadline(long.lock_domain,long.lock_value),
                                        Deadline(short.lock_domain,short.lock_value),ca,cb,now)
         if b.family=='evm':
-            remain,_=Deadline(short.lock_domain,short.lock_value).remaining(cb)
+            # A stuck tip overstates the time left, as in validate_deadlines: spend its age.
+            remain=Deadline(short.lock_domain,short.lock_value).remaining(cb)[0]-cb.tip_age(now)
             confirm_wait=self.policy.confirmations('evm')*cb.fastest_block_seconds
             require(remain>b.finality_lag()+self.policy.reveal_margin_seconds+confirm_wait,
                     'LATE_REVEAL','Short leg would be funded too late for the initiator to claim')

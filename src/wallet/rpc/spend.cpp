@@ -1950,6 +1950,10 @@ RPCHelpMan sendall()
             if (tx_size.weight > MAX_STANDARD_TX_WEIGHT) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Transaction too large.");
             }
+            // The mempool also refuses a transaction over the sigop limit, which P2MR multisig inputs reach far below the weight limit.
+            if (tx_size.sigop_cost > MAX_STANDARD_TX_SIGOPS_COST) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Transaction has too many signature operations to relay. Please spend fewer inputs at a time.");
+            }
 
             // Each specified amount is in MoneyRange, but many of them can add up
             // past the range of CAmount. Such a sum is more than the inputs can

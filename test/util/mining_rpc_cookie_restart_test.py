@@ -16,6 +16,78 @@ SCRIPT = Path(__file__).resolve().parents[2] / "contrib/mining/live-mining-loop.
 
 
 class MiningRpcCookieRestartTest(unittest.TestCase):
+    def run_required_backend(self, replies, max_loops):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append(request["method"])
+                status, result, error = replies[len(requests) - 1] if len(requests) <= len(replies) else (500, None, None)
+                body = json.dumps({"id": request["id"], "result": result, "error": error}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as work, HTTPServer(("127.0.0.1", 0), Handler) as server:
+            cookie = Path(work) / "warmup.cookie"
+            cookie.write_text("__cookie__:fixture-warmup")
+            worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            worker.start()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPT), "--rpcconnect=127.0.0.1",
+                     f"--rpcport={server.server_port}", f"--rpccookiefile={cookie}",
+                     "--require-backend=metal", "--max-backend-fallbacks=0", "--address=fixture-only",
+                     f"--max-loops={max_loops}", "--sleep=0"],
+                    env={**os.environ, "HOME": work}, capture_output=True, text=True, timeout=15,
+                )
+            finally:
+                server.shutdown()
+                worker.join(5)
+
+        return proc, requests
+
+    def test_required_backend_waits_for_daemon_warmup(self):
+        warmup = (500, None, {"code": -28, "message": "Loading block index"})
+        healthy = (200, {"backend_runtime": {"active_backend": "metal"}}, None)
+        first_block = (200, ["fixture-before-restart"], None)
+        recovered_block = (200, ["fixture-after-warmup"], None)
+        for already_mining in (False, True):
+            with self.subTest(already_mining=already_mining):
+                previous = [healthy, first_block] if already_mining else []
+                proc, requests = self.run_required_backend(
+                    [*previous, warmup, healthy, recovered_block], max_loops=3 if already_mining else 2,
+                )
+                earlier_requests = ["getmininginfo", "generatetoaddress"] if already_mining else []
+                earlier_blocks = ["fixture-before-restart"] if already_mining else []
+                print(json.dumps({"already_mining": already_mining, "exit": proc.returncode,
+                                  "methods": requests, "stdout": proc.stdout.splitlines()}), flush=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(requests, [*earlier_requests, "getmininginfo", "getmininginfo", "generatetoaddress"])
+                self.assertEqual(proc.stdout.splitlines(), [*earlier_blocks, "fixture-after-warmup"])
+
+    def test_required_backend_still_refuses_other_failures(self):
+        scenarios = (
+            ("backend-mismatch", (200, {"backend_runtime": {"active_backend": "cpu"}}, None)),
+            ("fallback-limit", (200, {"backend_runtime": {
+                "active_backend": "metal", "metal_fallbacks_to_cpu": 1,
+            }}, None)),
+            ("other-http-error", (500, None, {"code": -1, "message": "Operation failed"})),
+        )
+        for name, reply in scenarios:
+            with self.subTest(case=name):
+                proc, requests = self.run_required_backend([reply], max_loops=2)
+                print(json.dumps({"case": name, "exit": proc.returncode, "methods": requests}), flush=True)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(requests, ["getmininginfo"])
+                self.assertEqual(proc.stdout, "")
+
     def run_restart(self, missing_cookie, config_fallback=False):
         with tempfile.TemporaryDirectory() as work:
             cookie = Path(work) / "custom.cookie"

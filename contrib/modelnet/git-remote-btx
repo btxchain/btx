@@ -35,6 +35,7 @@ Push lines (one batch, then a blank line):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
@@ -241,6 +242,18 @@ def save_shas(directory: Path, shas: dict[str, str]) -> None:
     temporary = directory / ".btx-git-sha.tmp"
     temporary.write_text(payload, encoding="utf-8")
     os.replace(temporary, sha_path(directory))
+
+
+def save_shas_or_restore(directory: Path, shas: dict[str, str], tips: dict[str, tuple[int, str]]) -> None:
+    """Save the sha map after the journal; if that fails, put the journal back.
+
+    The push is then refused, so the journal must not keep a sequence for it.
+    """
+    try:
+        save_shas(directory, shas)
+    except OSError:
+        save_tips(directory, tips)
+        raise
 
 
 def git_bytes(args: list[str], git_dir: str | None = None, data: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -468,9 +481,15 @@ def dst_of(line: str) -> str | None:
     if len(parts) < 2 or parts[0] != "push" or parts[1].count(":") != 1:
         return None
     dst = parts[1].split(":", 1)[1]
-    if not valid_ref(dst):
+    # Echo a ref that valid_ref refuses as sent: git only warns about a bare error line.
+    if not dst or any(c in dst for c in " \t\r\n\0"):
         return None
     return dst
+
+
+def refuse_batch(parsed: list[tuple[str, PushLine | None, str | None]], code: str) -> None:
+    """Refuse every ref of an admitted batch; git only warns about a bare error line."""
+    write_block("\n".join(status_line(dst_of(line), code) for line, _item, _code in parsed) + "\n\n")
 
 
 def status_line(dst: str | None, code: str | None) -> str:
@@ -481,6 +500,26 @@ def status_line(dst: str | None, code: str | None) -> str:
     if dst is None:
         return f"error {code}"
     return f"error {dst} {code}"
+
+
+@contextlib.contextmanager
+def journal_lock(directory: Path):
+    """Hold the journal from load to save, so two pushes cannot both admit one sequence."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / ".btx-ref-journal.lock", "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield
 
 
 def apply_push(directory: Path, lines: list[str]) -> None:
@@ -499,10 +538,21 @@ def apply_push(directory: Path, lines: list[str]) -> None:
         write_block("\n".join(out) + "\n\n")
         return
 
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(journal_lock(directory))
+        except OSError:
+            # Name every ref: git only warns about a bare "error <code>" line.
+            write_block("\n".join(status_line(dst_of(line), "BTX035_STATE") for line, _item, _code in parsed) + "\n\n")
+            return
+        _apply_admitted(directory, parsed)
+
+
+def _apply_admitted(directory: Path, parsed: list[tuple[str, PushLine | None, str | None]]) -> None:
     try:
         tips = load_tips(directory)
     except StateError as exc:
-        write_block(f"error {exc.code}\n\n")
+        refuse_batch(parsed, exc.code)
         return
 
     trial = dict(tips)
@@ -545,15 +595,15 @@ def apply_push(directory: Path, lines: list[str]) -> None:
         if not item.git_sha:
             continue
         if not mirror_stock(directory, item):
-            write_block("error BTX035_STATE\n\n")
+            refuse_batch(parsed, "BTX035_STATE")
             return
         shas[item.dst or ""] = item.git_sha
     try:
         save_tips(directory, trial)
         if any(item is not None and item.git_sha for _line, item, _code in parsed):
-            save_shas(directory, shas)
+            save_shas_or_restore(directory, shas, tips)
     except OSError:
-        write_block("error BTX035_STATE\n\n")
+        refuse_batch(parsed, "BTX035_STATE")
         return
     write_block("\n".join(status_line(dst, None) for dst, _code in outcomes) + "\n\n")
 

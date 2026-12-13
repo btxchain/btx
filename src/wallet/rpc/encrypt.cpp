@@ -41,6 +41,22 @@ RPCHelpMan walletpassphrase()
     int64_t relock_time;
     // Prevent concurrent calls to walletpassphrase with the same wallet.
     LOCK(pwallet->m_unlock_mutex);
+    // Unlock also loads authenticated seed records. Any failure after the
+    // master key is accepted must discard it before returning an error.
+    // Declared outside the cs_wallet scope: Lock() takes m_relock_mutex,
+    // which must not be requested while cs_wallet is held (walletlock, the
+    // timed relock and rescans take m_relock_mutex first).
+    struct RelockOnFailure {
+        CWallet* wallet;
+        bool relock{false};
+        ~RelockOnFailure() {
+            if (relock) {
+                LOCK2(wallet->m_relock_mutex, wallet->cs_wallet);
+                wallet->Lock();
+                wallet->nRelockTime = 0;
+            }
+        }
+    } unlock_guard{pwallet};
     {
         LOCK(pwallet->cs_wallet);
 
@@ -69,18 +85,7 @@ RPCHelpMan walletpassphrase()
             throw JSONRPCError(RPC_INVALID_PARAMETER, "passphrase cannot be empty");
         }
 
-        // Unlock also loads authenticated seed records. Any failure after the
-        // master key is accepted must discard it before returning an error.
-        struct RelockOnFailure {
-            CWallet* wallet;
-            bool committed{false};
-            ~RelockOnFailure() {
-                if (!committed) {
-                    wallet->Lock();
-                    wallet->nRelockTime = 0;
-                }
-            }
-        } unlock_guard{pwallet};
+        unlock_guard.relock = true;
         if (!pwallet->Unlock(strWalletPass)) {
             // Check if the passphrase has a null character (see #27067 for details)
             if (strWalletPass.find('\0') == std::string::npos) {
@@ -128,7 +133,7 @@ RPCHelpMan walletpassphrase()
 
         pwallet->nRelockTime = GetTime() + nSleepTime;
         relock_time = pwallet->nRelockTime;
-        unlock_guard.committed = true;
+        unlock_guard.relock = false;
     }
 
     // rpcRunLater must be called without cs_wallet held otherwise a deadlock

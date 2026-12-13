@@ -162,7 +162,7 @@ def _locked_txid(driver, contract, lock_id_hex, terms):
         end = tip - step * span
         if end < 0:
             break
-        start = 0 if end < span else end - span
+        start = 0 if end < span else end - span + 1
         window = _rpc(driver, 'eth_getLogs', {
             'address': contract, 'fromBlock': hex(start), 'toBlock': hex(end),
             'topics': [_LOCKED_TOPIC, '0x' + lock_id_hex],

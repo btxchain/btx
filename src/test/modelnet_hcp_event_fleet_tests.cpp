@@ -197,4 +197,26 @@ BOOST_AUTO_TEST_CASE(hcp_fleet_08_mixed_platform_fleet)
     (void)p2;
 }
 
+BOOST_AUTO_TEST_CASE(hcp_malformed_request_field_is_answered)
+{
+    // A cursor that is not a number and a DPoP proof whose htm is not a string
+    // are refused as requests; they do not throw out of Handle.
+    auto e = hcp_test::Lab();
+    const std::string tok = hcp_test::Token(*e, {"events:read", "handoffs:create"});
+    auto events = hcp_test::AuthReq(*e, "GET", "/events", tok);
+    events.query = "cursor=abc";
+    modelnet::HcpHttpResponse resp;
+    BOOST_CHECK_NO_THROW(resp = e->Handle(events));
+    BOOST_CHECK_EQUAL(resp.status, 400);
+    events.query = "cursor=99999999999999999999";
+    BOOST_CHECK_NO_THROW(resp = e->Handle(events));
+    BOOST_CHECK_EQUAL(resp.status, 400);
+    auto handoff = hcp_test::AuthReq(*e, "POST", "/handoffs", tok);
+    handoff.headers["dpop"] = R"({"htm":1})";
+    BOOST_CHECK_NO_THROW(resp = e->Handle(handoff));
+    BOOST_CHECK_EQUAL(resp.status, 400);
+    events.query = "cursor=0";
+    BOOST_CHECK_EQUAL(e->Handle(events).status, 200);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

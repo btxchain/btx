@@ -37,7 +37,7 @@ run units "$BIN/test_btx" --run_test=modelnet_* &
 jobs+=($!)
 run reference bash -c "cd '$ROOT/contrib/modelnet/reference' && python3 -m unittest -q test_v11" &
 jobs+=($!)
-run os_handler "$ROOT/contrib/modelnet/e2e-os-handler.sh" &
+run os_handler env BIN_DIR="$BIN" "$ROOT/contrib/modelnet/e2e-os-handler.sh" &
 jobs+=($!)
 run webpki_tls "$ROOT/contrib/modelnet/e2e-webpki-tls.sh" &
 jobs+=($!)

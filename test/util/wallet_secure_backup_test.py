@@ -6,6 +6,8 @@
 from io import StringIO
 from pathlib import Path
 import importlib.util
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,6 +46,32 @@ class FakeCLIContext:
 
 
 class WalletSecureBackupTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "C locale does not set the Windows ANSI code page")
+    def test_cli_reads_utf8_under_ascii_locale(self):
+        script = r"""
+import locale
+from pathlib import Path
+import runpy
+import sys
+from unittest import mock
+
+assert locale.getpreferredencoding(False).lower() in {"ascii", "us-ascii", "ansi_x3.4-1968"}
+module = runpy.run_path(sys.argv[1])
+ctx = module["CLIContext"]("btx-cli", Path("/node"), ["-regtest"])
+name = "\u6a21\u578b"
+response = '{"wallets":[{"name":"' + name + '"}]}'
+fixture = (
+    "import sys; assert sys.stdin.buffer.read() == b'test-only\\n'; "
+    f"sys.stdout.buffer.write({response.encode('utf-8')!r})"
+)
+with mock.patch.object(ctx, "command", return_value=[
+    sys.executable, "-c", fixture,
+]):
+    assert ctx.run_json("listwalletdir", input_text="test-only\n") == {"wallets": [{"name": name}]}
+"""
+        env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        subprocess.run([sys.executable, "-c", script, str(MODULE_PATH)], env=env, check=True)
+
     def test_wallet_option_distinguishes_node_and_unnamed_wallet(self):
         ctx = wallet_secure_backup.CLIContext("btx-cli", Path("/node"), ["-regtest"])
         node_args = ["btx-cli", "-datadir=/node", "-regtest"]

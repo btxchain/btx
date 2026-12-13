@@ -11,12 +11,16 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
 import sys
 import tarfile
 import zipfile
 import tempfile
 import unittest
 from unittest import mock
+
+import bundle_windows_python_runtime_test as windows_fixture
+from verify_release_btxd_test import make_pe
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -166,6 +170,72 @@ class CutLocalReleaseTest(unittest.TestCase):
             raw = f"linux-arm64;{btxd};{btx_cli}"
             with self.assertRaisesRegex(ValueError, "Duplicate platform ids"):
                 self.module.resolve_platform_specs([raw, raw])
+
+    def test_windows_cut_forwards_both_runtime_inputs_to_the_real_packager(self):
+        runtime = windows_fixture.RuntimeTest()
+        self.addCleanup(runtime.doCleanups)
+        runtime.setUp()
+        for payload in runtime.source.rglob("*"):
+            if payload.suffix in (".dll", ".pyd"):
+                payload.write_bytes(make_pe([]))
+        for name, dependencies in (
+            ("btxd.exe", ["python312.dll", "libomp140.x86_64.dll"]),
+            ("btx-cli.exe", []),
+            ("btx-util.exe", []),
+        ):
+            (runtime.release / "bin" / name).write_bytes(make_pe(dependencies))
+        openmp = runtime.root / "LLVM runtime"
+        openmp.mkdir()
+        (openmp / "libomp.dll").write_bytes(make_pe([]))
+        (openmp / "LICENSE.txt").write_text("LLVM fixture licence", encoding="utf-8")
+        support = runtime.root / "source support"
+        for line in (ROOT / "scripts/release/support_files.txt").read_text().splitlines():
+            name = line.split("#", 1)[0].strip()
+            if name:
+                target = support / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("fixture support file\n", encoding="utf-8")
+
+        bundle = runtime.root / "bundle"
+        daemon = runtime.release / "bin/btxd.exe"
+        cli = runtime.release / "bin/btx-cli.exe"
+        command = [
+            sys.executable, "-B", str(SCRIPT_PATH), "--repo", "example/fixture",
+            "--repo-root", str(ROOT), "--source-root", str(support),
+            "--tag", "v0.34.18",
+            "--platform-spec", f"windows-x86_64;{daemon};{cli}",
+        ]
+
+        def cut(*options, bundle_dir=bundle):
+            return subprocess.run(
+                [*command, "--bundle-dir", str(bundle_dir), *options], cwd=runtime.root, capture_output=True, text=True, timeout=25,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+
+        missing = cut()
+        print("Missing runtime: exit", missing.returncode, flush=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("Windows SwapNet requires --windows-python-runtime", missing.stderr)
+        self.assertFalse((bundle / "btx-release-manifest.json").exists())
+
+        result = cut("--windows-python-runtime", runtime.source.name, "--windows-openmp-runtime", openmp.name)
+        print("Explicit runtimes: exit", result.returncode, flush=True)
+        if result.returncode:
+            print(result.stderr.replace(str(runtime.root), "<fixture>"), flush=True)
+        self.assertEqual(result.returncode, 0, result.stderr.replace(str(runtime.root), "<fixture>"))
+        incomplete_bundle = runtime.root / "incomplete bundle"
+        missing_openmp = cut("--windows-python-runtime", runtime.source.name, bundle_dir=incomplete_bundle)
+        self.assertNotEqual(missing_openmp.returncode, 0)
+        self.assertIn("Linked OpenMP requires --windows-openmp-runtime", missing_openmp.stderr)
+        self.assertFalse((incomplete_bundle / "btx-release-manifest.json").exists())
+        print("Missing OpenMP: archive gate still fails before a manifest", flush=True)
+        manifest = json.loads((bundle / "btx-release-manifest.json").read_text())
+        name = manifest["platform_assets"]["windows-x86_64"]["asset_name"]
+        with zipfile.ZipFile(bundle / name) as archive:
+            self.assertEqual(archive.read("btx-0.34.18/bin/python312.dll"), (runtime.source / "python312.dll").read_bytes())
+            self.assertEqual(archive.read("btx-0.34.18/bin/libomp140.x86_64.dll"), (openmp / "libomp.dll").read_bytes())
+            self.assertEqual(archive.read("btx-0.34.18/share/licenses/llvm-openmp/LICENSE.txt"), b"LLVM fixture licence")
+        print("Windows static gate, manifest and ZIP: Python DLL, OpenMP DLL and licence match", flush=True)
 
     def test_main_packages_collects_smokes_and_publishes(self):
         with tempfile.TemporaryDirectory() as tmpdir:

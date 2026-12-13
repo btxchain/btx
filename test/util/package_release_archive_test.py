@@ -7,7 +7,9 @@ import importlib.util
 import json
 import os
 import pathlib
+import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -42,6 +44,14 @@ def load_make_elf():
     return module.make_elf
 
 
+def make_windows_image(machine=0x8664):
+    fixtures = runpy.run_path(str(ROOT / "test/util/verify_release_btxd_test.py"))
+    image = bytearray(fixtures["make_pe"]([]))
+    offset = struct.unpack_from("<I", image, 60)[0]
+    struct.pack_into("<H", image, offset + 4, machine)
+    return bytes(image)
+
+
 class PackageReleaseArchiveTest(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
@@ -59,9 +69,14 @@ class PackageReleaseArchiveTest(unittest.TestCase):
         btxd = root / f"btxd{suffix}"
         btx_cli = root / f"btx-cli{suffix}"
         btx_util = root / f"btx-util{suffix}"
-        btxd.write_text("daemon\n", encoding="utf-8")
-        btx_cli.write_text("cli\n", encoding="utf-8")
-        btx_util.write_text("util\n", encoding="utf-8")
+        if windows:
+            image = make_windows_image()
+            for path in (btxd, btx_cli, btx_util):
+                path.write_bytes(image)
+        else:
+            btxd.write_text("daemon\n", encoding="utf-8")
+            btx_cli.write_text("cli\n", encoding="utf-8")
+            btx_util.write_text("util\n", encoding="utf-8")
         return btxd, btx_cli
 
     def _stub_ship_gate(self):
@@ -365,6 +380,28 @@ class PackageReleaseArchiveTest(unittest.TestCase):
             self.assertIn("btx-29.2/bin/btxd.exe", names)
             self.assertIn("btx-29.2/bin/btx-cli.exe", names)
             self.assertIn("btx-29.2/contrib/faststart/btx-agent-setup.py", names)
+
+    def test_windows_wrong_machine_tool_preserves_existing_zip(self):
+        self._stub_ship_gate()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            source_root = self._build_source_root(root)
+            btxd, btx_cli = self._write_binaries(root, windows=True)
+            output_dir = root / "out"
+            out = output_dir / "btx-29.2-x86_64-w64-mingw32.zip"
+            flags = [
+                "--output-dir", str(output_dir), "--version", "29.2", "--platform-id", "windows-x86_64",
+                "--btxd", str(btxd), "--btx-cli", str(btx_cli), "--source-root", str(source_root),
+            ]
+            self.assertEqual(self.module.main(flags), 0)
+            previous = out.read_bytes()
+            for path, machine in ((btx_cli, 0xaa64), (root / "btx-util.exe", 0x014c)):
+                with self.subTest(path=path.name):
+                    path.write_bytes(make_windows_image(machine))
+                    with self.assertRaisesRegex(RuntimeError, "must be x64: " + path.name):
+                        self.module.main(flags)
+                    self.assertEqual(out.read_bytes(), previous)
+                    path.write_bytes(make_windows_image())
 
     def test_stage_release_tree_rejects_missing_support_file(self):
         self._stub_ship_gate()
@@ -1264,8 +1301,9 @@ class BundlePythonRuntimeTest(unittest.TestCase):
         for relative in archive.SUPPORT_FILES:
             (source_root / relative).parent.mkdir(parents=True, exist_ok=True)
             (source_root / relative).write_text(relative)
-        for name in ("btxd", "btx-cli", "btx-util", "btxd.exe", "btx-cli.exe", "btx-util.exe"):
+        for name in ("btxd", "btx-cli", "btx-util"):
             (self.root / name).write_text(name)
+            (self.root / (name + ".exe")).write_bytes(make_windows_image())
         _, included, _ = archive.stage_release_tree(
             version="29.2", platform_id="linux-x86_64", btxd_path=self.root / "btxd",
             btx_cli_path=self.root / "btx-cli", btx_util_path=None, matmul_metallib_path=None,

@@ -409,7 +409,9 @@ def extract_archive(archive_path: Path, install_dir: Path) -> None:
     raise ValueError(f"unsupported archive format: {archive_path.name}")
 
 
-def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
+def adhoc_codesign_macos_binaries(
+    install_dir: Path, *, required: tuple[Path, ...] = (),
+) -> None:
     """On macOS, ad-hoc sign extracted binaries to prevent SIGKILL on launch.
 
     The published BTX release archives for darwin contain unsigned Mach-O
@@ -448,22 +450,26 @@ def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
     ]
     signed_count = 0
     failed: list[str] = []
+    failed_required: list[str] = []
+    candidates = set(required)
     for candidate_dir in sorted(candidate_dirs):
-        for entry in sorted(candidate_dir.iterdir()):
-            if not entry.is_file() or not os.access(entry, os.X_OK):
-                continue
-            try:
-                subprocess.run(
-                    [codesign, "--force", "--deep", "--sign", "-", str(entry)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-                signed_count += 1
-            except subprocess.CalledProcessError as exc:
-                failed.append(
-                    f"{entry.name}: {(exc.stderr or '').strip() or exc}"
-                )
+        candidates.update(candidate_dir.iterdir())
+    for entry in sorted(candidates):
+        if not entry.is_file() or not os.access(entry, os.X_OK):
+            continue
+        try:
+            subprocess.run(
+                [codesign, "--force", "--deep", "--sign", "-", str(entry)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            signed_count += 1
+        except subprocess.CalledProcessError as exc:
+            problem = f"{entry.name}: {(exc.stderr or '').strip() or exc}"
+            failed.append(problem)
+            if entry in required:
+                failed_required.append(problem)
 
     if signed_count:
         suffix = f" ({len(failed)} failures)" if failed else ""
@@ -473,9 +479,13 @@ def adhoc_codesign_macos_binaries(install_dir: Path) -> None:
         )
     for failure in failed:
         print(f"warning: codesign failed for {failure}", file=sys.stderr)
+    if failed_required:
+        raise RuntimeError(f"could not sign required macOS binaries: {'; '.join(failed_required)}")
 
 
-def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tuple[Path, Path]:
+def install_archive(
+    archive_path: Path, install_dir: Path, *, force: bool, prepare_macos: bool = False,
+) -> tuple[Path, Path]:
     parent_dir = install_dir.parent
     parent_dir.mkdir(parents=True, exist_ok=True)
     def check_destination() -> bool:
@@ -499,6 +509,15 @@ def install_archive(archive_path: Path, install_dir: Path, *, force: bool) -> tu
         extract_archive(archive_path, staged)
         daemon = find_binary(staged, ("btxd", "btxd.exe")).relative_to(staged)
         cli = find_binary(staged, ("btx-cli", "btx-cli.exe")).relative_to(staged)
+        if prepare_macos and sys.platform == "darwin":
+            required = []
+            for launcher in (daemon, cli):
+                real = staged / launcher.parent.parent / "libexec" / f"{launcher.name}.real"
+                if launcher.parent.name == "bin" and real.is_file() and os.access(real, os.X_OK):
+                    required.append(real)
+                else:
+                    required.append(staged / launcher)
+            adhoc_codesign_macos_binaries(staged, required=tuple(required))
         if check_destination():
             install_dir.replace(previous)
         staged.replace(install_dir)
@@ -879,8 +898,12 @@ def main(argv: list[str]) -> int:
             headers=github_asset_headers,
         )
 
-    btxd_path, btx_cli_path = install_archive(archive_path, install_dir, force=args.force)
-    adhoc_codesign_macos_binaries(install_dir)
+    macos_archive = platform_id.startswith("macos-")
+    btxd_path, btx_cli_path = install_archive(
+        archive_path, install_dir, force=args.force, prepare_macos=macos_archive,
+    )
+    if not macos_archive:
+        adhoc_codesign_macos_binaries(install_dir)
 
     summary: dict[str, Any] = {
         "manifest_source": manifest_source,

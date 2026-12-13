@@ -1198,14 +1198,7 @@ def cmd_search(sock: str, args: list[str]) -> None:
     _print(result, "searchmodels")
 
 
-def cmd_get(sock: str, args: list[str]) -> None:
-    if not args:
-        _die("get requires a btx:// URI or model id", 2)
-    ref = args[0]
-    mode: Any = "FREE_ONLY"
-    if len(args) > 1:
-        mode = _loads_maybe(args[1])
-        _refuse_spend_options(mode, "get")
+def _caller_share_card(ref: str) -> str:
     # A caller-local .btx card needs an absolute path for the helper to open it.
     # Only probe for the share marker. The helper still parses the card.
     if (
@@ -1217,10 +1210,20 @@ def cmd_get(sock: str, args: list[str]) -> None:
         try:
             with open(ref, "rb") as card:
                 if _BTX_URI_PREFIX.encode("ascii") in card.read(MAX_SHARE_FILE_BYTES):
-                    ref = _caller_path(ref)
+                    return _caller_path(ref)
         except OSError:
             pass
-    _print(rpc(sock, "getmodel", [ref, mode], timeout=GET_TIMEOUT_S), "getmodel")
+    return ref
+
+
+def cmd_get(sock: str, args: list[str]) -> None:
+    if not args:
+        _die("get requires a btx:// URI or model id", 2)
+    mode: Any = "FREE_ONLY"
+    if len(args) > 1:
+        mode = _loads_maybe(args[1])
+        _refuse_spend_options(mode, "get")
+    _print(rpc(sock, "getmodel", [_caller_share_card(args[0]), mode], timeout=GET_TIMEOUT_S), "getmodel")
 
 
 def cmd_share(sock: str, args: list[str]) -> None:
@@ -1247,7 +1250,7 @@ def cmd_pull(sock: str, args: list[str]) -> None:
         mode = "FREE_ONLY"
     # Helper ResolveUserId accepts alias or URI. Client-side resolve is only a
     # fallback when this helper still wants a canonical id.
-    result, err = _try_rpc(sock, "getmodel", [ref, mode], timeout=GET_TIMEOUT_S)
+    result, err = _try_rpc(sock, "getmodel", [_caller_share_card(ref), mode], timeout=GET_TIMEOUT_S)
     if result is not None:
         _print(result, "getmodel")
         return

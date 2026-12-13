@@ -653,7 +653,7 @@ def _status_events(path):
             map(json.loads, path.read_text(encoding="utf8").splitlines())]
 
 
-def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True):
+def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True, intermediate=False):
     with Scenario("running-release") as scenario:
         install = scenario.tmp / "install"
         current = install / "current"
@@ -686,6 +686,15 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
                 encoding="utf8",
             )
 
+        if intermediate:
+            staged = install / "releases" / "staged-intermediate"
+            shutil.copytree(running, staged)
+            staged_daemon = previous_daemon.replace("previous-btxd.pids", "intermediate-btxd.pids")
+            write_executable(staged / "bin" / "btxd", staged_daemon)
+            (staged / "manifest.json").write_text(json.dumps({"git_commit": "b" * 40}), encoding="utf8")
+            current.unlink()
+            current.symlink_to(staged)
+
         scenario.target = subprocess.Popen([str(running / "bin" / "btxd"), f"-datadir={datadir}"])
         try:
             deadline = time.monotonic() + 5
@@ -713,14 +722,16 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
             elif not restart:
                 assert_success(result)
                 assert ("complete", "already-current") not in events, events
+                assert ("stop-node", "begin") not in events, "restart-disabled updater stopped the running daemon"
                 assert ("restart", "pending") in events
                 assert "running node still needs a restart" in result.stdout
-                assert ("stop-node", "begin") not in events
+                if intermediate:
+                    assert current.resolve() == staged.resolve()
                 assert scenario.target.poll() is None
             elif unhealthy:
                 assert ("rollback", "begin") in events, events
                 assert_failure(result)
-                assert current.resolve() == running
+                assert current.resolve() == running, f"rollback started {current.resolve().name}, expected {running.name}"
                 failed_pid = int(requested_pids.read_text(encoding="utf8").strip())
                 assert not _pid_alive(failed_pid)
             else:
@@ -759,6 +770,18 @@ def test_already_installed_release_rolls_back_to_the_old_running_daemon():
 
 def test_already_installed_release_reports_pending_restart_when_disabled():
     _check_running_release(restart=False)
+
+
+def test_three_version_rollback_recovers_the_running_daemon():
+    _check_running_release(intermediate=True, unhealthy=True)
+
+
+def test_three_version_healthy_upgrade_activates_the_new_daemon():
+    _check_running_release(intermediate=True)
+
+
+def test_three_version_upgrade_can_stage_without_restarting():
+    _check_running_release(intermediate=True, restart=False)
 
 
 def test_rolled_back_version_is_not_retried_on_every_check():
@@ -1405,6 +1428,9 @@ def main():
         test_already_installed_release_replaces_the_old_running_daemon,
         test_already_installed_release_rolls_back_to_the_old_running_daemon,
         test_already_installed_release_reports_pending_restart_when_disabled,
+        test_three_version_rollback_recovers_the_running_daemon,
+        test_three_version_healthy_upgrade_activates_the_new_daemon,
+        test_three_version_upgrade_can_stage_without_restarting,
         test_rolled_back_version_is_not_retried_on_every_check,
         test_failed_activation_restarts_previous_release,
         test_unusable_previous_release_leaves_running_node_untouched,

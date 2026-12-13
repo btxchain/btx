@@ -2089,8 +2089,14 @@ main() {
   fi
 
   local running_release=""
-  if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" ]]; then
+  if [[ -n "$detected_pid" ]]; then
     running_release="$(running_managed_release "$detected_pid" "$release_root" || true)"
+    # When current still names the live tree, the normal upgrade already
+    # uses that tree as its rollback target. A staged tree is different.
+    if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
+        paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
+      running_release=""
+    fi
   fi
   if [[ -n "$running_release" &&
         "$(json_file_field "$running_release/manifest.json" "git_commit" "")" == "$resolved_commit" ]]; then
