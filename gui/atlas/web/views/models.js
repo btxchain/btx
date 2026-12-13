@@ -3,7 +3,7 @@ import {sourceRows} from '../core/graph.js';
 import {presentObservation} from '../core/observe.js';
 import {operationDialog,operationWorkbench} from './operations.js';
 import {modelPanels} from './model-panels.js';
-import {modelNodeStatus,modelRecordRows} from '../core/model-status.js';
+import {modelNodeStatus,modelPeerRows,modelRecordRows} from '../core/model-status.js';
 export function refreshDownloadsOnObservation(selected,change){
  return selected==='Downloads'&&!!change&&typeof change==='object'&&Object.prototype.hasOwnProperty.call(change,'sources');
 }
@@ -96,7 +96,7 @@ export function modelsView(app){
    }
    case 'Collections':{const workbench=operationWorkbench(app,{groups:['Models'],title:'Collections and directory operations'});results.append(operationButtons(app,['subscribemodelcollection','subscribemodelpolicy','joinmodelcircle','leavemodelcircle']),el('details',{},el('summary',{},'Collection operations'),workbench));break;}
    case 'Preservation':{const result=(await app.bridge.read('getmodelpolicy')).result;if(!current(viewTicket))break;const shown=presentObservation('getmodelpolicy',result),parts=[];if(shown.metrics.length)parts.push(el('div',{class:'metrics'},...shown.metrics.map(item=>metric(item.label,item.value))));if(shown.columns.length)parts.push(table(shown.rows,shown.columns));results.append(...parts,jsonView(result,{open:false,title:'Native record'}),operationButtons(app,['setmodelpolicy','seedmodel','unseedmodel','removemodel']),note('Automatic spend remains zero. A larger storage or propagation grant is an independent native policy change.'));break;}
-   case 'Peers':{const r=await app.bridge.read('getmodelpeers');if(!current(viewTicket))break;results.append(...recordObservation(modelRecordRows(r&&r.result),['address','endpoint','id','peer','direction','state','version','name'],r,'Native model peer observations'),operationButtons(app,['addmodelnode','importmodelcontacts','exportmodelcontacts','importmodeltrust']));break;}
+   case 'Peers':{const r=await app.bridge.read('getmodelpeers');if(!current(viewTicket))break;results.append(...recordObservation(modelPeerRows(r&&r.result),['address','endpoint','id','peer','direction','state','version','name','source'],r,'Native model peer observations'),operationButtons(app,['addmodelnode','importmodelcontacts','exportmodelcontacts','importmodeltrust']));break;}
    case 'Identity':{const r=await app.bridge.read('listmodelidentities');if(!current(viewTicket))break;results.append(...recordObservation(modelRecordRows(r&&r.result),['id','name','purpose','state','fingerprint'],r,'Model identities — not wallet keys'),operationButtons(app,['createmodelidentity','listmodelrules','setmodelrule','removemodelrule','delegatemodelservice','revokemodelservice']));break;}
    case 'Capabilities':results.append(modelPanels(app),el('details',{},el('summary',{},'Open generic template'),operationWorkbench(app,{groups:['Capabilities','Compute'],title:'Capabilities and Compute templates'})),note('Installed, available, admitted, executing, and qualified are distinct states. Missing methods remain unavailable.'));break;
   }

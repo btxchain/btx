@@ -1,5 +1,5 @@
 import {summarizeObservation} from './openui.js';
-import {modelRecordRows} from './model-status.js';
+import {modelPeerRows, modelRecordRows} from './model-status.js';
 
 const TITLES = Object.assign(Object.create(null), {
   getblockchaininfo: 'Chain',
@@ -79,7 +79,7 @@ function columnsOf(row) {
 }
 
 export function presentObservation(method, value) {
-  const rows = rowsOf(value);
+  const rows = method === 'getmodelpeers' ? modelPeerRows(value) : rowsOf(value);
   return {
     title: titleFor(method),
     metrics: metricsOf(method, value),

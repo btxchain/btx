@@ -55,12 +55,12 @@ function addRates(lines, source, seen) {
 const ROW_LIST_KEYS = ['peers', 'identities', 'result'];
 const ROW_CAP = 200;
 
-function modelRecordRows(value) {
+function modelRecordRows(value, toRow = plain) {
   const list = Array.isArray(value) ? value : rowList(value);
   if (!list) return [];
   const rows = [];
   for (const item of list) {
-    const row = plain(item);
+    const row = toRow(item);
     if (!row) continue;
     rows.push(row);
     if (rows.length === ROW_CAP) break;
@@ -87,6 +87,12 @@ function spendOf(setup) {
 }
 
 export {modelRecordRows};
+
+export function modelPeerRows(value) {
+  return modelRecordRows(value, item => typeof item === 'string' && item.trim()
+    ? {address: item, source: 'Configured contact'}
+    : plain(item));
+}
 
 export function modelNodeStatus(setup, profile) {
   const lines = [];
