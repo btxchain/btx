@@ -39,7 +39,7 @@ class ModelCliLinkTest(unittest.TestCase):
         self.addCleanup(os.chdir, previous)
         self.cli = runpy.run_path(str(CLI))
 
-    def invoke(self, *args, legacy=False):
+    def invoke(self, *args, legacy=False, write_error=None):
         self.calls = []
 
         def helper(_sock, method, params, **_kwargs):
@@ -50,6 +50,8 @@ class ModelCliLinkTest(unittest.TestCase):
             self.assertEqual(params[0], 'fixture')
             result = {'link': CARD}
             if len(params) == 2:
+                if write_error is not None:
+                    return None, write_error
                 subprocess.run(
                     [sys.executable, '-c', WRITE_CARD, params[1]],
                     cwd=self.helper_dir,
@@ -61,13 +63,14 @@ class ModelCliLinkTest(unittest.TestCase):
                 result.update(path=params[1], written=True)
             return result, None
 
-        with contextlib.redirect_stdout(io.StringIO()) as output:
+        self.output = io.StringIO()
+        with contextlib.redirect_stdout(self.output):
             with patch.dict(self.cli['main'].__globals__, {
                 '_try_rpc': helper,
                 '_composed_link_doc': lambda _sock, _ref: CARD,
             }):
                 self.cli['main'](['--json', '--socket', 'scratch.sock', 'link', 'fixture', *args])
-        return json.loads(output.getvalue())
+        return json.loads(self.output.getvalue())
 
     def assert_stdout(self, *args):
         result = self.invoke(*args)
@@ -126,6 +129,22 @@ class ModelCliLinkTest(unittest.TestCase):
     def test_absolute_output_keeps_its_path(self):
         path = str(self.caller_dir / 'fixture.btx')
         self.assert_export(path, path)
+
+    def test_explicit_write_refusal_does_not_retry_as_stdout(self):
+        destination = self.caller_dir / 'occupied.btx'
+        destination.mkdir()
+        for code, message in (
+            ('INVALID_PARAMETER', 'path exists and is not a share file'),
+            ('IO', 'write link file'),
+        ):
+            with self.subTest(code=code):
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke('--out', str(destination), write_error={'code': code, 'message': message})
+                self.assertEqual(failure.exception.code, 1)
+                self.assertIn(message, json.loads(self.output.getvalue())['error'])
+                self.assertEqual(self.calls, [('exportmodellink', ['fixture', str(destination)])])
+                self.assertTrue(destination.is_dir())
+                self.assertEqual(list(destination.iterdir()), [])
 
     def test_legacy_output_stays_local_and_requires_force_to_replace(self):
         existing = self.caller_dir / 'fixture.btx'
