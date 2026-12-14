@@ -65,6 +65,7 @@ test('native connection changes reset Network observations, while polls and navi
   doc.querySelector = selector => selector === '#app' ? root : null;
   doc.querySelectorAll = selector => findAll(root, child => matches(child, selector));
   globalThis.window = new EventTarget();
+  globalThis.addEventListener = (...args) => window.addEventListener(...args);
   let epoch = 0, received = 0, pool = 0;
   globalThis.__TAURI__ = {core: {invoke: async (command, args) => {
     if (command === 'atlas_status') return {connected: false};
@@ -75,6 +76,7 @@ test('native connection changes reset Network observations, while polls and navi
       return {connected: true, epoch};
     }
     if (command === 'atlas_pending_links') return [];
+    if (command === 'atlas_take_swapnet_invites') return [];
     assert.equal(command, 'atlas_read');
     const result = {
       help: '',
@@ -87,6 +89,7 @@ test('native connection changes reset Network observations, while polls and navi
     window.dispatchEvent(new Event('pagehide'));
     delete globalThis.__TAURI__;
     delete globalThis.window;
+    delete globalThis.addEventListener;
   });
   await import('../web/app.js');
   await settle();

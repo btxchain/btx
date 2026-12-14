@@ -25,6 +25,7 @@
     "allow-atlas-copy",
     "allow-atlas-desktop",
     "allow-atlas-neuronlab",
-    "allow-atlas-neuronlab-cancel"
+    "allow-atlas-neuronlab-cancel",
+    "allow-atlas-take-swapnet-invites"
   ]
 }

@@ -17,6 +17,7 @@ const COMMANDS: &[&str] = &[
     "atlas_desktop",
     "atlas_neuronlab",
     "atlas_neuronlab_cancel",
+    "atlas_take_swapnet_invites",
 ];
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
