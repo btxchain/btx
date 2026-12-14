@@ -22,7 +22,8 @@ from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
                         dial_endpoint, dialable_endpoint, directory_message, https_contact, mark_sequence,
-                        reference_cursor, reference_message, representative_rate)
+                        reference_cursor, reference_message, representative_rate,
+                        MAX_TTL as DIRECTORY_MAX_TTL, MAX_WATERMARKS as DIRECTORY_MAX_WATERMARKS)
 
 MARKET_METHODS={
  'getswapmode':'read','setswapmode':'owner','getswapreadiness':'read','getswapauthinfo':'read',
@@ -44,6 +45,9 @@ OFFER_PAGE_MAX_ATTEMPTS = 3
 OFFER_PAGE_MAX_PAGES = 256
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
 READINESS_PAIR_LIMIT = 100
+DIRECTORY_GC_BATCH = 256
+DIRECTORY_RELAY_LIMIT = 4096
+DIRECTORY_RELAY_INTERVAL = 30
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,note_candidate=None,peer_group=None,
@@ -75,9 +79,11 @@ CREATE TABLE IF NOT EXISTS sn_directory_rows(
  book TEXT NOT NULL, rkey TEXT NOT NULL, envelope BLOB,
  source TEXT NOT NULL, is_local INTEGER NOT NULL, sequence INTEGER NOT NULL,
  expires INTEGER NOT NULL, rank TEXT NOT NULL, PRIMARY KEY(book, rkey));
+CREATE INDEX IF NOT EXISTS sn_directory_rows_expiry ON sn_directory_rows(book, expires, rkey);
 CREATE TABLE IF NOT EXISTS sn_directory_sequences(
  book TEXT NOT NULL, rkey TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(book, rkey));
 ''')
+        self._close_expired_directory_rows(self.now())
         self.directory_book=self._load_directory_book('directory', DirectoryBook)
         self.reference_book=self._load_directory_book('reference', ReferenceBook)
 
@@ -214,6 +220,9 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         """Persist the admitted envelope and any watermark left by an eviction.
         Restoring a row later does not dial, relay, or extend its lifetime."""
         with self.store.transaction() as db:
+            # Admission also pays down old rows when ticks are delayed. Each
+            # call removes a bounded batch and inserts at most one new key.
+            self._prune_directory_rows(db,name,self.now())
             for key,sequence in before.items():
                 if key in book.records and book.records[key].get('sequence')==sequence:continue
                 if key in book.records:continue
@@ -227,41 +236,105 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                     (name,rkey,mark.get('source') or 'unattributed',mark['sequence'],mark['expires_at'],''))
             for key,row in book.records.items():
                 if before.get(key)==row.get('sequence'):continue
+                rkey=self._directory_rkey(name,key)
+                horizon=book.watermarks[rkey]['expires_at']
                 db.execute(
                     'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
                     'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
                     'envelope=excluded.envelope,source=excluded.source,is_local=excluded.is_local,'
                     'sequence=excluded.sequence,expires=excluded.expires,rank=excluded.rank',
-                    (name,self._directory_rkey(name,key),dumps(row['envelope']),row.get('source') or 'unattributed',
-                     1 if row.get('local') else 0,row['sequence'],row['expires_at'],row.get('rank') or ''))
+                    (name,rkey,dumps(row['envelope']),row.get('source') or 'unattributed',
+                     1 if row.get('local') else 0,row['sequence'],horizon,row.get('rank') or ''))
+
+    def _prune_directory_rows(self,db,name,now):
+        # expires is the replay horizon, which can outlive the signed record.
+        # Keep the extra MAX_TTL grace from #1392. Never evict an unexpired
+        # high watermark for space; admission fails closed under pressure.
+        return db.execute(
+            'DELETE FROM sn_directory_rows WHERE rowid IN ('
+            'SELECT rowid FROM sn_directory_rows WHERE book=? AND expires<? '
+            'ORDER BY expires,rkey LIMIT ?)',
+            (name,now-DIRECTORY_MAX_TTL,DIRECTORY_GC_BATCH)).rowcount
+
+    def _close_expired_directory_rows(self,now):
+        with self.store.transaction() as db:
+            return sum(self._prune_directory_rows(db,name,now) for name in ('directory','reference'))
 
     def _load_directory_book(self,name,cls):
+        """Restore bounded live replay state; historical rows stay on disk for GC.
+
+        Signatures are still verified. Restoring a cached envelope neither
+        renews its replay horizon nor makes an expired envelope discoverable.
+        An oversized live cache is refused instead of discarding watermarks.
+        """
         blob_key='directory_watermarks' if name=='directory' else 'reference_watermarks'
         blob=self._watermark(blob_key)
+        now=self.now()
         with self.store.lock:
             stored=list(self.store.db.execute(
-                'SELECT rkey,envelope,source,is_local,sequence,expires FROM sn_directory_rows WHERE book=?',(name,)))
+                'SELECT rkey,envelope IS NOT NULL,source,is_local,sequence,expires FROM sn_directory_rows '
+                'WHERE book=? AND expires>? ORDER BY expires,rkey LIMIT ?',
+                (name,now,DIRECTORY_MAX_WATERMARKS+1)))
+        require(len(stored)<=DIRECTORY_MAX_WATERMARKS,
+                'DIRECTORY_RESTORE_FULL','Too many live directory replay rows; refusing a partial restore')
         rows={item[0]: item for item in stored}
         marks={}
         for key,mark in blob.items():
-            row=rows.get(key)
             sequence=mark_sequence(mark)
-            if row and row[1] is not None and row[4] >= sequence:continue
-            if row and row[4] >= sequence:
-                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
-                continue
-            marks[key]=mark
+            # Legacy integer watermarks get one bounded migration lifetime.
+            # Clearing their old blob atomically below prevents reboot renewal.
+            expires=now+DIRECTORY_MAX_TTL if type(mark) is int else mark.get('expires_at') if type(mark) is dict else None
+            if not sequence or type(expires) is not int or expires<=now:continue
+            marks[key]={'sequence':sequence,'expires_at':expires,
+                        'source':mark.get('source') or 'unattributed' if type(mark) is dict else 'unattributed'}
         for key,row in rows.items():
-            if key not in marks and row[1] is None:
-                marks[key]={'sequence':row[4],'expires_at':row[5],'source':row[2]}
-        book=cls(marks)
-        now=self.now()
+            require(type(row[4]) is int and row[4]>0 and type(row[5]) is int,
+                    'DIRECTORY_RESTORE','Invalid persisted directory watermark')
+            previous=marks.get(key,{})
+            marks[key]={'sequence':max(previous.get('sequence',0),row[4]),
+                        'expires_at':max(previous.get('expires_at',0),row[5]),
+                        'source':previous.get('source') if previous.get('sequence',0)>row[4] else row[2]}
+        require(len(marks)<=DIRECTORY_MAX_WATERMARKS,
+                'DIRECTORY_RESTORE_FULL','Too many live directory replay rows; refusing a partial restore')
+        book=cls(dict(marks))
         for key,row in rows.items():
-            if row[1] is None:continue
-            try:envelope=loads(row[1])
+            if not row[1] or row[4]!=marks[key]['sequence']:continue
+            # Only metadata is collected above. Decode one bounded envelope at
+            # a time instead of keeping thousands of signature blobs in a list.
+            with self.store.lock:
+                raw=self.store.db.execute('SELECT envelope FROM sn_directory_rows WHERE book=? AND rkey=?',
+                                          (name,key)).fetchone()[0]
+            try:envelope=loads(raw)
             except SwapError:continue
+            body=envelope.get('body') if type(envelope) is dict else None
+            if type(body) is not dict or body.get('sequence')!=row[4]:continue
+            rkey=body.get('identity')
+            if name=='reference':
+                if not all(type(body.get(field)) is str for field in ('identity','sell_asset','buy_asset')):continue
+                rkey=reference_cursor(body)
+            if rkey!=key:continue
+            # Temporarily remove only this exact sequence so ingest can verify
+            # and restore it. Keep every other replay barrier in place.
+            book.watermarks.pop(key,None)
             try:book.ingest(envelope,self.network,now,self.identity.verify,source=row[2],local=bool(row[3]))
-            except SwapError:continue
+            except SwapError:pass
+            finally:book.watermarks[key]=marks[key]
+        with self.store.transaction() as db:
+            for key,mark in marks.items():
+                record_key=key if name=='directory' else tuple(key.split('\n'))
+                row=rows.get(key)
+                if record_key in book.records:
+                    if row[5]!=mark['expires_at']:
+                        db.execute('UPDATE sn_directory_rows SET expires=? WHERE book=? AND rkey=?',
+                                   (mark['expires_at'],name,key))
+                    continue
+                if row and not row[1] and row[4]==mark['sequence'] and row[5]==mark['expires_at']:continue
+                db.execute(
+                    'INSERT INTO sn_directory_rows(book,rkey,envelope,source,is_local,sequence,expires,rank) '
+                    'VALUES(?,?,NULL,?,0,?,?,?) ON CONFLICT(book,rkey) DO UPDATE SET '
+                    'envelope=NULL,source=excluded.source,is_local=0,sequence=excluded.sequence,expires=excluded.expires',
+                    (name,key,mark.get('source') or 'unattributed',mark['sequence'],mark['expires_at'],''))
+            if blob:db.execute('DELETE FROM sn_settings WHERE k=?',(blob_key,))
         return book
 
     def _refresh_own_directory(self):
@@ -361,7 +434,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         slot=(command,key)
         now=self.now()
         last=self._directory_relay_at.get(slot,0)
-        earliest=now if now>=last+30 else last+30
+        earliest=now if now>=last+DIRECTORY_RELAY_INTERVAL else last+DIRECTORY_RELAY_INTERVAL
         self._directory_pending[slot]=(envelope,expires,earliest)
         if len(self._directory_pending)>2048:
             oldest=min(self._directory_pending,key=lambda item:self._directory_pending[item][1])
@@ -369,6 +442,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def _flush_directory_relays(self):
         now=self.now()
+        self._directory_relay_at={slot:stamp for slot,stamp in self._directory_relay_at.items()
+                                  if now<stamp+DIRECTORY_RELAY_INTERVAL}
         batches={'swdir':[],'swref':[]}
         done=[]
         pending=sorted(self._directory_pending.items(),key=lambda item:item[1][2])
@@ -382,9 +457,10 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         for slot in done:
             row=self._directory_pending.pop(slot,None)
             if row and row[1]>now:self._directory_relay_at[slot]=now
-        if len(self._directory_relay_at)>4096:
-            oldest=min(self._directory_relay_at,key=self._directory_relay_at.get)
-            self._directory_relay_at.pop(oldest,None)
+        excess=len(self._directory_relay_at)-DIRECTORY_RELAY_LIMIT
+        if excess>0:
+            oldest=sorted(self._directory_relay_at,key=lambda slot:(self._directory_relay_at[slot],slot))[:excess]
+            for slot in oldest:self._directory_relay_at.pop(slot,None)
         for command,envelopes in batches.items():
             self._send_signed_batch(command,envelopes,exclude=None)
 
@@ -607,6 +683,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
         self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None);self._peer_groups.pop(peer,None)
+        for command in ('swdget','swrget'):self._directory_pulls.pop((peer,command),None)
         for identity in list(self.alternatives):
             self.alternatives[identity].pop(peer,None)
             if not self.alternatives[identity]:del self.alternatives[identity]
@@ -880,7 +957,11 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         # history reader and deep-reorg recovery. No new-offer preflight runs here.
         # A standing indicative offer is replaced here from journal state only.
         super().tick()
-        self.public.close_expired(self.now())
+        now=self.now()
+        self.public.close_expired(now)
+        self.directory_book._prune(now)
+        self.reference_book._prune(now)
+        self._close_expired_directory_rows(now)
         if self.participation.mode!='recovery':
             self._renew_standing_offers()
             self._send_public_requests()

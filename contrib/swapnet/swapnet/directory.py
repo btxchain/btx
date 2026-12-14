@@ -114,6 +114,23 @@ def mark_sequence(mark):
         return mark['sequence']
     return 0
 
+def remember_sequence(watermarks, key, body, now, source=None):
+    """Keep the high sequence until every older, already issued envelope dies.
+
+    A newer envelope can have a shorter lifetime than an older one. Using its
+    expiry for the watermark would readmit that older envelope after pruning.
+    At admission, an already issued envelope expires no later than now+MAX_TTL.
+    A restart must restore this horizon, not extend it by calling this helper.
+    """
+    previous = watermarks.get(key)
+    horizon = previous.get('expires_at', 0) if type(previous) is dict else 0
+    if type(horizon) is not int:
+        horizon = 0
+    mark = {'sequence': body['sequence'], 'expires_at': max(horizon, now + MAX_TTL)}
+    if source is not None:
+        mark['source'] = source
+    watermarks[key] = mark
+
 def _prune_marks(watermarks, now):
     for key, mark in list(watermarks.items()):
         if type(mark) is int:
@@ -233,7 +250,8 @@ def evict_key(records, incoming_source):
 def make_room(records, watermarks, key, source, local, limit, local_limit, code):
     if key in records:
         return
-    require(key in watermarks or len(watermarks) < MAX_WATERMARKS, code, 'Watermark cache is full')
+    mark_key = key if type(key) is str else '\n'.join(key)
+    require(mark_key in watermarks or len(watermarks) < MAX_WATERMARKS, code, 'Watermark cache is full')
     if local:
         owned = sum(1 for row in records.values() if row.get('local'))
         require(owned < local_limit, code, 'Local directory capacity is full')
@@ -316,10 +334,7 @@ class DirectoryBook:
             stored['source'] = LOCAL_SOURCE if local else source
             stored['local'] = bool(local)
         self.records[identity] = stored
-        mark = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
-        if source is not None or local:
-            mark['source'] = LOCAL_SOURCE if local else source
-        self.watermarks[identity] = mark
+        remember_sequence(self.watermarks, identity, body, now, LOCAL_SOURCE if local else source)
         return body
 
     def _make_room(self, key, source, local, limit, local_limit):
@@ -382,10 +397,7 @@ class ReferenceBook:
             stored['source'] = LOCAL_SOURCE if local else source
             stored['local'] = bool(local)
         self.records[key] = stored
-        mark = {'sequence': body['sequence'], 'expires_at': body['expires_at']}
-        if source is not None or local:
-            mark['source'] = LOCAL_SOURCE if local else source
-        self.watermarks[mark_key] = mark
+        remember_sequence(self.watermarks, mark_key, body, now, LOCAL_SOURCE if local else source)
         return body
 
     def live(self, now, after='', limit=8):
