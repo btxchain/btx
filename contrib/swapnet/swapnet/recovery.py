@@ -30,7 +30,12 @@ def export_bundle(journal,directory,passphrase,network):
     try:
         with journal.store.lock:
             target=sqlite3.connect(name)
-            try:journal.store.db.backup(target)
+            try:
+                journal.store.db.backup(target)
+                # Bind the receipt to the snapshot, not to a later live audit
+                # head. The node can keep processing work while encryption runs.
+                row=target.execute('SELECT digest FROM audit ORDER BY seq DESC LIMIT 1').fetchone()
+                snapshot_audit_head=row[0] if row else '0'*64
             finally:target.close()
         paths={'state.sqlite':Path(name),'foreign-vault.json':directory/'foreign-vault.json','vault.key':directory/'vault.key'}
         files={}
@@ -38,7 +43,7 @@ def export_bundle(journal,directory,passphrase,network):
             require(path.is_file() and not path.is_symlink(),'BACKUP_SOURCE','Recovery component is missing or unsafe')
             data=path.read_bytes();require(len(data)<=MAX_BUNDLE//2,'BACKUP_LIMIT','Recovery component too large')
             files[filename]=base64.b64encode(data).decode()
-        body={'version':2,'network':network,'audit_head':journal.store.verify_audit(),'files':files,'native_wallet_required':True}
+        body={'version':2,'network':network,'audit_head':snapshot_audit_head,'files':files,'native_wallet_required':True}
         plaintext=json.dumps(body,separators=(',',':')).encode();require(len(plaintext)<=MAX_BUNDLE,'BACKUP_LIMIT','Recovery bundle too large')
         salt=os.urandom(16);nonce=os.urandom(12);cipher=AESGCM(_key(passphrase,salt)).encrypt(nonce,plaintext,AAD)
         envelope=json.dumps({'version':2,'salt':salt.hex(),'nonce':nonce.hex(),'ciphertext':base64.b64encode(cipher).decode()},separators=(',',':')).encode()
@@ -49,7 +54,7 @@ def export_bundle(journal,directory,passphrase,network):
             atomic_private_write(path,envelope)
             try:
                 journal.store.audit({'type':'recovery_exported','sha256':sha256})
-            except sqlite3.Error as audit_error:
+            except Exception as audit_error:
                 # Only this export created the file while the store was locked.
                 try:
                     path.unlink(missing_ok=True)
