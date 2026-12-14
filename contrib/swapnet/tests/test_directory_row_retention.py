@@ -358,3 +358,53 @@ def test_disconnect_releases_pull_counters_without_erasing_source_budget(tmp_pat
             clock[0] += 2
         assert app._directory_pulls == {}
 
+
+@pytest.mark.parametrize("book,command", BOOKS)
+def test_revisions_cannot_move_records_into_a_full_source_share(tmp_path, monkeypatch, book, command):
+    monkeypatch.setattr(directory, "MAX_PER_SOURCE", 2)
+    clock = [NOW]
+    identities = {group: [Identity(f"{group}-{n}") for n in range(2)] for group in ("a", "b")}
+    with opened(tmp_path, clock) as app:
+        for group, peer, ttl in (("a", 100, 600), ("b", 200, 1)):
+            for identity in identities[group]:
+                send(app, command, envelope(book, identity, NOW, ttl=ttl), peer=peer)
+        mover = identities["a"][0]
+        key = record_key(book, mover.address())
+        watermark_key = rkey(book, mover.address())
+        cache = memory_book(app, book)
+        original = dict(cache.records[key])
+        mark = dict(cache.watermarks[watermark_key])
+        rejected = envelope(book, mover, NOW, sequence=2)
+        with pytest.raises(SwapError, match="FULL"):
+            send(app, command, rejected, peer=200)
+        assert cache.records[key] == original
+        assert cache.watermarks[watermark_key] == mark
+        # Same-source revisions still fit, including a full source.
+        send(app, command, rejected, peer=100)
+        clock[0] += 2
+        app.tick()
+        newest = envelope(book, mover, clock[0], sequence=3)
+        send(app, command, newest, peer=200)
+        assert cache.records[key]["source"] == "net-200"
+    with opened(tmp_path, clock) as restored:
+        send(restored, command, rejected, peer=100)
+        cache = memory_book(restored, book)
+        assert cache.records[key]["source"] == "net-200"
+        assert cache.records[key]["sequence"] == 3
+        assert cache.watermarks[watermark_key]["sequence"] == 3
+
+
+@pytest.mark.parametrize("book,command", BOOKS)
+def test_relayed_owner_revision_keeps_its_local_reservation(tmp_path, book, command):
+    clock = [NOW]
+    owner = Identity("pinned-owner")
+    with opened(tmp_path, clock, identity=owner, directory_endpoint="node.example:8333") as app:
+        if book == "directory":
+            app._sign_directory()
+        else:
+            app._sign_reference(BTX, BTC, "100")
+        send(app, command, envelope(book, owner, NOW, sequence=2))
+        row = memory_book(app, book).records[record_key(book, owner.address())]
+        assert row["local"] is True
+        assert row["source"] == "local"
+        assert memory_book(app, book).watermarks[rkey(book, owner.address())]["source"] == "local"

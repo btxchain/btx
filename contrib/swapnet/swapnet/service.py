@@ -166,7 +166,7 @@ class Service:
     def rpc_publishswapprovider(self,ctx,envelope):
         require(envelope.get('body',{}).get('identity')==ctx.principal,'FORBIDDEN','Provider identity differs from authenticated principal')
         require(self.enqueue is not None,'NO_TRANSPORT','Native transport absent')
-        identity=self.catalog.ingest(envelope,self.clock());self.enqueue('swprov',envelope)
+        identity=self.catalog.ingest(envelope,self.clock(),local=True);self.enqueue('swprov',envelope)
         return {'identity':identity,'advertised':True,'proof_of_reserves':False}
     def rpc_withdrawswapprovider(self,ctx):
         with self.store.transaction() as db:db.execute('DELETE FROM providers WHERE identity=?',(ctx.principal,))

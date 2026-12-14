@@ -248,7 +248,15 @@ def evict_key(records, incoming_source):
     return ranked[0][1]
 
 def make_room(records, watermarks, key, source, local, limit, local_limit, code):
-    if key in records:
+    previous = records.get(key)
+    if previous is not None:
+        # An existing key can still consume a new source's share. Validate the
+        # move before replacing the old row or its replay watermark.
+        if local and not previous.get('local'):
+            require(sum(1 for row in records.values() if row.get('local')) < local_limit,
+                    code, 'Local directory capacity is full')
+        elif not local and (previous.get('source') or 'unattributed') != source:
+            require(_source_live(records, source) < MAX_PER_SOURCE, code, 'Source capacity is full')
         return
     mark_key = key if type(key) is str else '\n'.join(key)
     require(mark_key in watermarks or len(watermarks) < MAX_WATERMARKS, code, 'Watermark cache is full')
@@ -324,6 +332,8 @@ class DirectoryBook:
         previous = self.records.get(identity)
         if previous and body['sequence'] <= previous['sequence']:
             return None
+        if previous and previous.get('local'):
+            local = True  # A relayed signed revision cannot demote an owner's pinned record.
         if source is None and not local:
             require(previous or len(self.records) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory cache is full')
             require(identity in self.watermarks or len(self.watermarks) < MAX_DIRECTORY, 'DIRECTORY_FULL', 'Directory watermark cache is full')
@@ -383,6 +393,8 @@ class ReferenceBook:
         previous = self.records.get(key)
         if previous and body['sequence'] <= previous['sequence']:
             return None
+        if previous and previous.get('local'):
+            local = True
         prefix = body['identity'] + '\n'
         own = sum(1 for item in self.watermarks if type(item) is str and item.startswith(prefix))
         if mark_key not in self.watermarks:
