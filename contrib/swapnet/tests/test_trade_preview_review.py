@@ -31,7 +31,8 @@ class TradePreviewReviewTest(unittest.TestCase):
         self.assertEqual([m for m in methods if m['name']=='getswaptradepreview'],
                          [{'name':'getswaptradepreview','scope':'owner'}])
         self.assertEqual(len(methods),62)
-        self.assertEqual([m for m in methods if m['name'] in {'setswapmakerpolicy','getswapmakerpolicies'}],
+        self.assertEqual(sorted([m for m in methods if m['name'] in {'setswapmakerpolicy','getswapmakerpolicies'}],
+                                key=lambda m:m['name']),
                          [{'name':'getswapmakerpolicies','scope':'owner'},
                           {'name':'setswapmakerpolicy','scope':'owner'}])
 
