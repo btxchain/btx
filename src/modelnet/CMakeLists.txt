@@ -2501,6 +2501,7 @@ add_library(bitcoin_modelnet STATIC
   package_execute.cpp
   upload_scheduler.cpp
   upload_scheduler_drr.cpp
+  upload_admission.cpp
   bootstrap_distributor.cpp
   origin_broker.cpp
   metadata_gossip.cpp

@@ -2607,6 +2607,7 @@ if(WITH_MODELNET)
     modelnet_r1_swarm_tests.cpp
     modelnet_gap_hunt_tests.cpp
     modelnet_upload_scale_tests.cpp
+    modelnet_upload_retention_tests.cpp
     modelnet_r4_route_tests.cpp
     modelnet_r5_gossip_tests.cpp
     modelnet_r6_erasure_tests.cpp

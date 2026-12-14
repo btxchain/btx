@@ -4,6 +4,8 @@
 
 #include <modelnet/upload_scheduler_drr.h>
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace modelnet {
@@ -109,6 +111,10 @@ UploadSchedulerDrr::UploadSchedulerDrr(DrrConfig cfg) : m_cfg(cfg)
 bool UploadSchedulerDrr::Enqueue(const DrrUploadRequest& req, uint64_t& request_id, std::string& err)
 {
     request_id = 0;
+    if (m_next_id == 0) {
+        err = "request IDs exhausted";
+        return false;
+    }
     if (req.bytes == 0) {
         err = "empty";
         return false;
@@ -220,8 +226,6 @@ bool UploadSchedulerDrr::Eligible(const Queued& q, bool enforce_rare_lane, std::
 
 void UploadSchedulerDrr::Activate(Queued& q, DrrSelection& out)
 {
-    q.active = true;
-    out.selected = true;
     out.request_id = q.id;
     out.slot = m_active;
     out.schedule = q.req.schedule;
@@ -230,9 +234,18 @@ void UploadSchedulerDrr::Activate(Queued& q, DrrSelection& out)
     out.netgroup = q.req.netgroup;
     out.bytes = q.req.bytes;
     out.reason.clear();
+    // Finish allocations before changing live counters. The runtime can then
+    // cancel a queued request after bad_alloc without decrementing a slot that
+    // was never acquired or leaving a partially active identity behind.
+    auto id = m_id_active.end();
+    auto ng = m_ng_active.end();
+    if (!q.req.identity.empty()) id = m_id_active.try_emplace(q.req.identity, 0).first;
+    if (!q.req.netgroup.empty()) ng = m_ng_active.try_emplace(q.req.netgroup, 0).first;
+    q.active = true;
+    out.selected = true;
     ++m_active;
-    if (!q.req.identity.empty()) ++m_id_active[q.req.identity];
-    if (!q.req.netgroup.empty()) ++m_ng_active[q.req.netgroup];
+    if (id != m_id_active.end()) ++id->second;
+    if (ng != m_ng_active.end()) ++ng->second;
     if (q.req.schedule == UploadClass::RARE) ++m_active_rare;
     if (q.req.schedule == UploadClass::EXPLORATORY) {
         ++m_active_exploratory;
@@ -322,6 +335,16 @@ bool UploadSchedulerDrr::NoteAcceptedWork(uint64_t request_id, uint64_t bytes, s
 
 void UploadSchedulerDrr::Release(uint64_t request_id)
 {
+    ReleaseImpl(request_id, false);
+}
+
+void UploadSchedulerDrr::ReleaseAndForgetIdlePeer(uint64_t request_id)
+{
+    ReleaseImpl(request_id, true);
+}
+
+void UploadSchedulerDrr::ReleaseImpl(uint64_t request_id, bool forget_idle_peer)
+{
     for (auto it = m_q.begin(); it != m_q.end(); ++it) {
         if (it->id != request_id) continue;
         if (it->active) {
@@ -337,9 +360,42 @@ void UploadSchedulerDrr::Release(uint64_t request_id)
             if (it->req.schedule == UploadClass::RARE && m_active_rare > 0) --m_active_rare;
             if (it->req.schedule == UploadClass::EXPLORATORY && m_active_exploratory > 0) --m_active_exploratory;
         }
+        // Move rather than copy the keys so cleanup needs no new allocation,
+        // including when an allocation failure interrupted RunEpoch/Select.
+        std::string identity;
+        std::string netgroup;
+        if (forget_idle_peer) {
+            identity = std::move(it->req.identity);
+            netgroup = std::move(it->req.netgroup);
+        }
         m_q.erase(it);
+        if (forget_idle_peer) {
+            bool identity_queued = false;
+            bool netgroup_queued = false;
+            for (const auto& q : m_q) {
+                identity_queued = identity_queued || q.req.identity == identity;
+                netgroup_queued = netgroup_queued || q.req.netgroup == netgroup;
+            }
+            if (!identity_queued) {
+                m_id_active.erase(identity);
+                m_id_deficit.erase(identity);
+            }
+            if (!netgroup_queued) {
+                m_ng_active.erase(netgroup);
+                m_ng_deficit.erase(netgroup);
+            }
+        }
         return;
     }
+}
+
+void UploadSchedulerDrr::SetAdmission(UploadAdmission admission)
+{
+    admission.max_slots = std::max(1, admission.max_slots);
+    admission.slots = std::clamp(admission.slots, 1, admission.max_slots);
+    admission.per_identity = std::max(1, admission.per_identity);
+    admission.per_netgroup = std::max(1, admission.per_netgroup);
+    m_cfg.admission = admission;
 }
 
 bool UploadSchedulerDrr::SetReceiverWritable(uint64_t request_id, bool writable)

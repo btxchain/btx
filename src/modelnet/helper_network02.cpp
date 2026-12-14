@@ -73,9 +73,7 @@ std::map<std::string, std::shared_ptr<ImportCoordinator>> g_imports;
 OriginBroker g_origin;
 LowPriorityBulkController g_bulk;
 IoExecutor g_io;
-UploadSchedulerDrr g_drr;
 std::unique_ptr<BootstrapDistributor> g_bootstrap;
-UploadAdmission g_upload_adm;
 MultipartJournal g_mpu;
 SelectiveFileSet g_selective;
 std::unique_ptr<ReverseTorrentBridge> g_torrent_rev;
@@ -1293,7 +1291,7 @@ bool DispatchNetwork02RpcOnce(ModelCatalog& cat, const std::string& method, cons
     if (method == "getmodeloriginstatus") {
         std::lock_guard<std::mutex> lock(g_n02_mu);
         result = g_origin.StatusJson();
-        result.pushKV("drr_slots", g_drr.Slots());
+        result.pushKV("drr_slots", GetModelUploadState().admission.slots);
         result.pushKV("presigned_get_is_meter", PresignedGetIsMeter());
         result.pushKV("automatic_spend_atoms", 0);
         return true;
@@ -1405,20 +1403,25 @@ bool DispatchNetwork02RpcOnce(ModelCatalog& cat, const std::string& method, cons
     }
     if (method == "setmodeluploadpolicy" || method == "getmodeluploadinfo") {
         std::lock_guard<std::mutex> lock(g_n02_mu);
+        ModelUploadState state;
         if (method == "setmodeluploadpolicy") {
-            if (o.exists("slots") && o["slots"].isNum()) g_upload_adm.slots = o["slots"].getInt<int>();
-            if (o.exists("max_slots") && o["max_slots"].isNum()) g_upload_adm.max_slots = o["max_slots"].getInt<int>();
-            if (g_upload_adm.slots < 1) g_upload_adm.slots = 1;
-            if (g_upload_adm.slots > g_upload_adm.max_slots) g_upload_adm.slots = g_upload_adm.max_slots;
-            DrrConfig dcfg = g_drr.Config();
-            dcfg.admission = g_upload_adm;
-            g_drr = UploadSchedulerDrr(dcfg);
+            std::optional<int> slots, max_slots;
+            if (o.exists("slots") && o["slots"].isNum()) slots = o["slots"].getInt<int>();
+            if (o.exists("max_slots") && o["max_slots"].isNum()) max_slots = o["max_slots"].getInt<int>();
+            state = SetModelUploadPolicy(slots, max_slots);
+        } else {
+            state = GetModelUploadState();
         }
-        result.pushKV("slots", g_upload_adm.slots);
-        result.pushKV("max_slots", g_upload_adm.max_slots);
-        result.pushKV("per_identity", g_upload_adm.per_identity);
-        result.pushKV("per_netgroup", g_upload_adm.per_netgroup);
-        result.pushKV("active", g_drr.Active());
+        result.pushKV("slots", state.admission.slots);
+        result.pushKV("max_slots", state.admission.max_slots);
+        result.pushKV("per_identity", state.admission.per_identity);
+        result.pushKV("per_netgroup", state.admission.per_netgroup);
+        result.pushKV("active", state.active);
+        result.pushKV("ready", static_cast<uint64_t>(state.ready));
+        result.pushKV("tracked_peer_keys", static_cast<uint64_t>(state.tracked_peer_keys));
+        result.pushKV("admitted_bytes", std::to_string(state.admitted_bytes));
+        result.pushKV("admitted_requests", std::to_string(state.admitted_requests));
+        result.pushKV("slot_limit", MODEL_UPLOAD_MAX_SLOTS);
         result.pushKV("scheduler", "UploadSchedulerDrr");
         result.pushKV("connection_count_is_capacity", false);
         result.pushKV("automatic_spend_atoms", 0);
@@ -1939,38 +1942,6 @@ bool DispatchNetwork02Rpc(ModelCatalog& cat, const std::string& method, const Un
     return WithNetwork02Idempotency(method, params, result, err_code, err, [&] {
         return DispatchNetwork02RpcOnce(cat, write_method, params, result, err_code, err);
     });
-}
-
-bool TryAdmitModelUpload(const std::string& identity, const std::string& netgroup, uint64_t bytes,
-                         uint64_t& request_id, std::string& err)
-{
-    request_id = 0;
-    DrrUploadRequest req;
-    req.identity = identity;
-    req.netgroup = netgroup;
-    req.schedule = UploadClass::NORMAL;
-    req.accounting = HostAccountingClass::NATIVE_P2P;
-    req.bytes = bytes ? bytes : PIECE_SIZE;
-    std::lock_guard<std::mutex> lock(g_n02_mu);
-    if (!g_drr.Enqueue(req, request_id, err)) return false;
-    g_drr.RunEpoch();
-    DrrSelection sel;
-    if (!g_drr.Select(sel) || sel.request_id != request_id) {
-        g_drr.Release(request_id);
-        request_id = 0;
-        err = sel.reason.empty() ? "upload slots full" : sel.reason;
-        return false;
-    }
-    std::string werr;
-    (void)g_drr.NoteAcceptedWork(request_id, req.bytes, werr);
-    return true;
-}
-
-void ReleaseModelUpload(uint64_t request_id)
-{
-    if (request_id == 0) return;
-    std::lock_guard<std::mutex> lock(g_n02_mu);
-    g_drr.Release(request_id);
 }
 
 } // namespace modelnet

@@ -3562,19 +3562,15 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.headers.emplace_back("Retry-After", "1");
             return true;
         }
-        uint64_t upload_slot = 0;
         std::string upload_err;
-        if (!TryAdmitModelUpload(OriginRatePeer(req),
-                                 OriginRateNetgroup(req), bytes.size(), upload_slot, upload_err)) {
+        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
+                                                     bytes.size(), upload_err);
+        if (!upload_lease) {
             resp.status = 429;
             resp.body = JsonError("UPLOAD_SCHEDULER", upload_err.empty() ? "upload slots full" : upload_err);
             resp.headers.emplace_back("Retry-After", "1");
             return true;
         }
-        struct UploadSlotRelease {
-            uint64_t id{0};
-            ~UploadSlotRelease() { ReleaseModelUpload(id); }
-        } upload_guard{upload_slot};
         std::string proof_csv;
         for (size_t i = 0; i < proof.size(); ++i) {
             if (i) proof_csv += ",";
@@ -3631,6 +3627,9 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             std::string nerr;
             (void)cat.NoteUsefulBytes(entry.artifact_id, static_cast<int64_t>(resp.body.size()), 0, nerr);
         }
+        // HandlePq1Fd owns this response through SslWriteAll. An error, stop or
+        // exception destroys it and releases the slot, just like a full send.
+        resp.upload_lease = std::move(upload_lease);
         return true;
     }
     const std::string files_pfx = root + "files/";
@@ -3720,6 +3719,13 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.body = JsonError("ORIGIN_STAMPEDE", serr);
             return true;
         }
+        auto upload_lease = ModelUploadLease::Acquire(peer, ng, file_size, serr);
+        if (!upload_lease) {
+            resp.status = 429;
+            resp.body = JsonError("UPLOAD_SCHEDULER", serr.empty() ? "upload slots full" : serr);
+            resp.headers.emplace_back("Retry-After", "1");
+            return true;
+        }
         resp.status = 200;
         resp.binary = true;
         resp.content_type = "application/octet-stream";
@@ -3733,6 +3739,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         resp.headers.emplace_back("X-BTX-File-Size", std::to_string(file_size));
         resp.headers.emplace_back("X-BTX-Pieces-Root", entry.core.files[file_index].pieces_root.Hex());
         resp.headers.emplace_back("X-BTX-Capability", FULL_FILE_STREAM_V1);
+        // Whole-file streaming shares the same bounded slot budget as pieces.
+        resp.upload_lease = std::move(upload_lease);
         GlobalOriginStampede().NoteSuccess(peer);
         return true;
     }
