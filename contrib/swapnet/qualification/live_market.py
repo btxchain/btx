@@ -56,6 +56,54 @@ def request_for(method,values):
   elif p.default is p.empty:raise RuntimeError('Lab template lacks required '+method+'.'+name)
  return out
 
+def _shutdown_log(node):
+ cookie = node.cfg.get('cookie') if isinstance(getattr(node, 'cfg', None), dict) else None
+ if not cookie:
+  return None, 0
+ log = Path(cookie).parent / 'debug.log'
+ try:
+  return log, log.stat().st_size if log.is_file() else 0
+ except OSError:
+  return log, 0
+
+def _datadir_lock_free(node, log, mark):
+ """The regtest .lock file stays on disk. The process flock is the lock."""
+ cookie = node.cfg.get('cookie') if isinstance(getattr(node, 'cfg', None), dict) else None
+ if not cookie:
+  return True
+ lock = Path(cookie).parent / '.lock'
+ try:
+  import fcntl
+ except ImportError:
+  return _shutdown_logged(log, mark)
+ if not lock.exists():
+  return True
+ try:
+  fd = os.open(lock, os.O_RDWR)
+ except FileNotFoundError:
+  return True
+ except OSError:
+  return False
+ try:
+  try:
+   fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  except OSError:
+   return False
+  fcntl.flock(fd, fcntl.LOCK_UN)
+  return True
+ finally:
+  os.close(fd)
+
+def _shutdown_logged(log, mark):
+ if log is None or not log.is_file():
+  return False
+ try:
+  with log.open('rb') as handle:
+   handle.seek(mark)
+   return b'Shutdown: done' in handle.read()
+ except OSError:
+  return False
+
 def wait(fn,timeout=120,step=None):
  deadline=time.monotonic()+timeout;last=None
  while time.monotonic()<deadline:
@@ -120,14 +168,16 @@ class Lab:
   return [str(binary), *argv[1:]]
 
  def stop_node(self, node):
+  log, mark = _shutdown_log(node)
   node.call('stop')
   def stopped():
-   # The daemon may already have removed the cookie while its old RPC listener is still up.
+   # The RPC port closes before the process releases its datadir flock.
+   # A relaunch during that gap exits with "Cannot obtain a lock on directory".
    try:
     with socket.create_connection((node.url.hostname, node.url.port or 80), timeout=1):
      return False
    except ConnectionRefusedError:
-    return True
+    return _datadir_lock_free(node, log, mark)
   wait(stopped, 120)
 
  def start_node(self, node, key):

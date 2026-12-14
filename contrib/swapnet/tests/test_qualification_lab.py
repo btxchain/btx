@@ -1,11 +1,13 @@
 """The lab builder writes a lab.json the live market runner accepts, for every pair it offers.
 No node is started here; qualification/lab.py up does that."""
 import errno
+import fcntl
 import json
 import os
 import runpy
 import socket
 import sys
+import threading
 from contextlib import ExitStack, contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -539,3 +541,36 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
     assert report['a'] == {'locked': amount, 'gas': gas_a, 'received': 0}
     received = amount - 1 if outcome == 'unbalanced' else amount
     assert report['b'] == {'locked': 0, 'gas': 3, 'received': received}
+
+
+def test_stop_waits_until_the_datadir_lock_is_free(tmp_path):
+    market = load('live_market.py')
+    net = tmp_path / 'regtest'
+    net.mkdir()
+    cookie = net / '.cookie'
+    cookie.write_text('user:pass')
+    lock = net / '.lock'
+    lock.write_bytes(b'')
+    held = os.open(lock, os.O_RDWR)
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    node = SimpleNamespace(
+        url=urlsplit('http://127.0.0.1:9'),
+        cfg={'cookie': str(cookie), 'url': 'http://127.0.0.1:9'},
+        call=lambda method: None,
+    )
+    lab = market['Lab'].__new__(market['Lab'])
+    finished = []
+
+    def stop():
+        lab.stop_node(node)
+        finished.append(True)
+
+    worker = threading.Thread(target=stop)
+    worker.start()
+    worker.join(0.4)
+    assert worker.is_alive()
+    fcntl.flock(held, fcntl.LOCK_UN)
+    os.close(held)
+    worker.join(5)
+    assert finished == [True]
+    assert not worker.is_alive()

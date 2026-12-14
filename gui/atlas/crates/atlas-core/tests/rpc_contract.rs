@@ -89,9 +89,7 @@ fn wallet_wire(wallet: Option<&str>, path: &'static str) {
         }
     });
     let rpc = Rpc::new(&endpoint, cookie(&d)).unwrap();
-    let reply = rpc
-        .call("getbalances", &json!([]), wallet, 5)
-        .unwrap();
+    let reply = rpc.call("getbalances", &json!([]), wallet, 5).unwrap();
     assert_eq!(reply["precise"].to_string(), "0.00000001");
     server.join().unwrap();
 }

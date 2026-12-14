@@ -609,9 +609,15 @@ mod tests {
     fn unnamed_wallet_is_explicit_in_draft_summary() {
         let mut draft = sample_draft("");
         draft.wallet.clear();
-        assert!(draft.summary().unwrap().contains("Wallet: Unnamed wallet (empty name)"));
+        assert!(draft
+            .summary()
+            .unwrap()
+            .contains("Wallet: Unnamed wallet (empty name)"));
         draft.wallet = "Unnamed wallet (empty name)".into();
-        assert!(draft.summary().unwrap().contains("Wallet: \"Unnamed wallet (empty name)\""));
+        assert!(draft
+            .summary()
+            .unwrap()
+            .contains("Wallet: \"Unnamed wallet (empty name)\""));
 
         draft.wallet = "\u{1}".into();
         assert!(draft.summary().is_err());

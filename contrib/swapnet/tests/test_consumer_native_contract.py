@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -22,8 +23,10 @@ def test_consumer_contract_matches_native_p2mr_builder(tmp_path):
     output = tmp_path / "consumer_contract_vector"
     files = [Path(__file__).with_name("consumer_contract_vector.cpp"), src / "script/pqm.cpp",
              src / "pqkey.cpp", src / "hash.cpp", src / "crypto/sha256.cpp", src / "support/cleanse.cpp"]
+    # Apple ld rejects --gc-sections. -dead_strip is the same section-gc on Darwin.
+    linker = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
     command = [compiler, "-std=c++20", "-O2", "-ffunction-sections", "-fdata-sections",
-               "-DDISABLE_OPTIMIZED_SHA256", "-Wl,--gc-sections", "-I", str(tmp_path),
+               "-DDISABLE_OPTIMIZED_SHA256", linker, "-I", str(tmp_path),
                "-I", str(src), "-I", str(src / "libbitcoinpqc/include"),
                *map(str, files), "-o", str(output)]
     subprocess.run(command, check=True, capture_output=True, text=True)

@@ -8,7 +8,9 @@ fn admissible(value: &str) -> bool {
     value.starts_with(PREFIX)
         && value.len() <= MAX_LINK
         && value.len() > PREFIX.len()
-        && value[PREFIX.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && value[PREFIX.len()..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn inbox() -> &'static Mutex<Vec<String>> {
@@ -26,12 +28,21 @@ fn inbox() -> &'static Mutex<Vec<String>> {
     })
 }
 
-/// Existing native open-file/deep-link dispatch may forward a URI here. No RPC.
+/// Startup arguments, a later single-instance launch, and deep-link delivery all
+/// reach this inbox through `Host::receive_link`. This does not dial or spend.
 pub fn enqueue(uri: &str) -> bool {
-    if !admissible(uri) { return false; }
-    let Ok(mut pending) = inbox().lock() else { return false; };
-    if pending.contains(&uri.to_owned()) { return true; }
-    if pending.len() == 8 { return false; }
+    if !admissible(uri) {
+        return false;
+    }
+    let Ok(mut pending) = inbox().lock() else {
+        return false;
+    };
+    if pending.contains(&uri.to_owned()) {
+        return true;
+    }
+    if pending.len() == 8 {
+        return false;
+    }
     pending.push(uri.to_owned());
     true
 }
@@ -48,9 +59,16 @@ pub fn atlas_take_swapnet_invites() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn only_bounded_canonical_transport_text() {
+    #[test]
+    fn only_bounded_canonical_transport_text() {
         assert!(admissible("btx://swapnet/v1/Abc_-123"));
-        for value in ["https://example.org", "btx://swapnet/v1/", "btx://swapnet/v1/a%2fb", "btx://swapnet/v1/a\nb", "btx://swapnet/v1/abc="] {
+        for value in [
+            "https://example.org",
+            "btx://swapnet/v1/",
+            "btx://swapnet/v1/a%2fb",
+            "btx://swapnet/v1/a\nb",
+            "btx://swapnet/v1/abc=",
+        ] {
             assert!(!admissible(value));
         }
         assert!(!admissible(&format!("{}{}", PREFIX, "a".repeat(MAX_LINK))));

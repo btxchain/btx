@@ -95,6 +95,11 @@ def main():
    tip=cli('getblockchaininfo');height=tip.get('blocks') if isinstance(tip,dict) else None
    if not spend_allowed(height):
     log_tail=tail(data/'node.log')+'\n'+tail(data/'regtest'/'debug.log')
+    if 'ExactReplay required before ConnectTip' in log_tail:
+     raise RuntimeError(
+      f'CPU consensus mode deferred block connection at tip height {height}. '
+      'This disposable script left -matmulvalidation unchanged. A no-device regtest stops before the spend height. '
+      'Transaction and script checks were not relaxed.\n'+log_tail)
     raise RuntimeError(f'Qualification stops when the chain does not reach the mined height (tip height {height}). MatMul was not disabled.\n{log_tail}')
    else:
     recipient=cli('getnewaddress',wallet=wallet)
