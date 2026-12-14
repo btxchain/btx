@@ -1956,7 +1956,7 @@ bool TryAdmitModelUpload(const std::string& identity, const std::string& netgrou
     g_drr.RunEpoch();
     DrrSelection sel;
     if (!g_drr.Select(sel) || sel.request_id != request_id) {
-        g_drr.Release(request_id);
+        g_drr.ReleaseAndForgetIdlePeer(request_id);
         request_id = 0;
         err = sel.reason.empty() ? "upload slots full" : sel.reason;
         return false;
@@ -1970,7 +1970,13 @@ void ReleaseModelUpload(uint64_t request_id)
 {
     if (request_id == 0) return;
     std::lock_guard<std::mutex> lock(g_n02_mu);
-    g_drr.Release(request_id);
+    g_drr.ReleaseAndForgetIdlePeer(request_id);
+}
+
+size_t ModelUploadTrackedPeerKeys()
+{
+    std::lock_guard<std::mutex> lock(g_n02_mu);
+    return g_drr.TrackedPeerKeys();
 }
 
 } // namespace modelnet

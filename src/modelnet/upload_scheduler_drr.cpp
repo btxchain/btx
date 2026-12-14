@@ -342,6 +342,36 @@ void UploadSchedulerDrr::Release(uint64_t request_id)
     }
 }
 
+void UploadSchedulerDrr::ReleaseAndForgetIdlePeer(uint64_t request_id)
+{
+    std::string identity;
+    std::string netgroup;
+    bool found = false;
+    for (const auto& q : m_q) {
+        if (q.id != request_id) continue;
+        identity = q.req.identity;
+        netgroup = q.req.netgroup;
+        found = true;
+        break;
+    }
+    Release(request_id);
+    if (!found) return;
+    bool identity_queued = false;
+    bool netgroup_queued = false;
+    for (const auto& q : m_q) {
+        identity_queued = identity_queued || q.req.identity == identity;
+        netgroup_queued = netgroup_queued || q.req.netgroup == netgroup;
+    }
+    if (!identity_queued) {
+        m_id_active.erase(identity);
+        m_id_deficit.erase(identity);
+    }
+    if (!netgroup_queued) {
+        m_ng_active.erase(netgroup);
+        m_ng_deficit.erase(netgroup);
+    }
+}
+
 bool UploadSchedulerDrr::SetReceiverWritable(uint64_t request_id, bool writable)
 {
     for (auto& q : m_q) {

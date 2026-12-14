@@ -110,6 +110,11 @@ public:
     bool Select(DrrSelection& out);
     bool NoteAcceptedWork(uint64_t request_id, uint64_t bytes, std::string& err);
     void Release(uint64_t request_id);
+    /** Release, then drop the identity and netgroup keys of a peer with nothing
+     *  left queued. For a caller that runs RunEpoch before every Select, as
+     *  TryAdmitModelUpload does: such a peer gets a full quantum on its next
+     *  request whether or not its key is kept. */
+    void ReleaseAndForgetIdlePeer(uint64_t request_id);
     bool SetReceiverWritable(uint64_t request_id, bool writable);
     bool SetStorageReady(uint64_t request_id, bool ready);
     bool SetOriginCreditReserved(uint64_t request_id, bool reserved);
@@ -124,6 +129,8 @@ public:
     uint64_t AccountedBytes(HostAccountingClass c) const;
     uint64_t AccountedCount(HostAccountingClass c) const;
     int Slots() const { return m_cfg.admission.slots; }
+    /** Keys held in the per-identity and per-netgroup active and deficit maps. */
+    size_t TrackedPeerKeys() const { return m_id_active.size() + m_ng_active.size() + m_id_deficit.size() + m_ng_deficit.size(); }
     const DrrConfig& Config() const { return m_cfg; }
 };
 

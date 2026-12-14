@@ -182,6 +182,8 @@ std::string ResolveHelperMethodAlias(const std::string& method, std::string& ali
 bool TryAdmitModelUpload(const std::string& identity, const std::string& netgroup, uint64_t bytes,
                          uint64_t& request_id, std::string& err);
 void ReleaseModelUpload(uint64_t request_id);
+/** Number of identity and netgroup keys the upload scheduler currently holds. */
+size_t ModelUploadTrackedPeerKeys();
 /** FreeGrant issue budget: 32 grants per peer per rolling minute. */
 bool AllowGrantIssue(const std::string& peer, int64_t now_ms, std::string& err);
 /** Number of peers the grant issue budget currently tracks. */

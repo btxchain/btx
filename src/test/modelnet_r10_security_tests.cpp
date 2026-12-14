@@ -699,6 +699,50 @@ BOOST_AUTO_TEST_CASE(r10_origin_stampede_budget_and_circuit_breaker)
     BOOST_CHECK_EQUAL(j["automatic_spend_atoms"].getInt<int>(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(r10_upload_scheduler_forgets_idle_peers)
+{
+    using namespace modelnet;
+
+    // Every served piece is admitted through the process-wide upload
+    // scheduler, keyed by the peer address. A peer with nothing left queued
+    // must not keep its keys, or every address that was ever served or
+    // refused stays in memory. Active peers keep theirs.
+    const size_t base = ModelUploadTrackedPeerKeys();
+    std::string err;
+    std::vector<uint64_t> held;
+    int next = 0;
+    auto peer = [&next] {
+        const int n = next++;
+        return "198.51." + std::to_string(n / 250) + "." + std::to_string(n % 250);
+    };
+    for (int i = 0; i < 64; ++i) {
+        uint64_t id = 0;
+        const std::string p = peer();
+        if (!TryAdmitModelUpload(p, p, PIECE_SIZE, id, err)) break;
+        held.push_back(id);
+    }
+    BOOST_REQUIRE(!held.empty());
+    BOOST_REQUIRE_LT(held.size(), 64U);
+    // Refused while every slot is taken: no key may stay behind.
+    for (int i = 0; i < 100; ++i) {
+        uint64_t id = 0;
+        const std::string p = peer();
+        BOOST_REQUIRE(!TryAdmitModelUpload(p, p, PIECE_SIZE, id, err));
+    }
+    BOOST_CHECK_EQUAL(ModelUploadTrackedPeerKeys(), base + 4 * held.size());
+    for (const uint64_t id : held) ReleaseModelUpload(id);
+    BOOST_CHECK_EQUAL(ModelUploadTrackedPeerKeys(), base);
+
+    // Served and released, including small pieces that leave unused credit.
+    for (int i = 0; i < 300; ++i) {
+        uint64_t id = 0;
+        const std::string p = peer();
+        BOOST_REQUIRE_MESSAGE(TryAdmitModelUpload(p, p, i % 2 ? PIECE_SIZE : 1000, id, err), err);
+        ReleaseModelUpload(id);
+    }
+    BOOST_CHECK_EQUAL(ModelUploadTrackedPeerKeys(), base);
+}
+
 BOOST_AUTO_TEST_CASE(r10_limiter_windows_forget_idle_peers)
 {
     using namespace modelnet;
