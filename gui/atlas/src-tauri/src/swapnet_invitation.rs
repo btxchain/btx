@@ -28,6 +28,16 @@ fn inbox() -> &'static Mutex<Vec<String>> {
     })
 }
 
+/// Preview text the invitation dialog can show. This does not enqueue or dial.
+pub(crate) fn admitted_preview(value: &str) -> Option<String> {
+    let preview = atlas_core::links::preview_target(value)?;
+    if admissible(&preview) {
+        Some(preview)
+    } else {
+        None
+    }
+}
+
 /// Startup arguments, a later single-instance launch, and deep-link delivery all
 /// reach this inbox through `Host::receive_link`. This does not dial or spend.
 pub fn enqueue(uri: &str) -> bool {
@@ -83,5 +93,15 @@ mod tests {
         let pending = atlas_take_swapnet_invites();
         assert_eq!(pending, vec![uri.to_owned()]);
         assert!(atlas_take_swapnet_invites().is_empty());
+    }
+
+    #[test]
+    fn a_later_argument_is_an_invitation_only_when_admitted() {
+        assert_eq!(
+            admitted_preview("btx://swapnet/v1/Invite_B2").as_deref(),
+            Some("btx://swapnet/v1/Invite_B2")
+        );
+        assert!(admitted_preview("btx:addr?amount=1").is_none());
+        assert!(admitted_preview("https://example.invalid").is_none());
     }
 }

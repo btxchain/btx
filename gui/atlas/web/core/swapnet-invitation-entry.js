@@ -59,7 +59,8 @@ async function init(){
  if(!isNative)return;
  try{for(const uri of await bridge.invoke('atlas_take_swapnet_invites'))accept(uri);}catch{/* Old native shell: paste into the SwapNet invitation panel. */}
  // Custom native dispatch and the Tauri deep-link plugin can deliver an inert URI.
- globalThis.addEventListener('btx-swapnet-invitation',e=>{if(typeof e.detail==='string')accept(e.detail);});
+ const host=typeof globalThis.addEventListener==='function'?globalThis:document;
+ if(typeof host?.addEventListener==='function')host.addEventListener('btx-swapnet-invitation',e=>{if(typeof e.detail==='string')accept(e.detail);});
  const listen=globalThis.__TAURI__?.event?.listen;
  if(listen){
   try{await listen('deep-link://new-url',event=>{const items=Array.isArray(event.payload)?event.payload:[event.payload];for(const uri of items)if(typeof uri==='string')accept(uri);});}catch{}

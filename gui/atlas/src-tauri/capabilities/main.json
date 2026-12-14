@@ -22,6 +22,7 @@
     "allow-atlas-launch",
     "allow-atlas-activity",
     "allow-atlas-pending-links",
+    "allow-atlas-take-swapnet-invites",
     "allow-atlas-copy",
     "allow-atlas-desktop",
     "allow-atlas-neuronlab",

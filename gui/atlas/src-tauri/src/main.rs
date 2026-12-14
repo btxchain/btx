@@ -7,6 +7,7 @@ mod neuronlab;
 mod swapnet_invitation;
 use host::Host;
 use std::sync::Arc;
+use tauri::Emitter;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -36,6 +37,12 @@ fn main() {
                 if !plugin_forwards(&args) {
                     for arg in args.iter().skip(1) {
                         h.receive_link(arg);
+                        // macOS does not hand a later argv to the deep-link plugin, so the
+                        // page never sees deep-link://new-url. Emit the same event the
+                        // invitation dialog already listens for. A payment link is not admitted.
+                        if let Some(uri) = crate::swapnet_invitation::admitted_preview(arg) {
+                            let _ = app.emit("deep-link://new-url", vec![uri]);
+                        }
                     }
                 }
             }
@@ -186,6 +193,10 @@ mod tests {
         );
         assert_eq!(
             plugin_forwards(&args(&["atlas", "btx-p2p://x.onion:8333"])),
+            sole
+        );
+        assert_eq!(
+            plugin_forwards(&args(&["atlas", "btx://swapnet/v1/Invite_B2"])),
             sole
         );
         for v in [

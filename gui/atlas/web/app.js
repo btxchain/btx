@@ -23,6 +23,7 @@ import {neuronLabView} from './neuronlab/view.js';
 import {settingsView} from './views/settings.js';
 import {observationView,activityView,toolsView} from './views/observations.js';
 import {swapnetView} from './views/swapnet.js';
+import './core/swapnet-invitation-entry.js';
 import {operationDialog} from './views/operations.js';
 const VIEWS=[['network','◎','Network'],['atlas','◈','Atlas'],['models','▤','Models'],['swapnet','⇌','SwapNet'],['swarms','⌘','Swarms'],['work','⊞','Work'],['research','⌬','Research'],['neuronlab','⠿','Neuron Lab'],['economy','◇','Economy'],['compute','▥','Compute'],['mining','⊡','Mining'],['wallet','▱','Wallet'],['activity','≋','Activity'],['tools','⌁','Tools'],['settings','⚙','Settings']];
 const READS=['getblockchaininfo','getnetworkinfo','getmodelnetworkinfo','getpeerinfo','listmodels','getmodeltransfers','getmodelhostprofile','getmininginfo','getmempoolinfo','getsetupstatus','getnettotals'];
