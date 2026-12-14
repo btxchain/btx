@@ -93,11 +93,20 @@ int main() {
         scheduler.Release(id);
     }
     const auto final_keys = scheduler.TrackedPeerKeys();
+    const auto final_active = scheduler.Active();
+    scheduler = modelnet::UploadSchedulerDrr(scheduler.Config());
+    const auto old_id = admit(30000);
+    scheduler = modelnet::UploadSchedulerDrr(scheduler.Config());
+    const auto new_id = admit(30001);
+    scheduler.Release(old_id);
+    const bool old_release_cancelled_new = old_id == new_id && scheduler.Active() == 0;
     std::cout << "{\"active_keys\":" << active_keys
               << ",\"after_10000_refused\":" << after_refused
               << ",\"final_keys_after_10000_completed\":" << final_keys
-              << ",\"active\":" << scheduler.Active() << "}\n";
-    return (after_refused > active_keys && final_keys > after_refused && scheduler.Active() == 0) ? 0 : 1;
+              << ",\"active\":" << final_active
+              << ",\"policy_reset_reused_id\":" << (old_id == new_id ? "true" : "false")
+              << ",\"stale_release_cancelled_new_request\":" << (old_release_cancelled_new ? "true" : "false") << "}\n";
+    return (after_refused > active_keys && final_keys > after_refused && final_active == 0 && old_release_cancelled_new) ? 0 : 1;
 }
 ''')
     executable = build / "baseline_probe"
