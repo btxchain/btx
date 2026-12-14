@@ -4,6 +4,7 @@ Index responses are explicit lab fixtures, not live-chain qualification.
 """
 from dataclasses import asdict, replace
 import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -327,7 +328,7 @@ def test_reveal_checks_fresh_sources_and_persists_exposure_before_signer_failure
         raise RuntimeError("signer unavailable after preimage was provided")
 
     args = dict(approved_plan_id=plan["plan_id"], long_sources=sources[0], short_sources=sources[1],
-                now=NOW, recovery_path=capsule, local_signer=signer, verify_signed_transaction=lambda *_: False)
+                now=lambda: NOW, recovery_path=capsule, local_signer=signer, verify_signed_transaction=lambda *_: False)
     disagree = [views[1][0], replace(views[1][1], tip_hash="9" * 64)]
     with pytest.raises(SwapError, match="CONSUMER_DISAGREEMENT"):
         journal.reveal_to_local_signer(sid, plan, fetch_views=lambda: (views[0], disagree), **args)
@@ -352,7 +353,7 @@ def test_claim_destination_fee_and_owner_approval_cannot_change(tmp_path):
     plan = journal.claim_plan(sid, data[1].agreement.short_leg.payout, "1000")
     with pytest.raises(SwapError, match="CONSUMER_APPROVAL"):
         journal.reveal_to_local_signer(sid, plan, approved_plan_id="0" * 64, fetch_views=lambda: data[4],
-                                       long_sources=data[3][0], short_sources=data[3][1], now=NOW,
+                                       long_sources=data[3][0], short_sources=data[3][1], now=lambda: NOW,
                                        recovery_path=capsule, local_signer=lambda *_: None, verify_signed_transaction=lambda *_: False)
     assert journal.get(sid)["preimage_exposed"] is False
     journal.close()
@@ -486,7 +487,7 @@ def test_validation_failure_after_signing_preserves_exposure(tmp_path):
     with pytest.raises(SwapError, match="CONSUMER_SIGNED_TX"):
         journal.reveal_to_local_signer(
             sid, plan, approved_plan_id=plan["plan_id"], fetch_views=lambda: data[4],
-            long_sources=data[3][0], short_sources=data[3][1], now=NOW, recovery_path=capsule,
+            long_sources=data[3][0], short_sources=data[3][1], now=lambda: NOW, recovery_path=capsule,
             local_signer=lambda t, p, secret: {"txid": "1" * 64, "raw_hex": "00"},
             verify_signed_transaction=verify_btc_consumer_transaction)
     assert journal.get(sid)["preimage_exposed"] is True
@@ -512,7 +513,7 @@ def test_offline_refund_recovers_without_either_index_or_preimage(tmp_path):
         raise AssertionError("Offline refund must not call an index")
 
     result = restored.sign_refund(
-        sid, plan, approved_plan_id=plan["plan_id"], fetch_views=unavailable, sources=[], now=NOW,
+        sid, plan, approved_plan_id=plan["plan_id"], fetch_views=unavailable, sources=[], now=lambda: NOW,
         recovery_path=current, local_signer=lambda t, p: sign_btc_consumer_transaction(ROOT, policy, t, p),
         verify_signed_transaction=verify_btc_consumer_transaction)
     tx = Transaction.decode(bytes.fromhex(result["raw_hex"]))
@@ -625,3 +626,33 @@ def test_oversized_record_refused_before_mutation_and_prior_record_still_decrypt
 def test_regtest_label_cannot_enable_a_mainnet_genesis():
     with pytest.raises(SwapError, match="CONSUMER_RELEASE_GATED"):
         ConsumerPolicy("75a998a39d2d6e25a9ca7de2cc659309c4105839c06cd435ba2b1aabf0fa4601")
+
+
+def test_published_consumer_interface_vectors_are_reproducible():
+    vector = json.loads((Path(__file__).resolve().parents[3] / "doc/swapnet/consumer_v1_vectors.json").read_text())
+    assert vector["test_only"] is True
+    policy = ConsumerPolicy(**vector["policy"])
+    context = vector["derivation_context"]
+    root = bytes.fromhex(context["consumer_root_hex"])
+    assert policy.id == vector["policy_id"]
+    for purpose, expected in vector["derived_32_bytes"].items():
+        assert derive_material(root, policy, context["swap_index"], context["nonce"], purpose).hex() == expected
+    for role, expected in vector["btc_public_keys"].items():
+        key = derive_btc_key(root, policy, context["swap_index"], context["nonce"], role)
+        assert key.public_key().public_bytes(Encoding.X962, PublicFormat.CompressedPoint).hex() == expected
+    script = vector["p2mr_template_input"]
+    assert btx_htlc(script["hashlock"], script["claim_pubkey"], script["refund_pubkey"], script["refund_height"]) == vector["p2mr_template_output"]
+
+
+def test_signing_refuses_a_frozen_integer_clock_before_exposure(tmp_path):
+    journal, sid, data = new_journal(tmp_path, direction="buy_btc")
+    capsule = tmp_path / "swap.cswap"
+    bind(journal, sid, data, capsule)
+    plan = journal.claim_plan(sid, DEST, "1000")
+    with pytest.raises(SwapError, match="CONSUMER_CLOCK"):
+        journal.reveal_to_local_signer(
+            sid, plan, approved_plan_id=plan["plan_id"], fetch_views=lambda: data[4],
+            long_sources=data[3][0], short_sources=data[3][1], now=NOW, recovery_path=capsule,
+            local_signer=lambda *_: None, verify_signed_transaction=lambda *_: False)
+    assert journal.get(sid)["preimage_exposed"] is False
+    journal.close()

@@ -793,7 +793,8 @@ class ConsumerJournal:
         # Approval is over an immutable snapshot, never a caller-owned dict that
         # a transport callback or concurrent UI update can mutate after checking.
         plan = loads(dumps(plan))
-        clock = now if callable(now) else lambda: now
+        require(callable(now), "CONSUMER_CLOCK", "Signing requires a trusted live clock callback")
+        clock = now
         expected = self.claim_plan(session_id, plan["destination_script"], plan["fee_atoms"])
         require(plan == expected and approved_plan_id == expected["plan_id"],
                 "CONSUMER_APPROVAL", "Exact current claim plan needs owner approval")
@@ -866,8 +867,9 @@ class ConsumerJournal:
     def sign_refund(self, session_id, plan, *, approved_plan_id, fetch_views, sources, now,
                     recovery_path, local_signer, verify_signed_transaction):
         plan = loads(dumps(plan))
+        require(callable(now), "CONSUMER_CLOCK", "Signing requires a trusted live clock callback")
         views = None if plan.get("offline") is True else fetch_views()
-        now = now() if callable(now) else now
+        now = now()
         expected = self.refund_plan(session_id, views=views, sources=sources, now=now,
                                     fee_atoms=plan["fee_atoms"], destination_script=plan["destination_script"],
                                     offline=plan.get("offline", False))
