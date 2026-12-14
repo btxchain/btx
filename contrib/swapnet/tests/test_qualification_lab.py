@@ -6,6 +6,7 @@ import json
 import os
 import runpy
 import socket
+import subprocess
 import sys
 import threading
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -551,26 +552,50 @@ def test_stop_waits_until_the_datadir_lock_is_free(tmp_path):
     cookie.write_text('user:pass')
     lock = net / '.lock'
     lock.write_bytes(b'')
-    held = os.open(lock, os.O_RDWR)
-    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    node = SimpleNamespace(
-        url=urlsplit('http://127.0.0.1:9'),
-        cfg={'cookie': str(cookie), 'url': 'http://127.0.0.1:9'},
-        call=lambda method: None,
-    )
-    lab = market['Lab'].__new__(market['Lab'])
-    finished = []
+    # Record locks are per process. The holder has to be another process, as btxd is.
+    holder = subprocess.Popen(
+        [sys.executable, '-c',
+         'import fcntl,os,sys;fd=os.open(sys.argv[1],os.O_RDWR);'
+         'fcntl.lockf(fd,fcntl.LOCK_EX);os.write(1,b"1");sys.stdin.buffer.read(1);'
+         'fcntl.lockf(fd,fcntl.LOCK_UN)',
+         str(lock)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.read(1) == b'1'
+        other = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(other, fcntl.LOCK_UN)
+        finally:
+            os.close(other)
+        probe = os.open(lock, os.O_RDWR)
+        try:
+            with pytest.raises(OSError):
+                fcntl.lockf(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+        node = SimpleNamespace(
+            url=urlsplit('http://127.0.0.1:9'),
+            cfg={'cookie': str(cookie), 'url': 'http://127.0.0.1:9'},
+            call=lambda method: None,
+        )
+        lab = market['Lab'].__new__(market['Lab'])
+        finished = []
 
-    def stop():
-        lab.stop_node(node)
-        finished.append(True)
+        def stop():
+            lab.stop_node(node)
+            finished.append(True)
 
-    worker = threading.Thread(target=stop)
-    worker.start()
-    worker.join(0.4)
-    assert worker.is_alive()
-    fcntl.flock(held, fcntl.LOCK_UN)
-    os.close(held)
-    worker.join(5)
-    assert finished == [True]
-    assert not worker.is_alive()
+        worker = threading.Thread(target=stop)
+        worker.start()
+        worker.join(0.4)
+        assert worker.is_alive()
+        holder.stdin.write(b'1')
+        holder.stdin.flush()
+        worker.join(5)
+        assert finished == [True]
+        assert not worker.is_alive()
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait(timeout=5)
