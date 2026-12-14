@@ -108,7 +108,7 @@ class MacRuntimeTest(unittest.TestCase):
             cffi.write_bytes(magic)
             source = base / "source/contrib/swapnet"
             source.mkdir(parents=True)
-            (source / "requirements-tested-runtime.txt").write_text("cryptography==46.0.4\n")
+            (source / "requirements-tested-runtime.txt").write_text("cryptography==50.0.0\n")
             def copy_tree(src, dst):
                 if src.is_dir(): shutil.copytree(src, dst, dirs_exist_ok=True)
                 else:
@@ -125,7 +125,7 @@ class MacRuntimeTest(unittest.TestCase):
                     "modules":{"_cffi_backend":str(destination / "lib/python3.12/site-packages" / cffi.name)}}), stderr="")
             with patch.object(m, "helper", side_effect=lambda name:linux if name=="bundle_python_runtime" else verifier), \
                  patch.object(m, "loads", side_effect=lambda path:[str(prefix / "Python")] if path==daemon else []), \
-                 patch.object(m.subprocess, "check_output", side_effect=lambda args, **kw:"46.0.4" if args[0]=="python" else str(prefix / "Python")), \
+                 patch.object(m.subprocess, "check_output", side_effect=lambda args, **kw:"50.0.0" if args[0]=="python" else str(prefix / "Python")), \
                  patch.object(m.subprocess, "run", side_effect=run) as calls:
                 included = m.bundle_macos_python(root, source_root=base / "source", python="python")
             staged = destination / "lib/python3.12/site-packages" / cffi.name

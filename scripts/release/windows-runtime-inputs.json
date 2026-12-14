@@ -13,10 +13,10 @@
   },
   "wheels": [
     {
-      "filename": "cryptography-46.0.4-cp311-abi3-win_amd64.whl",
-      "url": "https://files.pythonhosted.org/packages/2d/12/652c84b6f9873f0909374864a57b003686c642ea48c84d6c7e2c515e6da5/cryptography-46.0.4-cp311-abi3-win_amd64.whl",
-      "sha256": "6225d3ebe26a55dbc8ead5ad1265c0403552a63336499564675b29eb3184c09b",
-      "size": 3478614
+      "filename": "cryptography-50.0.0-cp311-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/32/2e/c9db68a0c4bfa28e310707527c0ee3a2bd254104d2e02e68f368e197aa4c/cryptography-50.0.0-cp311-abi3-win_amd64.whl",
+      "sha256": "bd1c592e4d5974f0d08d4888e432157adba757c66da0246918e43677fafa2d30",
+      "size": 3840395
     },
     {
       "filename": "cffi-2.0.0-cp312-cp312-win_amd64.whl",
