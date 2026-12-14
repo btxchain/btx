@@ -151,6 +151,32 @@ def test_shorter_new_lifetime_never_reopens_older_sequence_even_after_restart(tm
 
 
 @pytest.mark.parametrize("book,command", BOOKS)
+def test_upgrade_keeps_an_expired_legacy_revision_until_older_envelopes_die(tmp_path, book, command):
+    clock = [NOW]
+    identity = Identity("legacy-shorter")
+    old = envelope(book, identity, NOW, ttl=MAX_TTL)
+    newest = envelope(book, identity, NOW, ttl=1, sequence=2)
+    with opened(tmp_path, clock) as app:
+        # Exact pre-upgrade layout: no retention marker, expires is the
+        # SIGNED expiry, and the higher sequence overwrote the earlier row.
+        with app.store.transaction() as db:
+            db.execute("DELETE FROM sn_settings WHERE k=?", (book+"_retention_format",))
+            db.execute("INSERT INTO sn_directory_rows VALUES(?,?,?,?,0,?,?,?)",
+                       (book, rkey(book, identity.address()), dumps(newest), "net-7", 2, NOW+1, ""))
+    for now in (NOW+2, NOW+100, NOW+MAX_TTL-1):
+        clock[0] = now
+        with opened(tmp_path, clock) as app:
+            send(app, command, old)
+            assert not memory_book(app, book).records
+            assert memory_book(app, book).watermarks[rkey(book, identity.address())] == {
+                "sequence": 2, "expires_at": NOW+1+MAX_TTL, "source": "net-7"}
+            assert app.journal.setting(book+"_retention_format") == 2
+            assert app.store.db.execute(
+                "SELECT envelope,sequence,expires FROM sn_directory_rows WHERE book=?", (book,)).fetchone() == (
+                    None, 2, NOW+1+MAX_TTL)
+
+
+@pytest.mark.parametrize("book,command", BOOKS)
 def test_full_watermark_cache_refuses_new_keys_and_allows_existing_key_updates(tmp_path, monkeypatch, book, command):
     monkeypatch.setattr(directory, "MAX_DIRECTORY", 2)
     monkeypatch.setattr(directory, "MAX_REFERENCES", 2)

@@ -260,6 +260,41 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         with self.store.transaction() as db:
             return sum(self._prune_directory_rows(db,name,now) for name in ('directory','reference'))
 
+    def _migrate_directory_retention(self,name,now):
+        """Convert old signed-expiry rows to replay horizons exactly once.
+
+        A pre-upgrade short-lived revision may already be expired while an
+        earlier, lower sequence is still valid. Its tombstone is needed for
+        MAX_TTL after that old expiry. The schema marker and horizon conversion
+        commit together, so restarting cannot keep extending the lifetime.
+        """
+        setting=name+'_retention_format'
+        blob_key=name+'_watermarks'
+        with self.store.transaction() as db:
+            version=self.journal.setting(setting)
+            if version==2:return
+            require(version is None,'DIRECTORY_RESTORE','Unsupported directory retention format')
+            rows=db.execute(
+                'SELECT rkey,expires FROM sn_directory_rows WHERE book=? AND expires>? '
+                'ORDER BY expires,rkey LIMIT ?',
+                (name,now-DIRECTORY_MAX_TTL,DIRECTORY_MAX_WATERMARKS+1)).fetchall()
+            require(len(rows)<=DIRECTORY_MAX_WATERMARKS,
+                    'DIRECTORY_RESTORE_FULL','Too many legacy replay rows; refusing a partial migration')
+            old=self._watermark(blob_key)
+            migrated={}
+            for key,mark in old.items():
+                sequence=mark_sequence(mark)
+                expiry=now if type(mark) is int else mark.get('expires_at') if type(mark) is dict else None
+                if not sequence or type(expiry) is not int or expiry+DIRECTORY_MAX_TTL<=now:continue
+                migrated[key]={'sequence':sequence,'expires_at':expiry+DIRECTORY_MAX_TTL,
+                               'source':mark.get('source') or 'unattributed' if type(mark) is dict else 'unattributed'}
+            require(len({key for key,_ in rows}|migrated.keys())<=DIRECTORY_MAX_WATERMARKS,
+                    'DIRECTORY_RESTORE_FULL','Too many legacy replay rows; refusing a partial migration')
+            db.executemany('UPDATE sn_directory_rows SET expires=? WHERE book=? AND rkey=?',
+                           [(expires+DIRECTORY_MAX_TTL,name,key) for key,expires in rows])
+            if old:self.journal.set_setting(blob_key,migrated,db=db)
+            self.journal.set_setting(setting,2,db=db)
+
     def _load_directory_book(self,name,cls):
         """Restore bounded live replay state; historical rows stay on disk for GC.
 
@@ -267,9 +302,10 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         renews its replay horizon nor makes an expired envelope discoverable.
         An oversized live cache is refused instead of discarding watermarks.
         """
+        now=self.now()
+        self._migrate_directory_retention(name,now)
         blob_key='directory_watermarks' if name=='directory' else 'reference_watermarks'
         blob=self._watermark(blob_key)
-        now=self.now()
         with self.store.lock:
             stored=list(self.store.db.execute(
                 'SELECT rkey,envelope IS NOT NULL,source,is_local,sequence,expires FROM sn_directory_rows '
