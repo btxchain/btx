@@ -26,7 +26,7 @@ from swapnet.terms import Agreement, LegTerms
 
 NOW = 1800000000
 ROOT = bytes.fromhex("42" * 32)
-BTX_GENESIS = "aa" * 32
+BTX_GENESIS = "521ad0951ed299e9c56aeb7db8188972772067560351b8e55adf71dbed532360"
 PQ_OWNER = "11" * 1312
 PQ_MAKER = "22" * 1312
 ORIGIN = "https://maker.example"
@@ -142,7 +142,7 @@ def test_derivation_is_stable_and_domain_separated():
               derive_material(ROOT, policy, 4, NONCE, "btx-refund-seed"),
               derive_material(ROOT, policy, 5, NONCE, "preimage"),
               derive_material(ROOT, policy, 4, "cc" * 32, "preimage"),
-              derive_material(ROOT, replace(policy, btx_genesis="ff" * 32), 4, NONCE, "preimage")]
+              derive_material(ROOT, policy, 4, NONCE, "preimage", counter=1)]
     assert len(set(values)) == len(values)
     assert hashlock(secret) == terms.agreement.long_leg.hashlock
     with pytest.raises(SwapError, match="CONSUMER_DERIVATION"):
@@ -562,3 +562,66 @@ def test_derivation_context_reserved_locally_and_never_reused_for_another_agreem
     assert journal.get(sid)["preimage_exposed"] is False
     second_process.close()
     journal.close()
+
+
+def test_caller_cannot_mutate_approved_claim_outpoint_during_fetch(tmp_path):
+    journal, sid, data = new_journal(tmp_path, direction="buy_btc")
+    capsule = tmp_path / "swap.cswap"
+    bind(journal, sid, data, capsule)
+    plan = journal.claim_plan(sid, DEST, "1000")
+    approved = plan["plan_id"]
+    expected_outpoint = dict(plan["outpoint"])
+
+    def fetch():
+        plan["outpoint"]["txid"] = "7" * 64
+        plan["fee_atoms"] = "1"
+        return data[4]
+
+    result = journal.reveal_to_local_signer(
+        sid, plan, approved_plan_id=approved, fetch_views=fetch,
+        long_sources=data[3][0], short_sources=data[3][1], now=lambda: NOW, recovery_path=capsule,
+        local_signer=lambda t, p, secret: sign_btc_consumer_transaction(ROOT, data[0], t, p, secret),
+        verify_signed_transaction=verify_btc_consumer_transaction)
+    tx = Transaction.decode(bytes.fromhex(result["raw_hex"]))
+    assert (tx.inputs[0].txid, tx.inputs[0].vout) == (expected_outpoint["txid"], expected_outpoint["vout"])
+    assert tx.outputs[0].atoms == 99000
+    journal.close()
+
+
+def test_delayed_recovery_export_refuses_before_local_secret_handoff(tmp_path, monkeypatch):
+    journal, sid, data = new_journal(tmp_path, direction="buy_btc")
+    capsule = tmp_path / "swap.cswap"
+    bind(journal, sid, data, capsule)
+    plan = journal.claim_plan(sid, DEST, "1000")
+    clock, calls = [NOW], []
+    original_export = journal.export
+
+    def slow_export(*args):
+        result = original_export(*args)
+        clock[0] += 61
+        return result
+
+    monkeypatch.setattr(journal, "export", slow_export)
+    with pytest.raises(SwapError, match="CONSUMER_STALE_VIEW"):
+        journal.reveal_to_local_signer(
+            sid, plan, approved_plan_id=plan["plan_id"], fetch_views=lambda: data[4],
+            long_sources=data[3][0], short_sources=data[3][1], now=lambda: clock[0], recovery_path=capsule,
+            local_signer=lambda *_: calls.append("secret received"), verify_signed_transaction=lambda *_: False)
+    assert not calls
+    assert journal.get(sid)["preimage_exposed"] is True
+    assert journal.get(sid)["phase"] == "REVEALING"
+    journal.close()
+
+
+def test_oversized_record_refused_before_mutation_and_prior_record_still_decrypts(tmp_path):
+    journal, sid, _ = new_journal(tmp_path)
+    old = journal.get(sid)
+    with pytest.raises(SwapError, match="FRAME_LIMIT"):
+        journal._update(old, claim_hex="00" * 16384, refund_hex="00" * 16384)
+    assert journal.get(sid) == old
+    journal.close()
+
+
+def test_regtest_label_cannot_enable_a_mainnet_genesis():
+    with pytest.raises(SwapError, match="CONSUMER_RELEASE_GATED"):
+        ConsumerPolicy("75a998a39d2d6e25a9ca7de2cc659309c4105839c06cd435ba2b1aabf0fa4601")

@@ -33,11 +33,13 @@ from .terms import Agreement, LegTerms
 from .vault import atomic_private_write
 
 _MAGIC = b"BTX-CONSUMER-RECOVERY-1\x00"
+BTX_CONSUMER_REGTEST_GENESIS = "521ad0951ed299e9c56aeb7db8188972772067560351b8e55adf71dbed532360"
 _PURPOSES = frozenset({"preimage", "btc-claim", "btc-refund", "btx-claim-seed", "btx-refund-seed"})
 _PHASES = frozenset({"PREPARED", "REVEALING", "CLAIM_SIGNED", "CLAIM_BROADCAST",
                      "CLAIM_CONFIRMED", "REFUND_SIGNED", "REFUNDED", "RECOVERY_REQUIRED"})
 _TERMINAL = frozenset({"CLAIM_CONFIRMED", "REFUNDED"})
-_MAX_CAPSULE = 65536 + len(_MAGIC) + 28
+_MAX_PLAINTEXT = 65536
+_MAX_CAPSULE = _MAX_PLAINTEXT + len(_MAGIC) + 28
 
 
 def _hex(value, max_bytes=16384):
@@ -107,7 +109,8 @@ class ConsumerPolicy:
     def __post_init__(self):
         hex32(self.btx_genesis)
         hex32(self.btc_genesis)
-        require(self.network == "regtest" and self.btc_genesis == BTC_REGTEST_GENESIS,
+        require(self.network == "regtest" and self.btc_genesis == BTC_REGTEST_GENESIS
+                and self.btx_genesis == BTX_CONSUMER_REGTEST_GENESIS,
                 "CONSUMER_RELEASE_GATED", "Consumer reference execution is regtest-only")
         for key, value in asdict(self).items():
             if key not in {"btx_genesis", "btc_genesis", "network", "max_btx_atoms", "max_btc_atoms"}:
@@ -618,7 +621,8 @@ class ConsumerJournal:
                 raise
 
     def _seal(self, record):
-        raw = dumps(record)
+        raw = dumps(record)  # canonical.dumps already enforces the same frame limit.
+        require(len(raw) <= _MAX_PLAINTEXT, "CONSUMER_RECOVERY_FORMAT", "Recovery plaintext exceeds its read limit")
         nonce = os.urandom(12)
         return _MAGIC + nonce + AESGCM(self._key).encrypt(nonce, raw, _MAGIC + self.policy.id.encode())
 
@@ -786,6 +790,10 @@ class ConsumerJournal:
         IDs to installed transports and timestamps to local receipt time. Signing
         failure leaves REVEALING/exposed persisted, never rolls back to safe.
         """
+        # Approval is over an immutable snapshot, never a caller-owned dict that
+        # a transport callback or concurrent UI update can mutate after checking.
+        plan = loads(dumps(plan))
+        clock = now if callable(now) else lambda: now
         expected = self.claim_plan(session_id, plan["destination_script"], plan["fee_atoms"])
         require(plan == expected and approved_plan_id == expected["plan_id"],
                 "CONSUMER_APPROVAL", "Exact current claim plan needs owner approval")
@@ -793,22 +801,31 @@ class ConsumerJournal:
         require(record["revision"] == plan["revision"], "CONSUMER_CONCURRENT_UPDATE", "Approval is stale")
         terms = ConsumerTerms.parse(record["terms"])
         long_views, short_views = fetch_views()
-        now = now() if callable(now) else now
-        common = {"policy": self.policy, "maker_operator": record["maker_operator"], "now": now}
+        current_now = clock()
+        common = {"policy": self.policy, "maker_operator": record["maker_operator"], "now": current_now}
         long_view = verify_lock_quorum(terms.agreement.long_leg, record["long_outpoint"], long_views,
                                       sources=long_sources, **common)
         short_view = verify_lock_quorum(terms.agreement.short_leg, record["short_outpoint"], short_views,
                                        sources=short_sources, **common)
-        check_reveal_window(terms, long_view, short_view, policy=self.policy, now=now)
+        check_reveal_window(terms, long_view, short_view, policy=self.policy, now=current_now)
         require(self._read_capsule(recovery_path) == record, "CONSUMER_RECOVERY_READBACK", "Current recovery readback required")
         exposed = self._update(record, phase="REVEALING", preimage_exposed=True)
         self.export(session_id, recovery_path)
+        # Durable I/O can stall. Recheck the current clock after the export and
+        # refuse before even invoking the signer if the checked evidence aged.
+        # Keep the conservative exposure record if this check fails.
+        common["now"] = clock()
+        long_view = verify_lock_quorum(terms.agreement.long_leg, record["long_outpoint"], long_views,
+                                      sources=long_sources, **common)
+        short_view = verify_lock_quorum(terms.agreement.short_leg, record["short_outpoint"], short_views,
+                                       sources=short_sources, **common)
+        check_reveal_window(terms, long_view, short_view, policy=self.policy, now=common["now"])
         secret = derive_material(self._root, self.policy, terms.swap_index, terms.agreement.nonce, "preimage")
         # The local signer independently enforces ALL, the exact plan, complete
         # scripts/keys, no additional inputs/outputs, fee and next-block validity.
         # The independently supplied local verifier must parse and validate the
         # bytes, not accept a signer's or HTTP response's `verified` boolean.
-        result = local_signer(terms, loads(dumps(plan)), secret)
+        result = loads(dumps(local_signer(terms, loads(dumps(plan)), secret)))
         self._validate_signed_result(terms, plan, result, verify_signed_transaction)
         self._update(exposed, phase="CLAIM_SIGNED", claim_txid=result["txid"], claim_hex=result["raw_hex"])
         self.export(session_id, recovery_path)
@@ -848,6 +865,7 @@ class ConsumerJournal:
 
     def sign_refund(self, session_id, plan, *, approved_plan_id, fetch_views, sources, now,
                     recovery_path, local_signer, verify_signed_transaction):
+        plan = loads(dumps(plan))
         views = None if plan.get("offline") is True else fetch_views()
         now = now() if callable(now) else now
         expected = self.refund_plan(session_id, views=views, sources=sources, now=now,
@@ -860,7 +878,7 @@ class ConsumerJournal:
         require(self._read_capsule(recovery_path) == record, "CONSUMER_RECOVERY_READBACK", "Current recovery readback required")
         terms = ConsumerTerms.parse(record["terms"])
         # No preimage crosses this interface; a timeout refund does not need it.
-        result = local_signer(terms, loads(dumps(plan)))
+        result = loads(dumps(local_signer(terms, loads(dumps(plan)))))
         self._validate_signed_result(terms, plan, result, verify_signed_transaction)
         self._update(record, phase="REFUND_SIGNED", refund_txid=result["txid"], refund_hex=result["raw_hex"])
         self.export(session_id, recovery_path)
