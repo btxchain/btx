@@ -29,7 +29,7 @@ def test_export_restores_after_audit_advances_between_snapshot_and_encryption(tm
         restored = Store(destination / 'state.sqlite')
         try:
             assert Journal(restored).setting('recovery_test') == 'durable'
-            assert restored.db.execute("SELECT count(*) FROM audit WHERE body LIKE '%concurrent_work%'").fetchone()[0] == 0
+            assert restored.db.execute("SELECT count(*) FROM audit WHERE CAST(body AS TEXT) LIKE '%concurrent_work%'").fetchone()[0] == 0
         finally:
             restored.close()
     finally:
