@@ -73,4 +73,15 @@ mod tests {
         }
         assert!(!admissible(&format!("{}{}", PREFIX, "a".repeat(MAX_LINK))));
     }
+
+    #[test]
+    fn enqueue_keeps_only_an_admissible_invitation() {
+        let uri = "btx://swapnet/v1/Invite_1";
+        assert!(enqueue(uri));
+        assert!(enqueue(uri));
+        assert!(!enqueue("btx:addr?amount=1"));
+        let pending = atlas_take_swapnet_invites();
+        assert_eq!(pending, vec![uri.to_owned()]);
+        assert!(atlas_take_swapnet_invites().is_empty());
+    }
 }

@@ -47,6 +47,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <variant>
 #include <vector>
 
@@ -62,16 +63,42 @@ constexpr unsigned int BCP1_SCRIPT_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS};
 fs::path Bcp1VectorDir()
 {
     std::vector<fs::path> candidates;
+    // -fmacro-prefix-map rewrites __FILE__ to a path relative to src/, so the
+    // compile-time source root is what a sibling build directory can rely on.
+#ifdef BCP1_SOURCE_DIR
+    candidates.push_back(fs::PathFromString(BCP1_SOURCE_DIR) / "src" / "test" / "data" / "bcp1-vectors");
+#endif
     const fs::path file_dir = fs::PathFromString(std::string{__FILE__}).parent_path();
     candidates.push_back(file_dir / ".." / ".." / "test" / "data" / "bcp1-vectors");
-    fs::path cwd = fs::current_path();
+    candidates.push_back(file_dir / ".." / ".." / ".." / "test" / "data" / "bcp1-vectors");
+    fs::path cwd = fs::absolute(fs::current_path());
     for (int i = 0; i < 8; ++i) {
         candidates.push_back(cwd / "src" / "test" / "data" / "bcp1-vectors");
         if (!cwd.has_parent_path() || cwd.parent_path() == cwd) break;
         cwd = cwd.parent_path();
     }
-    for (const auto& c : candidates) {
-        if (fs::exists(c / "manifest.json")) return fs::absolute(c);
+    auto found = [&]() -> fs::path {
+        for (const auto& c : candidates) {
+            if (fs::exists(c / "manifest.json")) return fs::absolute(c);
+        }
+        return {};
+    };
+    if (fs::path direct = found(); !direct.empty()) return direct;
+    // One checkout sitting next to the build directory is unambiguous. Two
+    // checkouts are not, so this does not pick between them.
+    cwd = fs::absolute(fs::current_path());
+    for (int i = 0; i < 4 && cwd.has_parent_path() && cwd.parent_path() != cwd; ++i) {
+        const fs::path parent = cwd.parent_path();
+        std::vector<fs::path> siblings;
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(parent, ec)) {
+            if (ec || !entry.is_directory(ec)) continue;
+            const fs::path candidate = entry.path() / "src" / "test" / "data" / "bcp1-vectors";
+            if (fs::exists(candidate / "manifest.json")) siblings.push_back(fs::absolute(candidate));
+        }
+        if (siblings.size() == 1) return siblings[0];
+        if (siblings.size() > 1) break;
+        cwd = parent;
     }
     BOOST_FAIL("src/test/data/bcp1-vectors/manifest.json not found");
     return {};

@@ -2653,6 +2653,11 @@ if(WITH_MODELNET)
   endif()
 endif()
 
+# Prefix-mapped __FILE__ is relative to src/. A build directory that is not
+# inside the source tree cannot walk up to the vectors unless this root is compiled in.
+set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/wallet/test/bcp1_tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  "BCP1_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"")
+
 if(WITH_MODELNET AND APPLE)
   # The macOS swarm confinement tests copy this helper into their jail root.
   add_executable(test_swarm_jail_probe swarm_jail_probe.cpp)
