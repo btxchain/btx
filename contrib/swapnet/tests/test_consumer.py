@@ -91,7 +91,7 @@ def fixture(direction="buy_btx", *, policy=None, nonce=NONCE, swap_index=4):
 
 def check(terms, signatures, policy, **overrides):
     options = dict(policy=policy, consumer_root=ROOT, owner_identity=OWNER_ID, local_btx_public_key=PQ_OWNER, local_payout_scripts=PAYOUTS,
-                   expected_origin=ORIGIN, verify_identity=verifier, now=NOW)
+                   expected_origin=ORIGIN, expected_swap_index=terms.swap_index, expected_nonce=terms.agreement.nonce, verify_identity=verifier, now=NOW)
     options.update(overrides)
     return verify_terms(terms, signatures, **options)
 
@@ -102,7 +102,7 @@ def new_journal(tmp_path, direction="buy_btx", **kwargs):
     policy, terms, signatures, sources, views, outpoints = data
     journal = ConsumerJournal(tmp_path / "consumer.sqlite", ROOT, policy)
     sid = journal.create(terms, signatures, owner_identity=OWNER_ID, local_btx_public_key=PQ_OWNER, local_payout_scripts=PAYOUTS,
-                         expected_origin=ORIGIN, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
+                         expected_origin=ORIGIN, expected_swap_index=terms.swap_index, expected_nonce=terms.agreement.nonce, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
     return journal, sid, data
 
 
@@ -289,10 +289,10 @@ def test_journal_caps_never_evict_unfinished_financial_state(tmp_path):
         if n > 1:
             with pytest.raises(SwapError, match="CONSUMER_ACTIVE_CAP"):
                 journal.create(terms, signatures, owner_identity=OWNER_ID, local_btx_public_key=PQ_OWNER, local_payout_scripts=PAYOUTS,
-                               expected_origin=ORIGIN, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
+                               expected_origin=ORIGIN, expected_swap_index=terms.swap_index, expected_nonce=terms.agreement.nonce, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
         else:
             journal.create(terms, signatures, owner_identity=OWNER_ID, local_btx_public_key=PQ_OWNER, local_payout_scripts=PAYOUTS,
-                           expected_origin=ORIGIN, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
+                           expected_origin=ORIGIN, expected_swap_index=terms.swap_index, expected_nonce=terms.agreement.nonce, verify_identity=verifier, maker_operator="maker-operator", now=NOW)
     assert journal.db.execute("SELECT count(*) FROM consumer_sessions").fetchone()[0] == 2
     assert journal.get(sid)["phase"] == "PREPARED"
     journal.close()
@@ -539,4 +539,26 @@ def test_late_claim_remains_cryptographically_valid_but_consumer_cutoff_rejects_
         check_reveal_window(terms, views[0][0], after_refund, policy=policy, now=NOW)
     # No external Bitcoin node is invoked by this test; consensus race behavior
     # is specified separately and native BTX functional tests cover its guards.
+    journal.close()
+
+
+def test_derivation_context_reserved_locally_and_never_reused_for_another_agreement(tmp_path):
+    journal, sid, data = new_journal(tmp_path)
+    policy, terms, _, _, _, _ = data
+    first = journal.reserve_context()
+    second_process = ConsumerJournal(journal.path, ROOT, policy)
+    second = second_process.reserve_context()
+    assert second["swap_index"] == first["swap_index"] + 1
+    assert second["nonce"] != first["nonce"]
+    with pytest.raises(SwapError, match="CONSUMER_DERIVATION"):
+        check(terms, signature_set(terms), policy, expected_nonce="0" * 64)
+    a = replace(terms.agreement, quote_id="9" * 64)
+    reused = replace(terms, agreement=a)
+    with pytest.raises(SwapError, match="CONSUMER_CONTEXT_REUSE"):
+        journal.create(reused, signature_set(reused), owner_identity=OWNER_ID, local_btx_public_key=PQ_OWNER,
+                       local_payout_scripts=PAYOUTS, expected_origin=ORIGIN,
+                       expected_swap_index=terms.swap_index, expected_nonce=terms.agreement.nonce,
+                       verify_identity=verifier, maker_operator="another-maker-operator", now=NOW)
+    assert journal.get(sid)["preimage_exposed"] is False
+    second_process.close()
     journal.close()

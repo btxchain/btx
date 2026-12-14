@@ -238,7 +238,7 @@ class ConsumerTerms:
 
 
 def verify_terms(terms, signatures, *, policy, consumer_root, owner_identity, local_btx_public_key, local_payout_scripts,
-                 expected_origin, verify_identity, now, restoring=False):
+                 expected_origin, expected_swap_index, expected_nonce, verify_identity, now, restoring=False):
     """Verify the new swap authority, not a qID login or maker-supplied transaction."""
     require(isinstance(terms, ConsumerTerms), "CONSUMER_TERMS", "Typed terms required")
     integer(now)
@@ -247,6 +247,10 @@ def verify_terms(terms, signatures, *, policy, consumer_root, owner_identity, lo
             "CONSUMER_POLICY", "Terms are bound to another network or policy")
     require(terms.origin == _origin(expected_origin) and a.initiator == owner_identity,
             "CONSUMER_BINDING", "Wrong origin or taker identity")
+    integer(expected_swap_index, hi=0x7fffffff)
+    hex32(expected_nonce)
+    require((terms.swap_index, a.nonce) == (expected_swap_index, expected_nonce),
+            "CONSUMER_DERIVATION", "Maker substituted the locally reserved derivation context")
     require(restoring or terms.issued_at <= now < terms.expires_at,
             "CONSUMER_QUOTE_EXPIRED", "Firm terms have expired")
     exact_fields(signatures, {"initiator", "responder"})
@@ -584,12 +588,34 @@ class ConsumerJournal:
         self.db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False, timeout=5)
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS consumer_sessions (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body BLOB NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS consumer_counter (id INTEGER PRIMARY KEY CHECK(id=1), next_index INTEGER NOT NULL)")
+        self.db.execute("INSERT OR IGNORE INTO consumer_counter(id,next_index) VALUES(1,0)")
         require(self.db.execute("SELECT count(*) FROM consumer_sessions").fetchone()[0] <= policy.max_records,
                 "CONSUMER_CAP", "Journal exceeds its configured capacity")
 
     def close(self):
         with self._mu:
             self.db.close()
+
+    def reserve_context(self):
+        """Reserve locally before asking for terms; never accept a maker's nonce.
+
+        The counter is durable across concurrent processes. A fresh random nonce
+        is essential even if an old database restores the counter to an earlier
+        value. The capsule later preserves the nonce before funding is shown.
+        """
+        with self._mu:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                index = self.db.execute("SELECT next_index FROM consumer_counter WHERE id=1").fetchone()[0]
+                integer(index, hi=0x7fffffff)
+                nonce = os.urandom(32).hex()
+                self.db.execute("UPDATE consumer_counter SET next_index=? WHERE id=1", (index + 1,))
+                self.db.execute("COMMIT")
+                return {"swap_index": index, "nonce": nonce}
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
 
     def _seal(self, record):
         raw = dumps(record)
@@ -632,6 +658,9 @@ class ConsumerJournal:
                 rows = self.db.execute("SELECT body FROM consumer_sessions").fetchall()
                 require(len(rows) < self.policy.max_records, "CONSUMER_CAP", "Journal full; active records are never evicted")
                 records = [self._open(bytes(row[0])) for row in rows]
+                context = (record["terms"]["swap_index"], record["terms"]["agreement"]["nonce"])
+                require(all((r["terms"]["swap_index"], r["terms"]["agreement"]["nonce"]) != context for r in records),
+                        "CONSUMER_CONTEXT_REUSE", "Never reuse a prior swap's key/preimage derivation context")
                 active = sum(r["maker_operator"] == record["maker_operator"] and r["phase"] not in _TERMINAL for r in records)
                 require(active < self.policy.max_active_per_maker, "CONSUMER_ACTIVE_CAP", "Too many unfinished swaps with this maker")
                 self.db.execute("INSERT INTO consumer_sessions(id,revision,body) VALUES(?,?,?)",
@@ -652,11 +681,12 @@ class ConsumerJournal:
         return record
 
     def create(self, terms, signatures, *, owner_identity, local_btx_public_key, local_payout_scripts, expected_origin,
-               verify_identity, maker_operator, now):
+               expected_swap_index, expected_nonce, verify_identity, maker_operator, now):
         verify_terms(terms, signatures, policy=self.policy, consumer_root=self._root,
                      owner_identity=owner_identity, local_btx_public_key=local_btx_public_key,
                      local_payout_scripts=local_payout_scripts,
-                     expected_origin=expected_origin, verify_identity=verify_identity, now=now)
+                     expected_origin=expected_origin, expected_swap_index=expected_swap_index, expected_nonce=expected_nonce,
+                     verify_identity=verify_identity, now=now)
         _name(maker_operator)
         record = {"version": 1, "id": terms.id, "revision": 1, "terms": asdict(terms),
                   "signatures": dict(signatures), "maker_operator": maker_operator, "phase": "PREPARED",
