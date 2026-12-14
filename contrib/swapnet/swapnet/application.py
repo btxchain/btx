@@ -22,6 +22,7 @@ from .private_transport import PrivateRoutingPolicy
 VERSION='2.0.0'
 NEW_METHODS={
  'setswapmarket':'owner','listswapmarkets':'read','getswapwalletinfo':'owner',
+ 'setswapmakerpolicy':'owner','getswapmakerpolicies':'owner',
  'setswapassetpolicy':'owner','listswapassetpolicies':'read','getswaprouteinfo':'read',
  'exportswaprecovery':'owner','bumpswapfee':'trade','getswapevents':'audit',
  'getswapvalidationinfo':'read'
@@ -255,7 +256,7 @@ class Application:
                     driver=self.coordinator._driver(market.buy_asset)
                     self.coordinator.check_finality(market.sell_asset,market.buy_asset)
                     maker=self._maker();maker.set_verified_inventory(market.buy_asset,str(driver.inventory()),self.now())
-                    quote=maker.quote(p['rfq'],market,self.now())
+                    quote=maker.quote(p['rfq'],market,self.now(),requester_identity=sender)
                     self._quote_within_mandate(policy,quote.quote,sender)
                     self.emit(sender,'quote',sid,{'request_id':p['request_id'],'quote':quote.as_dict()})
                     return True
@@ -440,6 +441,33 @@ class Application:
         self.journal.set_setting('markets',items)
         return self.advertise() if enabled else {'enabled':False,'remote_expiry_seconds':600}
     def rpc_listswapmarkets(self,ctx):return {'markets':[x for x in self.markets() if ctx.owner or x['principal']==ctx.name]}
+    def rpc_setswapmakerpolicy(self,ctx,sell_asset,buy_asset,policy):
+        from .assets import Asset
+        from .maker_admission import MakerAdmissionPolicy
+        self.authority.owner(ctx)
+        Asset.parse(sell_asset);Asset.parse(buy_asset)
+        require(sell_asset!=buy_asset,'PAIR','Different assets required')
+        admission=MakerAdmissionPolicy.parse(policy)
+        self._maker()  # initialize the durable admission tables
+        with self.store.transaction() as db:
+            exists=db.execute('SELECT 1 FROM sn_maker_admission_policies WHERE sell_asset=? AND buy_asset=?',
+                              (sell_asset,buy_asset)).fetchone()
+            require(exists or db.execute('SELECT count(*) FROM sn_maker_admission_policies').fetchone()[0]<16,
+                    'MARKET_LIMIT','At most 16 exact-pair maker admission policies')
+            db.execute('INSERT INTO sn_maker_admission_policies VALUES(?,?,?) ON CONFLICT(sell_asset,buy_asset) '
+                       'DO UPDATE SET body=excluded.body',(sell_asset,buy_asset,dumps(admission.as_dict())))
+            self.store._audit(db,{'type':'maker_admission_policy','sell_asset':sell_asset,'buy_asset':buy_asset,
+                                  'policy':admission.as_dict()})
+        return {'policy':admission.as_dict(),'existing_signed_quotes_preserved':True,'automatic_spend_atoms':'0',
+                'quota_identity':'authenticated_envelope_signer','sybil_resistant':False}
+    def rpc_getswapmakerpolicies(self,ctx):
+        from .maker_admission import MakerAdmissionPolicy
+        self.authority.owner(ctx);self._maker()
+        with self.store.lock:
+            rows=self.store.db.execute('SELECT sell_asset,buy_asset,body FROM sn_maker_admission_policies '
+                                       'ORDER BY sell_asset,buy_asset').fetchall()
+        return {'policies':[{'sell_asset':sell,'buy_asset':buy,'policy':loads(raw)} for sell,buy,raw in rows],
+                'default_policy':MakerAdmissionPolicy().as_dict(),'automatic_spend_atoms':'0'}
     def rpc_publishswapprovider(self,ctx):self.authority.owner(ctx);return self.advertise()
     def rpc_withdrawswapprovider(self,ctx):
         self.authority.owner(ctx)

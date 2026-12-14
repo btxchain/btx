@@ -15,15 +15,16 @@ The table below describes the earlier liquidity implementation. Its onboarding,
 preview and confirmation method names differ from the native public market.
 Use the corresponding reference for the implementation you are operating.
 
-At release-0.34.18, the native public market does not expose
-`setswapmakerpolicy` or `getswapmakerpolicies`. The earlier liquidity layer's
-inventory floor, target/skew and per-requester outstanding quote policy are not
-wired into native RFQ admission. Native quote expiry and the global maker quote
-limit do not provide those controls: one requester can occupy the available
-quote capacity or inventory until the holds expire. Treat the controls listed
-below as capabilities of the earlier implementation, not as protection supplied
-by a native maker. This integration gap is tracked in
-[issue #1277](https://github.com/btxchain/btx/issues/1277).
+The bounded-retention/consumer integration candidate adds native
+`setswapmakerpolicy` and `getswapmakerpolicies` for fee-aware minimum size,
+inventory floor, and authenticated requester limits. See
+[native maker admission](NATIVE_MAKER_ADMISSION.md) for exact defaults,
+transactional accounting, and the finite consumer-pilot configuration.
+Target inventory and dynamic skew/spread remain specific to the earlier
+implementation; the native RPC rejects those fields and preserves signed
+firm-offer pricing. This resolves the admission subset of
+[issue #1277](https://github.com/btxchain/btx/issues/1277), not its optional
+dynamic pricing design.
 
 | Method | Scope | Purpose |
 |---|---|---|

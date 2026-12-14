@@ -69,13 +69,13 @@ A preview binds pricing and authorization, not a promise that negotiated HTLC de
 
 ## 7. Maker policies and admission
 
-This section specifies the required maker policy behavior. At release-0.34.18,
-the earlier liquidity layer implements these controls, but the native public
-market does not connect them to its RFQ admission or expose the maker policy
-RPCs. Native quote expiry and a global quote limit do not enforce per-requester
-limits or an inventory floor. See [issue #1277](https://github.com/btxchain/btx/issues/1277)
-and [the implementation distinction](LIQUIDITY_CONTROLS.md#earlier-liquidity-api)
-before operating a native maker.
+This section describes the wider maker policy design. The bounded-retention/
+consumer integration candidate connects fee-aware minimum size, inventory
+floor, and authenticated requester limits to both native RFQ paths. The
+owner-only maker policy RPCs and their exact limitations are specified in
+[native maker admission](NATIVE_MAKER_ADMISSION.md). Target inventory and
+dynamic skew/spread below remain an earlier-reference design and are rejected
+by the native RPC; they are not needed to apply the native admission controls.
 
 The required controls let makers set fee-aware minimum sizes, an inventory floor,
 target inventory, a capped rational inventory skew/spread and per-requester

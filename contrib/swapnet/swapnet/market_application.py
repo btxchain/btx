@@ -776,7 +776,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 inventory=driver.inventory()
                 maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
                 market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
-                signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot)
+                signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot,requester_identity=sender)
             except SwapError:
                 if slot:
                     self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())

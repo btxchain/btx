@@ -54,4 +54,5 @@ PUBLIC_METHODS=frozenset({
  'listswaps','getswap','cancelswap','getswaptranscript','listswapmandates','createswapmandate','revokeswapmandate',
  'getswapcapabilities','resumeswap','refundswap','listswapoperations','getswaphealth','publishswapprovider','withdrawswapprovider',
  'getswapbootstrapinfo','getswaprecoveryinfo','setswapmarket','listswapmarkets','getswapwalletinfo','setswapassetpolicy',
+ 'setswapmakerpolicy','getswapmakerpolicies',
  'listswapassetpolicies','getswaprouteinfo','exportswaprecovery','bumpswapfee','getswapevents','getswapvalidationinfo'})

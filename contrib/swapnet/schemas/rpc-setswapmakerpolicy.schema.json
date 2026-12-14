@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:swapnet:rpc-setswapmakerpolicy",
+  "type": "object",
+  "properties": {
+    "sell_asset": {"type": "string", "minLength": 1, "maxLength": 256},
+    "buy_asset": {"type": "string", "minLength": 1, "maxLength": 256},
+    "policy": {
+      "type": "object",
+      "properties": {
+        "min_input_atoms": {"type": "string", "pattern": "^[1-9][0-9]{0,77}$", "default": "1"},
+        "inventory_floor_atoms": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,77})$", "default": "0"},
+        "max_quotes_per_requester": {"type": "integer", "minimum": 1, "maximum": 256, "default": 8}
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["sell_asset", "buy_asset", "policy"],
+  "additionalProperties": false
+}

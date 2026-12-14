@@ -187,6 +187,12 @@ Scope: `read`.
 
 ## setswapmarket
 
+The native candidate also supplies owner-only `setswapmakerpolicy` and
+`getswapmakerpolicies`. Their exact request schemas are in
+`contrib/swapnet/schemas/rpc-setswapmakerpolicy.schema.json` and
+`rpc-getswapmakerpolicies.schema.json`; see
+[native maker admission](NATIVE_MAKER_ADMISSION.md) for semantics and limits.
+
 Scope: `owner`.
 
 - `market` — required; object.

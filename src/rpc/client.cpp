@@ -73,6 +73,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     {"setswappairreference", 0, "request"},
     {"getswaprecoveryinfo", 0, "request"},
     {"setswapmarket", 0, "request"},
+    {"setswapmakerpolicy", 0, "request"},
+    {"getswapmakerpolicies", 0, "request"},
     {"listswapmarkets", 0, "request"},
     {"getswapwalletinfo", 0, "request"},
     {"setswapassetpolicy", 0, "request"},
