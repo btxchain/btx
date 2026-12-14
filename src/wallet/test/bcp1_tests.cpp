@@ -47,7 +47,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <variant>
 #include <vector>
 
@@ -84,22 +83,8 @@ fs::path Bcp1VectorDir()
         return {};
     };
     if (fs::path direct = found(); !direct.empty()) return direct;
-    // One checkout sitting next to the build directory is unambiguous. Two
-    // checkouts are not, so this does not pick between them.
-    cwd = fs::absolute(fs::current_path());
-    for (int i = 0; i < 4 && cwd.has_parent_path() && cwd.parent_path() != cwd; ++i) {
-        const fs::path parent = cwd.parent_path();
-        std::vector<fs::path> siblings;
-        std::error_code ec;
-        for (const auto& entry : fs::directory_iterator(parent, ec)) {
-            if (ec || !entry.is_directory(ec)) continue;
-            const fs::path candidate = entry.path() / "src" / "test" / "data" / "bcp1-vectors";
-            if (fs::exists(candidate / "manifest.json")) siblings.push_back(fs::absolute(candidate));
-        }
-        if (siblings.size() == 1) return siblings[0];
-        if (siblings.size() > 1) break;
-        cwd = parent;
-    }
+    // No sibling search. A directory next to the build can contain one checkout
+    // and hide others under it, and those vectors are a different corpus.
     BOOST_FAIL("src/test/data/bcp1-vectors/manifest.json not found");
     return {};
 }
