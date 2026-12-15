@@ -12,8 +12,13 @@ extern "C" {
 
 #include <boost/test/unit_test.hpp>
 
+#include <test/data/ml_kem_768_acvp.h>
+#include <util/strencodings.h>
+
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(ml_kem_tests, BasicTestingSetup)
 
@@ -147,6 +152,62 @@ BOOST_AUTO_TEST_CASE(fips203_sk_contains_pk_and_hash)
     BOOST_CHECK(std::equal(kp.sk.begin() + pk_offset + mlkem::PUBLICKEYBYTES,
                            kp.sk.begin() + pk_offset + mlkem::PUBLICKEYBYTES + 32,
                            expected_pk_hash));
+}
+
+// NIST ACVP known answer vectors. These fix the exact FIPS 203 output bytes, so a
+// round trip that agrees with itself is not enough, the key, the ciphertext and the
+// shared secret must match the published answers. Source usnistgov ACVP-Server commit
+// 975de31, files ML-KEM-keyGen-FIPS203 and ML-KEM-encapDecap-FIPS203.
+BOOST_AUTO_TEST_CASE(acvp_keygen_known_answer)
+{
+    for (const auto& c : ML_KEM_768_KEYGEN) {
+        std::vector<uint8_t> seed = ParseHex<uint8_t>(c.d);
+        const std::vector<uint8_t> z = ParseHex<uint8_t>(c.z);
+        seed.insert(seed.end(), z.begin(), z.end());
+        BOOST_REQUIRE_EQUAL(seed.size(), mlkem::KEYGEN_SEEDBYTES);
+
+        const auto kp = mlkem::KeyGenDerand(seed);
+        const auto ek = ParseHex<uint8_t>(c.ek);
+        const auto dk = ParseHex<uint8_t>(c.dk);
+        BOOST_CHECK(std::equal(kp.pk.begin(), kp.pk.end(), ek.begin(), ek.end()));
+        BOOST_CHECK(std::equal(kp.sk.begin(), kp.sk.end(), dk.begin(), dk.end()));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(acvp_encaps_known_answer)
+{
+    for (const auto& c : ML_KEM_768_ENCAP) {
+        const auto ek = ParseHex<uint8_t>(c.ek);
+        const auto m = ParseHex<uint8_t>(c.m);
+        BOOST_REQUIRE_EQUAL(ek.size(), mlkem::PUBLICKEYBYTES);
+        BOOST_REQUIRE_EQUAL(m.size(), mlkem::ENCAPS_SEEDBYTES);
+
+        mlkem::PublicKey pk{};
+        std::copy(ek.begin(), ek.end(), pk.begin());
+        const auto enc = mlkem::EncapsDerand(pk, m);
+        const auto ct = ParseHex<uint8_t>(c.c);
+        const auto k = ParseHex<uint8_t>(c.k);
+        BOOST_CHECK(std::equal(enc.ct.begin(), enc.ct.end(), ct.begin(), ct.end()));
+        BOOST_CHECK(std::equal(enc.ss.begin(), enc.ss.end(), k.begin(), k.end()));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(acvp_decaps_known_answer)
+{
+    for (const auto& c : ML_KEM_768_DECAP) {
+        const auto cbytes = ParseHex<uint8_t>(c.c);
+        const auto dk = ParseHex<uint8_t>(c.dk);
+        BOOST_REQUIRE_EQUAL(cbytes.size(), mlkem::CIPHERTEXTBYTES);
+        BOOST_REQUIRE_EQUAL(dk.size(), mlkem::SECRETKEYBYTES);
+
+        mlkem::Ciphertext ct{};
+        std::copy(cbytes.begin(), cbytes.end(), ct.begin());
+        const mlkem::SecretKey sk(dk.begin(), dk.end());
+        const auto ss = mlkem::Decaps(ct, sk);
+        BOOST_REQUIRE(ss.has_value());
+        const auto k = ParseHex<uint8_t>(c.k);
+        BOOST_CHECK(std::equal(ss->begin(), ss->end(), k.begin(), k.end()));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

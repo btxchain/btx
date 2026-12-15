@@ -45,7 +45,7 @@ cleanup() {
       kill -TERM "$BTXD_PID" 2>/dev/null || true
     fi
   fi
-  rm -rf "$WORKDIR" /tmp/test_runner_* 2>/dev/null || true
+  rm -rf "$WORKDIR" 2>/dev/null || true
 }
 trap cleanup EXIT
 

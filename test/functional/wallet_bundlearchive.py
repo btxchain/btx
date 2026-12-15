@@ -4,6 +4,7 @@
 # file COPYING or https://opensource.org/license/mit/.
 """Exercise backupwalletbundlearchive and restorewalletbundlearchive."""
 
+import hashlib
 from decimal import Decimal
 from pathlib import Path
 
@@ -82,6 +83,7 @@ class WalletBundleArchiveTest(BitcoinTestFramework):
 
         archive_file = Path(archive["archive_file"])
         assert archive_file.is_file()
+        assert_equal(archive["archive_sha256"], hashlib.sha256(archive_file.read_bytes()).hexdigest())
         assert_equal(archive["bundle_name"], "shielded.bundle")
         assert "manifest.json" in archive["bundle_files"]
         assert "getbalances.json" in archive["bundle_files"]

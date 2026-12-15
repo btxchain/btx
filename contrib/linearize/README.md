@@ -37,6 +37,7 @@ will be printed.
 * `file_timestamp`: Set each file's last-accessed and last-modified times,
 respectively, to the current time and to the timestamp of the most recent block
 written to the script's blockchain.
+* `block_header_sz`: Serialized header size in bytes (BTX default: 182).
 * `genesis`: The hash of the genesis block in the blockchain.
 * `input`: btxd blocks/ directory containing blkNNNNN.dat
 * `hashlist`: text file containing list of block hashes created by

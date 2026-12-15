@@ -62,12 +62,25 @@ First helper start creates `identities.json` (ML-DSA research publisher and
 a secret under `tls/`). You do not call `createmodelidentity` first. That
 identity is **not** a wallet key.
 
+From the repository root, start the standalone helper and leave it running
+in this terminal. With this `-modeldir`, the helper listens on
+`./modelnet-data/modeld.sock`.
+
 ```bash
 build/bin/btx-modeld \
   -modeldir=./modelnet-data \
   -modelstorage=auto \
   -modelbind=127.0.0.1:29447 \
   -modelhost
+```
+
+In a second terminal at the repository root, point the client at that same
+socket and check readiness. Keep the export set for the remaining standalone
+client commands in this terminal.
+
+```bash
+export MODELD_SOCK=./modelnet-data/modeld.sock
+contrib/modelnet/btx-model doctor
 ```
 
 Unix RPC (one JSON line). Doctor first, then host. `hostmodel` is the

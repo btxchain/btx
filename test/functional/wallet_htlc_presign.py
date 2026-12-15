@@ -36,6 +36,9 @@ Negative controls:
     unconfirmed, unknown or below min_confirmations, and none once the refund
     path is final, unless allow_unconfirmed_funding / allow_late_claim is set;
   - the refund leaf of a funding that is not broadcast yet can still be signed.
+  - an explicit min_refund_margin refuses a claim/presign at the cutoff, with
+    no effect on legacy callers or refund construction; the margin cannot be
+    bypassed with allow_late_claim and large values cannot overflow.
 """
 
 import hashlib
@@ -156,6 +159,36 @@ class WalletHtlcPresignTest(BitcoinTestFramework):
         with_all = claimer.walletprocesspsbt(psbt, {"htlc_presign": True, "p2mr_leaf": claim_leaf, "sighashtype": "ALL"})
         assert_equal(with_all["complete"], False)
         assert_equal(len(node.decodepsbt(with_all["psbt"])["inputs"][0].get("p2mr_partial_signatures", [])), 1)
+
+        self.log.info("Explicit pre-refund margin is strict, bounded and shared with buildhtlcclaim")
+        remaining = lock - node.getblockcount()
+        for margin in (-1,):
+            assert_raises_rpc_error(-8, "min_refund_margin must be non-negative",
+                                    claimer.walletprocesspsbt, psbt,
+                                    {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_refund_margin": margin})
+            assert_raises_rpc_error(-8, "min_refund_margin must be non-negative",
+                                    claimer.buildhtlcclaim, desc_pub, {"txid": txid, "vout": vout},
+                                    secret.hex(), dest, FEE_SAT, {"min_refund_margin": margin})
+        for margin in (remaining, remaining + 1, 2**63 - 1):
+            assert_raises_rpc_error(None, "inside min_refund_margin",
+                                    claimer.walletprocesspsbt, psbt,
+                                    {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_refund_margin": margin})
+            assert_raises_rpc_error(-8, "inside min_refund_margin",
+                                    claimer.buildhtlcclaim, desc_pub, {"txid": txid, "vout": vout},
+                                    secret.hex(), dest, FEE_SAT, {"min_refund_margin": margin})
+        safe_margin = remaining - 1
+        assert_equal(claimer.walletprocesspsbt(psbt,
+                     {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_refund_margin": safe_margin})["complete"], False)
+        assert_equal(claimer.buildhtlcclaim(desc_pub, {"txid": txid, "vout": vout}, secret.hex(), dest, FEE_SAT,
+                                           {"min_refund_margin": safe_margin})["complete"], True)
+        assert_raises_rpc_error(-8, "positive min_refund_margin cannot be combined with allow_late_claim",
+                                claimer.walletprocesspsbt, psbt,
+                                {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_refund_margin": 1, "allow_late_claim": True})
+        assert_raises_rpc_error(-8, "positive min_refund_margin cannot be combined with allow_late_claim",
+                                claimer.buildhtlcclaim, desc_pub, {"txid": txid, "vout": vout}, secret.hex(), dest, FEE_SAT,
+                                {"min_refund_margin": 1, "allow_late_claim": True})
+        assert_raises_rpc_error(-8, "apply only with htlc_presign", claimer.walletprocesspsbt, psbt,
+                                {"p2mr_leaf": claim_leaf, "min_refund_margin": 1})
 
         self.log.info("Presign the claim leaf; the PSBT stays incomplete and holds no preimage")
         presigned = claimer.walletprocesspsbt(psbt, {"htlc_presign": True, "p2mr_leaf": claim_leaf})

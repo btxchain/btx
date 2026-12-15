@@ -5,6 +5,7 @@
 #include <modelnet/qualification.h>
 
 #include <modelnet/admission_routes.h>
+#include <modelnet/crypto.h>
 #include <crypto/common.h>
 #include <univalue.h>
 #include <util/strencodings.h>
@@ -303,7 +304,7 @@ QualResult QualifyBytes(const std::string& filename_hint, Span<const unsigned ch
     }
     const auto lower = ToLower(filename_hint);
     const bool exl3_name = lower.ends_with(".exl3");
-    if (bytes.size() >= 8 && std::memcmp(bytes.data(), "BTXENC2", 7) == 0) {
+    if (LooksLikeReleaseEnvelope(bytes)) {
         report.result = QualResult::ENCRYPTED_UNQUALIFIED;
         report.level = AdmissionLevel::ENCRYPTED_UNQUALIFIED;
         report.detail = "ciphertext only; not a plaintext model check";
@@ -357,7 +358,7 @@ QualResult QualifyFile(const std::string& path, QualReport& report)
         report.level = AdmissionLevel::FAILED;
         return report.result;
     }
-    if (prefix.size() >= 8 && std::memcmp(magic, "BTXENC2", 7) == 0) {
+    if (LooksLikeReleaseEnvelope(prefix)) {
         report.result = QualResult::ENCRYPTED_UNQUALIFIED;
         report.level = AdmissionLevel::ENCRYPTED_UNQUALIFIED;
         report.detail = "ciphertext only; not a plaintext model check";

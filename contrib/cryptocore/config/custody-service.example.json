@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "native_executable": "/opt/btx/bin/btx-cryptocore-tool",
+  "provider_manifest": "/etc/btx-cryptocore/provider.json",
+  "provider_profile_id": "BTX-APPROVED-1",
+  "trust_database": "/var/lib/btx-cryptocore-policy/trust/trust.sqlite",
+  "policy_database": "/var/lib/btx-cryptocore-policy/policy/policy.sqlite",
+  "socket": "/run/btx-cryptocore-policy/policy.sock",
+  "socket_group": 2000,
+  "roots": [
+    {
+      "key_id": "organization-root-1",
+      "organization_id": "organization-1",
+      "algorithm": "ML-DSA-87",
+      "public_key_b64": "REPLACE_WITH_BASE64_ORGANIZATION_ROOT_PUBLIC_KEY"
+    }
+  ],
+  "profile_id": "BTX-PQ1-FIPS-V1",
+  "allowed_routes": [
+    "BTX_NATIVE"
+  ],
+  "required_approvals": 2,
+  "node": {
+    "executable": "/opt/btx/bin/btx-cli",
+    "config": "/var/lib/btx-cryptocore-policy/node-1.conf",
+    "wallet": "custody-watchonly",
+    "network": "main",
+    "genesis_hash": "75a998a39d2d6e25a9ca7de2cc659309c4105839c06cd435ba2b1aabf0fa4601",
+    "change_scripts": [],
+    "allow_slh_fips205": false,
+    "rpc_port": 18443,
+    "expected_node_id": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "verifier_node": {
+    "executable": "/opt/btx/bin/btx-cli",
+    "config": "/var/lib/btx-cryptocore-policy/node-2.conf",
+    "wallet": "custody-verifier-watchonly",
+    "rpc_port": 18444,
+    "expected_node_id": "0000000000000000000000000000000000000000000000000000000000000002"
+  },
+  "signing_keys": [
+    {
+      "key_id": "treasury-key-1",
+      "key_ref": "treasury-key-1",
+      "algorithm": "ML-DSA-44",
+      "public_key_b64": "REPLACE_WITH_BASE64_TREASURY_PUBLIC_KEY"
+    }
+  ],
+  "peers": [
+    {
+      "uid": 2001,
+      "actor_id": "operator-1",
+      "methods": [
+        "health",
+        "authorize",
+        "prepare",
+        "approve",
+        "sign",
+        "status",
+        "cancel"
+      ],
+      "gateway": false,
+      "expected_transport": null
+    },
+    {
+      "uid": 2002,
+      "actor_id": "remote-agent-1",
+      "methods": [
+        "health",
+        "prepare",
+        "approve",
+        "sign",
+        "status",
+        "cancel"
+      ],
+      "gateway": true,
+      "expected_transport": {
+        "organization": "organization-1",
+        "node": "agent-node-1",
+        "service": "agent",
+        "application": "custody",
+        "endpoint": "agent.example:7443"
+      }
+    }
+  ],
+  "transport_publications": [
+    {
+      "organization": "organization-1",
+      "snapshot_file": "/var/lib/btx-cryptocore-authority/snapshots/organization-1.json",
+      "checkpoint_file": "/var/lib/btx-cryptocore-authority/checkpoints/organization-1.state",
+      "group": 2000
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/swapnet-private-migration.schema.json",
+  "title": "Read-only journal migration preflight",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "enum": [
+        "READY",
+        "MIGRATION_RECOVERY_REQUIRED"
+      ]
+    },
+    "active_obligations_requiring_review": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "swap_id",
+          "stage",
+          "signature_profile",
+          "route_restricted",
+          "original_terms_preserved",
+          "recovery_path"
+        ],
+        "properties": {
+          "swap_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "signature_profile": {
+            "enum": [
+              "HISTORICAL_NATIVE_OR_UNQUALIFIED",
+              "BTX-SWAPNET-SIG1"
+            ]
+          },
+          "route_restricted": {
+            "type": "boolean"
+          },
+          "original_terms_preserved": {
+            "const": true
+          },
+          "recovery_path": {
+            "const": "EXPLICIT_OFFLINE_RECOVERY_OR_ORIGINAL_AUTHORIZED_PROFILE"
+          }
+        }
+      }
+    },
+    "new_private_commitments_permitted": {
+      "type": "boolean",
+      "description": "Journal migration eligibility only; this does not override offline-recovery lock, current credentials, endpoint readiness, mandates or any authorization policy."
+    },
+    "automatic_resigning": {
+      "const": false
+    },
+    "historical_terms_modified": {
+      "const": false
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "required": [
+    "status",
+    "active_obligations_requiring_review",
+    "obligations",
+    "new_private_commitments_permitted",
+    "automatic_resigning",
+    "historical_terms_modified",
+    "action"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "READY"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "active_obligations_requiring_review": {
+            "const": 0
+          },
+          "obligations": {
+            "maxItems": 0
+          },
+          "new_private_commitments_permitted": {
+            "const": true
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "active_obligations_requiring_review": {
+            "minimum": 1
+          },
+          "obligations": {
+            "minItems": 1
+          },
+          "new_private_commitments_permitted": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}

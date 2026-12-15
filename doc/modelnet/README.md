@@ -1,13 +1,18 @@
 # BTX Native Model Network
 
-**Candidate and evidence:** this source tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=1`); the last shipping tag recorded here is **v0.34.15**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+## Release and evidence
 
-**Status:** this tree is **0.35.0rc1**. `btxd -version` prints `v0.35.0rc1`.
-It is not the shipping tag `v0.35.0`. The last shipping tag remains
-**v0.34.15**. The Native Model Network shipped in 0.34.7; the pages below
-still describe that plane, including 0.34.8 first-run / HCP and 0.34.9
-host / load / generate / registry independence. The 0.35 process map is
-[swarm/00_THIS_TREE.md](swarm/00_THIS_TREE.md).
+This tree builds **0.34.18**. Use `btxd -version` to check your installed build.
+GitHub lists `v0.34.18` as a prerelease and `v0.34.16` as the latest stable release.
+See [Download-and-Go](../btx-download-and-go.md) for release links and archive
+verification. A release-build flag does not establish native qualification.
+
+The [process map](swarm/00_THIS_TREE.md) and
+[native execution evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md)
+describe the separate `0.35.0rc1` candidate. The Native Model Network shipped
+in 0.34.7. Older version labels below record when features were introduced,
+including 0.34.8 first-run and HCP, and 0.34.9 host, load, generate and
+registry independence.
 
 **Readers:** people start at [HUMANS.md](../../HUMANS.md). Autonomous agents
 start at [AGENTS.md](../../AGENTS.md). The strategic essay is
@@ -28,7 +33,10 @@ The canonical share form is `btx://<resource-token>`. The client resolves it,
 retrieves it **free where possible**, verifies it, and makes it available for
 **local** use. Optional BTX payments settle scarce delivery or public
 release. They are not an admission charge to research participation, not a
-remote-inference tariff, and not a consensus privilege.
+remote-inference tariff, and not a consensus privilege. The helper verifies
+neither kind on chain (`paid_chain_verify=false`): a delivery payment is a
+quote and a local journal entry, and a release funding is observed on chain
+only through `getmodelfundingsettlement`.
 
 This is **not** a remote inference marketplace. There is no inference seller,
 inference endpoint, inference tariff, or cloud fallback. A model that does
@@ -80,7 +88,7 @@ Complete format vectors are in the spec package `examples/resource-uris.txt`.
 | Community member | Capped disk/egress for selected collections | A GPU, a paid plan, a storage token |
 | Lab / publisher | Signed collections and exact checkpoints | A BTX-operated account |
 | Router operator | Introduce hosts; resolve signed records | Monetary validation or payload storage |
-| Commercial mirror | Optional paid delivery where free supply is insufficient | Influence over free ranking, consensus, or collection policy |
+| Commercial mirror | Optional paid delivery where free supply is insufficient (quote and local journal; `paid_chain_verify=false`) | Influence over free ranking, consensus, or collection policy |
 
 Fresh headless `btxd` defaults to a bounded **1 GiB** payload budget,
 automatic spending **0**, and runtime execution **off**. Explicit
@@ -158,8 +166,8 @@ AdamW step (sequence 4, hidden 8), loopback two-rank exchange with
 `TickBind` then runs the in-process checks once. `passed()`, `gpu_passed()`,
 and `windows_passed()` stay false. Spend is `"0"`. Release is `UNQUALIFIED`.
 
-**Hosted Control Plane** in this **0.35.0rc1** tree: `btx-hcpd` is a loopback
-gateway with **34 typed REST operations** and **no** `/rpc` passthrough.
+**Hosted Control Plane.** `btx-hcpd` is a loopback gateway with **34 typed REST
+operations** and **no** `/rpc` passthrough.
 `btx-hosted` is the walletless discovery preset (`automatic_spend_atoms=0`).
 OAuth is never in `btxd`. There is no public HTTP capability API on `btxd` or
 `btx-modeld`. Spec, strategy, integration guide, and acceptance catalogue:

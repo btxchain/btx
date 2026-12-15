@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
+#include <crypto/sha256.h>
 #include <modelnet/nifdt_contract/contract.h>
 #include <modelnet/pay02/pay02.h>
 #include <test/util/setup_common.h>
@@ -317,6 +318,40 @@ BOOST_AUTO_TEST_CASE(native_observer_refund_requires_cltv_and_stable_chain_view)
     BOOST_CHECK_EQUAL(err, "NATIVE_PAYMENT_CHAIN_CHANGED");
     BOOST_CHECK(!observer.settled());
     BOOST_CHECK_EQUAL(observer.atoms_moved(), 0);
+}
+
+BOOST_AUTO_TEST_CASE(claim_preimage_from_witness)
+{
+    using modelnet::ClaimPreimageFromWitness;
+    const std::vector<unsigned char> preimage(32, 0x42);
+    std::vector<unsigned char> hash(CSHA256::OUTPUT_SIZE);
+    CSHA256().Write(preimage.data(), preimage.size()).Finalize(hash.data());
+    const std::vector<unsigned char> sig(2420, 0x01), leaf(60, 0x02), control(33, 0x03);
+
+    // A claim witness: sig, preimage, leaf, control.
+    const auto found = ClaimPreimageFromWitness({sig, preimage, leaf, control}, hash);
+    BOOST_REQUIRE(found);
+    BOOST_CHECK(*found == preimage);
+
+    // An element in that place whose SHA-256 is not the hashlock.
+    std::vector<unsigned char> other(32, 0x43);
+    BOOST_CHECK(!ClaimPreimageFromWitness({sig, other, leaf, control}, hash));
+    // Not 32 bytes, even when it would hash right after truncation.
+    std::vector<unsigned char> longer(preimage);
+    longer.push_back(0x00);
+    BOOST_CHECK(!ClaimPreimageFromWitness({sig, longer, leaf, control}, hash));
+    // A 33-byte element is not reported even when the hashlock is its own
+    // SHA-256: the claim leaf only accepts a 32-byte preimage (OP_SIZE 32).
+    std::vector<unsigned char> longer_hash(CSHA256::OUTPUT_SIZE);
+    CSHA256().Write(longer.data(), longer.size()).Finalize(longer_hash.data());
+    BOOST_CHECK(!ClaimPreimageFromWitness({sig, longer, leaf, control}, longer_hash));
+    // A refund witness: sig, leaf, control.
+    BOOST_CHECK(!ClaimPreimageFromWitness({sig, leaf, control}, hash));
+    // Too short, or no usable hashlock.
+    BOOST_CHECK(!ClaimPreimageFromWitness({preimage, leaf}, hash));
+    BOOST_CHECK(!ClaimPreimageFromWitness({sig, preimage, leaf, control}, {}));
+    // A 32-byte signature slot does not count as the preimage when it does not hash.
+    BOOST_CHECK(!ClaimPreimageFromWitness({other, leaf, control}, hash));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

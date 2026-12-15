@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import hashlib
+import tempfile
 
 SHA256_SUMS = {
     "0e2819135366f150d9906e294b61dff58fd1996ebd26c2f8e979d6c0b7a79580": {"tag": "v0.14.3", "tarball": "bitcoin-0.14.3-aarch64-linux-gnu.tar.gz"},
@@ -120,11 +121,35 @@ def pushd(new_dir) -> None:
 
 
 def download_binary(tag, args) -> int:
-    if Path(tag).is_dir():
-        if not args.remove_dir:
+    destination = Path(tag)
+    if destination.is_dir() and not args.remove_dir:
+        if compatibility_tools_present(destination):
             print('Using cached {}'.format(tag))
             return 0
-        shutil.rmtree(tag)
+        if any(destination.iterdir()):
+            print(f"Incomplete release cache: {tag}. Use --remove-dir to replace it.")
+            return 1
+
+    # Only publish the version directory after download and extraction finish.
+    with tempfile.TemporaryDirectory(prefix=".previous-release-", dir=".") as staging:
+        with pushd(staging):
+            ret = download_and_extract(tag, args)
+            if ret:
+                return ret
+            if not compatibility_tools_present(Path(tag)):
+                print(f"Missing compatibility binaries in the {tag} tarball")
+                return 1
+        if args.remove_dir and destination.is_dir():
+            shutil.rmtree(destination)
+        (Path(staging) / tag).replace(destination)
+    return 0
+
+
+def compatibility_tools_present(directory: Path) -> bool:
+    return all(shutil.which(directory / "bin" / tool) is not None for tool in ("bitcoind", "bitcoin-cli"))
+
+
+def download_and_extract(tag, args) -> int:
     Path(tag).mkdir()
     bin_path = 'bin/bitcoin-core-{}'.format(tag[1:])
     match = re.compile('v(.*)(rc[0-9]+)$').search(tag)

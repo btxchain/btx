@@ -22,6 +22,7 @@
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/feebumper.h>
 #include <wallet/fees.h>
+#include <wallet/htlc_claim_policy.h>
 #include <wallet/rpc/util.h>
 #include <wallet/bcp1_watchonly.h>
 #include <wallet/spend.h>
@@ -111,6 +112,7 @@ struct HtlcPresignGuard {
     bool allow_unconfirmed_funding{false};
     bool allow_late_claim{false};
     int64_t min_confirmations{1};
+    int64_t min_refund_margin{0};
 };
 
 // The refund locktime of the HTLC whose claim leaf `input` selected: the refund() leaf
@@ -162,6 +164,15 @@ bool CheckHtlcPresignFunding(const CWallet& wallet, const PartiallySignedTransac
         wallet.chain().findCoins(coins);
         const auto it = coins.find(prevout);
         const bool known = it != coins.end() && !it->second.IsSpent();
+        // A witness UTXO is caller-supplied. Its signature would be unusable if
+        // it differs from the chain coin, but a later finalizer can still expose
+        // the preimage. Do not attest to such a claim by presigning it.
+        CTxOut psbt_utxo;
+        if (known && (!psbt.GetInputUTXO(psbt_utxo, i) || psbt_utxo != it->second.out ||
+                      (!input.witness_utxo.IsNull() && input.witness_utxo != it->second.out))) {
+            error = Untranslated(strprintf("htlc_presign: funding output %s does not match the chain UTXO amount and script", outpoint));
+            return false;
+        }
         const int64_t coin_height{known ? static_cast<int64_t>(it->second.nHeight) : std::numeric_limits<int64_t>::max()};
         const int64_t confirmations{coin_height > tip_height ? int64_t{0} : static_cast<int64_t>(tip_height) - coin_height + 1};
         if (!guard.allow_unconfirmed_funding && confirmations < guard.min_confirmations) {
@@ -185,11 +196,19 @@ bool CheckHtlcPresignFunding(const CWallet& wallet, const PartiallySignedTransac
             return false;
         }
         const bool time_lock = *refund_locktime >= LOCKTIME_THRESHOLD;
-        if (time_lock ? *refund_locktime < tip_mtp : *refund_locktime <= tip_height) {
+        const HtlcClaimWindow window = CheckHtlcClaimWindow(*refund_locktime,
+            time_lock ? tip_mtp : int64_t{tip_height}, guard.min_refund_margin, time_lock);
+        if (window == HtlcClaimWindow::REFUND_FINAL) {
             error = Untranslated(strprintf("htlc_presign: the refund path of %s is already final (refund locktime %d, tip %s %d). "
                                            "A claim broadcast now can lose to the refund after it made the preimage public. "
                                            "Pass {\"allow_late_claim\": true} to presign anyway",
                                            outpoint, *refund_locktime, time_lock ? "median time" : "height", time_lock ? tip_mtp : int64_t{tip_height}));
+            return false;
+        }
+        if (window != HtlcClaimWindow::SAFE) {
+            error = Untranslated(strprintf("htlc_presign: funding output %s is inside min_refund_margin %d (%s), or the chain position is unavailable. "
+                                           "Presigning does not authorize a later reveal; recheck before broadcasting",
+                                           outpoint, guard.min_refund_margin, time_lock ? "MTP seconds" : "blocks"));
             return false;
         }
     }
@@ -1950,6 +1969,10 @@ RPCHelpMan sendall()
             if (tx_size.weight > MAX_STANDARD_TX_WEIGHT) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Transaction too large.");
             }
+            // The mempool also refuses a transaction over the sigop limit, which P2MR multisig inputs reach far below the weight limit.
+            if (tx_size.sigop_cost > MAX_STANDARD_TX_SIGOPS_COST) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Transaction has too many signature operations to relay. Please spend fewer inputs at a time.");
+            }
 
             // Each specified amount is in MoneyRange, but many of them can add up
             // past the range of CAmount. Such a sum is more than the inputs can
@@ -2043,10 +2066,11 @@ RPCHelpMan walletprocesspsbt()
                                 "Requires sign=true and sighashtype DEFAULT or ALL. Only the htlc_sha256 claim leaf is presigned,\n"
                                 "not the recovery-only htlc_sha256_legacy leaf. The claim has no timeout: a fixed-fee presigned claim must confirm before the refund height.\n"
                                 "As with buildhtlcclaim, the presign is refused while the funding output is unconfirmed or below min_confirmations,\n"
-                                "and once the refund path is already final; see the three options below. Signing a refund leaf is not affected."},
+                                "and once the refund path is already final; see the options below. Signing a refund leaf is not affected."},
                             {"allow_unconfirmed_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign against a funding output that is unconfirmed or not known yet. Unsafe: the funder can replace or never send the funding."},
                             {"allow_late_claim", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign even though the refund path is already final, or the wallet does not know the refund leaf. Unsafe: the sender can refund after the claim made the preimage public."},
                             {"min_confirmations", RPCArg::Type::NUM, RPCArg::Default{1}, "With htlc_presign: the funding output must have at least this many confirmations. 0 is rejected. Do not combine with allow_unconfirmed_funding."},
+                            {"min_refund_margin", RPCArg::Type::NUM, RPCArg::Default{0}, "With htlc_presign: require strictly more than this many blocks (height lock) or MTP seconds (time lock) until the refund locktime. Non-negative. A positive margin cannot be combined with allow_late_claim. This is a signing-time guard; recheck chain state before any later preimage reveal or broadcast."},
                         },
                     RPCArgOptions{.oneline_description="options"}},
                     {"sighashtype", RPCArg::Type::STR, RPCArg::Default{"DEFAULT"}, "for backwards compatibility", RPCArgOptions{.hidden=true}},
@@ -2112,6 +2136,7 @@ RPCHelpMan walletprocesspsbt()
                 {"allow_unconfirmed_funding", UniValueType(UniValue::VBOOL)},
                 {"allow_late_claim", UniValueType(UniValue::VBOOL)},
                 {"min_confirmations", UniValueType(UniValue::VNUM)},
+                {"min_refund_margin", UniValueType(UniValue::VNUM)},
             },
             true, true);
         if (options.exists("sign")) {
@@ -2143,12 +2168,21 @@ RPCHelpMan walletprocesspsbt()
             // preimage redirect the claim or take part of it as fee.
             throw JSONRPCError(RPC_INVALID_PARAMETER, "htlc_presign requires sighashtype DEFAULT or ALL");
         }
-        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations");
+        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
         if (guard_option && !htlc_presign) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_late_claim and min_confirmations apply only with htlc_presign");
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
         }
         presign_guard.allow_unconfirmed_funding = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
         presign_guard.allow_late_claim = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
+        if (options.exists("min_refund_margin")) {
+            presign_guard.min_refund_margin = options["min_refund_margin"].getInt<int64_t>();
+            if (presign_guard.min_refund_margin < 0) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "min_refund_margin must be non-negative");
+            }
+            if (presign_guard.min_refund_margin > 0 && presign_guard.allow_late_claim) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "positive min_refund_margin cannot be combined with allow_late_claim");
+            }
+        }
         if (options.exists("min_confirmations")) {
             if (presign_guard.allow_unconfirmed_funding) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding cannot be combined with min_confirmations");

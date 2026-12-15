@@ -7,8 +7,8 @@ Every node, RPC response, and explorer page must treat results as a **current ne
 locally indexed records, configured index peers, and bounded peer replies. Nothing here implies a
 **global complete directory**.
 
-**Release posture:** this tree is **0.35.0rc1**. The last shipping tag
-remains **v0.34.15**.
+**Release posture:** this tree is **0.34.18**. The last final shipping tag
+is **v0.34.16**.
 Search RPCs exist in this helper. Treat wire shapes as implemented in helper
 `DispatchHelperRpc`. MinIO / cloud storage RPCs also exist
 (`setcloudstorage` / `testcloudstorage` / `getcloudstorageinfo`); live R2

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/modelnet-migration-receipt.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "source_format",
+    "destination_format",
+    "source_sha384",
+    "destination_sha384",
+    "source_preserved",
+    "plaintext_written",
+    "source_decoder_approved",
+    "destination_provider_approved",
+    "release_secret_origin"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "source_format": {
+      "const": "BTXENC2"
+    },
+    "destination_format": {
+      "const": "BTXENC3"
+    },
+    "source_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "destination_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "source_preserved": {
+      "const": true
+    },
+    "plaintext_written": {
+      "const": false
+    },
+    "source_decoder_approved": {
+      "const": false
+    },
+    "destination_provider_approved": {
+      "type": "boolean"
+    },
+    "release_secret_origin": {
+      "const": "IMPORTED_UNQUALIFIED"
+    }
+  }
+}

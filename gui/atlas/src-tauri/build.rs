@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "atlas_launch",
     "atlas_activity",
     "atlas_pending_links",
+    "atlas_take_swapnet_invites",
     "atlas_copy",
     "atlas_desktop",
     "atlas_neuronlab",

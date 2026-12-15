@@ -37,8 +37,14 @@ RPCHelpMan getswaphealth() { return SwapRPC("getswaphealth"); }
 RPCHelpMan publishswapprovider() { return SwapRPC("publishswapprovider"); }
 RPCHelpMan withdrawswapprovider() { return SwapRPC("withdrawswapprovider"); }
 RPCHelpMan getswapbootstrapinfo() { return SwapRPC("getswapbootstrapinfo"); }
+RPCHelpMan getswapdirectory() { return SwapRPC("getswapdirectory"); }
+RPCHelpMan getswappairreference() { return SwapRPC("getswappairreference"); }
+RPCHelpMan publishswapdirectory() { return SwapRPC("publishswapdirectory"); }
+RPCHelpMan setswappairreference() { return SwapRPC("setswappairreference"); }
 RPCHelpMan getswaprecoveryinfo() { return SwapRPC("getswaprecoveryinfo"); }
 RPCHelpMan setswapmarket() { return SwapRPC("setswapmarket"); }
+RPCHelpMan setswapmakerpolicy() { return SwapRPC("setswapmakerpolicy"); }
+RPCHelpMan getswapmakerpolicies() { return SwapRPC("getswapmakerpolicies"); }
 RPCHelpMan listswapmarkets() { return SwapRPC("listswapmarkets"); }
 RPCHelpMan getswapwalletinfo() { return SwapRPC("getswapwalletinfo"); }
 RPCHelpMan setswapassetpolicy() { return SwapRPC("setswapassetpolicy"); }
@@ -96,8 +102,14 @@ void RegisterSwapNetRPCCommands(CRPCTable& table) {
         {"swapnet", &publishswapprovider},
         {"swapnet", &withdrawswapprovider},
         {"swapnet", &getswapbootstrapinfo},
+        {"swapnet", &getswapdirectory},
+        {"swapnet", &getswappairreference},
+        {"swapnet", &publishswapdirectory},
+        {"swapnet", &setswappairreference},
         {"swapnet", &getswaprecoveryinfo},
         {"swapnet", &setswapmarket},
+        {"swapnet", &setswapmakerpolicy},
+        {"swapnet", &getswapmakerpolicies},
         {"swapnet", &listswapmarkets},
         {"swapnet", &getswapwalletinfo},
         {"swapnet", &setswapassetpolicy},

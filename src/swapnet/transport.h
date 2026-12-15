@@ -19,6 +19,11 @@ class Transport {
 public:
     explicit Transport(std::string network, bool enabled = true);
     void SetEnabled(bool enabled);
+    // Public discovery remains usable. Private financial frames must use the
+    // authenticated CryptoCore private-session adapter, never this public queue.
+    void SetPrivateRequired(bool required);
+    static bool PublicDiscoveryCommand(const std::string& command);
+    static constexpr const char* PUBLIC_ASSURANCE = "BTX_VERSION_HANDSHAKE";
     void PeerReady(PeerId peer, std::int64_t monotonic_ms);
     // A hello that arrives before the peer's runtime is up is dropped.
     // Resend to peers that have not admitted yet.
@@ -39,6 +44,7 @@ private:
     struct Peer { bool admitted{false}; double tokens{16}; std::int64_t last_ms{0}; std::int64_t hello_ms{0}; std::size_t queued{0}; };
     std::string m_network;
     bool m_enabled;
+    bool m_private_required{false};
     mutable std::mutex m_mutex;
     std::map<PeerId,Peer> m_peers;
     std::map<PeerId,std::string> m_shared_sessions;

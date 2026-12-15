@@ -6,21 +6,21 @@ Rust/Tauri host owns node authentication, exact financial operations, native
 confirmation, file access and the bounded local-model session. `btxd` remains the
 monetary, ModelNet and swarm authority.
 
-**Pinned parent:** `btxchain/btx` PR #245, `btx-035/swarm`,
-`18ea826ee3d82edf65a274c00316bd118ed731d2`.
-**Suggested descendant:** `btx-035/atlas-native`; PR target: `btx-035/swarm`.
+Atlas is integrated in `btxchain/btx` on `release-0.34.18` (PR #990). The
+original overlay was based on PR #245 / `btx-035/swarm`, commit
+`18ea826ee3d82edf65a274c00316bd118ed731d2`; that is historical provenance,
+not the current integration target. Build and qualify the exact branch commit
+being reviewed.
 
 ## Read the qualification boundary first
 
-This is substantive new source code with executed JavaScript tests and a scoped
-browser smoke test. It is **not a verified, complete Qt replacement release**.
-Rust/Cargo were unavailable in the authoring container, so the native code,
-wallet flows, OS dialogs, installer configuration and native tests have **not
-been compiled or executed here**. There is no resolved `Cargo.lock` yet. The
-integrating agent must resolve and audit the dependency closure, compile and fix
-native/platform issues, and pass the supplied parity and release gates before
-retiring Qt. Missing desktop/localization/recovery details are recorded in
-`FEATURE_PARITY.md`; they are not claimed complete.
+This remains a **source candidate**, not a verified complete Qt replacement.
+`Cargo.lock` is checked in. `VALIDATION.md` records the original authoring limits
+and later native compile/test observations; none substitutes for qualification
+of the current integration commit. Use the locked dependency closure in
+`BUILD.md`, run the native/platform and parity gates, and preserve failures and
+NOT_RUN results. Missing desktop/localization/recovery details are recorded in
+`FEATURE_PARITY.md`. Qt remains available while those gates are unresolved.
 
 The package does not claim end-to-end formal security, worst-case performance,
 full accessibility conformance, native sandbox qualification or independently
@@ -43,7 +43,8 @@ was checked; that is not proof that the implementation refines that model.
   locking, address labels, PSBT import/inspection/sign/finalize workflows and
   administration templates. Templates are checked against the node's `help`;
   an unavailable method remains unavailable rather than simulated.
-* **208 operation templates** and **59 node-configuration keys**. The 26 Qt
+* **260 operation templates** and **59 node-configuration keys** in the current
+  checked-in catalogues. The 26 Qt
   model RPCs that had no template now have one, plus dedicated model panels.
   A template is not evidence of a tested replacement for every Qt interaction.
 * Native-only loopback RPC authentication, strict bounded JSON, separate read
@@ -57,15 +58,21 @@ was checked; that is not proof that the implementation refines that model.
   it is not bundled inference, a scientific qualification or a native data grant.
 * Additive integration tool, CMake entry, CI definitions, native test sources,
   a disposable-regtest harness, Qt source scanner and a fail-closed release gate.
+* Peer-network MatMul diagnostics from existing `getblockchaininfo`: validation
+  tier, connected/header heights and returned signed-frontier observations.
+  Stale-tip and out-of-chain frontier warnings remain visible at 100% estimated
+  verification. Missing observations stay unavailable. Atlas does not infer a
+  remote signer's ban list or replay completion from these fields.
 
 ## First use
 
-From the separately distributed source package, `python3 apply.py --repo /path/to/btx` performs a dry
-run. Add `--apply` to create the descendant branch and copy the overlay. The
-installer makes **no commit, push or PR**, changes no monetary source and deletes
-no Qt source. Read `AGENT_HANDOFF.md` before integration.
+Work from the integrated repository checkout. Follow `BUILD.md` for a locked
+native build, then connect to the operator's local node using its cookie and
+actual RPC endpoint. Historical overlay installation instructions in
+`AGENT_HANDOFF.md` describe the initial import; do not reapply that old overlay
+over the integrated source.
 
-A browser preview is available without Rust:
+A browser preview is available without Rust, from `gui/atlas`:
 
 ```sh
 python3 ../../contrib/atlas/preview.py
@@ -78,9 +85,17 @@ local BTX node, its RPC port and a cookie chosen in an OS dialog.
 
 ## Tests and reports
 
-See the package `reports/` directory and `VALIDATION.md`. Reports distinguish
+See `VALIDATION.md`, `BUILD.md` and the validation records supplied with the
+integration package. Run `node --test tests/*.test.mjs` from this directory for
+the complete frontend suite, including `attestation-status.test.mjs`; run
+`node tests/static-audit.mjs` for source-structure checks. Reports distinguish
 executed tests from supplied-but-unrun tests. Benchmarks are synthetic CPU
 microbenchmarks on the recorded host, not GPU frame-rate or whole-app RSS claims.
+
+For #1302, signer-first rollout, targeted ban recovery and interpretation of the
+GUI's local observations, read
+[attestation availability and recovery](../../doc/attestation-refusal-recovery.md).
+Neither the diagnostic panel nor the GUI clears a ban automatically.
 
 ## Non-goals of this change
 

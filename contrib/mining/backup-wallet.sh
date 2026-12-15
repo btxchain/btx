@@ -4,6 +4,9 @@ set -euo pipefail
 umask 077
 
 DATADIR="${BTX_WALLET_BACKUP_DATADIR:-}"
+CONF=""
+CHAIN=""
+RPC_PORT=""
 WALLET="${BTX_WALLET_BACKUP_WALLET:-miner}"
 BACKUP_DIR="${BTX_WALLET_BACKUP_DIR:-}"
 CLI="${BTX_WALLET_BACKUP_CLI:-btx-cli}"
@@ -13,6 +16,15 @@ for arg in "$@"; do
   case "${arg}" in
     --datadir=*)
       DATADIR="${arg#*=}"
+      ;;
+    --conf=*)
+      CONF="${arg#*=}"
+      ;;
+    --chain=*)
+      CHAIN="${arg#*=}"
+      ;;
+    --rpcport=*)
+      RPC_PORT="${arg#*=}"
       ;;
     --wallet=*)
       WALLET="${arg#*=}"
@@ -41,10 +53,33 @@ if [[ -z "${BACKUP_DIR}" ]]; then
   fi
 fi
 
+# The daemon and the local receipt writer must use the same destination.
+case "${BACKUP_DIR}" in
+  /*) ;;
+  *) BACKUP_DIR="${PWD}/${BACKUP_DIR}" ;;
+esac
 mkdir -p "${BACKUP_DIR}"
 
 timestamp="$(date +%Y%m%d-%H%M%S)"
-base="${BACKUP_DIR}/${WALLET}-${timestamp}"
+# Keep the wallet's full path for RPC selection and use its final component
+# to name backups within the selected destination.
+wallet_label="${WALLET##*[\\/]}"
+stem="${BACKUP_DIR}/${wallet_label}-${timestamp}"
+# Reserve the name before opening any backup file. The reservation directory
+# sits beside the outputs, so ordinary backups keep their original flat layout.
+base="${stem}"
+if ! mkdir "${base}" 2>/dev/null; then
+  base="$(mktemp -d "${stem}-XXXXXX")"
+fi
+while :; do
+  previous=("${base}".*)
+  if [[ ! -e "${previous[0]:-}" && ! -L "${previous[0]:-}" ]]; then
+    break
+  fi
+  rmdir "${base}"
+  base="$(mktemp -d "${stem}-XXXXXX")"
+done
+trap 'rmdir "${base}"' EXIT
 bundle_dir="${base}.bundle"
 bundle_result="${base}.bundle.json"
 wallet_backup="${base}.sqlite.bak"
@@ -57,11 +92,20 @@ shielded_addresses_backup="${base}.shielded-addresses.json"
 checksum_file="${base}.sha256"
 
 wallet_cli() {
+  local cmd=("${CLI}")
   if [[ -n "${DATADIR}" ]]; then
-    "${CLI}" "-datadir=${DATADIR}" "-rpcwallet=${WALLET}" "$@"
-  else
-    "${CLI}" "-rpcwallet=${WALLET}" "$@"
+    cmd+=("-datadir=${DATADIR}")
   fi
+  if [[ -n "${CONF}" ]]; then
+    cmd+=("-conf=${CONF}")
+  fi
+  if [[ -n "${CHAIN}" ]]; then
+    cmd+=("-chain=${CHAIN}")
+  fi
+  if [[ -n "${RPC_PORT}" ]]; then
+    cmd+=("-rpcport=${RPC_PORT}")
+  fi
+  "${cmd[@]}" "-rpcwallet=${WALLET}" "$@"
 }
 
 if [[ "${FORMAT}" != "legacy" ]]; then

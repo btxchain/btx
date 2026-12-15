@@ -15,10 +15,12 @@ pkg_add git cmake boost libevent
 
 See [dependencies.md](dependencies.md) for a complete overview.
 
-### 2. Clone Bitcoin Repo
-Clone the Bitcoin Core repository to a directory. All build scripts and commands will run from this directory.
+SwapNet is built into `btxd`, so configure also needs Python 3.11 or newer with its development headers and the `cryptography` module ([cmake/SwapNet.cmake](../cmake/SwapNet.cmake)).
+
+### 2. Clone the BTX Repo
+Clone the BTX repository to a directory. All build scripts and commands will run from this directory.
 ``` bash
-git clone https://github.com/bitcoin/bitcoin.git
+git clone https://github.com/btxchain/btx.git
 ```
 
 ### 3. Install Optional Dependencies

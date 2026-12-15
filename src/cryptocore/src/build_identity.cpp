@@ -1,0 +1,138 @@
+// Copyright (c) 2026 The BTX developers. Distributed under the MIT license.
+#include <btx/cryptocore/build_identity.hpp>
+#include <openssl/ssl.h>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <filesystem>
+#include <fcntl.h>
+#include <fstream>
+#include <sstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string_view>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+namespace btx::cryptocore {
+namespace {
+void check(bool ok, const char* why) { if (!ok) throw CryptoError(ErrorCode::Integrity, why); }
+struct File { int n; explicit File(int fd):n(fd){} ~File(){if(n>=0)close(n);} };
+std::string hex(ByteView b) {
+    constexpr char digits[]="0123456789abcdef"; std::string out; out.reserve(b.size()*2);
+    for (auto c:b) { out.push_back(digits[c>>4]); out.push_back(digits[c&15]); } return out;
+}
+std::string canonical_path(const std::string& input) {
+    check(!input.empty() && input[0]=='/', "build object path must be absolute");
+    std::error_code ec; auto result=std::filesystem::canonical(input,ec);
+    check(!ec && result.is_absolute(), "build object is unavailable"); return result.string();
+}
+BuildFile identify(const Provider& provider, const char* role, const std::string& path,
+                   bool root_only, const struct stat* running_executable=nullptr) {
+    const std::filesystem::path p(path);
+    File current(open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC)); check(current.n>=0,"build path root");
+    for (const auto& item:p.parent_path().relative_path()) {
+        int next=openat(current.n,item.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+        check(next>=0,"build path directory"); close(current.n); current.n=next;
+        struct stat st{}; check(fstat(current.n,&st)==0 &&
+            (!root_only || (!(st.st_mode&0022) && st.st_uid==0)),"unsafe build directory");
+    }
+    File f(openat(current.n,p.filename().c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
+    check(f.n>=0,"build file unavailable"); struct stat before{},after{};
+    check(fstat(f.n,&before)==0 && S_ISREG(before.st_mode) && before.st_nlink==1 &&
+          (!root_only || (!(before.st_mode&0022) && before.st_uid==0)) &&
+          before.st_size>0 && before.st_size<=512ll*1024*1024,"unsafe build file");
+    // The qualified Linux layout consists of one native ELF executable and
+    // two independently mapped ELF shared libraries. A static link, PLT alias
+    // or interpreter script must not be mislabeled as three qualified objects.
+    std::array<unsigned char,64> elf{};
+    check(pread(f.n,elf.data(),elf.size(),0)==static_cast<ssize_t>(elf.size()) &&
+          elf[0]==0x7f && elf[1]=='E' && elf[2]=='L' && elf[3]=='F' &&
+          (elf[4]==1 || elf[4]==2) && (elf[5]==1 || elf[5]==2) && elf[6]==1,
+          "qualified build object must be native ELF");
+    const unsigned type=elf[5]==1 ? elf[16]|(unsigned(elf[17])<<8) :
+                                  (unsigned(elf[16])<<8)|elf[17];
+    check(std::string_view(role)=="application" ? type==2 || type==3 : type==3,
+          "qualified cryptographic libraries must be ELF shared objects");
+    if(running_executable) check(before.st_dev==running_executable->st_dev && before.st_ino==running_executable->st_ino,
+                                 "running executable was replaced");
+    auto unchanged=[](const struct stat& a,const struct stat& b){return
+        a.st_dev==b.st_dev && a.st_ino==b.st_ino && a.st_size==b.st_size && a.st_uid==b.st_uid &&
+        a.st_gid==b.st_gid && a.st_mode==b.st_mode && a.st_nlink==b.st_nlink &&
+        a.st_mtim.tv_sec==b.st_mtim.tv_sec && a.st_mtim.tv_nsec==b.st_mtim.tv_nsec &&
+        a.st_ctim.tv_sec==b.st_ctim.tv_sec && a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;};
+    struct Cached {struct stat st;std::string digest;};
+    static std::mutex cache_mutex;static std::map<std::string,Cached> cache;
+    const auto cache_key=path+"|"+provider.evidence().module_sha256+"|"+provider.evidence().library_version;
+    {std::lock_guard lock(cache_mutex);auto found=cache.find(cache_key);
+        if(found!=cache.end()&&unchanged(found->second.st,before))return {role,path,found->second.digest};}
+    std::uint64_t total=0;
+    auto digest=provider.hash_stream(Digest::Sha384,[&](std::span<std::uint8_t> buffer){
+        ssize_t n;do{n=read(f.n,buffer.data(),buffer.size());}while(n<0&&errno==EINTR);
+        check(n>=0,"build file read failed");total+=n;return static_cast<std::size_t>(n);
+    },512ull*1024*1024);
+    check(total==static_cast<std::uint64_t>(before.st_size) && fstat(f.n,&after)==0 &&
+          before.st_dev==after.st_dev && before.st_ino==after.st_ino && before.st_size==after.st_size &&
+          before.st_mtim.tv_sec==after.st_mtim.tv_sec && before.st_mtim.tv_nsec==after.st_mtim.tv_nsec &&
+          before.st_ctim.tv_sec==after.st_ctim.tv_sec && before.st_ctim.tv_nsec==after.st_ctim.tv_nsec,
+          "build file changed during verification");
+    auto digest_hex=hex(digest);
+    {std::lock_guard lock(cache_mutex);if(cache.size()>128)cache.clear();cache[cache_key]={after,digest_hex};}
+    return {role,path,digest_hex};
+}
+std::string library_path(const void* symbol) {
+    Dl_info info{}; check(dladdr(symbol,&info)!=0 && info.dli_fname,"loaded cryptographic library not identifiable");
+    return canonical_path(info.dli_fname);
+}
+struct stat loaded_inode(const void* symbol){
+    // Bind the mapped object inode as well as the path. Replacing a library on
+    // disk must not let an old process inherit the replacement's qualification.
+    std::ifstream maps("/proc/self/maps");check(maps.good(),"loaded library map unavailable");
+    std::string line;const auto address=reinterpret_cast<std::uintptr_t>(symbol);
+    while(std::getline(maps,line)){
+        unsigned long long first=0,last=0,inode=0;unsigned int major_number=0,minor_number=0;
+        char permissions[5]{};unsigned long long offset=0;
+        if(std::sscanf(line.c_str(),"%llx-%llx %4s %llx %x:%x %llu",&first,&last,permissions,&offset,&major_number,&minor_number,&inode)==7&&address>=first&&address<last){
+            check(inode!=0,"cryptographic library is not file backed");struct stat st{};st.st_ino=inode;st.st_dev=makedev(major_number,minor_number);return st;
+        }
+    }throw CryptoError(ErrorCode::Integrity,"cryptographic symbol is not in a loaded file");
+}
+}
+BuildIdentity capture_build_identity(const Provider& provider,bool require_root) {
+#if !defined(__linux__)
+    (void)provider; (void)require_root;
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"approved executable binding requires qualified Linux loader");
+#else
+    // A service is launched by the authenticated release launcher/systemd, with
+    // a controlled environment. Refuse loader injection settings at the boundary.
+    for(auto* name:{"LD_PRELOAD","LD_AUDIT","LD_LIBRARY_PATH","LD_ORIGIN_PATH"})
+        check(!std::getenv(name) || !*std::getenv(name),"uncontrolled dynamic-loader environment");
+    File running(open("/proc/self/exe",O_RDONLY|O_CLOEXEC)); struct stat running_stat{};
+    check(running.n>=0 && fstat(running.n,&running_stat)==0,"running executable unavailable");
+    std::array<char,8192> path{}; auto n=readlink("/proc/self/exe",path.data(),path.size());
+    check(n>0 && static_cast<std::size_t>(n)<path.size(),"executable identity unavailable");
+    const auto executable=canonical_path(std::string(path.data(),n));
+    BuildIdentity identity{provider.evidence().library_version,{}};
+    identity.files.push_back(identify(provider,"application",executable,require_root,&running_stat));
+    const auto crypto_inode=loaded_inode(reinterpret_cast<const void*>(&OpenSSL_version));
+    const auto ssl_inode=loaded_inode(reinterpret_cast<const void*>(&TLS_method));
+    const auto same_object=[](const struct stat& a,const struct stat& b){
+        return a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+    };
+    check(!same_object(running_stat,crypto_inode) && !same_object(running_stat,ssl_inode) &&
+          !same_object(crypto_inode,ssl_inode),
+          "qualified Linux layout requires distinct application, libcrypto and libssl mappings");
+    identity.files.push_back(identify(provider,"libcrypto",library_path(reinterpret_cast<const void*>(&OpenSSL_version)),require_root,&crypto_inode));
+    identity.files.push_back(identify(provider,"libssl",library_path(reinterpret_cast<const void*>(&TLS_method)),require_root,&ssl_inode));
+    return identity;
+#endif
+}
+void verify_build_identity(const Provider& provider,const BuildIdentity& expected,bool require_root) {
+    check(expected.files.size()==3,"build binding requires application, libcrypto and libssl");
+    check(capture_build_identity(provider,require_root)==expected,"application or cryptographic library build mismatch");
+}
+}

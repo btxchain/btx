@@ -30,3 +30,23 @@ def test_vault_independence_and_encryption(tmp_path):
     with pytest.raises(SwapError):w.key(a,family='evm',genesis='b'*64,role='claim')
     with pytest.raises(SwapError):w.create_key('btx','a'*64,'claim')
     with pytest.raises(SwapError):ForeignKeyVault(path,b'incorrect-test-passphrase')
+def test_new_key_stops_under_the_load_ceiling(tmp_path):
+    path=tmp_path/'vault.json'
+    v=ForeignKeyVault(path,b'test-only-strong-passphrase')
+    v.entries['pad']={'blob':'x'*(8*1024*1024)}
+    with pytest.raises(SwapError) as caught:
+        v.create_key('btc','c'*64,'claim')
+    assert caught.value.code=='VAULT_LIMIT'
+    assert set(v.entries)=={'pad'}
+def test_load_refuses_only_past_sixteen_mib(tmp_path):
+    path=tmp_path/'big.json'
+    path.write_bytes(b'x'*(1_000_001))
+    path.chmod(0o600)
+    with pytest.raises(SwapError) as caught:
+        ForeignKeyVault(path,b'test-only-strong-passphrase')
+    assert caught.value.code!='VAULT_LIMIT'
+    path.write_bytes(b'x'*(16*1024*1024+1))
+    path.chmod(0o600)
+    with pytest.raises(SwapError) as caught:
+        ForeignKeyVault(path,b'test-only-strong-passphrase')
+    assert caught.value.code=='VAULT_LIMIT'

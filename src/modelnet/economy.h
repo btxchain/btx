@@ -10,6 +10,8 @@
 #include <univalue.h>
 
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -78,6 +80,31 @@ struct FundingObservation {
     bool unlocking_locally{false};
     int ciphertext_providers_observed{0};
 };
+
+/** Process-local observations obtained from btxd's wallet/chain join.
+ *  Every operation takes the private mutex and returns before any caller work.
+ *  Get returns a value snapshot: no iterator/reference or lock escapes. Never
+ *  call catalog, campaign, wallet, chain, feed, or IPC code while holding this
+ *  mutex. This cache is not remote authority and is not persisted. */
+class LocalChainFundingObservations {
+public:
+    std::optional<FundingObservation> Get(const std::string& release_id) const;
+    void Put(const std::string& release_id, const FundingObservation& observation);
+    void Erase(const std::string& release_id);
+    void Clear();
+
+private:
+    mutable std::mutex m_mutex;
+    std::map<std::string, FundingObservation> m_observations;
+};
+
+/** Whether btxd may update the helper's shared observation from its own local
+ *  ObserveReleaseFunding result. A restricted wallet view must neither replace
+ *  nor invalidate that shared state. Both positive and negative local results
+ *  are forwarded; unavailable funding stays unknown, never confirmed zero.
+ *  Call only for a locally constructed observation, not peer/helper input:
+ *  the funding_source string is a shape check, not authentication. */
+bool ShouldForwardLocalChainFundingObservation(const UniValue& observation, bool wallet_restricted);
 
 struct ModelEconomyEntry {
     int schema_version{ECONOMY_SCHEMA_VERSION};

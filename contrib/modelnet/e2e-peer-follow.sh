@@ -28,7 +28,7 @@ import socket
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()
 PY
 )"
-"$BIN" -modeldir="$DIR_A" -modelstorage=80MiB -modelbind="127.0.0.1:${PORT}" -modelhost \
+"$BIN" -pwcchain=regtest -modeldir="$DIR_A" -modelstorage=80MiB -modelbind="127.0.0.1:${PORT}" -modelhost \
   -modelrpcsocket="$DIR_A/modeld.sock" >"$DIR_A/modeld.log" 2>&1 &
 SEEDER_PID=$!
 python3 - "$DIR_A/modeld.sock" "$DIR_A/src" "$SEEDER_PID" "$ROOT/contrib/modelnet" <<'PY'
@@ -60,7 +60,7 @@ imp=rpc("importmodel",[str(src),{"pin":True}])
 if imp.get("seeded") is not True: raise SystemExit("seeder not demand-seeded")
 print("seeder imported", imp.get("uri"), flush=True)
 PY
-"$BIN" -modeldir="$DIR_B" -modelstorage=80MiB \
+"$BIN" -pwcchain=regtest -modeldir="$DIR_B" -modelstorage=80MiB \
   -modelpeer="127.0.0.1:${PORT}" -modelrpcsocket="$DIR_B/modeld.sock" >"$DIR_B/modeld.log" 2>&1 &
 FETCHER_PID=$!
 python3 - "$DIR_B/modeld.sock" "$FETCHER_PID" "$ROOT/contrib/modelnet" <<'PY'

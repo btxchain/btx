@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "after": {
-      "type": "integer",
+      "type": "string",
       "default": ""
     },
     "limit": {

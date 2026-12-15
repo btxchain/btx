@@ -64,6 +64,10 @@ class ModelCatalog {
     //! catalog.json was there but could not be opened or parsed when it was
     //! loaded; the catalog then refuses to save over it.
     bool m_unreadable{false};
+    //! Token of an import whose new artifact is installed and whose catalog
+    //! write named this token. Recovery keeps that artifact only when the
+    //! durable catalog still carries the same token.
+    std::string m_import_commit;
     PreservationPolicy m_policy;
     //! Running transfers per artifact. Several catalog entries can share one
     //! artifact, so more than one transfer can protect it at a time.
@@ -83,7 +87,7 @@ class ModelCatalog {
     void DropPieceTreeCache(const Digest48& artifact) const;
     void DropPieceTreeCache(const Digest48& artifact, uint32_t file_index) const;
 
-    bool EnforceQuotaLocked(uint64_t need_bytes, std::string& err);
+    bool EnforceQuotaLocked(uint64_t need_bytes, std::string& err, bool may_evict = true);
     bool PersistLocked(std::string& err);
     bool LoadLocked(std::string& err);
     void DemandSeedLocked(CatalogEntry& e);
@@ -96,11 +100,13 @@ public:
     void SetPolicy(PreservationPolicy p);
     PreservationPolicy Policy() const;
     bool ApplyDemandSeed(const Digest48& model_id, std::string& err);
-    bool EnforceQuota(uint64_t need_bytes, std::string& err);
+    bool EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict = true);
     /** Admit a verified download, crediting proof-verified pieces only while
-     *  its artifact is active and protected from quota eviction. */
+     *  its artifact is active and protected from quota eviction. With
+     *  may_evict false the download must fit the free quota: no other model
+     *  is removed for it. */
     bool EnforceDownloadQuota(const VerifiedManifest& manifest, std::string& err,
-                              const std::atomic<bool>* stop = nullptr);
+                              const std::atomic<bool>* stop = nullptr, bool may_evict = true);
     bool PinModel(const Digest48& model_id, bool on, std::string& err);
     /** True while this model's artifact is marked active (fetch or serve). */
     bool TransferActive(const Digest48& model_id) const;
@@ -108,6 +114,12 @@ public:
      *  it, its artifact directory. Refuses while the artifact is active and does
      *  not unpin or unseed on that refusal. */
     bool RemoveModel(const Digest48& model_id, Digest48& artifact_out, std::string& err);
+    /** Drop the entry a failed download created (InstallFromManifest said
+     *  so) when it is still FETCHING, not pinned, not in transfer and has no
+     *  piece on disk. The caller makes sure the download created it. Returns
+     *  true when it was dropped; false when there was nothing to drop or the
+     *  catalog could not be saved (err set, entry kept). */
+    bool ForgetEmptyFetch(const Digest48& model_id, std::string& err);
     void SetQuotaBytes(uint64_t bytes);
     void BeginTransfer(const Digest48& artifact);
     void EndTransfer(const Digest48& artifact);
@@ -116,6 +128,8 @@ public:
     uint64_t ReclaimableBytes() const;
 
     bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err);
+    /** Replay an interrupted import journal. The helper calls this. A second process must not. */
+    void RecoverImportJournal();
     bool Seed(const Digest48& model_id, bool on, std::string& err);
     bool List(UniValue& out) const;
     bool GetManifest(const Digest48& id, UniValue& out, std::string& err) const;
@@ -125,7 +139,9 @@ public:
     /** Mark FETCHING so getmodel will TryHydrateFromCloud. Does not rewrite identity. */
     bool MarkIncomplete(const Digest48& model_or_artifact, bool incomplete, std::string& err);
     bool NoteUsefulBytes(const Digest48& model_or_artifact, int64_t served_delta, int64_t received_delta, std::string& err);
-    bool InstallFromManifest(const UniValue& manifest, std::string& err, bool complete = true);
+    /** created, when given, is set to whether this call added a new entry. */
+    bool InstallFromManifest(const UniValue& manifest, std::string& err, bool complete = true,
+                             bool* created = nullptr);
     bool VerifyFileDigest(const Digest48& artifact, uint32_t file_index, const Digest48& expected, std::string& err);
     /**
      * Rebuild the original directory tree from verified pieces into dest.
@@ -144,6 +160,7 @@ public:
     std::vector<std::string> Peers() const;
     uint64_t QuotaBytes() const { return m_store.QuotaBytes(); }
     uint64_t UsedBytes() const { return m_store.UsedBytes(); }
+    uint64_t ReservedBytes() const { return m_store.ReservedBytes(); }
 };
 
 /** Sequential upload source bound to an imported file, never its external path.

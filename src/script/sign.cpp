@@ -1027,7 +1027,8 @@ bool ValidateP2MRSpendData(Span<const unsigned char> program, const P2MRSpendDat
 
 std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     const CScript& script_pubkey,
-    const SigningProvider& provider)
+    const SigningProvider& provider,
+    int64_t* sigop_cost)
 {
     std::vector<unsigned char> program;
     P2MRSpendData spenddata;
@@ -1035,6 +1036,7 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     if (!ValidateP2MRSpendData(program, spenddata)) return std::nullopt;
 
     std::optional<int64_t> maximum;
+    int64_t maximum_sigops{0};
     for (const auto& [script, controls] : spenddata.scripts) {
         P2MRLeafInfo info;
         if (!ExtractP2MRLeafInfo(script, info)) return std::nullopt;
@@ -1045,10 +1047,21 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
             P2MRWitness witness{*base_witness};
             witness.push_back(script);
             witness.push_back(control);
+            if (sigop_cost) {
+                // Count the leaf the way validation does. The leaf with the
+                // most sigops need not be the heaviest one, so keep a separate
+                // maximum rather than the sigops of the heaviest leaf.
+                CScriptWitness script_witness;
+                script_witness.stack = witness;
+                const int64_t sigops{static_cast<int64_t>(CountWitnessSigOps(
+                    CScript{}, script_pubkey, &script_witness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS))};
+                maximum_sigops = std::max(maximum_sigops, sigops);
+            }
             const int64_t weight{P2MRWitnessInputWeight(std::move(witness))};
             maximum = maximum ? std::max(*maximum, weight) : weight;
         }
     }
+    if (maximum && sigop_cost) *sigop_cost = maximum_sigops;
     return maximum;
 }
 

@@ -134,7 +134,7 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             with self.assertRaisesRegex(FileExistsError, "Output directory is not empty"):
                 self.module.ensure_empty_dir(bundle_dir)
 
-    def test_collect_sources_rejects_duplicate_flattened_names(self):
+    def test_find_source_assets_rejects_duplicate_flattened_names(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             source_a = root / "a"
@@ -143,13 +143,10 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             source_b.mkdir()
             (source_a / "duplicate.txt").write_text("one\n", encoding="utf-8")
             (source_b / "duplicate.txt").write_text("two\n", encoding="utf-8")
-            bundle_dir = root / "bundle"
-            bundle_dir.mkdir()
-
             with self.assertRaisesRegex(FileExistsError, "Duplicate asset name after flattening"):
-                self.module.collect_sources([str(source_a), str(source_b)], bundle_dir)
+                self.module.find_source_assets([str(source_a), str(source_b)])
 
-    def test_collect_sources_skips_checksum_artifacts(self):
+    def test_find_source_assets_skips_checksum_artifacts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
             source_dir = root / "source"
@@ -157,12 +154,8 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             (source_dir / "btx-29.2-x86_64-linux-gnu.tar.gz").write_bytes(b"archive")
             (source_dir / "SHA256SUMS").write_text("ignored\n", encoding="utf-8")
             (source_dir / "SHA256SUMS.part001").write_text("ignored\n", encoding="utf-8")
-            bundle_dir = root / "bundle"
-            bundle_dir.mkdir()
-
-            staged = self.module.collect_sources([str(source_dir)], bundle_dir)
-
-            self.assertEqual([path.name for _, path in staged], ["btx-29.2-x86_64-linux-gnu.tar.gz"])
+            assets = self.module.find_source_assets([str(source_dir)])
+            self.assertEqual([path.name for _, path in assets], ["btx-29.2-x86_64-linux-gnu.tar.gz"])
 
     def test_default_required_platforms_match_stable_production_matrix(self):
         self.assertEqual(
@@ -191,6 +184,33 @@ class ReleaseBundleManifestTest(unittest.TestCase):
                         str(source_dir),
                     ]
                 )
+
+    def test_retry_collection_after_missing_platform(self):
+        self._bypass_archive_gate()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            bundle = root / "bundle"
+            args = ["--output-dir", str(bundle), "--source", str(inputs), "--required-platform", "linux-x86_64"]
+            (inputs / "release-notes.txt").write_text("release notes")
+            with self.assertRaisesRegex(ValueError, "Missing required platform assets"):
+                self.module.main(args)
+            self.assertFalse(bundle.exists() and any(bundle.iterdir()))
+
+            archive = inputs / "btx-29.2-x86_64-linux-gnu.tar.gz"
+            archive.write_bytes(b"archive fixture")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main(args), 0)
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertTrue((bundle / "SHA256SUMS").is_file())
+            manifest = json.loads((bundle / "btx-release-manifest.json").read_text())
+            self.assertIn("linux-x86_64", manifest["platform_assets"])
+            sentinel = bundle / "operator.txt"
+            sentinel.write_text("keep")
+            with self.assertRaisesRegex(FileExistsError, "not empty"):
+                self.module.main(args)
+            self.assertEqual(sentinel.read_text(), "keep")
 
     def test_main_accepts_stable_matrix_and_includes_optional_platforms(self):
         self._bypass_archive_gate()
@@ -301,6 +321,40 @@ class ReleaseBundleManifestTest(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "Snapshot manifest SHA256 mismatch"):
                 self.module.validate_snapshot_inputs(snapshot, snapshot_manifest)
+
+    def test_retry_collection_after_snapshot_checksum_mismatch(self):
+        self._bypass_archive_gate()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-0.34.18-x86_64-linux-gnu.tar.gz"
+            archive.write_bytes(b"archive fixture")
+            snapshot = root / "utxo.dat"
+            snapshot.write_bytes(b"snapshot fixture")
+            manifest = root / "utxo.json"
+            manifest.write_text(json.dumps({"snapshot_sha256": "00" * 32}), encoding="utf-8")
+            bundle = root / "bundle"
+            args = [
+                "--output-dir", str(bundle),
+                "--source", str(archive),
+                "--required-platform", "linux-x86_64",
+                "--snapshot", str(snapshot),
+                "--snapshot-manifest", str(manifest),
+            ]
+
+            with self.assertRaisesRegex(ValueError, "Snapshot manifest SHA256 mismatch"):
+                self.module.main(args)
+            self.assertFalse(bundle.exists() and any(bundle.iterdir()))
+
+            digest = self.module.sha256_file(snapshot)
+            manifest.write_text(json.dumps({"snapshot_sha256": digest}), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main(args), 0)
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertEqual((bundle / "snapshot.dat").read_bytes(), snapshot.read_bytes())
+            self.assertEqual((bundle / "snapshot.manifest.json").read_bytes(), manifest.read_bytes())
+            checksums = (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+            self.assertIn(f"{digest}  snapshot.dat", checksums)
+            self.assertIn(f"{self.module.sha256_file(archive)}  {archive.name}", checksums)
 
     def test_validate_snapshot_inputs_rejects_conflicting_manifest_digests(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -566,6 +620,36 @@ class ReleaseBundleManifestTest(unittest.TestCase):
                         str(source_dir),
                     ]
                 )
+
+
+    def test_retry_collection_after_archive_gate_failure(self):
+        from verify_release_btxd_test import ZMQ_HELP, make_elf, write_tar
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-29.2-x86_64-linux-gnu.tar.gz"
+            bundle = root / "bundle"
+            args = [
+                "--output-dir", str(bundle), "--source", str(archive),
+                "--required-platform", "linux-x86_64",
+            ]
+            archive.write_bytes(b"not a tarball")
+            with self.assertRaisesRegex(Exception, "not a readable shippable archive|not a recognized archive"):
+                self.module.main(args)
+            self.assertFalse(bundle.exists() and any(bundle.iterdir()))
+
+            write_tar(archive, {
+                "btx-29.2/bin/btxd": make_elf(
+                    ["libzmq.so.5", "libc.so.6"],
+                    verneed={"libc.so.6": ["GLIBC_2.38"]},
+                    extra=ZMQ_HELP,
+                ),
+            })
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main(args), 0)
+            self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
+            self.assertTrue((bundle / "btx-release-manifest.json").is_file())
+            self.assertTrue((bundle / "SHA256SUMS").is_file())
 
 
 if __name__ == "__main__":

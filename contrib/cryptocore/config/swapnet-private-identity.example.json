@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "network": "0000000000000000000000000000000000000000000000000000000000000000",
+  "local_identity": "REPLACE_WITH_EXISTING_NATIVE_IDENTITY",
+  "key_ref": "enrolled-financial-identity-v1",
+  "algorithm": "ML-DSA-44",
+  "keys": [
+    {
+      "identity": "REPLACE_WITH_EXISTING_NATIVE_IDENTITY",
+      "algorithm": "ML-DSA-44",
+      "public_key_b64": "AA==",
+      "enrollment": {
+        "organization": "REPLACE_WITH_VERIFIED_ORGANIZATION",
+        "node": "REPLACE_WITH_EXISTING_NATIVE_IDENTITY",
+        "service": "swapnet-signature",
+        "endpoint": "private-financial-identity",
+        "application": "BTX-SWAPNET-SIG1",
+        "spki_sha384_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "credential_version": 1,
+        "revocation_epoch": 1,
+        "not_before": 0,
+        "not_after": 1,
+        "revoked": false
+      },
+      "enrollment_snapshot": "/var/lib/btx-policy/enrollment/financial-identities.json",
+      "enrollment_state_file": "/var/lib/btx-cryptocore/swapnet-state/REPLACE_WITH_EXISTING_NATIVE_IDENTITY.state",
+      "enrollment_authority_checkpoint": "/var/lib/btx-policy/enrollment/financial-identities.checkpoint",
+      "enrollment_authority_uid": 1001,
+      "archive_only": false,
+      "enrollment_proof_file": "/etc/btx/cryptocore/enrollment-proof-epoch-1.json",
+      "enrollment_proof_sha384": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "identity": "REPLACE_WITH_ENROLLED_COUNTERPART_IDENTITY",
+      "algorithm": "ML-DSA-44",
+      "public_key_b64": "AA==",
+      "enrollment": {
+        "organization": "REPLACE_WITH_VERIFIED_ORGANIZATION",
+        "node": "REPLACE_WITH_ENROLLED_COUNTERPART_IDENTITY",
+        "service": "swapnet-signature",
+        "endpoint": "private-financial-identity",
+        "application": "BTX-SWAPNET-SIG1",
+        "spki_sha384_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "credential_version": 1,
+        "revocation_epoch": 1,
+        "not_before": 0,
+        "not_after": 1,
+        "revoked": false
+      },
+      "enrollment_snapshot": "/var/lib/btx-policy/enrollment/financial-identities.json",
+      "enrollment_state_file": "/var/lib/btx-cryptocore/swapnet-state/REPLACE_WITH_ENROLLED_COUNTERPART_IDENTITY.state",
+      "enrollment_authority_checkpoint": "/var/lib/btx-policy/enrollment/financial-identities.checkpoint",
+      "enrollment_authority_uid": 1001,
+      "archive_only": false,
+      "enrollment_proof_file": "/etc/btx/cryptocore/enrollment-proof-epoch-1.json",
+      "enrollment_proof_sha384": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

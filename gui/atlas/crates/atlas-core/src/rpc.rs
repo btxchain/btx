@@ -57,7 +57,7 @@ impl Rpc {
             return Err(Error::new("REQUEST_SIZE", "RPC request exceeds budget"));
         }
         let path = match wallet {
-            Some(w) if !w.is_empty() => {
+            Some(w) => {
                 if w.len() > 512 || w.chars().any(char::is_control) {
                     return Err(Error::new("WALLET", "Invalid wallet name"));
                 }
@@ -119,6 +119,14 @@ impl Rpc {
         decode_response(&response, id)
     }
 }
+pub fn wallet_label(wallet: Option<&str>) -> String {
+    match wallet {
+        Some("") => "Unnamed wallet (empty name)".into(),
+        Some(name) => format!("{name:?}"),
+        None => "node / none".into(),
+    }
+}
+
 pub fn percent_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {

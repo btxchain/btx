@@ -1,9 +1,13 @@
 """Exercise the embedded Python startup policy with disposable state."""
+import errno
 import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from swapnet import embedded
+from swapnet import embedded, rpcclient
 from swapnet.errors import RPCConnectionRefused, RPCTransportTimeout, SwapError
 from swapnet.journal import Journal
 from swapnet.store import Store
@@ -30,11 +34,13 @@ def bitcoin_rpc(monkeypatch):
             if (method, params) == ('getblockchaininfo', ()):
                 if fault:
                     raise fault()
-                return {'chain': 'regtest'}
+                return {'chain': 'regtest', 'initialblockdownload': False}
             if (method, params) == ('getblockhash', (0,)):
                 return BITCOIN_GENESIS
             if (method, params) == ('listwallets', ()):
                 return wallets
+            if method == 'getwalletinfo' and not params:
+                return {'descriptors': True, 'private_keys_enabled': not self.url.endswith('/wallet/watch')}
             pytest.fail(f'Unexpected Bitcoin RPC during startup: {method}')
 
     def set_fault(error):
@@ -109,6 +115,57 @@ def test_discovery_timeout_is_reported_and_clears_on_restart(tmp_path, monkeypat
         host.close()
 
 
+@pytest.mark.parametrize('platform', ['linux', 'win32'])
+def test_unreadable_default_cookie_is_absent_not_a_startup_failure(tmp_path, monkeypatch, platform):
+    # A service account that cannot search its home (systemd ProtectHome=) gets
+    # EACCES from the default cookie probe. No Bitcoin policy is saved.
+    home = tmp_path / 'home'
+    roaming = tmp_path / 'roaming' / 'Bitcoin'
+    local = tmp_path / 'local' / 'Bitcoin'
+    monkeypatch.setenv('APPDATA', str(roaming.parent))
+    monkeypatch.setenv('LOCALAPPDATA', str(local.parent))
+    denied = []
+    is_file, exists = Path.is_file, Path.exists
+
+    def deny(path):
+        denied.append(path)
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('An unreadable cookie must not open a Bitcoin RPC client')
+
+    monkeypatch.setattr(Path, 'is_file', lambda self, *a, **k: deny(self) if self.name == '.cookie' else is_file(self, *a, **k))
+    monkeypatch.setattr(Path, 'exists', lambda self, *a, **k: deny(self) if self == roaming else exists(self, *a, **k))
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+    monkeypatch.setattr(rpcclient, 'LocalRPC', unexpected)
+    monkeypatch.setattr(embedded, 'LocalRPC', unexpected)
+    monkeypatch.setattr(embedded, 'sys', SimpleNamespace(platform=platform))
+    host = open_host(tmp_path)
+    try:
+        assert host.startup_errors == {}
+        assert len(host.drivers) == 1
+        if platform == 'win32':
+            assert denied == [roaming, local / 'regtest' / '.cookie']
+        else:
+            assert denied == [home / '.bitcoin' / 'regtest' / '.cookie']
+    finally:
+        host.close()
+
+
+def test_unresolvable_home_skips_discovery(tmp_path, monkeypatch):
+    def no_home(cls):
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', classmethod(no_home))
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: pytest.fail('Discovery needs a home directory'))
+    host = open_host(tmp_path)
+    try:
+        assert host.startup_errors == {}
+        assert len(host.drivers) == 1
+    finally:
+        host.close()
+
+
 def test_bad_wrapping_key_fails_startup_without_replacing_it(tmp_path, monkeypatch):
     monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: None)
     host = open_host(tmp_path)
@@ -125,5 +182,52 @@ def test_bad_wrapping_key_fails_startup_without_replacing_it(tmp_path, monkeypat
     try:
         assert host.startup_errors == {}
         assert key.read_bytes() == original
+    finally:
+        host.close()
+
+
+def test_explicit_bitcoin_setup_resolves_only_its_startup_warning(tmp_path, monkeypatch, bitcoin_rpc):
+    from swapnet import market_setup
+
+    factory, _, _, wallets = bitcoin_rpc
+    wallets.append('watch')
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: factory())
+    monkeypatch.setattr(market_setup, 'LocalRPC', factory)
+
+    # A separate saved EVM policy cannot load and must keep its diagnostic.
+    other = 'evm:' + '33' * 32 + ':31337:native'
+    directory = tmp_path / 'swapnet'
+    directory.mkdir(mode=0o700)
+    store = Store(directory / 'state.sqlite')
+    Journal(store).set_setting('asset_policies', {other: {'asset': other, 'rpc_url': RPC_URL}})
+    store.close()
+
+    def rpc(host, method, **params):
+        return json.loads(host.rpc('owner:cookie', True, '', method, json.dumps(params)))
+
+    def status(host):
+        monkeypatch.setattr(host, 'native', lambda method: [] if method == 'listwallets' else pytest.fail(method))
+        return rpc(host, 'getswapwalletinfo')['result']['startup_errors']
+
+    policy = {'wallet': 'funding wallet', 'watch_wallet': 'watch', 'rpc_url': RPC_URL, 'cookie_path': 'fixture'}
+    host = open_host(tmp_path)
+    try:
+        initial = {'bitcoin_auto': 'WALLET_SELECTION', other: 'ASSET_POLICY'}
+        assert status(host) == initial
+        refused = rpc(host, 'setupswapbitcoin', policy=dict(policy, wallet='missing'))
+        assert refused['error']['code'] == 'WALLET_SELECTION'
+        assert status(host) == initial
+        assert BTC not in host.journal.setting('asset_policies')
+        assert rpc(host, 'setupswapbitcoin', policy=policy) == {'result': {'asset': BTC, 'ready': True}}
+        assert status(host) == {other: 'ASSET_POLICY'}
+    finally:
+        host.close()
+
+    host = open_host(tmp_path)
+    try:
+        assert status(host) == {other: 'ASSET_POLICY'}
+        assert host.journal.setting('asset_policies')[BTC] == dict(policy, asset=BTC)
+        assert host.drivers[BTC].wallet.url.endswith('/wallet/funding%20wallet')
+        assert host.drivers[BTC].watch.url.endswith('/wallet/watch')
     finally:
         host.close()

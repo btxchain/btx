@@ -1,6 +1,30 @@
-# Liquidity controls and new native API
+# Liquidity controls
 
-New methods are added to the same authenticated `swapnet` RPC category. Every call takes the ordinary optional request object. Read scope is not owner scope; peer packets can never call these methods.
+For the native public market, start with the [market CLI guide](CLI_MARKET.md).
+From the matching BTX source checkout, run
+`python3 contrib/swapnet/tools/btx_market.py --regtest status` with `btx-cli`
+on your path to read a local regtest node's wallet, peer and verifier readiness.
+The native RPC is
+`getswapreadiness`. The [market RPC reference](RPC_MARKET.md) lists the request
+fields for `previewswap` and `confirmswap`. To inspect a stored preview, see
+[`getswaptradepreview`](RPC.md#getswaptradepreview).
+
+## Earlier liquidity API
+
+The table below describes the earlier liquidity implementation. Its onboarding,
+preview and confirmation method names differ from the native public market.
+Use the corresponding reference for the implementation you are operating.
+
+The bounded-retention/consumer integration candidate adds native
+`setswapmakerpolicy` and `getswapmakerpolicies` for fee-aware minimum size,
+inventory floor, and authenticated requester limits. See
+[native maker admission](NATIVE_MAKER_ADMISSION.md) for exact defaults,
+transactional accounting, and the finite consumer-pilot configuration.
+Target inventory and dynamic skew/spread remain specific to the earlier
+implementation; the native RPC rejects those fields and preserves signed
+firm-offer pricing. This resolves the admission subset of
+[issue #1277](https://github.com/btxchain/btx/issues/1277), not its optional
+dynamic pricing design.
 
 | Method | Scope | Purpose |
 |---|---|---|

@@ -765,8 +765,9 @@ uint256 CommitIntervalAirProof(
     const RCStage3CoupledBankStreamIntervalAirProof& proof)
 {
     std::vector<unsigned char> batch;
-    if (SerializeFri3AlgBatchProof(proof.batch, batch) !=
-            batch.size() ||
+    // Same unsequenced length read as ComputeDualV5AirProofCommitment.
+    const size_t written = SerializeFri3AlgBatchProof(proof.batch, batch);
+    if (written != batch.size() ||
         batch.empty() || proof.trace_commit.IsNull()) {
         return {};
     }
@@ -803,9 +804,10 @@ uint256 CommitLeafAirProof(
         return {};
     }
     std::vector<unsigned char> batch;
-    if (SerializeFri3BatchProof(
-            proof.quotient.batch, batch) != batch.size() ||
-        batch.empty()) {
+    // Same unsequenced length read as ComputeDualV5AirProofCommitment.
+    const size_t written = SerializeFri3BatchProof(
+        proof.quotient.batch, batch);
+    if (written != batch.size() || batch.empty()) {
         return {};
     }
     HashWriter hash;

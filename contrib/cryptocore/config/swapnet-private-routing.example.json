@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "network": "0000000000000000000000000000000000000000000000000000000000000000",
+  "local_identity": "REPLACE_WITH_EXISTING_NATIVE_IDENTITY",
+  "endpoints": [
+    {
+      "peer_id": 4503599627370497,
+      "identity": "REPLACE_WITH_ENROLLED_COUNTERPART_IDENTITY",
+      "manifest_file": "/etc/btx-cryptocore/swapnet-peer.json"
+    }
+  ],
+  "identity_manifest": "/etc/btx-cryptocore/swapnet-identity.json",
+  "settlement_policy": {
+    "mode": "NATIVE_ONLY",
+    "allowed_assets": []
+  }
+}

@@ -4324,9 +4324,12 @@ uint256 ComputeDualV5AirProofCommitment(
     const DualAlgAirProof& proof)
 {
     std::vector<unsigned char> envelope;
-    if (SerializeFri3AlgDualBatchProof(
-            proof.batch.repeated, envelope) != envelope.size() ||
-        envelope.empty()) {
+    // The two operands of != are unsequenced. Reading envelope.size()
+    // before serialize returns leaves MSVC comparing a positive length
+    // with 0 and treating a written envelope as empty.
+    const size_t written = SerializeFri3AlgDualBatchProof(
+        proof.batch.repeated, envelope);
+    if (written != envelope.size() || envelope.empty()) {
         return {};
     }
     HashWriter hash;

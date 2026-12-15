@@ -8,7 +8,10 @@ import sys
 import ipaddress
 import json
 import math
+import os
+import stat
 from collections import defaultdict
+from contextlib import contextmanager
 
 import asmap
 
@@ -65,6 +68,28 @@ def load_file(input_file):
     sys.exit(f"Input file '{input_file.name}' is neither a valid binary asmap file nor valid text input ({txt_error}).")
 
 
+@contextmanager
+def open_output(name, infile, mode):
+    if name == "-":
+        yield sys.stdout.buffer if mode == "wb" else sys.stdout
+        return
+
+    # Open first to compare the actual files before truncating an existing map.
+    def without_truncation(path, flags):
+        return os.open(path, flags & ~os.O_TRUNC, 0o666)
+
+    try:
+        with open(name, mode, opener=without_truncation) as output:
+            info = os.fstat(output.fileno())
+            if stat.S_ISREG(info.st_mode):
+                if os.path.samestat(info, os.fstat(infile.fileno())):
+                    sys.exit(f"Input and output refer to the same file: {name}")
+                output.truncate(0)
+            yield output
+    except OSError as err:
+        sys.exit(f"Output file '{name}' cannot be written to: {err.strerror}.")
+
+
 def save_binary(output_file, state, fill):
     contents = state.to_binary(fill=fill)
     try:
@@ -94,7 +119,7 @@ def main():
                                help="permit reassigning undefined network ranges arbitrarily to reduce size")
     parser_encode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_encode.add_argument('outfile', nargs='?', type=argparse.FileType('wb'), default=sys.stdout.buffer,
+    parser_encode.add_argument('outfile', nargs='?', default='-',
                                help="output binary asmap file; default is stdout")
 
     parser_decode = subparsers.add_parser("decode", help="convert asmap data to text format")
@@ -104,7 +129,7 @@ def main():
                                help="output strictly non-overall ping network ranges (increases output size)")
     parser_decode.add_argument('infile', nargs='?', type=argparse.FileType('rb'), default=sys.stdin.buffer,
                                help="input asmap file (text or binary); default is stdin")
-    parser_decode.add_argument('outfile', nargs='?', type=argparse.FileType('w'), default=sys.stdout,
+    parser_decode.add_argument('outfile', nargs='?', default='-',
                                help="output text file; default is stdout")
 
     parser_diff = subparsers.add_parser("diff", help="compute the difference between two asmap files")
@@ -132,10 +157,12 @@ def main():
         parser.print_help()
     elif args.subcommand == "encode":
         state = load_file(args.infile)
-        save_binary(args.outfile, state, fill=args.fill)
+        with open_output(args.outfile, args.infile, "wb") as output:
+            save_binary(output, state, fill=args.fill)
     elif args.subcommand == "decode":
         state = load_file(args.infile)
-        save_text(args.outfile, state, fill=args.fill, overlapping=args.overlapping)
+        with open_output(args.outfile, args.infile, "w") as output:
+            save_text(output, state, fill=args.fill, overlapping=args.overlapping)
     elif args.subcommand == "diff":
         state1 = load_file(args.infile1)
         state2 = load_file(args.infile2)

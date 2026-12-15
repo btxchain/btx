@@ -136,16 +136,16 @@ COMMON_ARGS=()
 if [[ -n "${DATADIR}" ]]; then
   COMMON_ARGS+=("-datadir=${DATADIR}")
 fi
-for rpc_arg in "${RPC_ARGS[@]}"; do
+for rpc_arg in ${RPC_ARGS[@]+"${RPC_ARGS[@]}"}; do
   COMMON_ARGS+=("${rpc_arg}")
 done
 
 node_cli() {
-  "${CLI}" "${COMMON_ARGS[@]}" "$@"
+  "${CLI}" ${COMMON_ARGS[@]+"${COMMON_ARGS[@]}"} "$@"
 }
 
 wallet_cli() {
-  "${CLI}" "${COMMON_ARGS[@]}" "-rpcwallet=${WALLET}" "$@"
+  "${CLI}" ${COMMON_ARGS[@]+"${COMMON_ARGS[@]}"} "-rpcwallet=${WALLET}" "$@"
 }
 
 json_pretty() {

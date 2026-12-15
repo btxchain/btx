@@ -15,6 +15,8 @@ The example commands below use `pkgin`.
 pkgin install git cmake pkg-config boost-headers libevent
 ```
 
+SwapNet is built into `btxd`, so configure also needs Python 3.11 or newer with its development headers and the `cryptography` module ([cmake/SwapNet.cmake](../cmake/SwapNet.cmake)).
+
 NetBSD currently ships with an older version of `gcc` than is needed to build. You should upgrade your `gcc` and then pass this new version to the configure script.
 
 For example, grab `gcc12`:
@@ -33,12 +35,12 @@ cmake -B build
 
 See [dependencies.md](dependencies.md) for a complete overview.
 
-### 2. Clone Bitcoin Repo
+### 2. Clone the BTX Repo
 
-Clone the Bitcoin Core repository to a directory. All build scripts and commands will run from this directory.
+Clone the BTX repository to a directory. All build scripts and commands will run from this directory.
 
 ```bash
-git clone https://github.com/bitcoin/bitcoin.git
+git clone https://github.com/btxchain/btx.git
 ```
 
 ### 3. Install Optional Dependencies

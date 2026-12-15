@@ -90,6 +90,10 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
     if s.role=='initiator' and a_ok and b_ok and not a.claimed and not b.claimed and not a.refunded and not b.refunded:
         try: policy.validate_deadlines(long,short,clock_a,clock_b,now)
         except SwapError: return 'wait_or_refund_without_revealing'
+        # A restart can leave IBD while hundreds of known headers are still
+        # being connected. Do not release the preimage on that view.
+        if clock_a.headers_behind > 2 or clock_b.headers_behind > 2:
+            return 'wait_or_refund_without_revealing'
         if s.secret_exposed: return 'rebroadcast_short_claim'
         require(s.recovery_ready,'RECOVERY_MISSING','Recovery must be durable before secret release')
         return 'persist_secret_exposure_then_claim_short_leg'

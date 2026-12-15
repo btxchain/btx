@@ -64,7 +64,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         required=True,
-        help="Fresh output directory where the final release bundle will be staged.",
+        help="Fresh output directory where the final release bundle will be staged. Relative to the caller.",
     )
     parser.add_argument(
         "--platform-spec",
@@ -110,6 +110,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--publish", action="store_true", help="Publish the bundle to GitHub Releases after staging and validation.")
     parser.add_argument("--prerelease", action="store_true", help="Mark the GitHub Release as a prerelease when publishing.")
     parser.add_argument("--draft", action="store_true", help="Keep the GitHub Release in draft state when publishing.")
+    parser.add_argument("--windows-python-runtime", type=Path,
+                        help="Prepared matching x64 embeddable Python and dependencies for the Windows archive.")
+    parser.add_argument("--windows-openmp-runtime", type=Path,
+                        help="Explicit redistributable x64 LLVM OpenMP runtime and licence for the Windows archive.")
     parser.add_argument("--smoke-platform", help="Optional platform id to smoke-install from the staged bundle with btx-agent-setup.py before publish.")
     parser.add_argument("--smoke-install-dir", help="Optional install directory used by the btx-agent-setup smoke install.")
     return parser.parse_args(argv)
@@ -200,6 +204,8 @@ def build_package_command(
     version: str,
     source_root: Path,
     spec: dict[str, Path | str],
+    windows_python_runtime: Path | None = None,
+    windows_openmp_runtime: Path | None = None,
 ) -> list[str]:
     command = [
         sys.executable,
@@ -219,6 +225,11 @@ def build_package_command(
     ]
     if "btx_util" in spec:
         command.extend(["--btx-util", str(spec["btx_util"])])
+    if spec["platform_id"] == "windows-x86_64":
+        if windows_python_runtime is not None:
+            command.extend(["--windows-python-runtime", str(windows_python_runtime.expanduser().resolve())])
+        if windows_openmp_runtime is not None:
+            command.extend(["--windows-openmp-runtime", str(windows_openmp_runtime.expanduser().resolve())])
     return command
 
 
@@ -247,11 +258,11 @@ def build_collect_command(
     if args.source_repository:
         command.extend(["--source-repository", args.source_repository])
     if args.snapshot:
-        command.extend(["--snapshot", args.snapshot])
+        command.extend(["--snapshot", str(Path(args.snapshot).expanduser().resolve())])
     if args.snapshot_manifest:
-        command.extend(["--snapshot-manifest", args.snapshot_manifest])
+        command.extend(["--snapshot-manifest", str(Path(args.snapshot_manifest).expanduser().resolve())])
     if args.checksum_signature:
-        command.extend(["--checksum-signature", args.checksum_signature])
+        command.extend(["--checksum-signature", str(Path(args.checksum_signature).expanduser().resolve())])
     if args.sign_with:
         command.extend(["--sign-with", args.sign_with])
     if args.gpg_passphrase_env:
@@ -259,7 +270,7 @@ def build_collect_command(
     for platform_id in platform_ids:
         command.extend(["--required-platform", platform_id])
     for extra_source in args.release_source:
-        command.extend(["--source", extra_source])
+        command.extend(["--source", str(Path(extra_source).expanduser().resolve())])
     return command
 
 
@@ -288,11 +299,11 @@ def build_publish_command(
     if args.release_name:
         command.extend(["--release-name", args.release_name])
     if args.body_file:
-        command.extend(["--body-file", args.body_file])
+        command.extend(["--body-file", str(Path(args.body_file).expanduser().resolve())])
     if args.token:
         command.extend(["--token", args.token])
     if args.token_file:
-        command.extend(["--token-file", args.token_file])
+        command.extend(["--token-file", str(Path(args.token_file).expanduser().resolve())])
     if args.prerelease:
         command.append("--prerelease")
     if args.draft:
@@ -336,6 +347,7 @@ def main(argv: list[str]) -> int:
     repo_root = Path(args.repo_root).resolve()
     source_root = Path(args.source_root).resolve() if args.source_root else repo_root
     bundle_dir = Path(args.bundle_dir).resolve()
+    args.bundle_dir = str(bundle_dir)
     platform_specs = resolve_platform_specs(list(args.platform_spec))
     platform_ids = [str(spec["platform_id"]) for spec in platform_specs]
 
@@ -352,6 +364,8 @@ def main(argv: list[str]) -> int:
                     version=derive_version_from_tag(args.tag),
                     source_root=source_root,
                     spec=spec,
+                    windows_python_runtime=args.windows_python_runtime,
+                    windows_openmp_runtime=args.windows_openmp_runtime,
                 ),
                 cwd=repo_root,
             )

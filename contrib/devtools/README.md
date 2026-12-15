@@ -120,24 +120,24 @@ options, as all its configuration is set at the top of the file. It runs many ti
 pypy3 contrib/devtools/headerssync-params.py
 ```
 
+gen-bitcoin-conf.sh
+===================
+
+Generate the full commented `share/examples/btx.conf` from the built daemon's
+`--help` output with `contrib/devtools/gen-bitcoin-conf.sh`. It uses the
+`build` directory by default. To select another build directory, run:
+
+```bash
+BUILDDIR="$PWD/my-build-dir" contrib/devtools/gen-bitcoin-conf.sh
+```
+
 gen-btx-node-conf.sh
 ====================
 
-Generates a btx.conf file in `share/examples/` by parsing the output from `btxd --help`. This script is run during the
-release process to include a btx.conf with the release binaries and can also be run by users to generate a file locally.
-When generating a file as part of the release process, make sure to commit the changes after running the script.
+Write an operator profile to stdout with `gen-btx-node-conf.sh`:
 
-For node operators, `gen-btx-node-conf.sh` also supports profile-based config generation:
 - `./contrib/devtools/gen-btx-node-conf.sh fast` — newcomer/miner-first mode (prune=4096)
 - `./contrib/devtools/gen-btx-node-conf.sh archival` — canonical/seed operators (prune=0)
-
-This script assumes a build directory named `build` as suggested by example build documentation.
-To use it with a different build directory, set `BUILDDIR`.
-For example:
-
-```bash
-BUILDDIR=$PWD/my-build-dir contrib/devtools/gen-btx-node-conf.sh
-```
 
 build-btx-windows.ps1
 =====================

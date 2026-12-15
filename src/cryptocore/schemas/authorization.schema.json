@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:authorization:1",
+  "title": "BTX finite custody authorization",
+  "description": "Authorizer signature; purpose-separated credential. Two distinct approvers by default. Amount fields are finite atom budgets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signer_key_id",
+    "algorithm",
+    "signature_b64"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "authorization_id",
+        "organization_id",
+        "actor_id",
+        "network_id",
+        "credential_epoch",
+        "not_before_ms",
+        "expires_at_ms",
+        "allowed_actions",
+        "allowed_destinations",
+        "allowed_terms_ids",
+        "allowed_routes",
+        "allowed_approvers",
+        "per_operation_limit_atoms",
+        "total_principal_limit_atoms",
+        "total_fee_limit_atoms",
+        "outstanding_exposure_limit_atoms",
+        "max_concurrent_reservations",
+        "profile_id",
+        "allowed_signing_key_ids"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "authorization_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "organization_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "network_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "credential_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "not_before_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "allowed_actions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "SIGN_NATIVE",
+              "RECOVER_NATIVE"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "allowed_destinations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "allowed_terms_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "allowed_routes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "BTX_NATIVE",
+              "BITCOIN",
+              "LITECOIN",
+              "ETHEREUM",
+              "BANK_RAIL",
+              "BROWSER_WEBPKI",
+              "EXTERNAL_IDP"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 7,
+          "uniqueItems": true
+        },
+        "allowed_approvers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        },
+        "per_operation_limit_atoms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,15})$",
+          "description": "Canonical integer atoms; runtime additionally enforces <= 2100000000000000."
+        },
+        "total_principal_limit_atoms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,15})$",
+          "description": "Canonical integer atoms; runtime additionally enforces <= 2100000000000000."
+        },
+        "total_fee_limit_atoms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,15})$",
+          "description": "Canonical integer atoms; runtime additionally enforces <= 2100000000000000."
+        },
+        "outstanding_exposure_limit_atoms": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,15})$",
+          "description": "Canonical integer atoms; runtime additionally enforces <= 2100000000000000."
+        },
+        "max_concurrent_reservations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "profile_id": {
+          "enum": [
+            "PUBLIC",
+            "BTX-PQ1-FIPS-V1",
+            "BTX-PQ1-HIGH-V1"
+          ]
+        },
+        "allowed_signing_key_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+          },
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true
+        }
+      }
+    },
+    "signer_key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "algorithm": {
+      "enum": [
+        "ML-DSA-44",
+        "ML-DSA-87",
+        "SLH-DSA-SHAKE-128s"
+      ]
+    },
+    "signature_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 87384,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    }
+  }
+}

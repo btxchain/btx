@@ -117,6 +117,7 @@ def create_fake_tools(root):
           printf '%s\\n' "$$" > "$datadir/pid"
           # Every pid this release ran as, so a test can check that none of them outlives a rollback.
           printf '%s\\n' "$$" >> "$datadir/source-btxd.pids"
+          if [ "${BTX_TEST_EXIT_ON_START:-0}" = "1" ]; then exit 42; fi
           # Healthy = leave a readiness marker. Unhealthy = stay alive (so the basic liveness check
           # passes) but never become ready, so the RPC health probe fails and triggers rollback.
           if [ "${BTX_TEST_RESTART_UNHEALTHY:-0}" != "1" ]; then
@@ -551,6 +552,36 @@ def test_healthy_restart_passes_health_probe():
             _kill_datadir_daemon(scenario.target_datadir)
 
 
+def test_initially_stopped_node():
+    for name, requested, exits in (("cold-start-exit", True, True),
+                                   ("cold-start", True, False),
+                                   ("leave-stopped", False, False)):
+        with Scenario(name, {"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                             "BTX_TEST_PGREP_PID": "", "BTX_START_IF_STOPPED": str(int(requested)),
+                             "BTX_TEST_EXIT_ON_START": str(int(exits))}) as scenario:
+            stop_process(scenario.target)
+            (scenario.target_datadir / "pid").unlink()
+            try:
+                result = scenario.run_installer()
+                status = [json.loads(line) for line in
+                          (scenario.tmp / "install" / "status.jsonl").read_text().splitlines()]
+                events = [(event["stage"], event["state"]) for event in status]
+                launched = (scenario.target_datadir / "source-btxd.pids").exists()
+                if launched != requested:
+                    raise AssertionError(f"{name}: launched={launched}, expected {requested}")
+                if exits:
+                    assert_failure(result)
+                    if ("health-probe", "failed") not in events or ("complete", "ok") in events:
+                        raise AssertionError(f"{name}: {events}")
+                else:
+                    assert_success(result)
+                    if ("complete", "ok") not in events or (("health-probe", "healthy") in events) != requested:
+                        raise AssertionError(f"{name}: {events}")
+            finally:
+                if (scenario.target_datadir / "node.ready").exists():
+                    _kill_datadir_daemon(scenario.target_datadir)
+
+
 def test_unhealthy_restart_triggers_rollback_path():
     # New binary stays up but never becomes RPC-healthy -> probe fails. With no previous release to
     # roll back to, the installer must abort (non-zero) with a health-probe message rather than
@@ -617,6 +648,213 @@ def test_rollback_stops_the_release_that_failed_its_probe():
                         pass
 
 
+def _status_events(path):
+    return [(event["stage"], event["state"]) for event in
+            map(json.loads, path.read_text(encoding="utf8").splitlines())]
+
+
+def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True, intermediate=False):
+    with Scenario("running-release") as scenario:
+        install = scenario.tmp / "install"
+        current = install / "current"
+        status = install / "status.jsonl"
+        datadir = scenario.target_datadir
+        pid_file = datadir / "pid"
+        requested_pids = datadir / "source-btxd.pids"
+        previous_pids = datadir / "previous-btxd.pids"
+        stop_process(scenario.target)
+        pid_file.unlink()
+
+        # Stage through the normal installer with no node running, then simulate a service
+        # manager starting the executable from its pinned release path.
+        scenario.extra_env.update({"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                                   "BTX_TEST_PGREP_PID": ""})
+        assert_success(scenario.run_installer())
+        requested = current.resolve()
+        running = requested
+        if not already_current or same_commit_copy:
+            running = (install / "releases" / "previous-release").resolve()
+            (running / "bin").mkdir(parents=True)
+            previous_daemon = PREBUILT_BTXD.replace(
+                ': > "$datadir/node.ready"',
+                'printf "%s\\n" "$$" >> "$datadir/previous-btxd.pids"; : > "$datadir/node.ready"',
+            )
+            write_executable(running / "bin" / "btxd", previous_daemon)
+            write_executable(running / "bin" / "btx-cli", PREBUILT_BTXCLI)
+            (running / "manifest.json").write_text(
+                json.dumps({"git_commit": scenario.commit if same_commit_copy else "a" * 40}),
+                encoding="utf8",
+            )
+
+        if intermediate:
+            staged = install / "releases" / "staged-intermediate"
+            shutil.copytree(running, staged)
+            staged_daemon = previous_daemon.replace("previous-btxd.pids", "intermediate-btxd.pids")
+            write_executable(staged / "bin" / "btxd", staged_daemon)
+            (staged / "manifest.json").write_text(json.dumps({"git_commit": "b" * 40}), encoding="utf8")
+            current.unlink()
+            current.symlink_to(staged)
+
+        scenario.target = subprocess.Popen([str(running / "bin" / "btxd"), f"-datadir={datadir}"])
+        try:
+            deadline = time.monotonic() + 5
+            while not (datadir / "node.ready").exists():
+                assert scenario.target.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            assert int(pid_file.read_text(encoding="utf8")) == scenario.target.pid
+            status.unlink()
+            scenario.extra_env.update({
+                "BTX_AUTOUPDATE": "1",
+                "BTX_AUTOUPDATE_PID": str(scenario.target.pid),
+                "BTX_AUTOUPDATE_BIN_DIR": str(running / "bin"),
+                "BTX_AUTO_RESTART": str(int(restart)),
+                "BTX_TEST_RESTART_UNHEALTHY": str(int(unhealthy)),
+                "BTX_HEALTH_TIMEOUT_SECONDS": "2",
+            })
+            result = scenario.run_installer()
+            events = _status_events(status)
+            assert scenario.distractor.poll() is None
+            if already_current:
+                assert_success(result)
+                assert ("complete", "already-current") in events
+                assert ("stop-node", "begin") not in events
+                assert scenario.target.poll() is None
+            elif not restart:
+                assert_success(result)
+                assert ("complete", "already-current") not in events, events
+                assert ("stop-node", "begin") not in events, "restart-disabled updater stopped the running daemon"
+                assert ("restart", "pending") in events
+                assert "running node still needs a restart" in result.stdout
+                if intermediate:
+                    assert current.resolve() == staged.resolve()
+                assert scenario.target.poll() is None
+            elif unhealthy:
+                assert ("rollback", "begin") in events, events
+                assert_failure(result)
+                assert current.resolve() == running, f"rollback started {current.resolve().name}, expected {running.name}"
+                failed_pid = int(requested_pids.read_text(encoding="utf8").strip())
+                assert not _pid_alive(failed_pid)
+            else:
+                assert_success(result)
+                assert ("health-probe", "healthy") in events, events
+                assert ("complete", "ok") in events
+                assert current.resolve() == requested
+
+            active_pid = int(pid_file.read_text(encoding="utf8"))
+            if restart and not already_current:
+                scenario.target.wait(timeout=5)
+                assert active_pid != scenario.target.pid and _pid_alive(active_pid)
+                expected = previous_pids if unhealthy else requested_pids
+                assert int(expected.read_text(encoding="utf8").splitlines()[-1]) == active_pid
+            else:
+                assert active_pid == scenario.target.pid
+        finally:
+            _kill_datadir_daemon(datadir)
+
+
+def test_already_current_running_release_does_not_restart():
+    _check_running_release(already_current=True)
+
+
+def test_already_current_running_release_in_another_tree_does_not_restart():
+    _check_running_release(already_current=True, same_commit_copy=True)
+
+
+def test_already_installed_release_replaces_the_old_running_daemon():
+    _check_running_release()
+
+
+def test_already_installed_release_rolls_back_to_the_old_running_daemon():
+    _check_running_release(unhealthy=True)
+
+
+def test_already_installed_release_reports_pending_restart_when_disabled():
+    _check_running_release(restart=False)
+
+
+def test_three_version_rollback_recovers_the_running_daemon():
+    _check_running_release(intermediate=True, unhealthy=True)
+
+
+def test_three_version_healthy_upgrade_activates_the_new_daemon():
+    _check_running_release(intermediate=True)
+
+
+def test_three_version_upgrade_can_stage_without_restarting():
+    _check_running_release(intermediate=True, restart=False)
+
+
+def test_rolled_back_version_is_not_retried_on_every_check():
+    # After a rollback the previous release runs again, and its btxd launches the installer again
+    # on its next check for the same manifest. Inside the backoff that run must not stop the node.
+    with Scenario("rollback-backoff", {"BTX_AUTO_RESTART": "1", "BTX_TEST_RESTART_UNHEALTHY": "1",
+                                       "BTX_HEALTH_TIMEOUT_SECONDS": "2"}) as scenario:
+        install = scenario.tmp / "install"
+        previous = install / "releases" / "old"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd", PREBUILT_BTXD)
+        write_executable(previous / "bin" / "btx-cli", PREBUILT_BTXCLI)
+        (previous / "manifest.json").write_text('{"git_commit": "old"}', encoding="utf8")
+        current = install / "current"
+        current.symlink_to(previous)
+        record = install / "update-backoff.json"
+        status = install / "status.jsonl"
+        node_pid = scenario.target_datadir / "pid"
+        failed_pids = scenario.target_datadir / "source-btxd.pids"
+
+        def read_record():
+            if not record.exists():
+                raise AssertionError("the rollback left no update-backoff record")
+            return json.loads(record.read_text(encoding="utf8"))
+
+        def relaunch_from_running_node(env):
+            # The node that runs now launches the installer for the same manifest.
+            scenario.extra_env.update(env)
+            scenario.extra_env["BTX_AUTOUPDATE_PID"] = node_pid.read_text(encoding="utf8").strip()
+            status.unlink(missing_ok=True)
+            return scenario.run_installer()
+
+        try:
+            result = scenario.run_installer()
+            assert_failure(result)
+            if "rolled back to the previous release" not in result.stdout + result.stderr:
+                raise AssertionError(f"expected a rollback:\n{result.stdout}\n{result.stderr}")
+            got = read_record()
+            if (got.get("version"), got.get("commit"), got.get("count")) != ("99.0.0", scenario.commit, 1):
+                raise AssertionError(f"unexpected update-backoff record: {got!r}")
+
+            # Same manifest, inside the backoff: skipped before the stop stage.
+            old_pid = int(node_pid.read_text(encoding="utf8").strip())
+            result = relaunch_from_running_node({})
+            assert_success(result)
+            events = _status_events(status)
+            if ("update-backoff", "skipped") not in events or ("stop-node", "begin") in events:
+                raise AssertionError(f"the rolled-back version was retried at once: {events}")
+            if not _pid_alive(old_pid) or current.resolve() != previous.resolve():
+                raise AssertionError("the skipped run touched the running node or the active release")
+
+            # After the backoff the next run tries again, and a second rollback makes the count 2.
+            result = relaunch_from_running_node({"BTX_UPDATE_BACKOFF_SECONDS": "0"})
+            assert_failure(result)
+            if ("stop-node", "begin") not in _status_events(status) or read_record().get("count") != 2:
+                raise AssertionError(f"expected a second attempt and rollback: {read_record()!r}")
+
+            # A manual run clears the record and installs the release.
+            result = relaunch_from_running_node({"BTX_AUTOUPDATE": "0", "BTX_UPDATE_BACKOFF_SECONDS": "3600",
+                                                 "BTX_TEST_RESTART_UNHEALTHY": "0"})
+            assert_success(result)
+            if record.exists() or current.resolve() == previous.resolve():
+                raise AssertionError("a manual run did not clear the record and install the release")
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+            if failed_pids.exists():
+                for pid in map(int, failed_pids.read_text(encoding="utf8").split()):
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+
+
 def test_failed_activation_restarts_previous_release():
     with Scenario("activation-swap", {"BTX_AUTO_RESTART": "1"}) as scenario:
         install = scenario.tmp / "install"
@@ -670,6 +908,8 @@ def test_failed_activation_restarts_previous_release():
                 raise AssertionError("failed swap left a temporary current link")
 
             scenario.extra_env["BTX_AUTOUPDATE_PID"] = (scenario.target_datadir / "pid").read_text().strip()
+            # The failed activation was a rollback; retry as if its backoff had passed.
+            scenario.extra_env["BTX_UPDATE_BACKOFF_SECONDS"] = "0"
             assert_success(scenario.run_installer())
             if current.resolve() == previous.resolve():
                 raise AssertionError("healthy retry did not activate the new release")
@@ -801,6 +1041,78 @@ def test_prebuilt_binary_is_used_without_source_build():
                 raise AssertionError("prebuilt node never reported healthy")
         finally:
             _kill_datadir_daemon(scenario.target_datadir)
+
+
+def configure_runtime_only_path(scenario):
+    """Allow runtime utilities and fixture verifiers, with no CMake or compiler."""
+    runtime_path = scenario.tmp / "runtime-only"
+    runtime_path.mkdir()
+    for utility in (
+        "awk", "bash", "basename", "cat", "cp", "curl", "date", "dirname", "git", "grep", "head", "ldd", "ls",
+        "gzip", "mkdir", "mktemp", "mv", "nohup", "ps", "readlink", "rm", "sed", "sha256sum", "shasum", "sleep", "tar", "tr",
+    ):
+        executable = shutil.which(utility)
+        if executable:
+            (runtime_path / utility).symlink_to(executable)
+    (runtime_path / "python3").symlink_to(sys.executable)
+    for utility in ("nvidia-smi", "openssl", "pgrep", "uname"):
+        (runtime_path / utility).symlink_to(scenario.tools / utility)
+    scenario.extra_env["PATH"] = str(runtime_path)
+    scenario.extra_env["BTX_MIN_FREE_GB"] = "0"
+
+
+def test_prebuilt_installs_without_source_build_tools():
+    with Scenario("prebuilt-runtime-only", {"BTX_AUTO_RESTART": "1"}) as scenario:
+        try:
+            key = _add_prebuilt_to_manifest(scenario)
+            configure_runtime_only_path(scenario)
+            result = scenario.run_installer()
+            assert_success(result)
+
+            manifest = json.loads((scenario.tmp / "install" / "current" / "manifest.json").read_text(encoding="utf8"))
+            assert manifest["source"] == "prebuilt"
+            assert manifest["platform"] == key
+            assert manifest["git_commit"] == scenario.commit
+            assert scenario.target.wait(timeout=5) == 0
+            assert scenario.distractor.poll() is None
+            assert (scenario.target_datadir / "node.ready").is_file()
+            status = (scenario.tmp / "install" / "status.jsonl").read_text(encoding="utf8")
+            assert '"stage": "health-probe", "state": "healthy"' in status
+            actions = scenario.action_log.read_text(encoding="utf8")
+            assert "cmake" not in actions
+            assert actions.count("openssl ") == 2
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+
+
+def test_runtime_only_host_preserves_running_release_on_failed_prebuilt():
+    with Scenario("runtime-only-prebuilt-refusal") as scenario:
+        key = _add_prebuilt_to_manifest(scenario)
+        config = scenario.origin / "version.txt"
+        manifest = json.loads(config.read_text(encoding="utf8"))
+        manifest["prebuilt"][key]["sha256"] = "0" * 64
+        config.write_text(json.dumps(manifest), encoding="utf8")
+        configure_runtime_only_path(scenario)
+        install_root = scenario.tmp / "install"
+        previous = install_root / "releases" / "previous"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd", PREBUILT_BTXD)
+        write_executable(previous / "bin" / "btx-cli", PREBUILT_BTXCLI)
+        previous_manifest = previous / "manifest.json"
+        previous_manifest.write_text('{"git_commit": "previous"}', encoding="utf8")
+        (install_root / "current").symlink_to(previous, target_is_directory=True)
+        result = scenario.run_installer()
+        assert_failure(result)
+        output = result.stdout + result.stderr
+        assert "prebuilt sha256 mismatch" in output, output
+        assert "missing required command: cmake" in output, output
+        assert (scenario.tmp / "install" / "current").resolve() == previous.resolve()
+        assert scenario.target.poll() is None
+        assert scenario.distractor.poll() is None
+        assert not (scenario.target_datadir / "stop.called").exists()
+        actions = scenario.action_log.read_text(encoding="utf8")
+        assert actions.count("openssl ") == 1
+        assert "cmake" not in actions
 
 
 def test_cuda13_prebuilt_is_preferred_over_generic_linux():
@@ -1108,11 +1420,23 @@ def main():
         test_binary_verification_failure_does_not_stop_target,
         test_manual_mode_refuses_ambiguous_processes,
         test_healthy_restart_passes_health_probe,
+        test_initially_stopped_node,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
+        test_already_current_running_release_does_not_restart,
+        test_already_current_running_release_in_another_tree_does_not_restart,
+        test_already_installed_release_replaces_the_old_running_daemon,
+        test_already_installed_release_rolls_back_to_the_old_running_daemon,
+        test_already_installed_release_reports_pending_restart_when_disabled,
+        test_three_version_rollback_recovers_the_running_daemon,
+        test_three_version_healthy_upgrade_activates_the_new_daemon,
+        test_three_version_upgrade_can_stage_without_restarting,
+        test_rolled_back_version_is_not_retried_on_every_check,
         test_failed_activation_restarts_previous_release,
         test_unusable_previous_release_leaves_running_node_untouched,
         test_prebuilt_binary_is_used_without_source_build,
+        test_prebuilt_installs_without_source_build_tools,
+        test_runtime_only_host_preserves_running_release_on_failed_prebuilt,
         test_cuda13_prebuilt_is_preferred_over_generic_linux,
         test_cuda12_prebuilt_is_preferred_over_generic_linux,
         test_prebuilt_falls_back_to_source_when_disabled,

@@ -144,7 +144,7 @@
                     "buy": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -160,7 +160,7 @@
                     "sell": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -189,7 +189,7 @@
                     "buy": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -205,7 +205,7 @@
                     "sell": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -261,7 +261,7 @@
                     "buy": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -277,7 +277,7 @@
                     "sell": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -306,7 +306,7 @@
                     "buy": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -322,7 +322,7 @@
                     "sell": {
                       "anyOf": [
                         {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         {
@@ -372,7 +372,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "buy_asset": {
-                      "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                      "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                       "type": "string"
                     },
                     "nonce": {
@@ -380,7 +380,7 @@
                       "type": "string"
                     },
                     "sell_asset": {
-                      "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                      "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                       "type": "string"
                     },
                     "sell_atoms": {
@@ -407,7 +407,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "buy_asset": {
-                      "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                      "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                       "type": "string"
                     },
                     "nonce": {
@@ -415,7 +415,7 @@
                       "type": "string"
                     },
                     "sell_asset": {
-                      "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                      "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                       "type": "string"
                     },
                     "sell_atoms": {
@@ -975,7 +975,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "asset": {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         "expires_at": {
@@ -1039,7 +1039,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "asset": {
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$",
                           "type": "string"
                         },
                         "expires_at": {
@@ -1751,11 +1751,11 @@
                       "properties": {
                         "sell_asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "buy_asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "numerator": {
                           "type": "string",
@@ -1838,11 +1838,11 @@
                       "properties": {
                         "sell_asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "buy_asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "numerator": {
                           "type": "string",
@@ -2060,7 +2060,7 @@
                       "properties": {
                         "asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "rpc_url": {
                           "type": "string",
@@ -2095,7 +2095,7 @@
                           "type": "object",
                           "properties": {
                             "kind": {"type": "string"},
-                            "transaction_id": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+                            "transaction_id": {"type": "string", "pattern": "^(0x)?[0-9a-f]{64}$"},
                             "creation_hash": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
                             "factory": {"type": "string"},
                             "factory_runtime_hash": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
@@ -2132,7 +2132,7 @@
                       "properties": {
                         "asset": {
                           "type": "string",
-                          "pattern": "^(btx|btc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
+                          "pattern": "^(btx|btc|ltc|evm):[0-9a-f]{64}:(0|[1-9][0-9]*):(native|0x[0-9a-f]{40})$"
                         },
                         "rpc_url": {
                           "type": "string",
@@ -2167,7 +2167,7 @@
                           "type": "object",
                           "properties": {
                             "kind": {"type": "string"},
-                            "transaction_id": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+                            "transaction_id": {"type": "string", "pattern": "^(0x)?[0-9a-f]{64}$"},
                             "creation_hash": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
                             "factory": {"type": "string"},
                             "factory_runtime_hash": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},

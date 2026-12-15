@@ -193,7 +193,7 @@ echo "-- configuring ($BUILD)"
 # -- force BUILD_UTIL=ON so the harness is always built.
 cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF \
       -DENABLE_WALLET=ON -DWITH_SQLITE=ON -DBUILD_TESTS=OFF -DBUILD_UTIL=ON \
-      "${CMAKE_FLAGS[@]}" >/dev/null || { echo "CONFIGURE FAILED"; exit 2; }
+      ${CMAKE_FLAGS[@]+"${CMAKE_FLAGS[@]}"} >/dev/null || { echo "CONFIGURE FAILED"; exit 2; }
 
 if [ "$RC_MODE" -eq 1 ]; then
   echo "-- building matmul-v4-rc-harness"

@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+#ifndef WIN32
+#include <unistd.h>
+#endif
+
 BOOST_FIXTURE_TEST_SUITE(fs_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(fsbridge_pathtostring)
@@ -202,5 +206,86 @@ BOOST_AUTO_TEST_CASE(create_directories)
     fs::remove(dir);
 }
 #endif // __MINGW64__
+
+#ifndef WIN32
+BOOST_AUTO_TEST_CASE(trusted_executable_path)
+{
+    const fs::path root{fs::canonical(m_args.GetDataDirBase())};
+    const fs::path dir{root / "handler"};
+    const fs::perms rwxr_xr_x{fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                              fs::perms::others_read | fs::perms::others_exec};
+    fs::create_directories(dir);
+    fs::permissions(dir, rwxr_xr_x);
+    const fs::path script{dir / "install-os-handler.sh"};
+    std::ofstream{script} << "#!/bin/sh\n";
+    fs::permissions(script, rwxr_xr_x);
+    if (!TrustedExecutablePath(script)) {
+        // A test directory below a foreign or world-writable, non-sticky directory.
+        BOOST_TEST_MESSAGE("skipped: the test directory itself is not trusted");
+        return;
+    }
+
+    BOOST_CHECK(TrustedExecutablePath(script) == script);
+    // Group write is allowed: most distributions give each user a private group.
+    fs::permissions(script, fs::perms::group_write, fs::perm_options::add);
+    BOOST_CHECK(TrustedExecutablePath(script) == script);
+
+    // A symlink is resolved, and the target is what gets checked and returned.
+    const fs::path link{root / "link.sh"};
+    fs::create_symlink(script, link);
+    BOOST_CHECK(TrustedExecutablePath(link) == script);
+
+    BOOST_CHECK(!TrustedExecutablePath(dir / "missing.sh"));
+    BOOST_CHECK(!TrustedExecutablePath(dir));
+
+    // A second hard link could give a root-owned program the expected name.
+    const fs::path hard{dir / "hard.sh"};
+    fs::create_hard_link(script, hard);
+    BOOST_CHECK(!TrustedExecutablePath(script));
+    BOOST_CHECK(!TrustedExecutablePath(hard));
+    fs::remove(hard);
+    BOOST_CHECK(TrustedExecutablePath(script) == script);
+
+    // A file other users may write is refused, also through the symlink.
+    fs::permissions(script, fs::perms::others_write, fs::perm_options::add);
+    BOOST_CHECK(!TrustedExecutablePath(script));
+    BOOST_CHECK(!TrustedExecutablePath(link));
+    fs::permissions(script, fs::perms::others_write, fs::perm_options::remove);
+
+    // A directory other users may write lets them replace the file, unless it is sticky.
+    fs::permissions(dir, fs::perms::others_write, fs::perm_options::add);
+    BOOST_CHECK(!TrustedExecutablePath(script));
+    fs::permissions(dir, fs::perms::sticky_bit, fs::perm_options::add);
+    BOOST_CHECK(TrustedExecutablePath(script) == script);
+    fs::permissions(dir, fs::perms::others_write | fs::perms::sticky_bit, fs::perm_options::remove);
+
+    // The same holds for every directory further up.
+    fs::permissions(root, fs::perms::others_write, fs::perm_options::add);
+    BOOST_CHECK(!TrustedExecutablePath(script));
+    fs::permissions(root, fs::perms::others_write, fs::perm_options::remove);
+    BOOST_CHECK(TrustedExecutablePath(script) == script);
+
+    // Seen as another user, our file is refused, while a root-owned one is accepted.
+    if (geteuid() != 0) {
+        const uint32_t other{static_cast<uint32_t>(geteuid()) + 1};
+        BOOST_CHECK(!TrustedExecutablePath(script, other));
+        BOOST_CHECK(!TrustedExecutablePath(link, other));
+        const fs::path sh{"/bin/sh"};
+        if (fs::exists(sh)) {
+            BOOST_CHECK(TrustedExecutablePath(sh, other).has_value());
+            // A link another user made must not lend its name to a root-owned program.
+            const fs::path link_to_sh{root / "sh-link"};
+            fs::create_symlink(sh, link_to_sh);
+            BOOST_CHECK(TrustedExecutablePath(link_to_sh).has_value());
+            BOOST_CHECK(!TrustedExecutablePath(link_to_sh, other));
+            // The same for a link to a directory in the middle of the path.
+            const fs::path mid{root / "mid"};
+            fs::create_directory_symlink(sh.parent_path(), mid);
+            BOOST_CHECK(TrustedExecutablePath(mid / "sh").has_value());
+            BOOST_CHECK(!TrustedExecutablePath(mid / "sh", other));
+        }
+    }
+}
+#endif // WIN32
 
 BOOST_AUTO_TEST_SUITE_END()

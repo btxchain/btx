@@ -70,7 +70,147 @@ modelnet::CatalogEntry ImportSized(modelnet::ModelCatalog& cat, const std::strin
     return imported;
 }
 
+struct UploadPolicyRestore {
+    modelnet::ModelUploadState before{modelnet::GetModelUploadState()};
+    UploadPolicyRestore()
+    {
+        BOOST_REQUIRE_EQUAL(before.active, 0);
+        modelnet::SetModelUploadPolicy(1, 1);
+    }
+    ~UploadPolicyRestore()
+    {
+        modelnet::SetModelUploadPolicy(before.admission.slots, before.admission.max_slots);
+    }
+};
+
+modelnet::NativeRequest AuthorizedUploadRequest(modelnet::ModelCatalog& cat,
+                                               const modelnet::CatalogEntry& model,
+                                               bool whole_file, const std::string& peer)
+{
+    modelnet::NativeRequest issue;
+    issue.method = "POST";
+    issue.path = "/btx-model/2/ext/free/grant";
+    issue.peer_addr = peer;
+    issue.peer_netgroup = peer;
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("model_id", model.model_id.Hex());
+    body.pushKV("first_piece", 0);
+    body.pushKV("piece_count", 1);
+    issue.body = body.write();
+    modelnet::NativeResponse response;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, issue, response));
+    BOOST_REQUIRE_EQUAL(response.status, 200);
+    UniValue grant;
+    BOOST_REQUIRE(grant.read(response.body));
+    modelnet::NativeRequest get;
+    get.method = "GET";
+    get.path = whole_file ? "/btx-model/2/files/" + model.artifact_id.Hex() + "/0"
+                          : "/btx-model/2/transfers/" + model.artifact_id.Hex() + "/pieces/0/0";
+    get.peer_addr = peer;
+    get.peer_netgroup = peer;
+    get.headers = {
+        {"X-BTX-Grant-Payload", grant["payload_hex"].get_str()},
+        {"X-BTX-Grant-Sig", grant["sig_hex"].get_str()},
+        {"X-BTX-Grant-Pubkey", grant["pubkey_hex"].get_str()},
+    };
+    return get;
+}
+
 } // namespace
+
+BOOST_AUTO_TEST_CASE(native_piece_response_keeps_upload_slot_until_destroyed)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "upload-piece-lifetime", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    auto request = AuthorizedUploadRequest(cat, imported, false, "piece-lifetime-first");
+    modelnet::NativeResponse response;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+    BOOST_REQUIRE_EQUAL(response.status, 200);
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 1);
+    BOOST_CHECK(!modelnet::FormatHttpResponse(response).empty());
+    auto copy = response;
+    response = {};
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 1);
+
+    auto refused = AuthorizedUploadRequest(cat, imported, false, "piece-lifetime-refused");
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, refused, response));
+    BOOST_CHECK_EQUAL(response.status, 429);
+    BOOST_CHECK(response.body.find("UPLOAD_SCHEDULER") != std::string::npos);
+    copy = {};
+    BOOST_CHECK_EQUAL(modelnet::ModelUploadTrackedPeerKeys(), 0U);
+    auto next = AuthorizedUploadRequest(cat, imported, false, "piece-lifetime-next");
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, next, response));
+    BOOST_CHECK_EQUAL(response.status, 200);
+    response = {};
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 0);
+}
+
+BOOST_AUTO_TEST_CASE(native_file_response_shares_piece_upload_budget)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "upload-file-lifetime", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    std::string err;
+    auto held = modelnet::ModelUploadLease::Acquire("piece-holder", "piece-holder", 1000, err);
+    BOOST_REQUIRE(held);
+    auto request = AuthorizedUploadRequest(cat, imported, true, "file-lifetime-refused");
+    modelnet::NativeResponse response;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+    BOOST_CHECK_EQUAL(response.status, 429);
+    BOOST_CHECK(response.body.find("UPLOAD_SCHEDULER") != std::string::npos);
+    held.reset();
+    request = AuthorizedUploadRequest(cat, imported, true, "file-lifetime-next");
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+    BOOST_REQUIRE_EQUAL(response.status, 200);
+    BOOST_CHECK(response.stream_verified_file && response.body.empty());
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 1);
+    response = {};
+    BOOST_CHECK_EQUAL(modelnet::ModelUploadTrackedPeerKeys(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(native_invalid_subpiece_does_not_retain_upload_slot)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "upload-subpiece-error", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    auto request = AuthorizedUploadRequest(cat, imported, false, "subpiece-invalid");
+    request.headers.emplace_back("X-BTX-Subpiece-Offset", "1");
+    request.headers.emplace_back("X-BTX-Subpiece-Length", "1");
+    modelnet::NativeResponse response;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+    BOOST_CHECK_EQUAL(response.status, 400);
+    BOOST_CHECK(response.body.find("SUBPIECE") != std::string::npos);
+    BOOST_CHECK_EQUAL(modelnet::ModelUploadTrackedPeerKeys(), 0U);
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 0);
+}
+
+BOOST_AUTO_TEST_CASE(native_upload_policy_rpc_preserves_live_response)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "upload-policy-lifetime", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    const auto request = AuthorizedUploadRequest(cat, imported, false, "policy-live");
+    modelnet::NativeResponse response;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+    BOOST_REQUIRE_EQUAL(response.status, 200);
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("slots", 1);
+    body.pushKV("max_slots", 1);
+    body.pushKV("idempotency_key", "upload-retention-live-policy");
+    UniValue params(UniValue::VARR);
+    params.push_back(body);
+    UniValue result;
+    std::string code, err;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchNetwork02Rpc(cat, "setmodeluploadpolicy", params, result, code, err), err);
+    BOOST_CHECK_EQUAL(result["active"].getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(result["tracked_peer_keys"].getInt<int>(), 4);
+    uint64_t refused = 0;
+    BOOST_CHECK(!modelnet::TryAdmitModelUpload("another", "another", 1000, refused, err));
+    response = {};
+    BOOST_CHECK_EQUAL(modelnet::GetModelUploadState().active, 0);
+    BOOST_CHECK_EQUAL(modelnet::ModelUploadTrackedPeerKeys(), 0U);
+}
 
 BOOST_AUTO_TEST_CASE(hosted_grant_rejects_foreign_key)
 {

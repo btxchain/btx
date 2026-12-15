@@ -12,24 +12,95 @@ export function modelsView(app){
  const query=el('input',{type:'search',placeholder:'Search locally known models…','aria-label':'Model search'}),scope=el('select',{},el('option',{value:'LOCAL'},'Local catalogue'),el('option',{value:'NETWORK'},'Network search — explicit disclosure')),results=el('div'),tabs=el('nav',{class:'tabs'});let selected='Catalogue',transferPaint=0;
  const names=['Catalogue','Downloads','Shared','Collections','Preservation','Peers','Identity','Capabilities'];
  function transferView(envelope){
-  return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:row=>dialog('Transfer',el('div',{},jsonView(row,{open:true}),button('Inspect native job',()=>operationDialog(app,'getmodeljob',[row.job_id])),button('Cancel job — native review',()=>operationDialog(app,'cancelmodeljob',[row.job_id]))))}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
+  const showTransfer=row=>{
+   const detail=el('div',{},jsonView(row,{open:true}));
+   if(typeof row.job_id==='string'&&row.job_id.trim()){
+    detail.append(button('Inspect native job',()=>operationDialog(app,'getmodeljob',[row.job_id])),
+     button('Cancel job — native review',()=>operationDialog(app,'cancelmodeljob',[row.job_id])));
+   }else{
+    detail.append(note('This model has no native transfer job.'));
+   }
+   dialog('Transfer',detail);
+  };
+  return [table(sourceRows(envelope),['name','state','percent','bytes_per_sec','eta_s','job_id'],{onSelect:showTransfer}),note('Cancelling a UI wait is not cancellation of a native transfer. Use the explicit job operation.')];
  }
- const renderRows=data=>{const rows=sourceRows(data);results.replaceChildren(note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.'),table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m)}));};
- const search=button('Search',async()=>{search.disabled=true;try{const p=[{text:query.value,scope:scope.value,limit:100}];if(scope.value==='NETWORK'){const prepared=await app.bridge.prepare('searchmodels',p);renderRows((await app.bridge.execute(prepared.id)).result);}else renderRows((await app.bridge.read('searchmodels',p)).result);}catch(e){results.replaceChildren(note(e.message,'danger'));}finally{search.disabled=false;}},'primary');
+ let viewPaint=0,cataloguePanel=null,sharedPanel=null;
+ const current=ticket=>nodeAlive&&ticket===viewPaint;
+ function paintInventory(panel,envelope){
+  const {inventory,status}=panel;
+  const failed=envelope?.ok===false;
+  const message=failed?(envelope.message||'The local catalogue is unavailable.'):envelope==null?'Waiting for the local catalogue…':'';
+  const rows=message?[]:panel.selectRows(envelope);
+  const renderedRows=JSON.stringify(rows);
+  if(renderedRows!==panel.renderedRows){
+   inventory.setRows(rows);
+   panel.renderedRows=renderedRows;
+  }
+  status.replaceChildren(...(message?[note(message,failed?'danger':'')]:[]));
+  inventory.hidden=message!=='';
+ }
+ async function loadInventory(panel,ticket){
+  const cached=app.state.state.sources?.listmodels;
+  paintInventory(panel,cached);
+  if(cached!=null)return;
+  let envelope;
+  try{envelope=await app.bridge.read('listmodels');}
+  catch(e){envelope={ok:false,message:e.message};}
+  if(current(ticket))paintInventory(panel,envelope);
+ }
+ const coverageNote=()=>note('Search coverage is partial. Availability advertisements do not prove byte verification or runtime permission.');
+ const modelTable=(rows,rowKey)=>table(rows,[{key:'name',label:'Model'},{key:'format',label:'Format'},{key:'size_bytes',label:'Size',render:v=>humanBytes(v)},{key:'bytes_verified',label:'Verified bytes'},{key:'incomplete',label:'Incomplete'},'model_id'],{onSelect:m=>modelDetails(app,m),rowKey});
+ const renderRows=data=>{
+  const rows=Array.isArray(data?.results)?data.results:sourceRows(data);
+  results.replaceChildren(coverageNote(),modelTable(rows));
+ };
+ const search=button('Search',async()=>{
+  cataloguePanel=null;
+  const ticket=++viewPaint;
+  search.disabled=true;
+  try{
+   const params=[{text:query.value,scope:scope.value,limit:100}];
+   let reply;
+   if(scope.value==='NETWORK'){
+    const prepared=await app.bridge.prepare('searchmodels',params);
+    reply=await app.bridge.execute(prepared.id);
+   }else{
+    reply=await app.bridge.read('searchmodels',params);
+   }
+   if(current(ticket))renderRows(reply.result);
+  }catch(e){
+   if(current(ticket))results.replaceChildren(note(e.message,'danger'));
+  }finally{
+   search.disabled=false;
+  }
+ },'primary');
  const bar=el('div',{class:'row'},query,scope,search,button('Import / host',()=>operationDialog(app,'hostmodel')),button('Open model link',()=>app.openResource()));
  const discovery=el('div',{class:'row'},button('Directory',()=>operationDialog(app,'getmodeldirectory')),button('Browse',()=>operationDialog(app,'browsemodels')),button('Trending',()=>operationDialog(app,'gettrendingmodels')),button('New',()=>operationDialog(app,'getnewmodels')),button('Similar',()=>operationDialog(app,'getsimilarmodels')),button('Search index',()=>operationDialog(app,'listmodelsearchrecords')),button('LAN discovery',()=>operationDialog(app,'getmodellandiscovery')));
- async function show(){[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
+ async function show(){const viewTicket=++viewPaint;cataloguePanel=sharedPanel=null;[...tabs.children].forEach(b=>b.classList.toggle('active',b.dataset.tab===selected));bar.hidden=discovery.hidden=selected!=='Catalogue';results.replaceChildren();try{
   switch(selected){
-   case 'Catalogue':renderRows(app.state.state.sources.listmodels||await app.bridge.read('listmodels'));break;
+   case 'Catalogue':{
+    const inventory=modelTable([],row=>row.artifact_id||row.model_id),status=el('div');
+    cataloguePanel={inventory,status,selectRows:sourceRows};
+    results.append(coverageNote(),status,inventory);
+    await loadInventory(cataloguePanel,viewTicket);
+    break;
+   }
    case 'Downloads':{const ticket=++transferPaint;const r=await app.bridge.read('getmodeltransfers');if(nodeAlive&&ticket===transferPaint&&selected==='Downloads')results.replaceChildren(...transferView(r));break;}
-   case 'Shared':{const rows=sourceRows(app.state.state.sources.listmodels).filter(m=>m.seeded===true||m.pinned===true||m.state==='SEEDING');results.append(table(rows,['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)}),operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));break;}
+   case 'Shared':{
+    const inventory=table([],['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)});
+    const status=el('div');
+    sharedPanel={inventory,status,selectRows:envelope=>sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING')};
+    results.append(status,inventory,operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));
+    await loadInventory(sharedPanel,viewTicket);
+    break;
+   }
    case 'Collections':{const workbench=operationWorkbench(app,{groups:['Models'],title:'Collections and directory operations'});results.append(operationButtons(app,['subscribemodelcollection','subscribemodelpolicy','joinmodelcircle','leavemodelcircle']),el('details',{},el('summary',{},'Collection operations'),workbench));break;}
-   case 'Preservation':{const result=(await app.bridge.read('getmodelpolicy')).result,shown=presentObservation('getmodelpolicy',result),parts=[];if(shown.metrics.length)parts.push(el('div',{class:'metrics'},...shown.metrics.map(item=>metric(item.label,item.value))));if(shown.columns.length)parts.push(table(shown.rows,shown.columns));results.append(...parts,jsonView(result,{open:false,title:'Native record'}),operationButtons(app,['setmodelpolicy','seedmodel','unseedmodel','removemodel']),note('Automatic spend remains zero. A larger storage or propagation grant is an independent native policy change.'));break;}
-   case 'Peers':{const r=await app.bridge.read('getmodelpeers');results.append(...recordObservation(modelRecordRows(r&&r.result),['address','endpoint','id','peer','direction','state','version','name'],r,'Native model peer observations'),operationButtons(app,['addmodelnode','importmodelcontacts','exportmodelcontacts','importmodeltrust']));break;}
-   case 'Identity':{const r=await app.bridge.read('listmodelidentities');results.append(...recordObservation(modelRecordRows(r&&r.result),['id','name','purpose','state','fingerprint'],r,'Model identities — not wallet keys'),operationButtons(app,['createmodelidentity','listmodelrules','setmodelrule','removemodelrule','delegatemodelservice','revokemodelservice']));break;}
+   case 'Preservation':{const result=(await app.bridge.read('getmodelpolicy')).result;if(!current(viewTicket))break;const shown=presentObservation('getmodelpolicy',result),parts=[];if(shown.metrics.length)parts.push(el('div',{class:'metrics'},...shown.metrics.map(item=>metric(item.label,item.value))));if(shown.columns.length)parts.push(table(shown.rows,shown.columns));results.append(...parts,jsonView(result,{open:false,title:'Native record'}),operationButtons(app,['setmodelpolicy','seedmodel','unseedmodel','removemodel']),note('Automatic spend remains zero. A larger storage or propagation grant is an independent native policy change.'));break;}
+   case 'Peers':{const r=await app.bridge.read('getmodelpeers');if(!current(viewTicket))break;results.append(...recordObservation(modelRecordRows(r&&r.result),['address','endpoint','id','peer','direction','state','version','name'],r,'Native model peer observations'),operationButtons(app,['addmodelnode','importmodelcontacts','exportmodelcontacts','importmodeltrust']));break;}
+   case 'Identity':{const r=await app.bridge.read('listmodelidentities');if(!current(viewTicket))break;results.append(...recordObservation(modelRecordRows(r&&r.result),['id','name','purpose','state','fingerprint'],r,'Model identities — not wallet keys'),operationButtons(app,['createmodelidentity','listmodelrules','setmodelrule','removemodelrule','delegatemodelservice','revokemodelservice']));break;}
    case 'Capabilities':results.append(modelPanels(app),el('details',{},el('summary',{},'Open generic template'),operationWorkbench(app,{groups:['Capabilities','Compute'],title:'Capabilities and Compute templates'})),note('Installed, available, admitted, executing, and qualified are distinct states. Missing methods remain unavailable.'));break;
   }
- }catch(e){results.append(note(e.message,'danger'));}}
+ }catch(e){if(current(viewTicket))results.append(note(e.message,'danger'));}}
  for(const name of names)tabs.append(button(name,()=>{selected=name;show();},'',{dataset:{tab:name}}));
  const nodeFacts=el('div');
  let hostProfile=null,nodeAlive=true;
@@ -53,7 +124,16 @@ export function modelsView(app){
    results.replaceChildren(note(e.message,'danger'));
   }
  }
- const stopStatus=app.state.subscribe((_state,change)=>{if(!nodeAlive)return;paintNode();if(refreshDownloadsOnObservation(selected,change))paintDownloads();});
+ const stopStatus=app.state.subscribe((state,change)=>{
+  if(!nodeAlive)return;
+  paintNode();
+  if(refreshDownloadsOnObservation(selected,change))paintDownloads();
+  const panel=cataloguePanel||sharedPanel;
+  if(panel&&change&&Object.prototype.hasOwnProperty.call(change,'sources')){
+   ++viewPaint;
+   paintInventory(panel,state.sources?.listmodels);
+  }
+ });
  const earlierCleanup=app.cleanup;
  app.cleanup=()=>{nodeAlive=false;stopStatus();if(typeof earlierCleanup==='function')earlierCleanup();};
  const bridge=app.bridge;

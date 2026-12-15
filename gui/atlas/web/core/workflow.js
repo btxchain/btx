@@ -8,10 +8,17 @@ export function validateWorkflow(doc){
 }
 export function createWorkflow(){return{schema:'btx.atlas.workflow/1',id:crypto.randomUUID(),status:'LOCAL_DRAFT_NOT_AUTHORIZED',nodes:[],edges:[]};}
 export function addEdge(doc,from,to){const next={...doc,edges:[...doc.edges,{from,to}]};validateWorkflow(next);return next;}
+
+function reportedNumber(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return NaN;
+}
+
 export function compareEvaluations(a,b){
   const rows=[];for(const key of new Set([...Object.keys(a||{}),...Object.keys(b||{})])){
     const x=a?.[key],y=b?.[key];if(typeof x==='object'||typeof y==='object')continue;
-    const nx=Number(x),ny=Number(y),measured=x!==undefined&&y!==undefined&&Number.isFinite(nx)&&Number.isFinite(ny);
-    rows.push({metric:key,parent:x??'unavailable',candidate:y??'unavailable',difference:measured?ny-nx:null,qualification:'Reported values; not independently verified'});
+    const difference = reportedNumber(y) - reportedNumber(x);
+    rows.push({metric:key,parent:x??'unavailable',candidate:y??'unavailable',difference:Number.isFinite(difference)?difference:null,qualification:'Reported values; not independently verified'});
   }return rows;
 }

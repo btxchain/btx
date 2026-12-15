@@ -1,0 +1,11 @@
+# Historical receipt verification
+
+Receipt review and live financial authorization use separate verification entry points. New private negotiations and messages require currently authorized private signatures. Read-only receipt review can verify archived signature integrity after a credential has expired, been revoked or rotated, and can inspect existing native public signatures after a deployment enables private routing.
+
+`NativeIdentity.verify_evidence()` is consumed only by the receipt-review path. `market_receipts.verify_receipt()` verifies the exported receipt, its original quote, and both agreement signatures independently. All transaction, quote, network, bilateral-term and swap-identifier checks still run; chain observations still come from the reviewer's configured drivers. Tampered signatures are rejected. The live coordinator and network packet verifier continue using the current-authorization verifier.
+
+The result includes four bounded `signature_evidence` records identifying their roles, signature profiles, public key/enrollment provenance when available and current credential status. Legacy native signatures are labeled `HISTORICAL_NATIVE_UNQUALIFIED`. Generic application verifiers are labeled `APPLICATION_VERIFIER_UNQUALIFIED`. A current approved verification service does not imply that the historical signing operation was qualified. The result always sets `authorizes_financial_action` and `trusted_signing_time_verified` to false, and `historical_evidence_only` to true.
+
+A receipt's claimed issue time is signed content, not an independent trusted timestamp. A valid signature from an archived key does not establish whether it was created before a later compromise or revocation. No new financial commitment, spending permission or restoration of revoked identity follows from successful historical review.
+
+The input receipt format and on-chain encodings remain unchanged. The new result schema is `contrib/swapnet/schemas/rpc-verifyswapreceipt-result.schema.json`. Focused receipt tests exercise migration from public to private mode, revoked-key evidence, signature tampering, live-admission separation and unchanged database state. Their deterministic cryptographic and ledger fixtures are not described as native-provider qualification; native identity and archived-enrollment tests are recorded separately.

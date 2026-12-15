@@ -17,7 +17,9 @@
 #include <policy/policy.h>
 
 #include <cstddef>
+#include <set>
 #include <script/script.h>
+#include <util/transaction_identifier.h>
 #include <vector>
 
 namespace node {
@@ -86,6 +88,9 @@ struct BlockCreateOptions {
     // Internal retry option: when the post-sunset velocity cap rejects a
     // template, retry with positive shielded-pool egress excluded.
     bool exclude_shielded_exit_txs_for_velocity{false};
+    // Internal retry option: transactions a failed block validity check named;
+    // a template leaves them (and any package containing them) out.
+    std::set<Txid> exclude_txids;
     bool print_modified_fee{DEFAULT_PRINT_MODIFIED_FEE};
     // Allow RPC template providers to surface chain-guard status without
     // duplicating the same guard observation in lower-level template creation.

@@ -9,25 +9,44 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
+import math
 from pathlib import Path
+
+
+def measurements(path: Path) -> dict:
+    text = path.read_text(errors="replace")
+    # The loopback bench writes bench.json and also prints the same JSON.
+    marker = "E2E_BENCH_12_3 PASS "
+    for line in reversed(text.splitlines()):
+        if line.startswith(marker):
+            text = line[len(marker):]
+            break
+    try:
+        summary = json.loads(text)
+    except ValueError:
+        return {}
+    return summary if isinstance(summary, dict) else {}
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--log", default="", help="optional retrieve log")
-    p.add_argument("--bytes", type=int, default=0)
-    p.add_argument("--seconds", type=float, default=0)
+    p.add_argument("--bytes", type=int)
+    p.add_argument("--seconds", type=float)
     p.add_argument("--first-byte-s", type=float, default=0)
     p.add_argument("--free-share", type=float, default=1.0)
     p.add_argument("--contacts", type=int, default=1)
     args = p.parse_args()
-    elapsed = args.seconds
-    if args.log:
-        text = Path(args.log).read_text(errors="replace")
-        if elapsed <= 0:
-            elapsed = max(text.count("\n") * 0.001, 0.001)
-    bps = (args.bytes / elapsed) if elapsed > 0 else 0.0
+    measured = measurements(Path(args.log)) if args.log else {}
+    elapsed = args.seconds if args.seconds is not None else measured.get("elapsed_s")
+    size = args.bytes if args.bytes is not None else measured.get("payload_bytes")
+    bps = None
+    if type(size) is int and size >= 0 and type(elapsed) in (int, float) and elapsed > 0:
+        try:
+            if math.isfinite(elapsed) and math.isfinite(rate := size / elapsed):
+                bps = rate
+        except OverflowError:
+            pass
     out = {
         "schema_version": 2,
         "verified_throughput_bps": bps,

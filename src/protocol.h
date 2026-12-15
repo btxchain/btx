@@ -66,6 +66,10 @@ inline constexpr const char* SWRFQ{"swrfq"};
 inline constexpr const char* SWQUOTE{"swquote"};
 inline constexpr const char* SWTERMS{"swterms"};
 inline constexpr const char* SWRECEIPT{"swreceipt"};
+inline constexpr const char* SWDGET{"swdget"};
+inline constexpr const char* SWDIR{"swdir"};
+inline constexpr const char* SWRGET{"swrget"};
+inline constexpr const char* SWREF{"swref"};
 
 /** Minimum protocol version that guarantees shielded relay support. */
 static constexpr int SHIELDED_VERSION{800001};
@@ -433,6 +437,10 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::SWQUOTE,
     NetMsgType::SWTERMS,
     NetMsgType::SWRECEIPT,
+    NetMsgType::SWDGET,
+    NetMsgType::SWDIR,
+    NetMsgType::SWRGET,
+    NetMsgType::SWREF,
 
     NetMsgType::VERSION,
     NetMsgType::VERACK,

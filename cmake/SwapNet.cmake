@@ -10,10 +10,15 @@ endif()
 file(GLOB SWAPNET_PYTHON_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/contrib/swapnet/swapnet/*.py")
 set(SWAPNET_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/swapnet-generated")
 set(SWAPNET_FROZEN "${SWAPNET_GENERATED_DIR}/swapnet/frozen_sources.h")
+# A removed source disappears from DEPENDS. Keep a dependency whose content
+# still changes when the glob gains or loses a member.
+set(SWAPNET_SOURCE_LIST "${SWAPNET_GENERATED_DIR}/python-sources.txt")
+file(GENERATE OUTPUT "${SWAPNET_SOURCE_LIST}" CONTENT "${SWAPNET_PYTHON_SOURCES}\n")
 add_custom_command(OUTPUT "${SWAPNET_FROZEN}"
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/contrib/swapnet/generate_embedded.py"
           "${PROJECT_SOURCE_DIR}/contrib/swapnet/swapnet" "${SWAPNET_FROZEN}"
-  DEPENDS ${SWAPNET_PYTHON_SOURCES} "${PROJECT_SOURCE_DIR}/contrib/swapnet/generate_embedded.py"
+  DEPENDS ${SWAPNET_PYTHON_SOURCES} "${SWAPNET_SOURCE_LIST}"
+          "${PROJECT_SOURCE_DIR}/contrib/swapnet/generate_embedded.py"
   VERBATIM)
 add_library(btx_swapnet_engine STATIC
   "${PROJECT_SOURCE_DIR}/src/swapnet/embed.cpp"
@@ -24,6 +29,14 @@ target_include_directories(btx_swapnet_engine PRIVATE "${PROJECT_SOURCE_DIR}/src
 target_link_libraries(btx_swapnet_engine PUBLIC Python3::Python)
 target_compile_features(btx_swapnet_engine PUBLIC cxx_std_20)
 set_target_properties(btx_swapnet_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+  target_sources(btx_swapnet_engine PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_router.cpp"
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_config.cpp"
+    "${PROJECT_SOURCE_DIR}/src/swapnet/private_identity.cpp")
+  target_link_libraries(btx_swapnet_engine PUBLIC btx_cryptocore univalue)
+  target_compile_definitions(btx_swapnet_engine PUBLIC BTX_SWAPNET_CRYPTOCORE=1)
+endif()
 target_sources(bitcoin_node PRIVATE
   "${PROJECT_SOURCE_DIR}/src/swapnet/node.cpp"
   "${PROJECT_SOURCE_DIR}/src/rpc/swapnet.cpp")

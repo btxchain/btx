@@ -229,12 +229,31 @@ void RefreshDeferredReorgHeartbeat();
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
 CAmount GetBlockSubsidyForBlock(int nHeight, const CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& consensusParams);
 
+/** Blocks before nMLDSADisableHeight from which the mempool refuses ML-DSA spends. */
+inline constexpr int32_t MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS{960};
+
+/**
+ * First next-block height at which the mempool refuses ML-DSA spends:
+ * nMLDSADisableHeight - MLDSA_EMERGENCY_RELAY_WINDOW_BLOCKS, at least 0.
+ * std::nullopt when no ML-DSA disable height is configured.
+ */
+std::optional<int32_t> GetMLDSAMempoolCutoffHeight(const Consensus::Params& consensusParams);
+
 /**
  * Policy-only ML-DSA cutoff check for mempool admission.
  * Returns true when mempool script checks should reject ML-DSA spends at the
  * given next-block height.
  */
 bool IsMLDSADisallowedForMempool(const Consensus::Params& consensusParams, int next_block_height);
+
+/**
+ * True when connecting a block moves the next-block height into the ML-DSA
+ * mempool cutoff window. Spends admitted before the window opened must then be
+ * re-checked against the next block's script flags.
+ */
+bool CrossesMLDSAMempoolHeightGate(const Consensus::Params& consensusParams,
+                                   int previous_next_block_height,
+                                   int current_next_block_height);
 
 /**
  * Policy-only C-002 SLH-DSA/FIPS-205 cutoff check for mempool admission.

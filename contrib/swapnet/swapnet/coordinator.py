@@ -20,14 +20,21 @@ from .terms import Agreement,LegTerms
 TERMINAL={'complete','refunded','cancelled','rejected'}
 
 class Coordinator:
-    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None):
+    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None):
         self.journal,self.authority,self.drivers,self.identity,self.vault,self.emit=journal,authority,drivers,identity,vault,emit
         self.now=clock or (lambda:int(time.time()));self.policy=policy or SafetyPolicy();self._cursor='';self._terminal_cursor=''
-        self._terminal_due=0;self._retry={}
+        self._terminal_due=0;self._retry={};self.route_guard=route_guard
     def _driver(self,asset):
         require(asset in self.drivers,'ASSET_UNAVAILABLE','No qualified local chain driver for this asset')
         return self.drivers[asset]
+    def check_funding_budget(self,asset,max_local_fee_atoms,refund_fee_atoms):
+        # Only drivers that reserve the refund allowance out of the funding budget check it.
+        guard=getattr(self.drivers.get(asset),'check_funding_budget',None)
+        if guard is not None:guard(max_local_fee_atoms,refund_fee_atoms)
+    def check_route(self,*assets):
+        if self.route_guard is not None:self.route_guard(*assets)
     def check_finality(self,*assets):
+        self.check_route(*assets)
         # Claims and refunds on an EVM leg are seen at the finalized tag. A lag
         # near the settlement margin lets a deadline pass before they are seen.
         limit=self.policy.max_evm_finality_lag_seconds
@@ -69,7 +76,7 @@ class Coordinator:
     def get(self,ctx,sid):return self._safe_view(sid,self._owned(ctx,sid)[1])
     def list(self,ctx,limit=100):
         require(type(ctx) is Principal,'AUTH','Authenticated principal required')
-        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit)]
+        return [self._safe_view(sid,s) for sid,rev,s in self.journal.all(None if ctx.owner else ctx.name,limit,active_first=True)]
     def _deadlines(self,a,b):
         ca,cb=a.clock(),b.clock();now=self.now();self.policy.check_clocks(now,ca,cb)
         target=max(21600,self.policy.reveal_margin_seconds*4)
@@ -101,6 +108,7 @@ class Coordinator:
             return self._safe_view(sid,existing)
         self.journal.ensure_capacity()
         a,b=self._driver(q.sell_asset),self._driver(q.buy_asset)
+        self.check_funding_budget(q.sell_asset,max_local_fee_atoms,refund_fee_atoms)
         a.ready();b.ready();self.check_finality(q.sell_asset,q.buy_asset)
         self.authority.reserve(ctx,q,mandate_id,max_local_fee_atoms,check_only=True)
         long,short=self._deadlines(a,b)
@@ -108,6 +116,9 @@ class Coordinator:
         # A retry after interrupted setup reuses the already-created secret.
         secret_id='secret_'+sid
         if secret_id in self.vault.entries:
+            # The entry can be a cache left by a failed new_secret() save, and
+            # new_key() above need not write the vault. Persist before proposing.
+            self.vault.save()
             h=hashlib.sha256(bytes.fromhex(self.vault.entries[secret_id]['preimage'])).hexdigest()
         else:h=self.vault.new_secret(sid)
         proposal={'quote':envelope,'rfq':rfq,'hashlock':h,'nonce':secrets.token_hex(32),
@@ -129,6 +140,7 @@ class Coordinator:
     def _retry_proposal(self,sid,s,requested=None):
         if s['role']!='initiator' or s['stage']!='proposed':return
         p=s['proposal'];now=self.now()
+        self.check_route(p['quote']['quote']['sell_asset'],p['quote']['quote']['buy_asset'])
         if self.journal.has_proposal(sid,s['peer'],p,now):return
         require(not self.journal.setting('restored_session:'+sid,False) and not s.get('recovery_facts'),
                 'RECOVERY_READ_ONLY','Restored initial intent requires separate recovery')
@@ -197,6 +209,8 @@ class Coordinator:
                 'MARKET_PRICE','Quoted price is not currently authorized')
         ctx=Principal(market['principal'],False,market.get('wallet',''))
         maxfee=market['max_local_fee_atoms']
+        # A policy saved before this check can still carry an unfundable budget.
+        self.check_funding_budget(q.buy_asset,maxfee,market['refund_fee_atoms'])
         # Reverse quote solely represents the maker's own mandate debit; the
         # bilateral agreement remains bound to the original signed quote.
         reverse=Quote(q.network,sender,digest('BTX/SWAPNET/MAKER/2',{'swap_id':sid}),q.nonce,q.sequence,
@@ -238,6 +252,7 @@ class Coordinator:
         require(agr.initiator==self.identity.address() and agr.responder==sender,'AGREEMENT_BINDING','Wrong counterparties')
         require(agr.nonce==p['nonce'] and agr.long_leg.hashlock==p['hashlock'],'AGREEMENT_BINDING','Secret/nonce changed')
         la,lb=agr.long_leg,agr.short_leg
+        self.check_route(la.asset,lb.asset)
         require((la.refund_key,la.refund_payout,lb.claim_key,lb.payout)==
                 (p['long_refund_key'],p['long_refund_payout'],p['short_claim_key'],p['short_claim_payout']),
                 'PAYOUT_CHANGED','Counterparty changed initiator-controlled keys or payouts')
@@ -262,6 +277,7 @@ class Coordinator:
         agr=Agreement.parse(s['agreement']);require(body['agreement_id']==agr.id,'AGREEMENT_BINDING','Wrong commit')
         agr.verify(Quote.parse(s['quote']['quote']),body['signatures'],self.identity.verify)
         if s['stage']!='offered':return
+        self.check_route(agr.long_leg.asset,agr.short_leg.asset)
         s.update(signatures=body['signatures'],stage='committed',updated_at=self.now())
         s['grant_id']=self._grant(sid,s,agr);self._save(sid,s,rev)
     def _grant(self,sid,s,agr):
@@ -277,17 +293,48 @@ class Coordinator:
         require(body['leg']==expected,'LEG_SCOPE','Peer cannot supply local funding reference')
         ref=body['reference'];require(type(ref) is dict,'REFERENCE','Invalid transaction reference')
         agr=Agreement.parse(s['agreement']);leg=agr.short_leg if expected=='b' else agr.long_leg
-        if Asset.parse(leg.asset).family in {'btx','btc'}:
+        if Asset.parse(leg.asset).family in {'btx','btc','ltc'}:
             exact_fields(ref,{'txid','vout'});hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff)
         else:
             exact_fields(ref,{'txid','lock_id','salt'});hex32(ref['txid'].removeprefix('0x'));hex32(ref['lock_id']);hex32(ref['salt'])
             self._driver(leg.asset).verify_reference(sid,leg,ref)
-        report=self._driver(leg.asset).observe(leg,ref)
-        require(report.observation.present and report.observation.exact_terms and not report.observation.conflicting,
-                'FUNDING_UNVERIFIED','Funding receipt does not match the agreed output')
+        # A repeated receipt for the reference already stored is a replay. The
+        # output may have been claimed or refunded since. A new or replaced
+        # reference must still be the live agreed output.
         if expected in s['refs']:
-            require(s['refs'][expected]==ref,'FUNDING_REPLACED','Counterparty attempted to change funding reference');return
+            require(s['refs'][expected]==ref,'FUNDING_REPLACED','Counterparty attempted to change funding reference')
+            return
+        report=self._funding_report(self._driver(leg.asset),leg,ref)
+        obs=report.observation
+        # A receipt is not itself a fund. It must already be the live agreed
+        # output: present, exact, canonical, and neither claimed nor refunded.
+        require(obs.present and obs.exact_terms and obs.canonical and not obs.conflicting
+                and not obs.claimed and not obs.refunded,
+                'FUNDING_UNVERIFIED','Funding receipt does not match the agreed output')
         s['refs'][expected]=ref;s['updated_at']=self.now();self._save(sid,s,rev)
+    def _funding_report(self,driver,leg,ref):
+        receipt=getattr(driver,'observe_receipt',None)
+        if callable(receipt):return receipt(leg,ref)
+        return driver.observe(leg,ref)
+    def _before_short_funding(self,s,agr):
+        """Responder funding only. Refuse a short leg the initiator can no longer claim,
+        and refuse a long leg that is not a settled unspent lock. A receipt is not enough."""
+        long,short=agr.long_leg,agr.short_leg
+        a,b=self._driver(long.asset),self._driver(short.asset)
+        now=self.now();ca,cb=a.clock(),b.clock()
+        self.policy.validate_deadlines(Deadline(long.lock_domain,long.lock_value),
+                                       Deadline(short.lock_domain,short.lock_value),ca,cb,now)
+        if b.family=='evm':
+            # A stuck tip overstates the time left, as in validate_deadlines: spend its age.
+            remain=Deadline(short.lock_domain,short.lock_value).remaining(cb)[0]-cb.tip_age(now)
+            confirm_wait=self.policy.confirmations('evm')*cb.fastest_block_seconds
+            require(remain>b.finality_lag()+self.policy.reveal_margin_seconds+confirm_wait,
+                    'LATE_REVEAL','Short leg would be funded too late for the initiator to claim')
+        ref=s['refs'].get('a')
+        require(ref,'FUNDING_UNVERIFIED','Initiator funding receipt is not a settled unspent lock')
+        report=self._funding_report(a,long,ref);obs=report.observation
+        require(obs.settled(a.family,self.policy,now) and not obs.claimed and not obs.refunded,
+                'FUNDING_UNVERIFIED','Initiator funding receipt is not a settled unspent lock')
     def cancel(self,ctx,sid):
         rev,s=self._owned(ctx,sid)
         require(not self._imported_unknown(sid,s),'RECOVERY_READ_ONLY','Imported payment state is unresolved')
@@ -297,6 +344,19 @@ class Coordinator:
         self.journal.close_unfunded_terminal(sid,s,rev)
         self.emit(s['peer'],'cancel',sid,{'quote_id':s['quote_id']})
         return self._safe_view(sid,s)
+    @staticmethod
+    def _unfundable(s):
+        return s['stage']=='committed' and not s['funding_prepared'] and not s['funding_broadcast']
+    def _may_close_unfunded(self,sid,s):
+        # A restored initiator has lost its local funding flags; its lock may
+        # already be on chain. Leave it to the restore and adoption path
+        # instead of cancelling it and losing track of the refund. (A restored
+        # responder past its short lock is already in the discovery path.)
+        return self._unfundable(s) and not self.journal.setting('restored_session:'+sid,False)
+    def _close_unfunded(self,sid,s,rev,reason):
+        # cancel() keeps last_error, so the funding error that led here stays visible.
+        s['last_action']=reason;s['updated_at']=self.now();self._save(sid,s,rev)
+        self.cancel(Principal(s['principal'],False,s.get('wallet','')),sid)
     def receive_cancel(self,sender,sid,body):
         rev,s=self.journal.load(sid);require(s['peer']==sender,'SESSION_BINDING','Wrong cancelling peer')
         if not s['funding_prepared'] and s['stage'] not in TERMINAL:self.cancel(Principal(s['principal']),sid)
@@ -314,6 +374,7 @@ class Coordinator:
         return (('a',agr.long_leg,'b',agr.short_leg) if s['role']=='initiator' else ('b',agr.short_leg,'a',agr.long_leg))
     def _prepare(self,sid,s,rev,agr):
         self._require_effect(sid,s)
+        if s['role']=='responder':self._before_short_funding(s,agr)
         own_name,own,incoming_name,incoming=self._own(s,agr)
         driver=self._driver(own.asset);incoming_driver=self._driver(incoming.asset)
         if incoming_driver.family=='evm' and hasattr(incoming_driver,'claim_account_can_cover'):
@@ -321,8 +382,6 @@ class Coordinator:
         if s['role']=='responder' and 'claim_template' not in s:
             s['claim_template']=incoming_driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
             rev=self._save(sid,s,rev)
-        self.authority.check(s['grant_id'],agr.id,kind='fund',asset=own.asset,amount_atoms=own.amount_atoms,
-                             fee_atoms=s['max_local_fee_atoms'],funding_script=own.lock_commitment)
         # The operation WAL is the recovery authority if a crash happened after a
         # signed transaction was committed but before its session pointer was saved.
         prior=[o for o in self.journal.operations(sid,private=True) if o['kind']=='fund' and o['asset']==own.asset]
@@ -339,7 +398,7 @@ class Coordinator:
             # instead of building a second one. A restored BTX or Bitcoin session
             # also adopts a lock that is no longer unspent. A failed lookup raises.
             adopted=find_funding_output(driver,own,sid, recover_history=(
-                driver.family in ('btc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
+                driver.family in ('btc', 'ltc', 'btx') and self.journal.setting('restored_session:'+sid, False)))
             if adopted:
                 if 'lock_id' in adopted:
                     ref={'txid':adopted['txid'],'lock_id':adopted['lock_id'],'salt':adopted['salt']}
@@ -352,6 +411,11 @@ class Coordinator:
                     else:
                         funded=None
             else:
+                # Only new funding needs live funding authority. A lock that is
+                # already on chain is adopted and given its refund even after the
+                # grant or mandate has expired or been revoked.
+                self.authority.check(s['grant_id'],agr.id,kind='fund',asset=own.asset,amount_atoms=own.amount_atoms,
+                                     fee_atoms=s['max_local_fee_atoms'],funding_script=own.lock_commitment)
                 funded=driver.prepare_funding(sid,own,s['keys']['refund'],s['reservation_id'],s['max_local_fee_atoms'])
         # No broadcast until BOTH immutable funding and refund records are durable.
         # An adopted output has no new funding transaction to persist or broadcast.
@@ -383,6 +447,7 @@ class Coordinator:
         rev=self._save(sid,s,rev);self.journal.checkpoint();return rev
     def _fund(self,sid,s,rev,agr):
         self._require_effect(sid,s)
+        if s['role']=='responder':self._before_short_funding(s,agr)
         own_name,own,_,_=self._own(s,agr)
         require(s.get('fund_op') and (s.get('refund_op') or s.get('evm_refund_plan')) and s['recovery_ready'],'RECOVERY_MISSING','Durable refund missing')
         # Consumption is durable before bytes can escape. Revocation cannot cancel
@@ -422,7 +487,7 @@ class Coordinator:
         if (not self.journal.setting('restored_session:'+sid,False)
                 or s.get('stage')!='committed' or not s.get('agreement')):return False
         agr=Agreement.parse(s['agreement']);name,own,_,_=self._own(s,agr)
-        if Asset.parse(own.asset).family!='btc':return False
+        if Asset.parse(own.asset).family not in {'btc','ltc'}:return False
         if (s.get('funding_prepared') or s.get('funding_broadcast') or s.get('recovery_ready')
                 or s['refs'].get(name)):return False
         return not any(o['asset']==own.asset and o['kind'] in {'fund','refund'}
@@ -497,6 +562,10 @@ class Coordinator:
         agr=Agreement.parse(s['agreement'])
         if self._observation_only(sid,s):
             self._discover_only(sid,s,rev,agr);return
+        if s['role']=='initiator' and self._may_close_unfunded(sid,s) and self.authority.funding_closed(s['grant_id']):
+            # The initiator funds first. Without a valid grant it never will, and a grant is
+            # never renewed. Close and tell the responder, which then releases its budget.
+            return self._close_unfunded(sid,s,rev,'funding_authorization_expired')
         a,b=self._driver(agr.long_leg.asset),self._driver(agr.short_leg.asset)
         # The counterparty leg must not block a mature local refund or claim.
         ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=s['role']=='initiator')
@@ -524,6 +593,14 @@ class Coordinator:
                         self.vault.entries.pop(key,None)
                         raise
                 if not s['secret_exposed']:s['secret_exposed']=True;s['stage']='secret_exposed';rev=self._save(sid,s,rev)
+        short=agr.short_leg
+        if (s['role']=='responder' and self._unfundable(s) and not s['refs'].get('a')
+                and not rb.observation.present and
+                (rb.clock.height>=short.lock_value if short.lock_domain=='height' else rb.clock.timestamp>=short.lock_value)):
+            # The initiator committed and never reported funding, and past its short lock the
+            # responder would not fund anyway. Close instead of holding the budget for good.
+            # A reported long leg still waits for its verified refund, as before.
+            return self._close_unfunded(sid,s,rev,'short_lock_passed_unfunded')
         state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'])
         action=decide(state,ra.observation,rb.observation,ra.clock,rb.clock,
                       Deadline(agr.long_leg.lock_domain,agr.long_leg.lock_value),Deadline(agr.short_leg.lock_domain,agr.short_leg.lock_value),self.policy,self.now())
@@ -577,9 +654,12 @@ class Coordinator:
             s['stage']='reconciling';self._save(sid,s,rev)
     def _refund_without_bitcoin(self,sid,s,rev,agr,driver,report):
         # Limit offline recovery to the original, authorized BTX refund before
-        # the counterparty leg was recorded or the secret was exposed.
+        # the counterparty leg was recorded or the secret was exposed. Nothing
+        # below reads the counterparty chain, so a Bitcoin, Litecoin or EVM
+        # counterparty leg whose local client is down qualifies alike.
         own=agr.long_leg
-        if (s['role']!='initiator' or driver.family!='btx' or not agr.short_leg.asset.startswith('btc:')
+        if (s['role']!='initiator' or driver.family!='btx'
+                or Asset.parse(agr.short_leg.asset).family not in {'btc','ltc','evm'}
                 or own.lock_domain!='height' or s['secret_exposed'] or s['refs'].get('b')
                 or s.get('observations',{}).get('b',{}).get('conflicting')
                 or not (s['funding_prepared'] and s['funding_broadcast'] and s['recovery_ready'] and s.get('refund_op'))):

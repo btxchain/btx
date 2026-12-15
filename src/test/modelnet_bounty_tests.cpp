@@ -1150,6 +1150,42 @@ BOOST_AUTO_TEST_CASE(bounty_signed_records_survive_a_store_restart)
     BOOST_CHECK_EQUAL(look(restarted).evaluators, before.evaluators);
 }
 
+BOOST_AUTO_TEST_CASE(bounty_council_entry_is_one_key)
+{
+#ifdef ENABLE_WALLET
+    using namespace wallet;
+    std::string err;
+    const auto slh = [](unsigned char seed) { return "pk_slh(" + HexStr(Pattern(SLHDSA128S_PUBKEY_SIZE, seed)) + ")"; };
+    BountyEscrowPlan plan;
+    plan.award_height = 400;
+    plan.refund_height = 600;
+    plan.threshold = 2;
+    plan.principal_atoms = 100000;
+    plan.refund_key = HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x90));
+    plan.council_keys = {slh(0x41), slh(0x43)};
+    BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(plan, err), err);
+
+    // Two keys in one entry would make a 2-of-2 council a 2-of-3 one.
+    BountyEscrowPlan two_in_one = plan;
+    two_in_one.council_keys = {slh(0x41) + "," + slh(0x42), slh(0x43)};
+    BOOST_CHECK(!BuildBountyEscrowDescriptor(two_in_one, err));
+    BOOST_CHECK_EQUAL(err, "pk_slh() key must be SLH-DSA-128s hex");
+
+    // The same key in another case is the same council member.
+    BountyEscrowPlan same = plan;
+    same.council_keys = {"pk_slh(" + ToUpper(HexStr(Pattern(SLHDSA128S_PUBKEY_SIZE, 0x41))) + ")", slh(0x41)};
+    BOOST_CHECK(!BuildBountyEscrowDescriptor(same, err));
+    BOOST_CHECK_EQUAL(err, "duplicate council key");
+
+    for (const std::string& bad : {std::string{"pk_slh(00)"}, std::string{"pk_slh()"}, slh(0x41) + "x"}) {
+        BountyEscrowPlan p = plan;
+        p.council_keys = {bad, slh(0x43)};
+        BOOST_CHECK(!BuildBountyEscrowDescriptor(p, err));
+        BOOST_CHECK_EQUAL(err, "pk_slh() key must be SLH-DSA-128s hex");
+    }
+#endif
+}
+
 BOOST_AUTO_TEST_CASE(bounty_script_001_to_020)
 {
 #ifdef ENABLE_WALLET

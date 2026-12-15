@@ -72,9 +72,13 @@ leaky bucket precisely because it is a pure function of recent egress, hence tri
    `m_shielded_pool_balance`.
 2. **ConnectBlock** (`validation.cpp`, at the shielded-state commit, before the pool-balance DB
    write): block net egress = `max(0, pool_at_start - pool_at_end)` (the pool's net decrease this
-   block). When `IsShieldedUnshieldVelocityCapActive(nHeight)`: `RecordBlock`, reject with
-   `shielded-unshield-velocity-exceeded` if `!WithinCap(...)`, `Prune` to 2·window, persist via
-   `WriteUnshieldVelocity`, and commit the member alongside the pool balance.
+   block). When `IsShieldedUnshieldVelocityCapActive(nHeight)`: `RecordBlock` for every block in
+   the window, reject with `shielded-unshield-velocity-exceeded` if the block contains a shielded
+   bundle and `!WithinCap(...)`, `Prune` to 2·window, persist via `WriteUnshieldVelocity`, and
+   commit the member alongside the pool balance. A block with no shielded bundle is recorded and
+   is not rejected. Through v0.33.2 that was the rule the mainnet window was accepted under.
+   v0.33.3 also rejected a block with no bundle, which stopped a sync from genesis at mainnet
+   block 126,978.
 3. **DisconnectBlock** (`validation.cpp`, beside the pool rollback): `UndoBlock(nHeight)` erases the
    block's entry exactly, then persists — exact reorg undo, no lossy inverse.
 4. **Persistence** (`NullifierSet`, `DB_UNSHIELD_VELOCITY` key): the log is persisted (not recomputed

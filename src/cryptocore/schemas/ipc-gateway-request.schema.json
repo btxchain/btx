@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:ipc-gateway-request:1",
+  "title": "BTX trusted native gateway IPC request",
+  "description": "Accepted only from configured native gateway UID; forbidden on remote wire and ordinary local IPC.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "request_id",
+    "method",
+    "params",
+    "transport"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "method": {
+      "enum": [
+        "health",
+        "authorize",
+        "prepare",
+        "approve",
+        "sign",
+        "status",
+        "cancel"
+      ]
+    },
+    "params": {
+      "type": "object"
+    },
+    "transport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "const": "NATIVE_PQ_TLS"
+        },
+        "profile_id": {
+          "enum": [
+            "BTX-PQ1-FIPS-V1",
+            "BTX-PQ1-HIGH-V1"
+          ]
+        },
+        "organization": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "node": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "service": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "endpoint": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "application": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "spki_sha384": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "credential_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revocation_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "exporter_b64": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "minLength": 64,
+          "maxLength": 64
+        },
+        "provider_approved": {
+          "const": true
+        },
+        "tls_qualification_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        }
+      },
+      "required": [
+        "source",
+        "profile_id",
+        "organization",
+        "node",
+        "service",
+        "endpoint",
+        "application",
+        "spki_sha384",
+        "credential_version",
+        "revocation_epoch",
+        "exporter_b64",
+        "provider_approved",
+        "tls_qualification_id"
+      ]
+    }
+  }
+}

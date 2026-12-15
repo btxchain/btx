@@ -16,13 +16,15 @@ const gate=()=>{let release,reject;const wait=new Promise((r,j)=>{release=r;reje
 const tick=async()=>{for(let i=0;i<5;i++)await settle();};
 const input=(root,name)=>findAll(root,n=>n.getAttribute('aria-label')===name)[0];
 async function press(root,name){const b=buttonNamed(root,name);assert.ok(b,'Missing button: '+name);assert.equal(b.disabled,false);fire(b,'click');await tick();}
-function setup({prepareGate=null,executeGate=null,useView=false}={}){
+function setup({prepareGate=null,executeGate=null,useView=false,readOverride=null}={}){
  installDom();
  const runtime={calls:[],prepared:[],executed:[],cancelled:[],
   async invoke(command,args){
    this.calls.push({command,args:structuredClone(args)});
    if(command==='atlas_read'){
     const m=args.request.method;
+    const override=readOverride?.(m);
+    if(override!==undefined)return override;
     const replies={listwallets:['wallet A','wallet B'],getswapnetworkinfo:{automatic_spend_atoms:'0'},getswapreadiness:{ready:true},getswapmode:{mode:'taker',discovery_enabled:true},getswapauthinfo:{principal:'owner:cookie'},
      listswappublicoffers:{offers:[{body:{provider:'maker',offer_id:OFFER,sequence:1,expires_at:2000000000,kind:'firm',sell_asset:SELL,buy_asset:BUY,withdrawn:false,tiers:[{sell_atoms:INPUT,buy_atoms:'18014398509481985',maker_fee_atoms:'2',max_receive_network_fee_atoms:'4',slots:1}]}}]},
      getswapquotes:{quotes:[{id:QUOTE,provider:'maker',sell_asset:SELL,buy_asset:BUY,sell_atoms:INPUT,minimum_receive_atoms:RECEIVE,max_receive_network_fee_atoms:'4'}]},listswaps:{swaps:[]}};
@@ -163,6 +165,36 @@ test('context control: SwapNet view cleanup disposes its workspace through the e
  const f=setup({useView:true});await quoteFlow(f);await press(f.root,'Preview this exact trade');const id=f.runtime.prepared.at(-1).id;
  assert.equal(typeof f.app.cleanup,'function');f.app.cleanup();await tick();assert.deepEqual(f.runtime.cancelled,[id]);
  await press(f.root,'Continue to native confirmation');assert.equal(f.runtime.executed.filter(p=>p.request.method==='previewswap').length,0);
+});
+for(const [label,leave] of [
+ ['view cleanup',f=>f.app.cleanup()],
+ ['a node change',f=>{f.bridge.epoch++;}]
+]){
+ test('the SwapNet status gallery stops reading after '+label,async()=>{
+  const hold=gate();let found=false;
+  const f=setup({useView:true,readOverride(method){
+   if(method!=='getswapnetworkinfo'||found)return;
+   found=true;return hold.wait;
+  }});
+  await tick();
+  const before=f.runtime.calls.length;
+  assert.equal(f.runtime.calls.some(c=>c.args.request?.method==='getswapbootstrapinfo'),false);
+  leave(f);
+  hold.release({ok:true,result:{diagnostic:'obsolete gallery response'}});
+  await tick();
+  assert.equal(f.runtime.calls.length,before,'The departed status gallery made another native read');
+  assert.equal(f.root.textContent.includes('obsolete gallery response'),false);
+ });
+}
+test('the current SwapNet status gallery completes and isolates a failed diagnostic',async()=>{
+ const f=setup({useView:true,readOverride(method){
+  if(method==='getswapbootstrapinfo')throw Error('fixture bootstrap diagnostic unavailable');
+  if(method==='getsharedp2pinfo')return {ok:true,result:{diagnostic:'current final gallery response'}};
+ }});
+ await tick();
+ assert.ok(f.root.textContent.includes('fixture bootstrap diagnostic unavailable'));
+ assert.ok(f.root.textContent.includes('current final gallery response'));
+ assert.equal(buttonNamed(f.root,'Refresh').disabled,false);
 });
 test('context control: the newest quote refresh wins over an older response',async()=>{
  const f=setup();await quoteFlow(f);const hold=gate(),invoke=f.runtime.invoke.bind(f.runtime);let count=0;

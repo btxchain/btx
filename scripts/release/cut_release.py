@@ -106,7 +106,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--bundle-dir",
         required=True,
-        help="Fresh output directory where the final release bundle will be staged.",
+        help="Fresh output directory where the final release bundle will be staged. Relative to the caller.",
     )
     parser.add_argument(
         "--body-file",
@@ -271,7 +271,7 @@ def resolve_guix_output_dir(args: argparse.Namespace, repo_root: Path) -> Path:
 
 def resolve_attestation_dirs(args: argparse.Namespace, repo_root: Path) -> list[Path]:
     if args.attestations_dir:
-        return [Path(path) for path in args.attestations_dir]
+        return [Path(path).expanduser().resolve() for path in args.attestations_dir]
     default_dir = default_attestations_dir(repo_root, args.tag)
     return [default_dir] if default_dir.is_dir() else []
 
@@ -337,8 +337,8 @@ def maybe_run_guix_build(args: argparse.Namespace, repo_root: Path, hosts: list[
 
 def maybe_generate_snapshot(args: argparse.Namespace, repo_root: Path) -> tuple[Path | None, Path | None, Path | None]:
     if not args.generate_snapshot:
-        snapshot = Path(args.snapshot) if args.snapshot else None
-        snapshot_manifest = Path(args.snapshot_manifest) if args.snapshot_manifest else None
+        snapshot = Path(args.snapshot).expanduser().resolve() if args.snapshot else None
+        snapshot_manifest = Path(args.snapshot_manifest).expanduser().resolve() if args.snapshot_manifest else None
         return snapshot, snapshot_manifest, None
 
     if args.snapshot or args.snapshot_manifest:
@@ -413,7 +413,7 @@ def build_collect_command(
         command.extend(["--source-commit", args.source_commit])
     if args.source_repository:
         command.extend(["--source-repository", args.source_repository])
-    for source_path in [*primary_archives, *(Path(path) for path in args.source)]:
+    for source_path in [*primary_archives, *(Path(path).expanduser().resolve() for path in args.source)]:
         command.extend(["--source", str(source_path)])
     for attestation_dir in attestation_dirs:
         command.extend(["--attestations-dir", str(attestation_dir)])
@@ -422,7 +422,7 @@ def build_collect_command(
     if snapshot_manifest is not None:
         command.extend(["--snapshot-manifest", str(snapshot_manifest)])
     if args.checksum_signature:
-        command.extend(["--checksum-signature", args.checksum_signature])
+        command.extend(["--checksum-signature", str(Path(args.checksum_signature).expanduser().resolve())])
     if args.sign_with:
         command.extend(["--sign-with", args.sign_with])
     if args.gpg_passphrase_env:
@@ -455,11 +455,11 @@ def build_publish_command(
     if args.release_name:
         command.extend(["--release-name", args.release_name])
     if args.body_file:
-        command.extend(["--body-file", args.body_file])
+        command.extend(["--body-file", str(Path(args.body_file).expanduser().resolve())])
     if args.token:
         command.extend(["--token", args.token])
     if args.token_file:
-        command.extend(["--token-file", args.token_file])
+        command.extend(["--token-file", str(Path(args.token_file).expanduser().resolve())])
     if args.prerelease:
         command.append("--prerelease")
     if args.draft:
@@ -503,6 +503,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
     bundle_dir = Path(args.bundle_dir).resolve()
+    args.bundle_dir = str(bundle_dir)
     hosts = resolve_guix_hosts(args)
     guix_outputs = resolve_guix_outputs(args)
 

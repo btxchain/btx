@@ -71,17 +71,26 @@ def get_block_hashes(settings, max_blocks_per_call=10000):
 
         reply = rpc.execute(batch)
         if reply is None:
-            print('Cannot continue. Program will halt.')
-            return None
+            sys.exit(1)
+        if not isinstance(reply, list) or len(reply) != num_blocks:
+            sys.exit(f"JSON-RPC: incomplete batch at height {height}, expected {num_blocks} replies")
 
-        for x,resp_obj in enumerate(reply):
-            if rpc.response_is_error(resp_obj):
-                print('JSON-RPC: error at height', height+x, ': ', resp_obj['error'], file=sys.stderr)
-                sys.exit(1)
-            assert resp_obj['id'] == x  # assume replies are in-sequence
+        hashes = [None] * num_blocks
+        for response in reply:
+            idx = response.get('id') if isinstance(response, dict) else None
+            if type(idx) is not int or not 0 <= idx < num_blocks or hashes[idx] is not None:
+                sys.exit(f"JSON-RPC: invalid or repeated reply ID in batch at height {height}")
+            if rpc.response_is_error(response):
+                sys.exit(f"JSON-RPC: error at height {height + idx}: {response['error']}")
+            block_hash = response.get('result')
+            if not isinstance(block_hash, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', block_hash):
+                sys.exit(f"JSON-RPC: invalid block hash at height {height + idx}")
             if settings['rev_hash_bytes'] == 'true':
-                resp_obj['result'] = bytes.fromhex(resp_obj['result'])[::-1].hex()
-            print(resp_obj['result'])
+                block_hash = bytes.fromhex(block_hash)[::-1].hex()
+            hashes[idx] = block_hash
+
+        for block_hash in hashes:
+            print(block_hash)
 
         height += num_blocks
 

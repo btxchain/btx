@@ -73,7 +73,8 @@ def _polymod(values):
     return chk
 
 def p2wsh_address(script,hrp):
-    require(hrp in {'bc','tb','bcrt'},'BTC_NETWORK','Unknown Bitcoin address network')
+    # Bitcoin and Litecoin segwit prefixes for main, test and regtest.
+    require(hrp in {'bc','tb','bcrt','ltc','tltc','rltc'},'BTC_NETWORK','Unknown Bitcoin address network')
     acc=bits=0; data=[0]
     for b in sha256(script):
         acc=((acc<<8)|b)&0xffff; bits+=8

@@ -44,7 +44,7 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
             funding_fee=atoms(funding['metadata']['fee_atoms'])
         else:
             # Adoption's zero is a placeholder, not proof of a free transaction.
-            require(driver.family in {'btc','btx'},'FUNDING_FEE_UNKNOWN','Original funding fee is unavailable')
+            require(driver.family in {'btc','ltc','btx'},'FUNDING_FEE_UNKNOWN','Original funding fee is unavailable')
             funding_fee=atoms(driver.historical_funding_fee(leg,s['refs'][name]))
         require(new+funding_fee<=atoms(s['max_local_fee_atoms']),
                 'FEE_CAP','Funding plus replacement refund exceeds local authorization')

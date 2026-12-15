@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "organization": "organization-1",
+  "epoch": 1,
+  "expires_at": 1,
+  "entries": [
+    {
+      "organization": "organization-1",
+      "node": "agent-node-1",
+      "service": "agent",
+      "endpoint": "agent.example:7443",
+      "application": "custody",
+      "spki_sha384_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "credential_version": 1,
+      "revocation_epoch": 1,
+      "not_before": 0,
+      "not_after": 1,
+      "revoked": false
+    }
+  ]
+}

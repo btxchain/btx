@@ -1,9 +1,9 @@
 # Mirroring (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=1`); the last shipping tag recorded here is **v0.34.15**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the last final shipping tag recorded here is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
-**Status:** this tree is **0.35.0rc1**. The last shipping tag remains
-**v0.34.15**. `getmodelmirror` / `setmodelmirror` /
+**Status:** this tree is **0.34.18**. The last final shipping tag is
+**v0.34.16**. `getmodelmirror` / `setmodelmirror` /
 `setmodelprofile` exist in this helper (keep-N, `automatic_spend_atoms=0`).
 The CLI wrapper **fails closed** if an older helper lacks the method. This
 page is not a PASS and not evidence that a public mirror is running.
@@ -109,4 +109,4 @@ required for the role. FakeS3 is unit-tested; live HTTPS/R2 is **NOT_RUN**
 is **NOT_RUN**. R2 AUTO is `SOURCE_FILES` + `STREAM_FILE`. Pieces remain the
 swarm unit. See [cloud-seeding.md](cloud-seeding.md). Secrets never appear in
 mirror JSON. GUI is 0.34.8-dev source (`BUILD_GUI=OFF`).
-`CLIENT_VERSION_IS_RELEASE=true` for the 0.35.0rc1 candidate (native release evidence remains separate).
+`CLIENT_VERSION_IS_RELEASE=true` for the 0.34.18 candidate (native release evidence remains separate).

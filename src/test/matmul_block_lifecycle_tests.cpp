@@ -796,4 +796,46 @@ BOOST_AUTO_TEST_CASE(verified_fork_parent_pin_survives_eviction_pressure)
     BOOST_CHECK(lifecycle.HasRetainedBody(flood));
 }
 
+BOOST_AUTO_TEST_CASE(cleared_progress_pin_is_evictable_active_replay_is_not)
+{
+    // A pin_progress body fills the retained store until the 45-minute age
+    // prune because OldestEvictable skips the flag. Clearing the pin after
+    // the replay ends makes that body an ordinary victim. The clear refuses
+    // while the generation is still the live replay, and that replay is not
+    // evicted to make room.
+    node::MatMulBlockLifecycle lifecycle{1, 100, 10min, 10min};
+    const auto now{node::MatMulBlockLifecycle::Clock::now()};
+    const uint256 hole{
+        uint256::FromHex(std::string(63, '0') + "a").value()};
+    auto pinned{Body(10, 50, now)};
+    pinned.pin_progress = true;
+    BOOST_REQUIRE(lifecycle.Retain(hole, std::move(pinned), now));
+    BOOST_CHECK(lifecycle.IsRetainedPinProgress(hole));
+    const auto pinned_hashes{lifecycle.RetainedPinProgressHashes()};
+    BOOST_REQUIRE_EQUAL(pinned_hashes.size(), 1U);
+    BOOST_CHECK(pinned_hashes[0] == hole);
+
+    const auto token{lifecycle.Begin(hole, now)};
+    BOOST_REQUIRE(token);
+    BOOST_REQUIRE(lifecycle.Queue(
+        *token, {}, std::make_shared<std::atomic_bool>(false), {}, now));
+    BOOST_CHECK(!lifecycle.ClearRetainedPinProgress(hole));
+    BOOST_CHECK(lifecycle.IsRetainedPinProgress(hole));
+
+    const uint256 later{
+        uint256::FromHex(std::string(63, '0') + "b").value()};
+    BOOST_CHECK(!lifecycle.Retain(later, Body(11, 50, now + 1s), now + 1s));
+    BOOST_CHECK(lifecycle.HasRetainedBody(hole));
+    BOOST_CHECK(!lifecycle.HasRetainedBody(later));
+
+    BOOST_REQUIRE(lifecycle.Retry(*token, 2s, now + 2s));
+    BOOST_CHECK(lifecycle.HasRetainedBody(hole));
+    BOOST_CHECK(lifecycle.ClearRetainedPinProgress(hole));
+    BOOST_CHECK(!lifecycle.IsRetainedPinProgress(hole));
+    BOOST_CHECK(lifecycle.RetainedPinProgressHashes().empty());
+    BOOST_REQUIRE(lifecycle.Retain(later, Body(11, 50, now + 3s), now + 3s));
+    BOOST_CHECK(!lifecycle.HasRetainedBody(hole));
+    BOOST_CHECK(lifecycle.HasRetainedBody(later));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

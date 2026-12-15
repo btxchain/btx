@@ -1,0 +1,68 @@
+name: CryptoCore complete integration acceptance
+
+# Run reviewed source on an isolated, preprovisioned qualification runner.
+# No pull_request trigger executes untrusted patches with separate-UID privileges.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux-integration:
+    runs-on: [self-hosted, Linux, X64, btx-cryptocore]
+    timeout-minutes: 240
+    env:
+      BTX_ACCEPTANCE_CMAKE: ${{ vars.BTX_ACCEPTANCE_CMAKE }}
+      BTX_ACCEPTANCE_CTEST: ${{ vars.BTX_ACCEPTANCE_CTEST }}
+      BTX_ACCEPTANCE_PYTHON: ${{ vars.BTX_ACCEPTANCE_PYTHON }}
+      BTX_REVIEWED_CMAKE_CACHE: ${{ vars.BTX_REVIEWED_CMAKE_CACHE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Configure isolated baseline and candidate builds
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          work = pathlib.Path(os.environ['RUNNER_TEMP']).resolve()
+          names = ['BTX_ACCEPTANCE_CMAKE','BTX_ACCEPTANCE_CTEST','BTX_ACCEPTANCE_PYTHON','BTX_REVIEWED_CMAKE_CACHE']
+          for name in names:
+              value = pathlib.Path(os.environ[name])
+              if not value.is_absolute() or not value.is_file():
+                  raise SystemExit(f'{name} must name an existing reviewed runner tool/dependency cache')
+          baseline = work / 'cryptocore-pr990-baseline'
+          subprocess.run(['git','-C',str(root),'worktree','add','--detach',str(baseline),
+                          '6baa4fdd1493fcebb4b835882c20a92fc576871f'], check=True)
+          common = ['-C',os.environ['BTX_REVIEWED_CMAKE_CACHE'],'-DBUILD_GUI=OFF',
+                    '-DBUILD_DAEMON=ON','-DBUILD_CLI=ON','-DBUILD_WALLET_TOOL=ON',
+                    '-DENABLE_WALLET=ON','-DWITH_SQLITE=ON','-DWITH_MODELNET=ON','-DWITH_ZMQ=ON']
+          for source,build,extra in [
+              (baseline,work/'cryptocore-baseline-build',['-DBTX_WITH_CRYPTOCORE=OFF']),
+              (root,work/'cryptocore-candidate-build',['-DBTX_WITH_CRYPTOCORE=ON',
+               '-DBTX_CRYPTOCORE_PLATFORM_SERVICES=ON','-DBTX_CRYPTOCORE_TESTS=ON'])]:
+              subprocess.run([os.environ['BTX_ACCEPTANCE_CMAKE'],'-S',str(source),'-B',str(build),*common,*extra],check=True)
+          PY
+      - name: Execute every integration gate
+        shell: bash
+        run: |
+          "$BTX_ACCEPTANCE_PYTHON" contrib/cryptocore/tools/run_acceptance.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --build "$RUNNER_TEMP/cryptocore-candidate-build" \
+            --baseline-build "$RUNNER_TEMP/cryptocore-baseline-build" \
+            --baseline-source "$RUNNER_TEMP/cryptocore-pr990-baseline" \
+            --cmake "$BTX_ACCEPTANCE_CMAKE" --ctest "$BTX_ACCEPTANCE_CTEST" \
+            --python "$BTX_ACCEPTANCE_PYTHON" --jobs 4 --strict \
+            --report "$RUNNER_TEMP/cryptocore-acceptance.json"
+      - name: Preserve bounded acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cryptocore-integration-evidence
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/cryptocore-acceptance.json
+            ${{ runner.temp }}/cryptocore-acceptance-artifacts-*/*.json
+            ${{ runner.temp }}/cryptocore-acceptance-artifacts-*/*.xml
+            ${{ runner.temp }}/cryptocore-acceptance-artifacts-*/*.log

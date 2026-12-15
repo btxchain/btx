@@ -12,6 +12,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -191,6 +192,20 @@ class PublishGitHubReleaseTest(unittest.TestCase):
             )
 
             with self.assertRaisesRegex(FileNotFoundError, "references asset not present"):
+                self.module.ensure_bundle(bundle_dir)
+
+    def test_ensure_bundle_rejects_stale_manifest_asset_digest(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bundle_dir = self._build_bundle(
+                pathlib.Path(tmpdir),
+                manifest_overrides={"assets": [{"name": "snapshot.dat", "sha256": "0" * 64}]},
+            )
+            asset = bundle_dir / "snapshot.dat"
+            asset.write_bytes(b"current snapshot")
+            with (bundle_dir / "SHA256SUMS").open("a", encoding="utf-8") as checksums:
+                checksums.write(f"{self.module.sha256_file(asset)}  {asset.name}\n")
+
+            with self.assertRaisesRegex(ValueError, "Checksum mismatch.*snapshot.dat"):
                 self.module.ensure_bundle(bundle_dir)
 
     def test_ensure_bundle_rejects_missing_platform_asset_reference(self):
@@ -512,27 +527,21 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 lambda repo, commit, token: checked.append((repo, commit, token))
             )
             self.module.resolve_repository_commit = lambda repo, ref, token: None
-            get_release_calls = 0
-
-            def fake_get_release(repo, tag, token):
-                nonlocal get_release_calls
-                get_release_calls += 1
-                assets = []
-                if get_release_calls > 1:
-                    assets = [
-                        {"name": path.name, "size": path.stat().st_size}
-                        for path in sorted(bundle_dir.iterdir())
-                        if path.is_file()
-                    ]
-                return {
-                    "id": 41,
-                    "draft": True,
-                    "html_url": "https://github.example/releases/v0.33.0",
-                    "upload_url": "https://uploads.example/assets{?name,label}",
-                    "assets": assets,
-                }
-
-            self.module.get_release = fake_get_release
+            draft = {
+                "id": 41,
+                "draft": True,
+                "html_url": "https://github.example/releases/v0.33.0",
+                "upload_url": "https://uploads.example/assets{?name,label}",
+                "assets": [],
+            }
+            assets = [
+                {"name": path.name, "size": path.stat().st_size,
+                 "digest": f"sha256:{self.module.sha256_file(path)}"}
+                for path in sorted(bundle_dir.iterdir())
+                if path.is_file()
+            ]
+            self.module.get_release = mock.Mock(return_value=draft)
+            self.module.read_staged_draft = mock.Mock(return_value={**draft, "assets": assets})
             self.module.update_release = lambda repo, release_id, token, payload: {
                 "id": release_id,
                 "html_url": "https://github.example/releases/v0.33.0",
@@ -557,6 +566,122 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 ]
             )
             self.assertEqual(checked, [("btxchain/btx", source_commit, "test-token")])
+
+    def test_public_publish_reads_back_unpublished_draft_and_reuses_it_on_retry(self):
+        for had_draft in (False, True):
+            with self.subTest(had_draft=had_draft), tempfile.TemporaryDirectory() as tmpdir:
+                module = self.module
+                source = "11" * 20
+                signer = "22" * 20
+                tag = "v0.33.0"
+                bundle = self._build_bundle(
+                    pathlib.Path(tmpdir), include_signature=True,
+                    manifest_overrides={"release_tag": tag, "source_repository": "btxchain/btx",
+                                        "source_commit": source},
+                )
+                draft = {"id": 41, "tag_name": tag, "draft": True,
+                         "html_url": "https://github.example/draft", "assets": []}
+                if had_draft:
+                    draft["assets"].append({"id": 7, "name": "SHA256SUMS"})
+                assets = [{"name": p.name, "size": p.stat().st_size,
+                           "digest": f"sha256:{module.sha256_file(p)}"}
+                          for p in sorted(bundle.iterdir())]
+                calls = []
+
+                def read_api(cmd, *, token):
+                    url = cmd[-1]
+                    calls.append(url.split("/repos/btxchain/btx/", 1)[-1])
+                    if url.endswith(f"/releases/tags/{tag}"):
+                        return module.subprocess.CompletedProcess(cmd, 0, stdout="{}\n404", stderr="")
+                    if url.endswith("/releases?per_page=100&page=1"):
+                        page = [{"id": n, "draft": False, "tag_name": f"irrelevant-{n}"}
+                                for n in range(100, 200)] if had_draft else []
+                        return module.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(page), stderr="")
+                    if had_draft and url.endswith("/releases?per_page=100&page=2"):
+                        return module.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps([draft]), stderr="")
+                    if url.endswith("/releases/41"):
+                        return module.subprocess.CompletedProcess(cmd, 0,
+                            stdout=json.dumps({**draft, "assets": assets}), stderr="")
+                    self.fail(f"Unexpected fixture request {url}")
+
+                create = mock.Mock(return_value=draft)
+                update = mock.Mock(return_value=draft)
+                delete = mock.Mock()
+                upload = mock.Mock()
+                with mock.patch.multiple(
+                    module, read_token=mock.Mock(return_value="fixture-token"),
+                    verify_checksum_signature=mock.Mock(return_value={signer}),
+                    require_repository_commit=mock.Mock(), resolve_repository_commit=mock.Mock(return_value=source),
+                    run_curl=read_api, create_release=create, update_release=update, delete_asset=delete,
+                    upload_asset=upload,
+                ), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(module.main([
+                        "--repo", "btxchain/btx", "--tag", tag, "--bundle-dir", str(bundle),
+                        "--target-commit", source, "--expected-signing-fingerprint", signer, "--publish",
+                    ]), 0)
+
+                self.assertEqual(create.call_count, 0 if had_draft else 1)
+                self.assertEqual([call.args[3]["draft"] for call in update.call_args_list],
+                                 [True, False] if had_draft else [False])
+                self.assertEqual([call.args[1] for call in update.call_args_list],
+                                 [41, 41] if had_draft else [41])
+                self.assertEqual([call.args[1] for call in delete.call_args_list], [7] if had_draft else [])
+                self.assertEqual([call.args[2].name for call in upload.call_args_list],
+                                 [asset["name"] for asset in assets])
+                listing = ["releases?per_page=100&page=1"]
+                if had_draft:
+                    listing.append("releases?per_page=100&page=2")
+                self.assertEqual(calls, [f"releases/tags/{tag}", *listing, "releases/41"])
+
+    def test_public_publish_checks_staged_asset_readback(self):
+        for problem in (None, "wrong digest", "missing digest", "wrong size", "missing asset", "changed local asset"):
+            with self.subTest(problem=problem), tempfile.TemporaryDirectory() as tmpdir:
+                module = self.module
+                source = "11" * 20
+                signer = "22" * 20
+                bundle = self._build_bundle(
+                    pathlib.Path(tmpdir), include_signature=True,
+                    manifest_overrides={"release_tag": "v0.33.0", "source_repository": "btxchain/btx",
+                                        "source_commit": source},
+                )
+                draft = {"id": 41, "draft": True, "html_url": "https://github.example/release", "assets": []}
+                assets = [{"name": p.name, "size": p.stat().st_size,
+                           "digest": f"sha256:{module.sha256_file(p)}"} for p in sorted(bundle.iterdir())]
+                if problem == "wrong digest":
+                    assets[0]["digest"] = "sha256:" + "ff" * 32
+                elif problem == "missing digest":
+                    del assets[0]["digest"]
+                elif problem == "wrong size":
+                    assets[0]["size"] += 1
+                elif problem == "missing asset":
+                    assets.pop(0)
+
+                def upload(_repo, _draft, path, _token):
+                    if problem == "changed local asset" and path.name == "btx-release-manifest.json":
+                        content = path.read_bytes()
+                        path.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+                        asset = next(item for item in assets if item["name"] == path.name)
+                        asset["digest"] = f"sha256:{module.sha256_file(path)}"
+
+                update = mock.Mock(return_value=draft)
+                with mock.patch.multiple(
+                    module, read_token=mock.Mock(return_value="fixture-token"),
+                    verify_checksum_signature=mock.Mock(return_value={signer}),
+                    require_repository_commit=mock.Mock(), resolve_repository_commit=mock.Mock(return_value=source),
+                    get_release=mock.Mock(return_value=draft),
+                    read_staged_draft=mock.Mock(return_value={**draft, "assets": assets}),
+                    update_release=update, upload_asset=mock.Mock(side_effect=upload),
+                ), contextlib.redirect_stdout(io.StringIO()):
+                    args = ["--repo", "btxchain/btx", "--tag", "v0.33.0", "--bundle-dir", str(bundle),
+                            "--target-commit", source, "--expected-signing-fingerprint", signer, "--publish"]
+                    if problem:
+                        with self.assertRaisesRegex(RuntimeError, "Uploaded release asset verification failed"):
+                            module.main(args)
+                    else:
+                        self.assertEqual(module.main(args), 0)
+
+                self.assertEqual([call.args[3]["draft"] for call in update.call_args_list],
+                                 [True] if problem else [True, False])
 
     def test_public_publish_rejects_existing_tag_on_different_commit(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -636,9 +761,26 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 return Result()
 
             self.module.subprocess.run = fake_run
-            self.assertIsNone(self.module.get_release("example/btx", "v29.2", "token"))
+            with mock.patch.object(self.module, "curl_json", return_value=[]) as list_releases:
+                self.assertIsNone(self.module.get_release("example/btx", "v29.2", "token"))
+            list_releases.assert_called_once_with(
+                "GET", "https://api.github.com/repos/example/btx/releases?per_page=100&page=1",
+                token="token",
+            )
         finally:
             self.module.subprocess.run = original_run
+
+    def test_matching_multiple_drafts_is_refused(self):
+        drafts = [{"id": n, "tag_name": "v29.2", "draft": True} for n in (41, 42)]
+        with mock.patch.object(self.module, "curl_json", return_value=drafts):
+            with self.assertRaisesRegex(RuntimeError, "Multiple draft releases use tag v29.2"):
+                self.module.find_draft_release("example/btx", "v29.2", "token")
+
+    def test_staged_read_rejects_a_different_or_already_published_release(self):
+        for result in ({"id": 42, "draft": True}, {"id": 41, "draft": False}):
+            with self.subTest(result=result), mock.patch.object(self.module, "curl_json", return_value=result):
+                with self.assertRaisesRegex(RuntimeError, "no longer the staged draft"):
+                    self.module.read_staged_draft("example/btx", 41, "token")
 
     def test_get_release_raises_on_unexpected_http_status(self):
         original_run = self.module.subprocess.run

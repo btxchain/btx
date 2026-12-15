@@ -5,7 +5,9 @@
 #include <txorphanage.h>
 
 #include <consensus/validation.h>
+#include <core_memusage.h>
 #include <logging.h>
+#include <memusage.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <util/time.h>
@@ -14,6 +16,28 @@
 
 namespace {
 constexpr size_t MAX_STANDARD_ORPHAN_SHIELDED_PROOF_BYTES{256 * 1024};
+}
+
+uint64_t TxOrphanage::AnnouncerNodeMemory()
+{
+    std::set<NodeId> announcers;
+    return memusage::IncrementalDynamicUsage(announcers);
+}
+
+uint64_t TxOrphanage::StoredTxMemory(const CTransactionRef& tx) const
+{
+    // Weight is the serialized size. The orphan stays resident as a
+    // shared_ptr plus its dynamic inputs, outputs, and scripts, and the
+    // by-prev index adds a map node and a set node per input.
+    uint64_t memory = memusage::DynamicUsage(tx) + RecursiveDynamicUsage(*tx);
+    memory += memusage::IncrementalDynamicUsage(m_orphans);
+    memory += AnnouncerNodeMemory();
+    memory += memusage::MallocUsage(sizeof(OrphanMap::iterator));
+    std::set<OrphanMap::iterator, IteratorComparator> index_set;
+    const uint64_t per_input = memusage::IncrementalDynamicUsage(m_outpoint_to_orphan_it)
+                             + memusage::IncrementalDynamicUsage(index_set);
+    memory += static_cast<uint64_t>(tx->vin.size()) * per_input;
+    return memory;
 }
 
 bool TxOrphanage::AddTx(const CTransactionRef& tx, NodeId peer)
@@ -51,6 +75,8 @@ bool TxOrphanage::AddTx(const CTransactionRef& tx, NodeId peer)
 
     auto ret = m_orphans.emplace(wtxid, OrphanTx{{tx, {peer}, Now<NodeSeconds>() + ORPHAN_TX_EXPIRE_TIME}, m_orphan_list.size()});
     assert(ret.second);
+    ret.first->second.memory = StoredTxMemory(tx);
+    m_total_orphan_memory += ret.first->second.memory;
     m_orphan_list.push_back(ret.first);
     for (const CTxIn& txin : tx->vin) {
         m_outpoint_to_orphan_it[txin.prevout].insert(ret.first);
@@ -75,6 +101,9 @@ bool TxOrphanage::AddAnnouncer(const Wtxid& wtxid, NodeId peer)
             auto& peer_info = m_peer_orphanage_info.try_emplace(peer).first->second;
             peer_info.m_total_usage += it->second.GetUsage();
             m_total_announcements += 1;
+            const uint64_t announcer_node{AnnouncerNodeMemory()};
+            it->second.memory += announcer_node;
+            m_total_orphan_memory += announcer_node;
             LogDebug(BCLog::TXPACKAGES, "added peer=%d as announcer of orphan tx %s\n", peer, wtxid.ToString());
             return true;
         }
@@ -99,6 +128,7 @@ int TxOrphanage::EraseTx(const Wtxid& wtxid)
 
     const auto tx_size{it->second.GetUsage()};
     m_total_orphan_usage -= tx_size;
+    m_total_orphan_memory -= it->second.memory;
     m_total_announcements -= it->second.announcers.size();
     // Decrement each announcer's m_total_usage
     for (const auto& peer : it->second.announcers) {
@@ -143,6 +173,9 @@ void TxOrphanage::EraseForPeer(NodeId peer)
         if (orphan_it != orphan.announcers.end()) {
             orphan.announcers.erase(peer);
             m_total_announcements -= 1;
+            const uint64_t announcer_node{AnnouncerNodeMemory()};
+            orphan.memory -= announcer_node;
+            m_total_orphan_memory -= announcer_node;
 
             // No remaining announcers: clean up entry
             if (orphan.announcers.empty()) {
@@ -154,6 +187,12 @@ void TxOrphanage::EraseForPeer(NodeId peer)
 }
 
 void TxOrphanage::LimitOrphans(unsigned int max_orphans, FastRandomContext& rng)
+{
+    const uint64_t max_memory{static_cast<uint64_t>(max_orphans) * static_cast<uint64_t>(MAX_STANDARD_TX_WEIGHT)};
+    LimitOrphans(max_orphans, rng, max_memory);
+}
+
+void TxOrphanage::LimitOrphans(unsigned int max_orphans, FastRandomContext& rng, uint64_t max_memory)
 {
     unsigned int nEvicted = 0;
     auto nNow{Now<NodeSeconds>()};
@@ -182,11 +221,19 @@ void TxOrphanage::LimitOrphans(unsigned int max_orphans, FastRandomContext& rng)
         EraseTx(m_orphan_list[randompos]->first);
         ++nEvicted;
     }
+    while (!m_orphans.empty() && m_total_orphan_memory > max_memory)
+    {
+        size_t randompos = rng.randrange(m_orphan_list.size());
+        EraseTx(m_orphan_list[randompos]->first);
+        ++nEvicted;
+    }
     if (nEvicted > 0) LogDebug(BCLog::TXPACKAGES, "orphanage overflow, removed %u tx\n", nEvicted);
 }
 
 void TxOrphanage::AddChildrenToWorkSet(const CTransaction& tx, FastRandomContext& rng)
 {
+    if (m_orphans.empty()) return;
+
     for (unsigned int i = 0; i < tx.vout.size(); i++) {
         const auto it_by_prev = m_outpoint_to_orphan_it.find(COutPoint(tx.GetHash(), i));
         if (it_by_prev != m_outpoint_to_orphan_it.end()) {
@@ -343,6 +390,7 @@ void TxOrphanage::SanityCheck() const
     unsigned int counted_total_announcements{0};
     // Check that m_total_orphan_usage is correct
     unsigned int counted_total_usage{0};
+    uint64_t counted_memory{0};
 
     // Check that cached PeerOrphanInfo::m_total_size is correct
     std::map<NodeId, unsigned int> counted_size_per_peer;
@@ -350,6 +398,7 @@ void TxOrphanage::SanityCheck() const
     for (const auto& [wtxid, orphan] : m_orphans) {
         counted_total_announcements += orphan.announcers.size();
         counted_total_usage += orphan.GetUsage();
+        counted_memory += orphan.memory;
 
         Assume(!orphan.announcers.empty());
         for (const auto& peer : orphan.announcers) {
@@ -361,6 +410,7 @@ void TxOrphanage::SanityCheck() const
     Assume(m_total_announcements >= m_orphans.size());
     Assume(counted_total_announcements == m_total_announcements);
     Assume(counted_total_usage == m_total_orphan_usage);
+    Assume(counted_memory == m_total_orphan_memory);
 
     // There must be an entry in m_peer_orphanage_info for each peer
     // However, there may be m_peer_orphanage_info entries corresponding to peers for whom we

@@ -7,7 +7,7 @@ ExactReplay authority and optional shadow proofs. Epochs B/C introduce
 mandatory and then authoritative Profile 1 proofs, and Epoch D separately
 selects Profile 2. Do not configure Profile 2 as an interim ExactReplay
 default. See
-[`doc/btx-matmul-v4.7-transition-roadmap.md`](../../doc/btx-matmul-v4.7-transition-roadmap.md).
+[the transition roadmap in the v0.34.18 source](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/doc/btx-matmul-v4.7-transition-roadmap.md).
 
 This directory contains optional operator tooling for local solo-mining
 workflows. These scripts are not required for `getblocktemplate` / external
@@ -19,13 +19,15 @@ If you are standing up a service-admission or agent-gating node, start with
 helpers in this directory. Those docs cover the profile-based challenge catalog
 and the `issuematmulservicechallengeprofile` issuance path.
 
-Included scripts:
+The v0.34.18 Linux x86-64 CPU archive includes these four shell helpers:
 - `start-live-mining.sh`: starts the health-aware local mining supervisor in the background after preflighting `jq`, and now auto-creates / loads the mining wallet plus address file when you do not pass `--address` or `--address-file`. Use `--foreground` when a service manager such as launchd, systemd, or tmux should supervise the loop process directly.
 - `live-mining-loop.sh`: continuously mines to a configured address while logging `getmininginfo.chain_guard` warnings and using those warnings to refresh peers instead of stopping nonce production. The optional local idleness gate can still be used when the operator explicitly wants workstation-idle mining only.
-- `live-mining-loop.py`: a leaner RPC-keepalive variant of `live-mining-loop.sh`. A single long-running Python process holds one HTTP connection to the JSON-RPC endpoint instead of forking `btx-cli` once per iteration. Use this when the per-spawn cost of the shell loop is the dominant operational concern — for example, on macOS hosts where every fork triggers `syspolicyd` and `XprotectService` malware checks, which at one-second cadence can keep those system services warm continuously and induce thermal throttling. It does not include the supervisor's chain-guard reaction, peer remediation, or daemon restart logic, so it expects a separately-monitored healthy node.
 - `stop-live-mining.sh`: stops the supervisor and any lingering `generatetoaddress` worker.
-- `backup-wallet.sh`: wraps `backupwallet` and exports descriptors + wallet metadata with a checksum.
-- `test-live-mining-loop-health.sh`: deterministic self-test for the supervisor restart path.
+- `backup-wallet.sh`: creates a wallet bundle with `backupwalletbundle` by default. Use `--format=legacy` for the raw `backupwallet`, descriptor and metadata exports.
+
+Two additional helpers are available from the matching source checkout:
+- [`live-mining-loop.py`](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/contrib/mining/live-mining-loop.py): a leaner RPC-keepalive variant of `live-mining-loop.sh`. A single long-running Python process holds one HTTP connection to the JSON-RPC endpoint instead of forking `btx-cli` once per iteration. Use this when the per-spawn cost of the shell loop is the dominant operational concern — for example, on macOS hosts where every fork triggers `syspolicyd` and `XprotectService` malware checks, which at one-second cadence can keep those system services warm continuously and induce thermal throttling. It does not include the supervisor's chain-guard reaction, peer remediation, or daemon restart logic, so it expects a separately-monitored healthy node.
+- [`test-live-mining-loop-health.sh`](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/contrib/mining/test-live-mining-loop-health.sh): deterministic self-test for the supervisor restart path.
 
 Best practices:
 - Keep unattended miners asking for work whenever the local node can build valid templates. Watch `getmininginfo.chain_guard` and `getmininginfo.fork_health` for warnings, but do not turn peer disagreement or fork pressure into an automatic mining stop.
@@ -40,15 +42,12 @@ Best practices:
 - Keep the mining reward wallet backed up with descriptors, not just the SQLite wallet file.
 - Prefer `btxd` / `btx-cli` in automation and service files.
 - For production-scale mining, use `getblocktemplate` / `submitblock` and external workers. The scripts here are mainly for solo mining and operator automation.
-- For a first-run install of the v0.34.17 prerelease, extract the release
-  archive and use the scripts in this directory. `--preset miner` stops on
-  that prerelease: the preset requires `snapshot_manifest`, and v0.34.17 does
+- For a first-run install of the v0.34.18 prerelease, extract the release
+  CPU archive and follow the shell supervisor quick start below. `--preset miner` stops on
+  that prerelease: the preset requires `snapshot_manifest`, and v0.34.18 does
   not publish one.
-- The official per-platform release archives now already include the helpers in
-  this directory, so a direct archive extraction still leaves the mining
-  supervisor scripts available under `contrib/mining/`.
-- For idle-time mining on workstations, pair the miner preset with the
-  supervisor scripts here so the node can opportunistically mine while the GPU
+- For idle-time mining on workstations, use the supervisor scripts so the
+  node can opportunistically mine while the GPU
   or host is otherwise unused, then stop cleanly when you need the machine
   back.
 - Set `--should-mine-command='...'` or `BTX_MINING_SHOULD_MINE_COMMAND` only
@@ -82,7 +81,8 @@ Best practices:
   `-miningchainguarddefaultmesh=0` only for controlled deployments with an
   explicit peer policy, or adjust
   `-miningchainguardmeshrefreshseconds` to change the default 60-second
-  throttle.
+  throttle. With `-connect`, `-maxconnections=0` or an `-onlynet` that
+  excludes IPv4 and IPv6, the default is 0 unless `-miningpeermesh` is set.
 - Reorg hysteresis is still the first line of defense against long-lived
   competing branches. The default emergency profile protects every active-chain
   rewrite (`reorghysteresisdepth=0`) and requires the candidate branch to exceed
@@ -112,9 +112,19 @@ Best practices:
 
 Quick start:
 
-The command below is for a release whose manifest includes `snapshot_manifest`.
-The v0.34.17 prerelease does not publish one, so `--preset miner` stops there.
-Extract that archive and use the scripts in this directory instead.
+For the v0.34.18 Linux CPU archive, install `jq` and start your node normally.
+Once it is synced and answering RPC, run the following from the extracted
+archive root, using the same datadir as your node. This starts mining and can
+create or load the `miner` wallet and generate its payout address.
+
+```bash
+contrib/mining/start-live-mining.sh \
+  --cli="$PWD/bin/btx-cli" --daemon="$PWD/bin/btxd" \
+  --datadir="$HOME/.btx" --wallet=miner
+```
+
+The v0.34.18 prerelease does not publish `snapshot_manifest`, so the
+`--preset miner` examples below apply to other releases supplying one.
 
 For a release that does publish `snapshot_manifest`, the verified install,
 AssumeUTXO bootstrap, mining-wallet provisioning, and supervisor handoff is one
@@ -215,14 +225,16 @@ These RPCs manage the current process' runtime mesh. Use `addnode=` in
 `btx.conf` or the supervisor's `--bootstrap-peers=` option for restart-persistent
 operator policy.
 
-For a first-run bootstrap before mining or service bring-up, see
+For a first-run bootstrap on releases with a snapshot manifest, see
 [`contrib/faststart`](../faststart). Those entry points fetch the matching
 snapshot, run `loadtxoutset`, and watch `getchainstates` until the bootstrap
-chainstate clears. Miner/service presets also pin the published mainnet
-attestor pubkeys and, on mainnet, check `getmatmultrustedstatus` after RPC
-is ready so `getblocktemplate` follows the attested tip. That check is
-local RPC after you have joined the seed/archive mesh; P2P seeds do not
-advertise the key set.
+chainstate clears. Miner/service presets write `matmulvalidation=consensus`:
+the node ExactReplays, and no attestor set is shipped or pinned.
+Trusted-mirror is an opt-in: pass `--matmul-validation=trusted` with the
+`--matmul-trusted-pubkey` keys you chose. Only then, on mainnet, does the
+script check `getmatmultrustedstatus` after RPC is ready, against those
+keys. P2P seeds do not advertise a key set. See
+[`contrib/faststart/README.md`](../faststart/README.md).
 
 Stop:
 
@@ -230,4 +242,5 @@ Stop:
 contrib/mining/stop-live-mining.sh --results-dir="$HOME/.btx/mining-ops"
 ```
 
-Every helper in this directory also supports `--help` for quick flag discovery.
+Use `--help` with `start-live-mining.sh`, `live-mining-loop.sh` or
+`stop-live-mining.sh` to list supervisor options.

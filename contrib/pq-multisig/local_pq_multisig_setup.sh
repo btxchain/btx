@@ -126,7 +126,7 @@ else
 fi
 
 call_cli() {
-  "${CLI}" "${CLI_ARGS[@]}" "$@"
+  "${CLI}" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} "$@"
 }
 
 echo "Collecting deterministic PQ keys from signer wallets..."

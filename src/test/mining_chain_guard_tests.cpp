@@ -4,7 +4,10 @@
 
 #include <node/mining_guard.h>
 
+#include <common/args.h>
+#include <init.h>
 #include <net.h>
+#include <node/context.h>
 #include <rpc/server.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -634,6 +637,39 @@ BOOST_FIXTURE_TEST_CASE(miningpeermesh_replaces_defaults_and_rpc_reports_it, Tes
     BOOST_CHECK_EQUAL(reported[0].get_str(), "fork.example:19335");
     BOOST_CHECK_EQUAL(reported[1].get_str(), "other.example:19335");
     SetMockTime(0);
+}
+
+BOOST_FIXTURE_TEST_CASE(connect_and_non_ip_onlynet_turn_off_default_mesh_refresh, BasicTestingSetup)
+{
+    // Parse each command line into a private argument store so the fixture's
+    // global arguments are not changed.
+    const auto refresh_after_interaction = [](std::vector<const char*> argv) {
+        ArgsManager args;
+        for (const char* name : {"-connect", "-maxconnections", "-onlynet", "-miningpeermesh", "-miningchainguarddefaultmesh"}) {
+            args.AddArg(name, "", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+        }
+        argv.insert(argv.begin(), "btxd");
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(args.ParseParameters(static_cast<int>(argv.size()), argv.data(), error), error);
+        InitParameterInteraction(args);
+        node::NodeContext node_context;
+        node_context.args = &args;
+        return node::GetMiningChainGuardOptions(node_context).refresh_default_mesh;
+    };
+
+    BOOST_CHECK(refresh_after_interaction({}));
+    BOOST_CHECK(refresh_after_interaction({"-onlynet=onion", "-onlynet=ipv4"}));
+
+    BOOST_CHECK(!refresh_after_interaction({"-connect=127.0.0.1:1"}));
+    BOOST_CHECK(!refresh_after_interaction({"-noconnect"}));
+    BOOST_CHECK(!refresh_after_interaction({"-maxconnections=0"}));
+    BOOST_CHECK(!refresh_after_interaction({"-onlynet=onion"}));
+    BOOST_CHECK(!refresh_after_interaction({"-onlynet=onion", "-onlynet=i2p"}));
+
+    // The operator's own -miningpeermesh and an explicit setting still win.
+    BOOST_CHECK(refresh_after_interaction({"-connect=127.0.0.1:1", "-miningpeermesh=127.0.0.1:2"}));
+    BOOST_CHECK(refresh_after_interaction({"-onlynet=onion", "-miningpeermesh=127.0.0.1:2"}));
+    BOOST_CHECK(refresh_after_interaction({"-connect=127.0.0.1:1", "-miningchainguarddefaultmesh=1"}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

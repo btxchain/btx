@@ -249,8 +249,9 @@ uint256 CommitProgram(const v6::Program& program)
 uint256 CommitV6Proof(const V6BindingProof& proof)
 {
     std::vector<unsigned char> batch;
-    if (SerializeFri3AlgBatchProof(proof.batch, batch) != batch.size() ||
-        batch.empty()) {
+    // Same unsequenced length read as ComputeDualV5AirProofCommitment.
+    const size_t written = SerializeFri3AlgBatchProof(proof.batch, batch);
+    if (written != batch.size() || batch.empty()) {
         return {};
     }
     HashWriter hash;

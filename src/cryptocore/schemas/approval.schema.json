@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:approval:1",
+  "title": "BTX custody operation approval",
+  "description": "Approver signature binds an independently inspected request digest. Distinct subjects, not merely distinct keys, count toward threshold.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "signer_key_id",
+    "algorithm",
+    "signature_b64"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation_id",
+        "request_sha384",
+        "authorization_id",
+        "actor_id",
+        "expires_at_ms",
+        "credential_epoch"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "request_sha384": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "authorization_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "credential_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        }
+      }
+    },
+    "signer_key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$"
+    },
+    "algorithm": {
+      "enum": [
+        "ML-DSA-44",
+        "ML-DSA-87",
+        "SLH-DSA-SHAKE-128s"
+      ]
+    },
+    "signature_b64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 87384,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    }
+  }
+}

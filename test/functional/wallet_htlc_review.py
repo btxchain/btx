@@ -264,9 +264,11 @@ class WalletHtlcReviewTest(BitcoinTestFramework):
         if not control:
             self.record("R4.1 wallet visibility", True, "INCONCLUSIVE: imported HTLC descriptors are not listed even for the new address")
         else:
-          self.record("R4.1 same htlc_sha256() descriptor no longer covers a pre-0.34.13 lock in the wallet",
-                    len(seen) != 0,
-                    f"descriptor address {new_addr} != pre-0.34.13 address {legacy_addr}; listunspent(watch) sees {len(seen)} - FINDING F3")
+          # Documented in release-notes-htlc-fixes.md: htlc_sha256() derives a new
+          # address from 0.34.13 on, and htlc_sha256_legacy() watches an older lock.
+          self.record("R4.1 the same htlc_sha256() descriptor does not cover a pre-0.34.13 lock (documented)",
+                    len(seen) == 0,
+                    f"descriptor address {new_addr} != pre-0.34.13 address {legacy_addr}; listunspent(watch) sees {len(seen)}")
         lc = claimer.buildhtlcclaim(d4, lop, pre4.hex(), dest_c, FEE)
         ok = bytes.fromhex(lc["leaf_script"]) == legacy_leaf and node.testmempoolaccept([lc["hex"]])[0]["allowed"]
         self.record("R4.2 buildhtlcclaim falls back to the legacy leaf and the claim is valid", ok)
@@ -320,6 +322,8 @@ class WalletHtlcReviewTest(BitcoinTestFramework):
         self.log.info("==== SUMMARY ====")
         for name, ok, detail in self.results:
             self.log.info(f"{'PASS   ' if ok else 'FINDING'} {name} :: {detail}")
+        failed = [n for n, ok, _ in self.results if not ok]
+        assert not failed, f"{len(failed)} check(s) failed: {failed}"
 
 
 if __name__ == "__main__":

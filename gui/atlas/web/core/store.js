@@ -32,13 +32,26 @@ export class Ring {
   clear(){this.items=[];this.start=0;}
 }
 export class Poller {
-  #running=false; #timer=null; #epoch=0;
+  #running=false; #timer=null; #epoch=0; #interval;
   constructor(fn,{interval=5000,onError=()=>{}}={}){this.fn=fn;this.interval=interval;this.onError=onError;}
+  set interval(value) {
+    if (value === this.#interval) return;
+    this.#interval = value;
+    if (this.#timer !== null) this.#schedule(this.#epoch);
+  }
+  get interval() { return this.#interval; }
+  #schedule(epoch) {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      this.#tick(epoch);
+    }, this.#interval);
+  }
   start(){if(this.#running)return;this.#running=true;const epoch=++this.#epoch;this.#tick(epoch);}
   stop(){this.#running=false;this.#epoch++;clearTimeout(this.#timer);this.#timer=null;}
   async #tick(epoch){
     try{await this.fn(()=>this.#running&&epoch===this.#epoch);}catch(e){if(epoch===this.#epoch)this.onError(e);}
-    if(this.#running&&epoch===this.#epoch)this.#timer=setTimeout(()=>this.#tick(epoch),this.interval);
+    if(this.#running&&epoch===this.#epoch)this.#schedule(epoch);
   }
   get running(){return this.#running;}
 }

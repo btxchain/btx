@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/qualified-service.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "operation",
+    "approved_service_reference",
+    "key_provenance_policy"
+  ],
+  "properties": {
+    "operation": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,95}$"
+    },
+    "approved_service_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "key_provenance_policy": {
+      "const": "GENERATED_OR_EXPLICITLY_QUALIFIED"
+    }
+  }
+}

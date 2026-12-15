@@ -12,6 +12,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace modelnet {
 
@@ -73,6 +74,14 @@ struct NativePaymentReceipt {
 bool ObserveNativePayment(const NativePaymentChainView& chain, const NativePaymentTerms& terms,
                           const std::optional<Txid>& settlement, NativePaymentReceipt& receipt,
                           std::string& err);
+
+/** The preimage a claim of an htlc_sha256 leaf revealed. Its witness is
+ * (sig, preimage, leaf, control): this returns the element before the leaf
+ * when it is exactly 32 bytes and its SHA-256 equals claim_hash, and nothing
+ * otherwise, also for a refund witness.
+ */
+std::optional<std::vector<unsigned char>> ClaimPreimageFromWitness(
+    const std::vector<std::vector<unsigned char>>& stack, const std::vector<unsigned char>& claim_hash);
 
 } // namespace modelnet
 #endif

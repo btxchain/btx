@@ -100,6 +100,7 @@ class UploadSchedulerDrr {
     uint64_t AddDeficit(uint64_t cur, uint64_t add) const;
     bool Eligible(const Queued& q, bool enforce_rare_lane, std::string& why) const;
     void Activate(Queued& q, DrrSelection& out);
+    void ReleaseImpl(uint64_t request_id, bool forget_idle_peer);
 
 public:
     explicit UploadSchedulerDrr(DrrConfig cfg = {});
@@ -110,6 +111,14 @@ public:
     bool Select(DrrSelection& out);
     bool NoteAcceptedWork(uint64_t request_id, uint64_t bytes, std::string& err);
     void Release(uint64_t request_id);
+    /** Release and erase only identities/netgroups with no active or waiting
+     *  request. The synchronous runtime runs an epoch before every admission;
+     *  the generic Release keeps carry-over credit for multi-select epochs. */
+    void ReleaseAndForgetIdlePeer(uint64_t request_id);
+    /** Reconfigure future admission without cancelling active work, resetting
+     *  byte counters, discarding credit, or reusing outstanding request IDs.
+     *  Lower limits drain naturally; no new slot is granted above the limit. */
+    void SetAdmission(UploadAdmission admission);
     bool SetReceiverWritable(uint64_t request_id, bool writable);
     bool SetStorageReady(uint64_t request_id, bool ready);
     bool SetOriginCreditReserved(uint64_t request_id, bool reserved);
@@ -124,6 +133,7 @@ public:
     uint64_t AccountedBytes(HostAccountingClass c) const;
     uint64_t AccountedCount(HostAccountingClass c) const;
     int Slots() const { return m_cfg.admission.slots; }
+    size_t TrackedPeerKeys() const { return m_id_active.size() + m_ng_active.size() + m_id_deficit.size() + m_ng_deficit.size(); }
     const DrrConfig& Config() const { return m_cfg; }
 };
 

@@ -62,6 +62,8 @@ file(GLOB_RECURSE functional_tests CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SO
 foreach(script ${functional_tests} fuzz/test_runner.py util/rpcauth-test.py util/test_runner.py)
   if(CMAKE_HOST_WIN32)
     set(symlink)
+    # Git can replace a source file without updating its staged hard link or copy.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${script}")
   else()
     set(symlink SYMBOLIC)
   endif()

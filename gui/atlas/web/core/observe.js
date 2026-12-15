@@ -19,6 +19,8 @@ const TITLES = Object.assign(Object.create(null), {
   searchbounties: 'Bounties',
   getswapnetworkinfo: 'SwapNet',
   getswapbootstrapinfo: 'SwapNet bootstrap',
+  getswapdirectory: 'SwapNet directory',
+  getswappairreference: 'SwapNet pair reference',
   getswapvalidationinfo: 'SwapNet validation',
   getswaphealth: 'SwapNet health',
   getnetworkmodelstats: 'Model plane',

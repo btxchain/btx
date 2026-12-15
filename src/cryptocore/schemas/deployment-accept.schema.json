@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/deployment-accept.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "native_executable",
+    "native_manifest",
+    "staging_root",
+    "release_envelope_file",
+    "acceptance_file",
+    "release_database",
+    "trusted_keys",
+    "threshold",
+    "product",
+    "channel",
+    "loader_version",
+    "build_bindings",
+    "candidate_provider_manifest"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "native_executable": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "native_manifest": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "staging_root": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "release_envelope_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "acceptance_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "release_database": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "trusted_keys": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key_id",
+          "algorithm",
+          "public_key_b64",
+          "not_before_ms",
+          "not_after_ms",
+          "revoked"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "algorithm": {
+            "enum": [
+              "ML-DSA-44",
+              "ML-DSA-87",
+              "SLH-DSA-SHAKE-128s"
+            ]
+          },
+          "public_key_b64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "not_before_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "not_after_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "threshold": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "product": {
+      "const": "btx-cryptocore"
+    },
+    "channel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "loader_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "build_bindings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "build-binding.schema.json"
+      }
+    },
+    "candidate_provider_manifest": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    }
+  }
+}

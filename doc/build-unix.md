@@ -326,7 +326,9 @@ Configure with `-DBUILD_GUI=ON -DWITH_QT_VERSION=6`. Qt 5 packages
 
 Build requirements:
 
-    sudo dnf install gcc-c++ cmake make python3
+    sudo dnf install gcc-c++ cmake make python3 python3-devel python3-cryptography
+
+As on Ubuntu and Debian, configure requires Python 3.11 or newer, its development headers, and that interpreter's `cryptography` module.
 
 Now, you can either build from self-compiled [depends](#dependencies) or install the required dependencies:
 
@@ -415,9 +417,9 @@ Setup and Build Example: Arch Linux
 -----------------------------------
 This example lists the steps necessary to setup and build a command line only distribution of the latest changes on Arch Linux:
 
-    pacman --sync --needed cmake boost gcc git libevent make python sqlite librsvg imagemagick
-    git clone https://github.com/bitcoinknots/bitcoin.git
-    cd bitcoin/
+    pacman --sync --needed cmake boost gcc git libevent make python python-cryptography sqlite zeromq librsvg imagemagick
+    git clone https://github.com/btxchain/btx.git
+    cd btx/
     cmake -B build
     cmake --build build
     ctest --test-dir build

@@ -174,14 +174,21 @@ done
 TOTAL="${#PASS_ROWS[@]}"
 echo
 echo "BTX Exchange Integration Profile v1 (BCP/1)"
-echo "${PASS_COUNT}/${TOTAL} PASS"
+# Only a successful child and a complete row set can certify the run.
+report_failure() {
+  echo "${PASS_COUNT}/${TOTAL} rows passed"
+  echo "BCP/1 certification FAILED"
+  die "$@"
+}
 
 if [[ "${RC}" -ne 0 ]]; then
-  die "feature_bcp1.py exited ${RC}"
+  report_failure "feature_bcp1.py exited ${RC}"
 fi
 
 if [[ "${PASS_COUNT}" -ne "${TOTAL}" ]]; then
-  die "missing PASS rows: ${FAIL_LIST[*]}"
+  report_failure "missing PASS rows: ${FAIL_LIST[*]}"
 fi
 
+echo "${PASS_COUNT}/${TOTAL} PASS"
+echo "BCP/1 certification PASSED"
 exit 0

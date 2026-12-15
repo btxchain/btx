@@ -69,7 +69,17 @@ A preview binds pricing and authorization, not a promise that negotiated HTLC de
 
 ## 7. Maker policies and admission
 
-Makers can set fee-aware minimum sizes, an inventory floor, target inventory, a capped rational inventory skew/spread and per-requester outstanding quote limits. These are owner policies. No advertisements set them.
+This section describes the wider maker policy design. The bounded-retention/
+consumer integration candidate connects fee-aware minimum size, inventory
+floor, and authenticated requester limits to both native RFQ paths. The
+owner-only maker policy RPCs and their exact limitations are specified in
+[native maker admission](NATIVE_MAKER_ADMISSION.md). Target inventory and
+dynamic skew/spread below remain an earlier-reference design and are rejected
+by the native RPC; they are not needed to apply the native admission controls.
+
+The required controls let makers set fee-aware minimum sizes, an inventory floor,
+target inventory, a capped rational inventory skew/spread and per-requester
+outstanding quote limits. These are owner policies. No advertisements set them.
 
 An inventory-heavy maker may pay more of its outgoing asset; an inventory-light maker may pay less. The signed quote freezes the resulting price. A later inventory observation does not retroactively reprice it. The issued-quote ledger and current strategy digest must validate a dynamic quote at acceptance. A changed owner strategy can refuse an old unfunded offer; already funded recovery remains unchanged.
 

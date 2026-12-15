@@ -26,5 +26,7 @@ export function makePaymentUri({address,amount='',label='',message=''}) {
   if (amount) p.set('amount',formatBTX(parseBTX(amount)));
   if (label) p.set('label',label.slice(0,512));
   if (message) p.set('message',message.slice(0,512));
-  return `btx:${address}${p.size?'?'+p:''}`;
+  // Payment URI consumers preserve a literal '+'. Only form-encoded spaces use '+' here.
+  const query = p.toString().replaceAll('+', '%20');
+  return `btx:${address}${query?'?'+query:''}`;
 }

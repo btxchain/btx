@@ -43,6 +43,12 @@ class SignRawTransactionWithWalletTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 2
+        # BTX relays only P2MR and OP_RETURN outputs (IsStandard in
+        # src/policy/policy.cpp), but regtest consensus still accepts the
+        # P2WSH CSV and CLTV contracts funded below. Permit those contracts
+        # into the local mempool so this test can exercise their wallet
+        # signing path.
+        self.extra_args = [["-acceptnonstdtxn=1"]] * self.num_nodes
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -235,7 +241,10 @@ class SignRawTransactionWithWalletTest(BitcoinTestFramework):
 
     def test_signing_with_missing_prevtx_info(self):
         txid = "1d1d4e24ed99057e84c3f80fd8fbec79ed9e1acee37da269356ecea000000000"
-        for type in ["bech32", "p2sh-segwit", "legacy"]:
+        # BTX wallets create only P2MR addresses: getnewaddress refuses every
+        # other type (src/wallet/rpc/addresses.cpp, asserted in rpc_psbt.py),
+        # so the upstream bech32, p2sh-segwit and legacy cases cannot be built.
+        for type in ["p2mr"]:
             self.log.info(f"Test signing with missing prevtx info ({type})")
             addr = self.nodes[0].getnewaddress("", type)
             addrinfo = self.nodes[0].getaddressinfo(addr)
@@ -248,18 +257,13 @@ class SignRawTransactionWithWalletTest(BitcoinTestFramework):
             succ = self.nodes[0].signrawtransactionwithwallet(rawtx, [prevtx])
             assert succ["complete"]
 
-            if type == "legacy":
-                del prevtx["amount"]
-                succ = self.nodes[0].signrawtransactionwithwallet(rawtx, [prevtx])
-                assert succ["complete"]
-            else:
-                assert_raises_rpc_error(-3, "Missing amount", self.nodes[0].signrawtransactionwithwallet, rawtx, [
-                    {
-                        "txid": txid,
-                        "scriptPubKey": pubkey,
-                        "vout": 3,
-                    }
-                ])
+            assert_raises_rpc_error(-3, "Missing amount", self.nodes[0].signrawtransactionwithwallet, rawtx, [
+                {
+                    "txid": txid,
+                    "scriptPubKey": pubkey,
+                    "vout": 3,
+                }
+            ])
 
             assert_raises_rpc_error(-3, "Missing vout", self.nodes[0].signrawtransactionwithwallet, rawtx, [
                 {

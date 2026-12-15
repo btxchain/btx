@@ -53,6 +53,34 @@ static const unsigned int MAX_HEADERS_RESULTS = 2000;
 static constexpr size_t MAX_SHIELDED_TX_RELAY_BYTES_PER_SECOND{500'000};
 /** Maximum getshieldeddata requests accepted per peer each second. */
 static constexpr size_t MAX_SHIELDEDDATA_REQUESTS_PER_SECOND{8};
+/** Full shielded-proof verifications the relay path may start, node-wide.
+ *  The per-peer byte budget is not a CPU budget: one invalid proof still
+ *  runs the whole check under cs_main, and a new witness id misses the
+ *  recent-reject filter. Burst is one, then one per second. Block
+ *  validation does not use this bucket. */
+static constexpr double MAX_SHIELDED_RELAY_VERIFIES_PER_SECOND{1.0};
+static constexpr double MAX_SHIELDED_RELAY_VERIFY_BURST{1.0};
+
+struct ShieldedRelayVerifyBucket {
+    double tokens{MAX_SHIELDED_RELAY_VERIFY_BURST};
+    std::chrono::microseconds updated{};
+};
+
+/** One relay-path shielded verification, or false when this second is spent.
+ *  Does not change which transactions a block may contain. */
+inline bool ConsumeShieldedRelayVerify(ShieldedRelayVerifyBucket& bucket,
+                                       std::chrono::microseconds now)
+{
+    if (now < bucket.updated) bucket.updated = now;
+    const auto elapsed = now - bucket.updated;
+    bucket.updated = now;
+    const double refill = std::chrono::duration<double>(elapsed).count() *
+                          MAX_SHIELDED_RELAY_VERIFIES_PER_SECOND;
+    bucket.tokens = std::min(MAX_SHIELDED_RELAY_VERIFY_BURST, bucket.tokens + refill);
+    if (bucket.tokens < 1.0) return false;
+    bucket.tokens -= 1.0;
+    return true;
+}
 
 /** Whether scarce per-peer block-download capacity may be assigned to the
  * assumeutxo background chain. The active snapshot chain must first be out

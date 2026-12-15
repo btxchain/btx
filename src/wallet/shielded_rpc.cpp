@@ -26,9 +26,11 @@
 #include <util/overflow.h>
 #include <util/strencodings.h>
 #include <validation.h>
+#include <wallet/bcp1_watchonly.h>
 #include <wallet/bridge_wallet.h>
 #include <wallet/coincontrol.h>
 #include <wallet/fees.h>
+#include <wallet/htlc_claim_policy.h>
 #include <wallet/receive.h>
 #include <wallet/rpc/util.h>
 #include <wallet/scriptpubkeyman.h>
@@ -2492,10 +2494,22 @@ void CheckBridgeViewGrantComponentMatches(const UniValue& value,
     return out;
 }
 
+// The bridge submit RPCs sign and broadcast in one call. Like send and sendall
+// (FinishTransaction), a BCP/1 exchange watch-only wallet must not sign here,
+// not even through its -signer: it uses the external signing package flow.
+void RefuseBridgeSignOrThrow(const CWallet& wallet)
+{
+    bilingual_str refuse_err;
+    if (RefusePrivateSign(wallet, refuse_err)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, refuse_err.original);
+    }
+}
+
 [[nodiscard]] CTransactionRef FinalizeBridgePsbtWithWalletOrThrow(const std::shared_ptr<CWallet>& pwallet,
                                                                   PartiallySignedTransaction psbt,
                                                                   const std::string& context)
 {
+    RefuseBridgeSignOrThrow(*pwallet);
     EnsureWalletIsUnlocked(*pwallet);
 
     bool complete{false};
@@ -15747,6 +15761,8 @@ RPCHelpMan bridge_submitshieldtx()
         RPCExamples{HelpExampleCli("bridge_submitshieldtx", "\"<plan_hex>\" \"<txid>\" 0 5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             auto pwallet = EnsureWalletForBridge(request);
+            // Refuse before a pending journal record is saved for a wallet that may not sign.
+            RefuseBridgeSignOrThrow(*pwallet);
             pwallet->BlockUntilSyncedToCurrentChain();
             RequireShieldedPoolCreditsEnabledOrThrow(*pwallet, "bridge_submitshieldtx");
 
@@ -15866,6 +15882,8 @@ RPCHelpMan bridge_submitunshieldtx()
         RPCExamples{HelpExampleCli("bridge_submitunshieldtx", "\"<plan_hex>\" \"<txid>\" 0 5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             auto pwallet = EnsureWalletForBridge(request);
+            // Refuse before a pending journal record is saved for a wallet that may not sign.
+            RefuseBridgeSignOrThrow(*pwallet);
             pwallet->BlockUntilSyncedToCurrentChain();
 
             const BridgePlan plan = DecodeBridgePlanOrThrow(request.params[0]);
@@ -16549,8 +16567,9 @@ void CheckHtlcSpendOutputOrThrow(CWallet& wallet, const CTxOut& out, CAmount fee
 // wallet FillPSBT path cannot route to a signer — we locate the single leaf key directly instead.
 [[nodiscard]] FlatSigningProvider LeafKeyProviderOrThrow(CWallet& wallet,
                                                          const std::vector<unsigned char>& leaf_pubkey,
-                                                         const std::string& role)
+                                                         const std::string& role) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
+    AssertLockHeld(wallet.cs_wallet);
     FlatSigningProvider provider;
     for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
         auto* desc_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
@@ -16576,9 +16595,15 @@ void CheckHtlcSpendOutputOrThrow(CWallet& wallet, const CTxOut& out, CAmount fee
                                                           bool& complete_out,
                                                           const std::string& context)
 {
-    EnsureWalletIsUnlocked(*pwallet);
-
-    const FlatSigningProvider provider = LeafKeyProviderOrThrow(*pwallet, leaf_pubkey, role);
+    // Hold cs_wallet across the unlock check and the key copy, as FillPSBT and
+    // signrawtransactionwithwallet do. The descriptor managers may only be walked
+    // under it, and taking it first keeps the lock order cs_wallet -> cs_desc_man
+    // that walletpassphrase and walletlock use.
+    const FlatSigningProvider provider = [&] {
+        LOCK(pwallet->cs_wallet);
+        EnsureWalletIsUnlocked(*pwallet);
+        return LeafKeyProviderOrThrow(*pwallet, leaf_pubkey, role);
+    }();
 
     const int next_height = pwallet->chain().getHeight().value_or(-1) + 1;
     const bool slhdsa_fips205 = Params().GetConsensus().IsShieldedC002Active(next_height);
@@ -16611,7 +16636,7 @@ RPCHelpMan buildhtlcclaim()
         "A lock funded before 0.34.13 can be named with htlc_sha256_legacy() in place of htlc_sha256(), so a wallet can import and watch it.\n"
         "By default the claim is refused while the funding output is unconfirmed or once the refund path is already final; see options.\n"
         "The caller may set min_confirmations, and the default of 1 does not add extra delay.\n"
-        "The claim path has no timeout of its own. After the refund locktime, a claim and a refund of the same output can both be valid; the one that pays more is the one that confirms. Claim before the locktime, with margin for a reorg, and stagger the two chains' timeouts.\n"
+        "The claim path has no timeout of its own. After the refund locktime, a claim and a refund of the same output can both be valid; only one can confirm on a chain. Do not rely on fee ordering. Claim before the locktime, with margin for a reorg, and stagger the two chains' timeouts.\n"
         "The claim input signals replacement and uses nLockTime 0, so it can be mined immediately and a higher fee can replace it.\n"
         "The wallet must hold the claimer's PQ private key to produce a transaction-bound claim signature.\n",
         {
@@ -16629,6 +16654,7 @@ RPCHelpMan buildhtlcclaim()
                     {"allow_unconfirmed_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "Claim a funding output that is only in the mempool. Unsafe: the funder can replace the funding transaction after seeing the preimage."},
                     {"allow_late_claim", RPCArg::Type::BOOL, RPCArg::Default{false}, "Claim even though the refund path is already final. Unsafe: the sender can refund here after seeing the preimage."},
                     {"min_confirmations", RPCArg::Type::NUM, RPCArg::Default{1}, "Wait until the funding output has at least this many confirmations before revealing the preimage. Refused when waiting that long would reach a height-locked refund. 0 is rejected. Do not combine with allow_unconfirmed_funding."},
+                    {"min_refund_margin", RPCArg::Type::NUM, RPCArg::Default{0}, "Require strictly more than this many blocks (height lock) or MTP seconds (time lock) until the refund locktime before building the claim. Non-negative. A positive margin cannot be combined with allow_late_claim. This is local policy, not a consensus expiry for the claim."},
                 }},
         },
         RPCResult{
@@ -16663,10 +16689,18 @@ RPCHelpMan buildhtlcclaim()
             const UniValue options = request.params[5].isNull() ? UniValue{UniValue::VOBJ} : request.params[5].get_obj();
             RPCTypeCheckObj(options, {{"allow_unconfirmed_funding", UniValueType(UniValue::VBOOL)},
                                       {"allow_late_claim", UniValueType(UniValue::VBOOL)},
-                                      {"min_confirmations", UniValueType(UniValue::VNUM)}},
+                                      {"min_confirmations", UniValueType(UniValue::VNUM)},
+                                      {"min_refund_margin", UniValueType(UniValue::VNUM)}},
                             /*fAllowNull=*/true, /*fStrict=*/true);
             const bool allow_unconfirmed = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
             const bool allow_late = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
+            const int64_t min_refund_margin = options.exists("min_refund_margin") ? options["min_refund_margin"].getInt<int64_t>() : 0;
+            if (min_refund_margin < 0) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "min_refund_margin must be non-negative");
+            }
+            if (min_refund_margin > 0 && allow_late) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "positive min_refund_margin cannot be combined with allow_late_claim");
+            }
             if (allow_unconfirmed && options.exists("min_confirmations")) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding cannot be combined with min_confirmations");
             }
@@ -16725,12 +16759,18 @@ RPCHelpMan buildhtlcclaim()
             const std::optional<int64_t> refund_locktime = RefundLeafLocktime(matched.refund_leaf_script);
             if (!allow_late && refund_locktime.has_value()) {
                 const bool time_lock = *refund_locktime >= LOCKTIME_THRESHOLD;
-                const bool refund_final = time_lock ? *refund_locktime < tip_mtp : *refund_locktime <= tip_height;
-                if (refund_final) {
+                const HtlcClaimWindow window = CheckHtlcClaimWindow(*refund_locktime,
+                    time_lock ? tip_mtp : int64_t{tip_height}, min_refund_margin, time_lock);
+                if (window == HtlcClaimWindow::REFUND_FINAL) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
                         "The refund path is already final (refund locktime %d, tip %s %d). Revealing the preimage now lets the sender "
                         "refund here and still use the preimage on the other chain. Pass {\"allow_late_claim\": true} to claim anyway",
                         *refund_locktime, time_lock ? "median time" : "height", time_lock ? tip_mtp : int64_t{tip_height}));
+                }
+                if (window != HtlcClaimWindow::SAFE) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
+                        "HTLC claim is inside min_refund_margin %d (%s), or the chain position is unavailable. The preimage will not be revealed",
+                        min_refund_margin, time_lock ? "MTP seconds" : "blocks"));
                 }
                 // Height locks only. A time lock is not converted into a block estimate.
                 if (!time_lock && coin_height <= tip_height) {
@@ -16741,6 +16781,10 @@ RPCHelpMan buildhtlcclaim()
                         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
                             "Waiting for min_confirmations %d would make the refund path final (requested depth is reached at height %d, refund locktime %d). Lower min_confirmations or raise the refund height",
                             min_confirmations, depth_tip, *refund_locktime));
+                    }
+                    const int64_t depth_tip{CheckedAdd(coin_height, extra).value_or(std::numeric_limits<int64_t>::max())};
+                    if (CheckHtlcClaimWindow(*refund_locktime, depth_tip, min_refund_margin, false) != HtlcClaimWindow::SAFE) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Waiting for min_confirmations would reach min_refund_margin. Raise the refund height or change the independently approved policy");
                     }
                 }
             }

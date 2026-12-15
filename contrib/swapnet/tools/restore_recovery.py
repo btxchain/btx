@@ -21,7 +21,8 @@ from swapnet.recovery import restore_bundle  # noqa: E402
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Restore a SwapNet recovery bundle (.snr) into an empty directory.')
     parser.add_argument('--bundle', required=True, help='absolute path of the .snr bundle')
-    parser.add_argument('--destination', required=True, help='absolute path of the new, empty <network datadir>/swapnet')
+    parser.add_argument('--destination', required=True,
+                        help='absolute path of a new or empty owner-private <network datadir>/swapnet directory')
     parser.add_argument('--genesis', required=True, help='the locally verified chain genesis hash (hex)')
     parser.add_argument('--confirm-node-stopped', action='store_true', help='confirm the native node is stopped')
     args = parser.parse_args(argv)
@@ -37,7 +38,10 @@ def main(argv=None):
     try:
         result = restore_bundle(args.bundle, args.destination, passphrase, hex32(args.genesis.lower()))
     except SwapError as e:
-        print(json.dumps({'error': e.as_dict()}), file=sys.stderr)
+        error = e.as_dict()
+        if e.code == 'VAULT_PERMISSIONS':
+            error['message'] += '. Choose a new path or create an empty directory you own with mkdir -m 700.'
+        print(json.dumps({'error': error}), file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0

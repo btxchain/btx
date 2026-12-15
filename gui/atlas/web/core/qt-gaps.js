@@ -1,4 +1,6 @@
 import {makePaymentUri} from './uri.js';
+import {attestationAttention} from './attestation.js';
+import {networkWarnings} from './network.js';
 
 const HIDDEN_KEY = /credential|secret|passwd|passphrase|presign|cookie|authorization|private[_-]?key|token/i;
 const SKIP = Symbol('skip');
@@ -63,11 +65,13 @@ export function syncBanner(info) {
   const downloading = info.initialblockdownload === true;
   const progress = finiteProgress(info.verificationprogress);
   const progressFinite = progress !== undefined;
-  const warnings = String(info.warnings || '').trim();
-  const visible = downloading || (progressFinite && progress < 0.999) || warnings !== '';
+  const warnings = networkWarnings(info);
+  const attention = attestationAttention(info);
+  const visible = attention !== null || downloading || (progressFinite && progress < 0.999) || warnings !== '';
   if (!visible) return {visible: false, title: '', detail: ''};
-  const title = downloading ? 'Initial block download' : (warnings ? 'Node warning' : 'Synchronization in progress');
+  const title = attention?.title ?? (downloading ? 'Initial block download' : (warnings ? 'Node warning' : 'Synchronization in progress'));
   const parts = [];
+  if (attention) parts.push(attention.detail);
   if (progressFinite && progress >= 0 && progress <= 1) parts.push(progressText(progress));
   if (warnings) parts.push(warnings);
   return {visible: true, title, detail: parts.join(' ')};

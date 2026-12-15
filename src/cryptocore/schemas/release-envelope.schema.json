@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/release-envelope.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifest",
+    "signatures"
+  ],
+  "properties": {
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "product",
+        "channel",
+        "version_counter",
+        "version_label",
+        "created_at_ms",
+        "expires_at_ms",
+        "minimum_loader_version",
+        "files",
+        "provider_manifest_digest"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "BTXCC-RELEASE-1",
+            "BTXCC-RELEASE-2"
+          ]
+        },
+        "product": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+        },
+        "version_counter": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "version_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+        },
+        "created_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "minimum_loader_version": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "length",
+              "digest_algorithm",
+              "digest",
+              "executable"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[A-Za-z0-9._/-]+$"
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1099511627776
+              },
+              "digest_algorithm": {
+                "const": "BTXCC-CONTENT-1"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{96}$"
+              },
+              "executable": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "provider_manifest_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{96}$"
+        },
+        "provider_policy_digest_algorithm": {
+          "const": "BTXCC-PROVIDER-POLICY-1"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "format": {
+                "const": "BTXCC-RELEASE-2"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "provider_policy_digest_algorithm"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "provider_policy_digest_algorithm"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key_id",
+          "algorithm",
+          "signature_b64"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+          },
+          "algorithm": {
+            "enum": [
+              "ML-DSA-44",
+              "ML-DSA-87",
+              "SLH-DSA-SHAKE-128s"
+            ]
+          },
+          "signature_b64": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "maxLength": 87384
+          }
+        }
+      }
+    }
+  }
+}

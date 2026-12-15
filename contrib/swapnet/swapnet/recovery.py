@@ -30,7 +30,12 @@ def export_bundle(journal,directory,passphrase,network):
     try:
         with journal.store.lock:
             target=sqlite3.connect(name)
-            try:journal.store.db.backup(target)
+            try:
+                journal.store.db.backup(target)
+                # Bind the receipt to the snapshot, not to a later live audit
+                # head. The node can keep processing work while encryption runs.
+                row=target.execute('SELECT digest FROM audit ORDER BY seq DESC LIMIT 1').fetchone()
+                snapshot_audit_head=row[0] if row else '0'*64
             finally:target.close()
         paths={'state.sqlite':Path(name),'foreign-vault.json':directory/'foreign-vault.json','vault.key':directory/'vault.key'}
         files={}
@@ -38,21 +43,33 @@ def export_bundle(journal,directory,passphrase,network):
             require(path.is_file() and not path.is_symlink(),'BACKUP_SOURCE','Recovery component is missing or unsafe')
             data=path.read_bytes();require(len(data)<=MAX_BUNDLE//2,'BACKUP_LIMIT','Recovery component too large')
             files[filename]=base64.b64encode(data).decode()
-        body={'version':2,'network':network,'audit_head':journal.store.verify_audit(),'files':files,'native_wallet_required':True}
+        body={'version':2,'network':network,'audit_head':snapshot_audit_head,'files':files,'native_wallet_required':True}
         plaintext=json.dumps(body,separators=(',',':')).encode();require(len(plaintext)<=MAX_BUNDLE,'BACKUP_LIMIT','Recovery bundle too large')
         salt=os.urandom(16);nonce=os.urandom(12);cipher=AESGCM(_key(passphrase,salt)).encrypt(nonce,plaintext,AAD)
         envelope=json.dumps({'version':2,'salt':salt.hex(),'nonce':nonce.hex(),'ciphertext':base64.b64encode(cipher).decode()},separators=(',',':')).encode()
-        filename='swapnet-recovery-'+hashlib.sha256(envelope).hexdigest()[:24]+'.snr'
-        path=out/filename;atomic_private_write(path,envelope)
-        journal.store.audit({'type':'recovery_exported','sha256':hashlib.sha256(envelope).hexdigest()})
-        return {'path':str(path),'sha256':hashlib.sha256(envelope).hexdigest(),'encrypted':True,
+        sha256=hashlib.sha256(envelope).hexdigest()
+        path=out/('swapnet-recovery-'+sha256[:24]+'.snr')
+        with journal.store.lock:
+            require(not os.path.lexists(path),'BACKUP_EXISTS','Recovery backup already exists')
+            atomic_private_write(path,envelope)
+            try:
+                journal.store.audit({'type':'recovery_exported','sha256':sha256})
+            except Exception as audit_error:
+                # Only this export created the file while the store was locked.
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    raise audit_error from cleanup_error
+                raise
+        return {'path':str(path),'sha256':sha256,'encrypted':True,
                 'native_wallet_backup_also_required':True,'secrets_in_rpc_result':False}
     finally:Path(name).unlink(missing_ok=True)
 
 def restore_bundle(bundle,destination,passphrase,expected_network):
     source=Path(bundle);dest=Path(destination)
     require(source.is_file() and not source.is_symlink() and source.stat().st_size<=MAX_BUNDLE*2,'BACKUP_SOURCE','Invalid recovery bundle')
-    require(not dest.is_symlink() and (not dest.exists() or not any(dest.iterdir())),'RESTORE_NONEMPTY','Restore requires an empty, offline data directory')
+    require(not dest.is_symlink() and (not dest.exists() or (dest.is_dir() and not any(dest.iterdir()))),
+            'RESTORE_NONEMPTY','Restore requires an empty, offline directory; choose a new path or an empty directory')
     try:
         env=json.loads(source.read_bytes());require(set(env)=={'version','salt','nonce','ciphertext'} and env['version']==2,'BACKUP_VERSION','Unsupported recovery format')
         salt=bytes.fromhex(env['salt']);nonce=bytes.fromhex(env['nonce']);require(len(salt)==16 and len(nonce)==12,'BACKUP_FORMAT','Invalid encryption parameters')
@@ -83,5 +100,36 @@ def restore_bundle(bundle,destination,passphrase,expected_network):
                 journal.set_setting('restored_session:'+sid, True)
         finally:db.close()
         dest.mkdir(mode=0o700,exist_ok=True)
-        for name in decoded:atomic_private_write(dest/name,(stage/name).read_bytes())
+        require(not dest.is_symlink(),'VAULT_PATH','Restore destination symlink refused')
+        if os.name != 'nt':
+            existing = dest.stat()
+            require(existing.st_uid == os.getuid() and not existing.st_mode & 0o077,
+                    'VAULT_PERMISSIONS','Vault directory must be private')
+        published = {}
+        try:
+            for name in decoded:
+                data = (stage/name).read_bytes()
+                path = dest/name
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+                with os.fdopen(fd, 'wb') as output:
+                    published[path] = os.fstat(output.fileno())
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if os.name != 'nt':
+                parent_fd = os.open(dest, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
+        except OSError:
+            # No legitimate destination files are opened for writing. Only
+            # remove files belonging to this failed, offline restore attempt.
+            for path, created in published.items():
+                try:
+                    if os.path.samestat(path.lstat(), created):
+                        path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
     return {'restored':True,'network':expected_network,'native_wallet_backup_also_required':True}

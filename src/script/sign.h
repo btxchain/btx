@@ -142,10 +142,14 @@ bool IsSegWitOutput(const SigningProvider& provider, const CScript& script);
 
 /** Return the largest standard input weight for any canonical P2MR leaf/control
  *  path committed by scriptPubKey and described by provider. This is a
- *  metadata-only calculation: it never creates or verifies a signature. */
+ *  metadata-only calculation: it never creates or verifies a signature.
+ *  If sigop_cost is set, it receives the largest witness sigop cost of any
+ *  committed leaf. The two maxima may come from different leaves, so together
+ *  they bound the sigop-adjusted vsize of whichever leaf is spent. */
 std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     const CScript& script_pubkey,
-    const SigningProvider& provider);
+    const SigningProvider& provider,
+    int64_t* sigop_cost = nullptr);
 
 /** Return the input weight of the canonical P2MR path the wallet would select
  *  with the private PQ keys exposed by provider and the requested algorithm.

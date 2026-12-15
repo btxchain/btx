@@ -19,5 +19,5 @@ issuance, BanMan, or AddrMan.
 Do not compile (`cmake`, `ninja`, `cmake --build`) unless the operator asked.
 Do not commit or push unless asked. Default posture is read-only.
 
-This tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE` true, `CLIENT_VERSION_RC` 1).
-The last shipping tag remains **v0.34.15**. Full agent rules: AGENTS.md.
+This tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE` true, `CLIENT_VERSION_RC` 0).
+The last final shipping tag is **v0.34.16**. Full agent rules: AGENTS.md.

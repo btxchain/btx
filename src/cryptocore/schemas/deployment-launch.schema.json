@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/deployment-launch.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "native_executable",
+    "native_manifest",
+    "staging_root",
+    "release_envelope_file",
+    "acceptance_file",
+    "entrypoint_file",
+    "candidate_provider_manifest"
+  ],
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "native_executable": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "native_manifest": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "staging_root": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "release_envelope_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "acceptance_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "entrypoint_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "candidate_provider_manifest": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    }
+  }
+}

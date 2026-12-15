@@ -1,26 +1,36 @@
 Sample init scripts and service configuration for btxd
 ======================================================
 
-Sample scripts and configuration files for systemd, Upstart and OpenRC
-can be found in the contrib/init folder.
+Use the BTX service templates in [contrib/init](../contrib/init):
 
-Note: some template filenames in `contrib/init` still use legacy
-`bitcoind*` naming. BTX operators should use canonical binaries
-`btxd`/`btx-cli` (legacy aliases remain available for compatibility).
-
-    contrib/init/bitcoind.service:    systemd service unit configuration
+    contrib/init/btxd.service:        systemd service unit
     contrib/init/btx-miner@.service:  systemd miner template (BindsTo=btxd.service)
-    contrib/init/bitcoind.openrc:     OpenRC compatible SysV style init script
-    contrib/init/bitcoind.openrcconf: OpenRC conf.d file
-    contrib/init/bitcoind.conf:       Upstart service configuration file
-    contrib/init/bitcoind.init:       CentOS compatible SysV style init script
+    contrib/init/btxd.openrc:         OpenRC init script
+    contrib/init/btxd.openrcconf:     OpenRC conf.d file
+    contrib/init/btxd.conf:           Upstart job
+    contrib/init/btxd.init:           CentOS SysV init script
+    contrib/init/org.btx.btxd.plist:  macOS launch agent
+
+If you already run a legacy service, check its configured data directory and
+service account before switching. For example, the shipped `bitcoind.service`
+uses `/var/lib/bitcoind` and the BTX unit uses `/var/lib/btxd`.
 
 Native Model Network helper (separate process)
 ----------------------------------------------
 
-`btx-modeld` is **not** started by `btxd` or the stock `bitcoind.service`
-templates. Run it as its own service or foreground process. If the helper exits,
-model RPCs fail closed; **monetary `btxd` must keep running**.
+If the helper binary is available, `btxd` starts and supervises `btx-modeld`
+when compiled with ModelNet support and using `modelnet=1` (the default).
+The stock `btxd.service` leaves helper management to `btxd`. Set `modelnet=0`
+to disable ModelNet.
+
+To run `btx-modeld` as a separate service or foreground process, set
+`modelrpcsocket=<path>` in `btx.conf` and pass the same path to the helper
+with `-modelrpcsocket=<path>`. In this mode, `btxd` connects to the socket
+and leaves helper startup and shutdown to the operator.
+
+With ModelNet enabled, if the helper is unavailable, model RPCs fail closed
+and the monetary node keeps running by default. Setting `modelnetrequired=1`
+makes startup fail when the helper cannot initialize.
 
 Example unit (adjust paths): [contrib/modelnet/btx-modeld.service.example](../contrib/modelnet/btx-modeld.service.example).
 Bridge settings for `btxd`: [share/examples/modelnet.conf.example](../share/examples/modelnet.conf.example)
@@ -29,11 +39,11 @@ and [btx-conf.md](btx-conf.md#native-model-network-btxd-bridge).
 Service User
 ---------------------------------
 
-All three Linux startup configurations assume the existence of a service user
-and group. The sample templates in `contrib/init` default to `bitcoin:bitcoin`;
-BTX operators often switch these to `btx:btx` when customizing units.
-They must be created before attempting to use these scripts.
-The macOS configuration assumes `btxd` will be set up for the current user.
+The systemd, OpenRC and Upstart templates use the `btx` user and group by
+default. Create that account and group before installing the service.
+The CentOS SysV script delegates startup to the distribution's `daemon`
+helper and does not select a service account itself.
+The macOS launch agent runs as the current user.
 
 Configuration
 ---------------------------------
@@ -71,27 +81,31 @@ Paths
 
 ### Linux
 
-All three configurations assume several paths that might need to be adjusted.
+The systemd, OpenRC and Upstart templates use these paths by default.
 
     Binary:              /usr/bin/btxd
     Configuration file:  /etc/btx/btx.conf
     Data directory:      /var/lib/btxd
     PID file:            /run/btxd/btxd.pid (OpenRC and systemd) or
                          /var/run/btxd/btxd.pid (Upstart)
-    Lock file:           /var/lock/subsys/btxd (CentOS)
     Debug log file:      /var/log/btxd/debug.log (OpenRC)
 
+OpenRC uses `/var/lib/btx/.btx` if that directory already exists and no
+`BTXD_DATADIR` override is set. The CentOS SysV script sets its lock file to
+`/var/lock/subsys/btxd` and leaves data and configuration paths to the daemon
+or its configured options.
+
 The PID directory (if applicable) and data directory should both be owned by the
-bitcoin user and group. It is advised for security reasons to make the
+service user and group. It is advised for security reasons to make the
 configuration file and data directory only readable by the service user and
 group. Access to `btx-cli` and other RPC clients can then be
 controlled by group membership.
 
 NOTE: When using the systemd .service file, the creation of the aforementioned
 directories and the setting of their permissions is automatically handled by
-systemd. Directories are given a permission of 710, giving the bitcoin group
+systemd. Directories are given a permission of 710, giving the btx group
 access to files under it _if_ the files themselves give permission to the
-bitcoin group to do so. This does not allow
+btx group to do so. This does not allow
 for the listing of files under the directory.
 
 NOTE: It is not currently possible to override `datadir` in
@@ -115,12 +129,12 @@ Installing Service Configuration
 
 ### systemd
 
-Installing this .service file consists of just copying it to
-/usr/lib/systemd/system directory, followed by the command
-`systemctl daemon-reload` in order to update running systemd configuration.
+For a local installation, copy `contrib/init/btxd.service` to
+`/etc/systemd/system/btxd.service`. Ensure the daemon is installed at
+`/usr/bin/btxd` and provide its configuration at `/etc/btx/btx.conf`.
 
-To test, run `systemctl start bitcoind` and to enable for system startup run
-`systemctl enable bitcoind`
+Run `systemctl daemon-reload`, then `systemctl start btxd`. To start the
+same service on boot, run `systemctl enable btxd`.
 
 `contrib/init/btxd.service` sets `TimeoutStopSec=3600` so a graceful stop can
 finish shielded seal and any in-flight chainstate CompactFull (live archive
@@ -131,43 +145,36 @@ nodes use a 1 hour stop timeout). Do not leave this at 600s on fresh installs.
 a user unit (`systemctl --user start btx-miner@1`) should drop in the same
 `BindsTo=btxd.service` against the user-level `btxd.service`.
 
-NOTE: When installing for systemd in Debian/Ubuntu the .service file needs to be copied to the /lib/systemd/system directory instead.
-
 ### OpenRC
 
-Rename bitcoind.openrc to bitcoind and drop it in /etc/init.d.  Double
-check ownership and permissions and make it executable.  Test it with
-`/etc/init.d/bitcoind start` and configure it to run on startup with
-`rc-update add bitcoind`
+Install `contrib/init/btxd.openrc` as the executable `/etc/init.d/btxd`
+and `contrib/init/btxd.openrcconf` as `/etc/conf.d/btxd`. Start it with
+`/etc/init.d/btxd start` and enable it at boot with `rc-update add btxd`.
 
-### Upstart (for Debian/Ubuntu based distributions)
+### Upstart
 
-Upstart is the default init system for Debian/Ubuntu versions older than 15.04. If you are using version 15.04 or newer and haven't manually configured upstart you should follow the systemd instructions instead.
-
-Drop bitcoind.conf in /etc/init.  Test by running `service bitcoind start`
-it will automatically start on reboot.
+Copy `contrib/init/btxd.conf` to `/etc/init/btxd.conf`. This job requires an explicit
+`rpcpassword=` entry in `/etc/btx/btx.conf` and starts the daemon with
+`-disablewallet`. Run `service btxd start` to start it now. The job also
+starts on runlevels 2 through 5.
 
 NOTE: This script is incompatible with CentOS 5 and Amazon Linux 2014 as they
 use old versions of Upstart and do not supply the start-stop-daemon utility.
 
 ### CentOS
 
-Copy bitcoind.init to /etc/init.d/bitcoind. Test by running `service bitcoind start`.
-
-Using this script, you can adjust the path and flags to the bitcoind program by
-setting the BITCOIND and FLAGS environment variables in the file
-/etc/sysconfig/bitcoind. You can also use the DAEMONOPTS environment variable here.
+Install `contrib/init/btxd.init` as the executable `/etc/init.d/btxd`,
+then run `service btxd start`. To override the daemon path or arguments,
+set `BTXD_BIN` or `BTXD_OPTS` in `/etc/sysconfig/btxd`. The default daemon
+argument is `-disablewallet`. The script passes `DAEMONOPTS` to the CentOS
+`daemon` helper.
 
 ### macOS
 
-Copy org.bitcoin.bitcoind.plist into ~/Library/LaunchAgents. Load the launch agent by
-running `launchctl load ~/Library/LaunchAgents/org.bitcoin.bitcoind.plist`.
-
-This Launch Agent will cause bitcoind to start whenever the user logs in.
-
-NOTE: This approach is intended for those wanting to run bitcoind as the current user.
-You will need to modify org.bitcoin.bitcoind.plist if you intend to use it as a
-Launch Daemon with a dedicated bitcoin user.
+Copy `contrib/init/org.btx.btxd.plist` to `~/Library/LaunchAgents/`. The
+agent runs `/usr/local/bin/btxd` as the current user at login. To load
+it in the current login session, run
+`launchctl load ~/Library/LaunchAgents/org.btx.btxd.plist`.
 
 Auto-respawn
 -----------------------------------

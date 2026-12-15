@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/build-binding.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "library_version",
+    "files"
+  ],
+  "properties": {
+    "library_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "files": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "path",
+            "sha384"
+          ],
+          "properties": {
+            "role": {
+              "const": "application"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "sha384": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{96}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "path",
+            "sha384"
+          ],
+          "properties": {
+            "role": {
+              "const": "libcrypto"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "sha384": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{96}$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "path",
+            "sha384"
+          ],
+          "properties": {
+            "role": {
+              "const": "libssl"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 4096
+            },
+            "sha384": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{96}$"
+            }
+          }
+        }
+      ],
+      "items": false
+    }
+  }
+}

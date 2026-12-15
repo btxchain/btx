@@ -5,7 +5,7 @@ A C library, with Rust bindings, for Post-Quantum Cryptographic (PQC) signature 
 1. **ML-DSA-44** (formerly CRYSTALS-Dilithium): A structured lattice-based digital signature scheme that is part of the NIST PQC standardization.
 2. **SLH-DSA-Shake-128s** (formerly SPHINCS+): A stateless hash-based signature scheme with minimal security assumptions.
 
-Notice that all PQC signature algorithms used are certified according to the Federal Information Processing Standards, or FIPS. This should help in the future with native hardware support.
+ML-DSA and SLH-DSA are standardized by FIPS 204 and FIPS 205. Algorithm standardization does not certify this implementation as a FIPS 140-3 cryptographic module. Historical SPHINCS+ verification remains distinct from standardized SLH-DSA message semantics. CryptoCore integrates a separately validated provider for qualified services while preserving the existing consensus verifier.
 
 ## Bitcoin QuBit Integration
 

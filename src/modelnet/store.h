@@ -9,6 +9,7 @@
 #include <span.h>
 #include <util/fs.h>
 
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -52,13 +53,20 @@ struct PieceIndex {
 
 std::vector<std::vector<Digest48>> BuildChunkTreeFromLeaves(const std::vector<Digest48>& padded_leaves);
 
+/** True when used + reserved + requested fits in quota. Overflow refuses. */
+bool FitsQuota(uint64_t quota, uint64_t used, uint64_t reserved, uint64_t requested);
+
 bool FileBytesMatchSha384(const fs::path& path, uint64_t file_size, const Digest48& expected_sha384);
 
 /** Filesystem model store. Never under wallet/chainstate/blocks. */
 class ModelStore {
     fs::path m_root;
     StoreQuota m_quota;
+    uint64_t m_reserved{0};
+    mutable std::mutex m_mu;
     std::set<std::string> m_pinned;
+    void RecountUsedUnlocked();
+    uint64_t ArtifactBytesUnlocked(const Digest48& artifact) const;
 
 public:
     explicit ModelStore(fs::path root, uint64_t quota_bytes);
@@ -83,10 +91,19 @@ public:
                          uint64_t& file_size, Digest48& pieces_root,
                          std::vector<Digest48>& siblings, std::string& err) const;
     bool RenameArtifact(const Digest48& from, const Digest48& to, std::string& err);
+    /** Move an installed artifact aside so a verified staging directory can take its place. */
+    bool RetireArtifact(const Digest48& artifact, const std::string& token, std::string& err);
+    /** Put a retired artifact back. A directory now at the canonical path is removed only after the restore rename succeeds. */
+    bool RestoreRetired(const std::string& token, const Digest48& artifact, std::string& err);
+    bool DropRetired(const std::string& token, std::string& err);
+    /** Promise capacity before bulk writes. Released exactly once by the caller. */
+    bool TryReserve(uint64_t bytes, std::string& err);
+    void ReleaseReservation(uint64_t bytes);
+    uint64_t ReservedBytes() const;
     bool Pin(const Digest48& model_id, std::string& err);
     bool Unpin(const Digest48& model_id);
     bool IsPinned(const Digest48& model_id) const;
-    uint64_t UsedBytes() const { return m_quota.used_bytes; }
+    uint64_t UsedBytes() const;
     void SetQuotaBytes(uint64_t bytes);
     void RecountUsed();
     /** Bytes of the committed pieces of one artifact, as UsedBytes() counts them. */

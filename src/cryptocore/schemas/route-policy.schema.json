@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:cryptocore:route-policy:1",
+  "title": "BTX route assurance policy",
+  "description": "Enterprise and high profiles reject every listed non-native route even if configured in allowed_routes; public profile explicitly classifies compatibility routes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile_id",
+    "allowed_routes"
+  ],
+  "properties": {
+    "profile_id": {
+      "enum": [
+        "PUBLIC",
+        "BTX-PQ1-FIPS-V1",
+        "BTX-PQ1-HIGH-V1"
+      ]
+    },
+    "allowed_routes": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "BTX_NATIVE",
+          "BITCOIN",
+          "LITECOIN",
+          "ETHEREUM",
+          "BANK_RAIL",
+          "BROWSER_WEBPKI",
+          "EXTERNAL_IDP"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 7,
+      "uniqueItems": true
+    }
+  }
+}

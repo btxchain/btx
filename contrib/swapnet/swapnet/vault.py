@@ -17,6 +17,10 @@ from .canonical import digest,hex32
 from .errors import require,SwapError
 
 AAD=b'BTX/SWAPNET/FOREIGN-KEY-VAULT/1'
+# The load ceiling has room for a later preimage write. New keys and secrets
+# stop at the lower bound so save() of an observed preimage is never refused.
+LOAD_LIMIT=16*1024*1024
+CREATE_LIMIT=8*1024*1024
 
 def atomic_private_write(path,raw):
     path=Path(path);path.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
@@ -47,7 +51,7 @@ class ForeignKeyVault:
     def _load(self):
         require(not self.path.is_symlink(),'VAULT_PATH','Symlink refused')
         if os.name!='nt':require(not self.path.stat().st_mode&0o077,'VAULT_PERMISSIONS','Vault must be 0600')
-        raw=self.path.read_bytes();require(len(raw)<=1_000_000,'VAULT_LIMIT','Vault exceeds limit')
+        raw=self.path.read_bytes();require(len(raw)<=LOAD_LIMIT,'VAULT_LIMIT','Vault exceeds limit')
         try:
             envelope=json.loads(raw)
             require(set(envelope)=={'version','salt','nonce','ciphertext'} and envelope['version']==1,'VAULT_VERSION','Unknown vault version')
@@ -62,11 +66,14 @@ class ForeignKeyVault:
         ciphertext=AESGCM(self._derive(salt)).encrypt(nonce,json.dumps(self.entries,sort_keys=True,separators=(',',':')).encode(),AAD)
         atomic_private_write(self.path,json.dumps({'version':1,'salt':salt.hex(),'nonce':nonce.hex(),'ciphertext':ciphertext.hex()},sort_keys=True).encode())
     def create_key(self,family,genesis,role):
-        require(family in {'btc','evm'},'KEY_FAMILY','BTX keys never enter foreign vault')
+        require(family in {'btc','ltc','evm'},'KEY_FAMILY','BTX keys never enter foreign vault')
         hex32(genesis);require(role in {'claim','refund','funding'},'KEY_ROLE','Unknown role')
         key=ec.generate_private_key(ec.SECP256K1())
         kid=digest('BTX/SWAPNET/FOREIGN-KEY/1',{'family':family,'genesis':genesis,'role':role,'nonce':os.urandom(32).hex()})
         self.entries[kid]={'family':family,'genesis':genesis,'role':role,'scalar':format(key.private_numbers().private_value,'064x')}
+        if len(json.dumps(self.entries,sort_keys=True,separators=(',',':')).encode())>CREATE_LIMIT:
+            self.entries.pop(kid,None)
+            raise SwapError('VAULT_LIMIT','Vault cannot take another key')
         self.save();return kid
     def key(self,kid,*,family,genesis,role):
         require(kid in self.entries,'KEY_MISSING','Key not found')
@@ -81,6 +88,9 @@ class ForeignKeyVault:
         require(sid not in self.entries,'SECRET_EXISTS','Never replace an existing swap secret')
         secret=os.urandom(32)
         self.entries[sid]={'swap_id':swap_id,'preimage':secret.hex()}
+        if len(json.dumps(self.entries,sort_keys=True,separators=(',',':')).encode())>CREATE_LIMIT:
+            self.entries.pop(sid,None)
+            raise SwapError('VAULT_LIMIT','Vault cannot take another secret')
         self.save()
         return hashlib.sha256(secret).hexdigest()
     def secret(self,swap_id,expected_hashlock):

@@ -9,6 +9,7 @@ export function swapnetWorkspace(app){
  const status=el('div',{class:'surface-stack'}),review=el('section',{class:'panel'}),content=el('div',{class:'surface-stack'});
  const wallet=el('select',{'aria-label':'Native BTX wallet'}),walletRow=el('label',{},'Native wallet ',wallet);
  let epoch=0,selectedRequest=null,auth=null,contextRevision=0,reviewSequence=0,alive=true,readyApproval=null,executePending=0;
+ let refreshPanel=showMarkets,discoveryObservation=null,emptyMarket=null;
  const context=()=>({revision:contextRevision,epoch:app.bridge.epoch,wallet:wallet.value||null});
  const current=c=>alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===(wallet.value||null)&&(c.review===undefined||c.review===reviewSequence);
  const stale=()=>Object.assign(Error('The market context changed. Review a fresh operation.'),{code:'STALE_CONTEXT'});
@@ -23,6 +24,11 @@ export function swapnetWorkspace(app){
  const failure=e=>{if(alive&&e?.code!=='STALE_CONTEXT')review.replaceChildren(note(e?.message||String(e),'warning'));};
  const value=input=>input.value.trim();
  const controls=c=>(label,run,kind='',attrs={})=>button(label,event=>{if(current(c))return run(event);},kind,attrs);
+ function emptyMarketText(c){
+  const observed=discoveryObservation?.epoch===c.epoch&&discoveryObservation?.wallet===c.wallet?discoveryObservation.enabled:undefined;
+  const detail=observed===true?'Discovery remains active.':observed===false?'Public discovery is paused.':'Discovery status is unavailable.';
+  return `No live public offers are known. ${detail}`;
+ }
  async function read(method,request=null,c={...context(),review:reviewSequence}){
   if(!current(c))throw stale();
   try{const result=unwrap(await app.bridge.read(method,request===null?[]:[request],c.wallet));
@@ -57,28 +63,63 @@ export function swapnetWorkspace(app){
  }
  async function refresh(){
   if(!alive)return;const c=context();
+  discoveryObservation=null;
   const generation=++epoch;status.replaceChildren(note('Reading native discovery and verifier readiness…'));
   try{
-   const [network,readiness,mode,who]=await Promise.all([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
-   if(generation!==epoch||!current(c))return;auth=who;
-   status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode.mode}. Discovery: ${mode.discovery_enabled?'on':'off'}. Existing authorized swaps continue recovery.`),
-    note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
-   await showMarkets();
-  }catch(e){if(generation===epoch&&current(c))status.replaceChildren(note(e.message,'warning'));}
+   // Let outstanding status reads finish before the panel uses a native read slot.
+   const observations=await Promise.allSettled([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
+   if(generation!==epoch||!current(c))return;
+   const failed=observations.find(result=>result.status==='rejected');
+   if(failed){
+    status.replaceChildren(note(failed.reason?.message||String(failed.reason),'warning'));
+    if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
+   }else{
+    const [network,readiness,mode,who]=observations.map(result=>result.value);auth=who;
+    const discovery=mode?.discovery_enabled;
+    discoveryObservation={epoch:c.epoch,wallet:c.wallet,enabled:discovery};
+    const label=discovery===true?'on':discovery===false?'off':'unknown';
+    status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode?.mode??'unknown'}. Discovery: ${label}. Existing authorized swaps continue recovery.`),
+     note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
+   }
+   if(refreshPanel)await refreshPanel();
+  }catch(e){
+   if(generation!==epoch||!current(c))return;
+   status.replaceChildren(note(e.message,'warning'));
+   if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
+  }
  }
  async function showMarkets(){
+  refreshPanel=showMarkets;
+  emptyMarket=null;
   const c=context(),action=controls(c);
   const panel=box('Public maker offers',note('Signed firm offers reserve capacity at the maker. They are not collateralized guarantees. Indicative offers may change when quoted.'));
   content.replaceChildren(panel);
-  let cursor='';const records=[];
+  const currentPanel=()=>current(c)&&panel.parentNode===content;
+  let cursor='',pageError=null;const records=[];
   try{
    for(let pages=0;pages<32;pages++){
-    const page=await read('listswappublicoffers',{after:cursor,limit:64},c);records.push(...(page.offers||[]));
+    let page;
+    try{
+     page=await read('listswappublicoffers',{after:cursor,limit:64},c);
+    }catch(e){
+     if(!currentPanel())return;
+     pageError=e?.message||'Catalog read failed.';
+     break;
+    }
+    if(!currentPanel())return;
+    records.push(...(page.offers||[]));
     if(!page.next_cursor)break;cursor=page.next_cursor;
     if(pages===31)panel.append(note('Display reached its bounded page limit. More records may exist.'));
    }
+   if(!currentPanel())return;
    const rows=offerRows({offers:records});
-   if(!rows.length)panel.append(note('No live public offers are known. Discovery remains active. No liquidity is invented. Connect an invitation or use a private request for a known pair.'));
+   if(pageError){
+    const message=rows.length?'Public offers are partial. Refresh to retry.':'Public offers could not be loaded completely.';
+    panel.append(note(`${message} ${pageError}`,'warning'));
+   }else if(!rows.length){
+    emptyMarket=note(emptyMarketText(c));
+    panel.append(emptyMarket);
+   }
    for(const row of rows){
     const request=action('Request exact signed quote',()=>reviewed('requestpublicswapquote',
       {provider:row.provider,offer_id:row.offerId,tier:row.tier},async r=>{selectedRequest=r.request_id;await showQuotes();}));
@@ -86,16 +127,27 @@ export function swapnetWorkspace(app){
       note(`${row.sellAsset} → ${row.buyAsset}`),note(`Minimum receive under the advertised fee caps: ${row.minimumReceiveAtoms} atoms.`),
       note(`Provider: ${row.provider}`),note(row.assurance),note(`Expires: ${new Date(row.expiresAt*1000).toISOString()}`),request));
    }
-  }catch(e){if(e?.code!=='STALE_CONTEXT'&&alive)panel.append(note(e.message,'warning'));}
+  }catch(e){if(e?.code!=='STALE_CONTEXT'&&currentPanel())panel.append(note(e.message,'warning'));}
  }
  async function showQuotes(){
+  refreshPanel=null;
   const c=context(),action=controls(c);
   const rid=text('Request identifier',selectedRequest||'');const panel=box('Requester-bound quotes',rid.node);
   const results=el('div',{class:'surface-stack'});let quoteSequence=0;
+  let observedInput=value(rid.input);
+  rid.input.addEventListener('input',()=>{
+   const requestId=value(rid.input);
+   if(requestId===observedInput)return;
+   observedInput=requestId;
+   quoteSequence++;
+   results.replaceChildren(note('Refresh quotes to read this request.'));
+  });
   const load=async()=>{
-   const generation=++quoteSequence;
-   try{selectedRequest=value(rid.input);const data=await read('getswapquotes',{request_id:selectedRequest},c);if(generation!==quoteSequence)return;results.replaceChildren();
-    if(!(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
+   const generation=++quoteSequence,requestId=value(rid.input);
+   observedInput=requestId;selectedRequest=requestId;
+   const currentRequest=()=>generation===quoteSequence&&requestId===value(rid.input)&&current(c);
+   try{const data=await read('getswapquotes',{request_id:requestId},c);if(!currentRequest())return;results.replaceChildren();
+    if(!data.declined && !(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
     for(const q of data.quotes||[]){
      const fee=text('Maximum outgoing network fees (input-asset atoms)');
      const minimum=text('Minimum received (output-asset atoms)',q.minimum_receive_atoms||'0');
@@ -110,7 +162,7 @@ export function swapnetWorkspace(app){
      results.append(box(`Net floor: ${q.minimum_receive_atoms} output atoms`,note(`Provider: ${q.provider}`),jsonView(q,{open:false}),fee.node,minimum.node,prepare));
     }
     if(data.declined)results.append(jsonView(data.declined,{open:true,title:'Signed provider refusal (native observation)'}));
-   }catch(e){if(generation===quoteSequence&&e?.code!=='STALE_CONTEXT'&&alive)results.replaceChildren(note(e.message,'warning'));}
+   }catch(e){if(currentRequest()&&e?.code!=='STALE_CONTEXT')results.replaceChildren(note(e.message,'warning'));}
   };
   panel.append(action('Refresh quotes',load),results);content.replaceChildren(panel);if(selectedRequest)await load();
  }
@@ -128,9 +180,10 @@ export function swapnetWorkspace(app){
   const localFee=text('Maximum maker outgoing fees (output atoms)'),refundFee=text('Maker refund budget (output atoms)'),claimFee=text('Maker claim budget (input atoms)');
   const mandate=text('Existing maker mandate ID'),hours=text('Market lifetime in hours','24'),sizes=text('Public standard sizes, comma-separated input atoms');
   const kind=el('select',{'aria-label':'Public offer kind'},el('option',{value:'indicative'},'Indicative'),el('option',{value:'firm'},'Reserved firm'));
+  const expiresAt=()=>Math.floor(Date.now()/1000)+Math.floor(Number(value(hours.input))*3600);
   const market=()=>({sell_asset:value(sell.input),buy_asset:value(buy.input),numerator:atomString(value(numerator.input),{positive:true}),
    denominator:atomString(value(denominator.input),{positive:true}),max_input_atoms:atomString(value(maximum.input),{positive:true}),maker_fee_atoms:atomString(value(makerFee.input)),
-   max_receive_network_fee_atoms:atomString(value(receiveFee.input)),expires_at:Math.floor(Date.now()/1000)+Math.floor(Number(value(hours.input))*3600)});
+   max_receive_network_fee_atoms:atomString(value(receiveFee.input)),expires_at:expiresAt()});
   const configure=action('Review maker policy',()=>{try{reviewed('setswapmarket',{market:market(),mandate_id:value(mandate.input),
    max_local_fee_atoms:atomString(value(localFee.input),{positive:true}),refund_fee_atoms:atomString(value(refundFee.input),{positive:true}),
    claim_fee_atoms:atomString(value(claimFee.input),{positive:true}),enabled:true});}catch(e){failure(e);}});
@@ -142,7 +195,7 @@ export function swapnetWorkspace(app){
     const bytes=crypto.getRandomValues(new Uint8Array(32));const nonce=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('');
     reviewed('createswapmandate',{mandate:{principal:auth.principal,asset:value(buy.input),max_total_atoms:atomString(value(cap.input),{positive:true}),
      max_trade_atoms:atomString(value(tradeCap.input),{positive:true}),max_fee_atoms:atomString(value(localFee.input),{positive:true}),
-     expires_at:market().expires_at,nonce}},r=>{mandate.input.value=r.mandate_id;});
+     expires_at:expiresAt(),nonce}},r=>{mandate.input.value=r.mandate_id;});
    }catch(e){failure(e);}
   });
   const withdrawal=text('Offer identifier to withdraw');
@@ -156,6 +209,7 @@ export function swapnetWorkspace(app){
    action('Review local reserved capacity',()=>reviewed('getswapmakercapacity',{},r=>capacity.replaceChildren(jsonView(r,{open:true})))),capacity));
  }
  function showPeers(initial=''){
+  refreshPanel=null;
   const c=context(),action=controls(c);
   const invitation=area('Signed SwapNet invitation');invitation.input.value=initial;
   const privateConsent=checkbox('Allow a private or reserved IP endpoint (never loopback or link-local)'),dnsConsent=checkbox('Allow owner-reviewed DNS resolution through the node’s configured network policy');
@@ -178,11 +232,26 @@ export function swapnetWorkspace(app){
  function showSetup(){
   const c=context(),action=controls(c);
   const rpc=text('Bitcoin loopback RPC URL','http://127.0.0.1:8332'),cookie=text('Local Bitcoin cookie path'),funding=text('Loaded Bitcoin funding wallet');
+  const litecoinAsset=text('Exact Litecoin asset ID'),litecoinRpc=text('Litecoin loopback RPC URL');
+  const litecoinCookie=text('Local Litecoin cookie path (if required)'),litecoinFunding=text('Loaded Litecoin funding wallet'),litecoinWatch=text('Loaded Litecoin watch-only wallet');
   const evmAsset=text('Exact EVM asset ID'),evmRpc=text('EVM loopback RPC URL','http://127.0.0.1:8545'),contract=text('Pinned HTLC contract address'),runtime=text('Expected runtime Keccak-256');
   const deployment=area('Owner-verified deployment manifest JSON');
   content.replaceChildren(box('Independent verification setup',note('SwapNet never obtains verifier endpoints or signing keys from a maker or invitation. Connect your own locally verified chain clients. Discovery remains available while setup is incomplete.'),
    el('h3',{},'Bitcoin'),rpc.node,cookie.node,funding.node,
    action('Review Bitcoin watch-wallet setup',()=>reviewed('setupswapbitcoin',{policy:{rpc_url:value(rpc.input),cookie_path:value(cookie.input),wallet:value(funding.input)}})),
+   el('h3',{},'Litecoin'),
+   note('Litecoin uses manual configuration on supported nodes. Load a funding wallet and a separate legacy watch-only wallet with private keys disabled.'),
+   litecoinAsset.node,litecoinRpc.node,litecoinCookie.node,litecoinFunding.node,litecoinWatch.node,
+   action('Review Litecoin verifier policy',()=>{
+    const asset=value(litecoinAsset.input),rpc_url=value(litecoinRpc.input),cookie_path=value(litecoinCookie.input);
+    const wallet=litecoinFunding.input.value,watch_wallet=litecoinWatch.input.value;
+    if(!/^ltc:[0-9a-f]{64}:0:native$/.test(asset)){failure(Error('Use an exact Litecoin asset ID: ltc:<genesis>:0:native.'));return;}
+    if(!rpc_url){failure(Error('Enter the local Litecoin RPC URL.'));return;}
+    if(!wallet||!watch_wallet||wallet===watch_wallet){failure(Error('Select separate loaded Litecoin funding and watch-only wallets.'));return;}
+    const policy={asset,rpc_url,wallet,watch_wallet};
+    if(cookie_path)policy.cookie_path=cookie_path;
+    reviewed('setswapassetpolicy',{policy});
+   }),
    el('h3',{},'Ethereum / native ETH'),evmAsset.node,evmRpc.node,contract.node,runtime.node,deployment.node,
    action('Review EVM verifier policy',()=>{try{reviewed('setswapassetpolicy',{policy:{asset:value(evmAsset.input),rpc_url:value(evmRpc.input),contract:value(contract.input),runtime_hash:value(runtime.input),deployment:JSON.parse(value(deployment.input))}});}catch(e){failure(e);}}),
    action('Enable taker mode (native review)',()=>reviewed('setswapmode',{mode:'taker'},refresh)),
@@ -192,28 +261,53 @@ export function swapnetWorkspace(app){
  async function showActivity(){
   const c=context(),action=controls(c);
   const panel=box('Swaps and recovery',note('Pausing new activity does not revoke already authorized swaps. They may still complete reserved funding, claims, or refunds. Keep both verifiers available.'));
+  const activity=el('div',{class:'surface-stack'});
+  panel.append(activity);
   content.replaceChildren(panel);
-  try{const r=await read('listswaps',{limit:100},c);
-   for(const swap of r.swaps||[]){const actions=el('div',{class:'actions'});
-    for(const method of ['resumeswap','refundswap','cancelswap','exportswapreceipt'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id})));
-    panel.append(box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions));
+  let activitySequence=0;
+  async function loadActivity(){
+   const ticket=++activitySequence;
+   try{
+    const r=await read('listswaps',{limit:100},c);
+    if(ticket!==activitySequence)return;
+    const rows=(r.swaps||[]).map(swap=>{
+     const actions=el('div',{class:'actions'});
+     for(const method of ['resumeswap','refundswap','cancelswap'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id},loadActivity,c)));
+     actions.append(action('exportswapreceipt',()=>reviewed('exportswapreceipt',{swap_id:swap.swap_id},null,c)));
+     return box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions);
+    });
+    activity.replaceChildren(...(rows.length?rows:[note('No local swaps.')]));
+   }catch(e){
+    if(ticket===activitySequence&&e?.code!=='STALE_CONTEXT'&&alive)activity.replaceChildren(note(e.message,'warning'));
    }
-   if(!(r.swaps||[]).length)panel.append(note('No local swaps.'));
-  }catch(e){if(e?.code!=='STALE_CONTEXT'&&alive)panel.append(note(e.message,'warning'));}
+  }
+  refreshPanel=loadActivity;
   const pass=text('Recovery export passphrase','', 'password'),repeat=text('Confirm recovery passphrase','','password');
   panel.append(pass.node,repeat.node,action('Review encrypted recovery export',()=>{
    const secret=pass.input.value,confirmation=repeat.input.value;pass.input.value='';repeat.input.value='';
    if(secret!==confirmation||secret.length<20){failure(Error('Use matching strong independent passphrases, at least 20 characters.'));return;}
    reviewed('exportswaprecovery',{passphrase:secret});
   }),note('Back up the native BTX wallet separately. The recovery bundle must not be restored while its original owner is still active.'));
+  await loadActivity();
  }
- const navigate=show=>()=>{invalidate();review.replaceChildren();return show();};
+ const navigate=show=>()=>{invalidate();refreshPanel=null;review.replaceChildren();return show();};
  const nav=el('div',{class:'actions'},button('Markets',navigate(showMarkets)),button('Quotes',navigate(showQuotes)),button('Private-size RFQ',navigate(showPrivate)),
   button('Provide liquidity',navigate(showMaker)),button('Peer invitations',navigate(()=>showPeers())),button('Verifier setup',navigate(showSetup)),button('Swaps & recovery',navigate(showActivity)),button('Refresh',refresh));
  root.append(walletRow,nav,status,content,review);
- wallet.addEventListener('change',()=>{selectedRequest=null;auth=null;invalidate();content.replaceChildren(note('Reading the selected wallet context…'));review.replaceChildren(note(executePending?'Wallet changed. An earlier operation may still be in progress; inspect Activity before retrying.':'Wallet changed. Previously prepared operations must be re-reviewed.'));refresh();});
+ wallet.addEventListener('change',()=>{selectedRequest=null;auth=null;invalidate();refreshPanel=showMarkets;content.replaceChildren(note('Reading the selected wallet context…'));review.replaceChildren(note(executePending?'Wallet changed. An earlier operation may still be in progress; inspect Activity before retrying.':'Wallet changed. Previously prepared operations must be re-reviewed.'));refresh();});
  root.dispose=()=>{if(!alive)return;invalidate();alive=false;};
- (async()=>{try{const names=await read('listwallets');for(const name of names||[])wallet.append(el('option',{value:name},name));if(names?.length===1)wallet.value=names[0];}catch{}await refresh();})();
+ (async()=>{
+  const startup={...context(),review:reviewSequence};
+  let names;
+  try{names=unwrap(await app.bridge.read('listwallets',[],null));}catch{}
+  // Loaded wallets belong to the connection; switching panels only invalidates auto-selection.
+  if(!alive||app.bridge.epoch!==startup.epoch)return;
+  if(Array.isArray(names)){
+   for(const name of names)wallet.append(el('option',{value:name},name));
+   if(names.length===1&&current(startup))wallet.value=names[0];
+  }
+  await refresh();
+ })();
  // A router can pass a startup link here; it opens only the inert preview form.
  root.openSwapInvitation=uri=>{parseInvitation(uri);invalidate();review.replaceChildren();showPeers(uri);};
  return root;

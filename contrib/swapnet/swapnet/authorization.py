@@ -76,6 +76,11 @@ class Authority:
             require(m and not m[1] and loads(m[0])['expires_at']>self.clock(),'MANDATE_EXPIRED','Funding authorization expired')
             db.execute('INSERT OR IGNORE INTO sn_grants VALUES(?,?,?,?,?,0,0)',(grant.id,ctx.name,grant.swap_id,local_dump(asdict(grant)),r[1]))
         return grant.id
+    def funding_closed(self,grant_id):
+        """True once the funding grant is revoked or expired. A grant is never renewed."""
+        with self.store.lock:
+            row=self.store.db.execute('SELECT body,revoked FROM sn_grants WHERE id=?',(hex32(grant_id),)).fetchone()
+        return row is not None and (bool(row[1]) or self.clock()>=Grant(**local_load(row[0])).expires_at)
     def check(self,grant_id,agreement_id,*,kind,asset,amount_atoms='0',fee_atoms='0',destination='',funding_script=''):
         """Return frozen Grant; caller must use it, not unvalidated peer fields."""
         with self.store.lock:

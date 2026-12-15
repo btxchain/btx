@@ -1,2 +1,3 @@
 # Exact version used for this package validation; match the interpreter ABI.
-cryptography==46.0.4
+cryptography==51.0.1
+cffi==2.1.1

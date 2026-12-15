@@ -188,6 +188,29 @@ for arg in "$@"; do
   esac
 done
 
+# Detached supervisors change directory before opening logs and running commands.
+# Keep caller-relative shell paths anchored, but let btxd interpret -conf and
+# -rpccookiefile relative to its datadir as usual.
+caller_path() {
+  case "$1" in
+    ""|/*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "${PWD}" "$1" ;;
+  esac
+}
+
+if [[ "${FOREGROUND}" == "0" ]]; then
+  DATADIR="$(caller_path "${DATADIR}")"
+  RESULTS_DIR="$(caller_path "${RESULTS_DIR}")"
+  ADDRESS_FILE="$(caller_path "${ADDRESS_FILE}")"
+  NODE_PIDFILE="$(caller_path "${NODE_PIDFILE}")"
+  if [[ "${CLI}" == */* ]]; then
+    CLI="$(caller_path "${CLI}")"
+  fi
+  if [[ "${DAEMON}" == */* ]]; then
+    DAEMON="$(caller_path "${DAEMON}")"
+  fi
+fi
+
 if [[ -z "${RESULTS_DIR}" ]]; then
   if [[ -n "${DATADIR}" ]]; then
     RESULTS_DIR="${DATADIR}/mining-ops"
@@ -354,8 +377,6 @@ provision_address_if_needed() {
   printf 'Provisioned mining wallet/address; wallet: %s address_file: %s\n' "${WALLET}" "${ADDRESS_FILE}"
 }
 
-provision_address_if_needed
-
 PIDFILE="${RESULTS_DIR}/live-mining-loop.pid"
 OUT="${RESULTS_DIR}/live-mining-agent.out"
 ERR="${RESULTS_DIR}/live-mining-agent.err"
@@ -368,6 +389,8 @@ if [[ -f "${PIDFILE}" ]]; then
   fi
   rm -f "${PIDFILE}"
 fi
+
+provision_address_if_needed
 
 cmd=("${SCRIPT_DIR}/live-mining-loop.sh")
 if [[ -n "${DATADIR}" ]]; then

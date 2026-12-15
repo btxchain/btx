@@ -19,8 +19,6 @@ cleanup() {
     kill -TERM "$HELPER_PID" 2>/dev/null || true
   fi
   rm -rf "$BASE"
-  rm -rf /tmp/test_runner_*
-  rm -rf /tmp/btx-search-scale-*
   exit "$rc"
 }
 trap cleanup EXIT

@@ -8,6 +8,7 @@
 #include <modelnet/auto_storage.h>
 #include <modelnet/catalog.h>
 #include <modelnet/transport_pq.h>
+#include <modelnet/upload_admission.h>
 #include <univalue.h>
 
 #include <atomic>
@@ -108,6 +109,9 @@ struct NativeResponse {
     uint64_t stream_file_size{0};
     /** Set when the server will hang up after this response (request cap). */
     bool close_after{false};
+    /** Holds the upload slot until the entire response is sent or abandoned.
+     *  Copies share one lease; destroying a copy cannot release another send. */
+    std::shared_ptr<ModelUploadLease> upload_lease;
 };
 
 struct HelperConfig {
@@ -122,6 +126,8 @@ struct HelperConfig {
     fs::path rpc_socket;
     fs::path tls_cert;
     fs::path tls_key;
+    /** Explicit, authenticated CryptoCore manifest; empty preserves public PQ1. */
+    std::string crypto_manifest;
     bool relay{false};
     /** Operator wants hosting when proven (explicit 1/true or auto). */
     bool host{false};
@@ -176,10 +182,6 @@ bool WithNetwork02Idempotency(const std::string& method, const UniValue& params,
 /** Catalog names that reuse private methods. alias_of is empty when method is canonical. */
 std::string ResolveHelperMethodAlias(const std::string& method, std::string& alias_of);
 
-/** Canonical upload path: UploadSchedulerDrr slots. Identity is the authenticated grant key. */
-bool TryAdmitModelUpload(const std::string& identity, const std::string& netgroup, uint64_t bytes,
-                         uint64_t& request_id, std::string& err);
-void ReleaseModelUpload(uint64_t request_id);
 /** FreeGrant issue budget: 32 grants per peer per rolling minute. */
 bool AllowGrantIssue(const std::string& peer, int64_t now_ms, std::string& err);
 /** Number of peers the grant issue budget currently tracks. */

@@ -44,6 +44,16 @@ static void SetupWalletToolArgs(ArgsManager& argsman)
     argsman.AddArg("-printtoconsole", "Send trace/debug info to console (default: 1 when no -debug is true, 0 otherwise).", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-withinternalbdb", "Use the internal Berkeley DB parser when dumping a Berkeley DB wallet file (default: false)", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
 
+
+#ifdef BTX_WALLET_CRYPTOCORE
+    argsman.AddArg("-walletcryptocoremanifest=<file>", "Explicit approved provider manifest for versioned wallet protection", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-walletcryptocoretest", "Allow an explicitly unqualified wallet provider on regtest only", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-walletmigrationdestination=<path>", "New absolute wallet directory for authenticated copy-on-migration", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-walletpassphrasefd=<fd>", "Read the old wallet password from an inherited descriptor, never argv", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-walletnewpassphrasefd=<fd>", "Read the new wallet password from an inherited descriptor, never argv", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-walletpassphrasebinary", "Both password descriptors contain uint32 big-endian byte length followed by exact password bytes, including NUL/CR/LF", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddCommand("migrateprotection", "Create and verify an AES-256-GCM/PBKDF2-HMAC-SHA512 protected wallet copy; keep the original");
+#endif
     argsman.AddCommand("info", "Get wallet info");
     argsman.AddCommand("create", "Create new wallet file");
     argsman.AddCommand("salvage", "Attempt to recover private keys from a corrupt wallet. Warning: 'salvage' is experimental.");

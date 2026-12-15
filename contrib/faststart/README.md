@@ -317,10 +317,13 @@ contrib/faststart/miner-faststart.sh \
   --snapshot-manifest="$HOME/btx-snapshot-manifest.json"
 ```
 
-The wrapper will stop only after `loadtxoutset` succeeds and the chainstate
-poller sees the snapshot chain disappear, unless `--follow` is set. If the
-daemon reaches a better active chainstate before `loadtxoutset` runs, the
-wrapper now treats the snapshot as superseded and continues instead of failing.
+The wrapper reports bootstrap completion when `getchainstates` shows one
+chainstate with `validated: true`. It exits immediately on completion unless
+`--follow` is set, in which case it keeps reporting changes. The snapshot
+base hash can remain visible until the next restart. Mining
+readiness also requires catching up to known headers and leaving initial block
+download. If the active chain has already superseded the snapshot when loading
+it, the wrapper continues with that chainstate.
 Daemon-side RPC connection overrides such as `--daemon-arg=-rpcport=...` are
 also mirrored into the wrapper's internal `btx-cli` calls automatically.
 The snapshot base block must be known in the local header chain before

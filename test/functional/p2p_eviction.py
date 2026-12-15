@@ -15,6 +15,8 @@ Therefore, this test is limited to the remaining protection criteria.
 import time
 
 from test_framework.blocktools import (
+    COINBASE_MATURITY,
+    REGTEST_GENERIC_P2P_MATMUL_ARGS,
     create_block,
     create_coinbase,
 )
@@ -45,17 +47,22 @@ class SlowP2PInterface(P2PInterface):
 
 class P2PEvict(BitcoinTestFramework):
     def set_test_params(self):
+        # Regtest turns on MatMul v4 at height 100 and ExactReplay at 101; blocks solved
+        # in Python carry neither proof, so run on a clean chain with both off.
+        self.setup_clean_chain = True
         self.num_nodes = 1
         # The choice of maxconnections=32 results in a maximum of 21 inbound connections
         # (32 - 10 outbound - 1 feeler). 20 inbound peers are protected from eviction:
         # 4 by netgroup, 4 that sent us blocks, 4 that sent us transactions and 8 via lowest ping time
-        self.extra_args = [['-maxconnections=32']]
+        self.extra_args = [[*REGTEST_GENERIC_P2P_MATMUL_ARGS, '-maxconnections=32']]
 
     def run_test(self):
         protected_peers = set()  # peers that we expect to be protected from eviction
         current_peer = -1
         node = self.nodes[0]
         self.wallet = MiniWallet(node)
+        # A clean chain has no pre-mined coins; mature some for the 4 tx peers below.
+        self.generate(self.wallet, COINBASE_MATURITY + 4)
 
         self.log.info("Create 4 peers and protect them from eviction by sending us a block")
         for _ in range(4):
@@ -124,7 +131,7 @@ class P2PEvict(BitcoinTestFramework):
 
         self.log.info("Test that whitebind inbounds get extra eviction power")
         # Allow 10 inbound connections, set whitebind and forceinbound
-        self.restart_node(0, extra_args=['-maxconnections=21', '-whitebind=127.0.0.1:30201', '-whitebind=forceinbound@127.0.0.1:30202'])
+        self.restart_node(0, extra_args=[*REGTEST_GENERIC_P2P_MATMUL_ARGS, '-maxconnections=21', '-whitebind=127.0.0.1:30201', '-whitebind=forceinbound@127.0.0.1:30202'])
         self.log.debug("Fill connections with unprivileged peers")
         for i in range(10):
             node.add_p2p_connection(P2PInterface())

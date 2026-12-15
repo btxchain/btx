@@ -347,3 +347,14 @@ def test_scheduler_reaches_sessions_after_active_terminal_stage_changes(store):
         coordinator.tick()
     assert set(seen) == set(ids + [terminal])
     assert book.load(terminal)[1]['stage'] == 'reconciling'
+
+
+def test_swap_health_counts_every_retained_session(tmp_path):
+    with _book(tmp_path / 'state.sqlite') as book:
+        app = SimpleNamespace(store=book.store, journal=book, last_tick_error=None)
+        assert Application.rpc_getswaphealth(app, OWNER)['sessions'] == 0
+
+        _session(book, HIGH)
+        _add_history(book, 'cancelled', 520)
+        assert len(book.all()) == 512
+        assert Application.rpc_getswaphealth(app, OWNER)['sessions'] == 521

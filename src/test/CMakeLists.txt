@@ -2607,6 +2607,7 @@ if(WITH_MODELNET)
     modelnet_r1_swarm_tests.cpp
     modelnet_gap_hunt_tests.cpp
     modelnet_upload_scale_tests.cpp
+    modelnet_upload_retention_tests.cpp
     modelnet_r4_route_tests.cpp
     modelnet_r5_gossip_tests.cpp
     modelnet_r6_erasure_tests.cpp
@@ -2651,6 +2652,11 @@ if(WITH_MODELNET)
     target_compile_definitions(test_btx PRIVATE MODELNET_B0_SPEC_PATH=\"${_modelnet_b0_spec}\")
   endif()
 endif()
+
+# Prefix-mapped __FILE__ is relative to src/. A build directory that is not
+# inside the source tree cannot walk up to the vectors unless this root is compiled in.
+set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/wallet/test/bcp1_tests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  "BCP1_SOURCE_DIR=\"${PROJECT_SOURCE_DIR}\"")
 
 if(WITH_MODELNET AND APPLE)
   # The macOS swarm confinement tests copy this helper into their jail root.
@@ -2703,6 +2709,10 @@ target_link_libraries(test_btx
 )
 if(WITH_MODELNET)
   target_link_libraries(test_btx OpenSSL::SSL OpenSSL::Crypto)
+  if(APPLE)
+    # The Homebrew include path from libevent can expose a different OpenSSL.
+    target_include_directories(test_btx SYSTEM BEFORE PRIVATE "${OPENSSL_INCLUDE_DIR}")
+  endif()
 endif()
 if(UNIX AND NOT APPLE)
   if(TARGET bitcoin_wallet)

@@ -5,6 +5,7 @@
 #include <bitcoin-build-config.h>
 #include <crypto/common.h>
 #include <modelnet/catalog.h>
+#include <modelnet/crypto.h>
 #include <modelnet/helper.h>
 #include <modelnet/release.h>
 #include <modelnet/types.h>
@@ -18,6 +19,7 @@
 #include <atomic>
 #include <csignal>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <thread>
@@ -25,6 +27,7 @@
 
 #ifndef WIN32
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 using namespace modelnet;
@@ -373,6 +376,178 @@ BOOST_AUTO_TEST_CASE(createmodelrelease_refuses_a_refund_height_that_is_not_a_bl
     BOOST_REQUIRE(CallHelper(cat, "getmodelrelease", UniValue(UniValue::VARR), res, code));
     BOOST_REQUIRE_EQUAL(res["campaigns"].size(), 1U);
     BOOST_CHECK_EQUAL(res["campaigns"][0]["refund_height"].getInt<int64_t>(), 100000);
+}
+
+namespace {
+
+//! A SafeTensors file of exactly total_bytes: one U8 tensor fills the rest.
+void WriteSafeTensorsOfSize(const fs::path& dir, uint64_t total_bytes)
+{
+    fs::create_directories(dir);
+    std::string header;
+    for (uint64_t data = total_bytes;;) {
+        header = "{\"w\":{\"dtype\":\"U8\",\"shape\":[" + std::to_string(data) +
+                 "],\"data_offsets\":[0," + std::to_string(data) + "]}}";
+        const uint64_t fit = total_bytes - 8 - header.size();
+        if (fit == data) break;
+        data = fit;
+    }
+    std::vector<unsigned char> head(8 + header.size());
+    WriteLE64(head.data(), header.size());
+    std::copy(header.begin(), header.end(), head.begin() + 8);
+    std::ofstream out(dir / "w.safetensors", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    const std::vector<char> zeros(1 << 20, 0);
+    for (uint64_t left = total_bytes - head.size(); left > 0;) {
+        const uint64_t n = std::min<uint64_t>(left, zeros.size());
+        out.write(zeros.data(), static_cast<std::streamsize>(n));
+        left -= n;
+    }
+}
+
+std::string HostedUri(ModelCatalog& cat, const fs::path& dir)
+{
+    UniValue res;
+    std::string code;
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "hostmodel", OneParam(fs::PathToString(dir)), res, code), "hostmodel: " + code);
+    return res["uri"].get_str();
+}
+
+UniValue ClaimParams(const std::string& release_id, char secret)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back(release_id);
+    params.push_back(std::string(64, secret));
+    return params;
+}
+
+} // namespace
+
+// createmodelrelease wraps one file, read whole, and the unlock reads the
+// wrapped object back under the same 64 MiB bound. A model it could not wrap (a
+// second file, a file over the bound) got a campaign that named the plaintext
+// object as its ciphertext, and a plaintext just under the bound got a
+// ciphertext over it that no node could read back. Neither reported an error.
+BOOST_AUTO_TEST_CASE(createmodelrelease_refuses_a_model_it_cannot_encrypt)
+{
+    const fs::path root = m_path_root / "release-fail-closed";
+    ModelCatalog cat{root, uint64_t{512} << 20};
+    UniValue res;
+    std::string code;
+    const auto campaign_count = [&] {
+        UniValue listed;
+        BOOST_REQUIRE(CallHelper(cat, "getmodelrelease", UniValue(UniValue::VARR), listed, code));
+        return listed["campaigns"].size();
+    };
+
+    // Two files: files are imported in path order, so config.json came first
+    // and was the only file wrapped.
+    WriteTinySafeTensors(root / "two", "{}");
+    {
+        std::ofstream cfg(root / "two" / "config.json");
+        cfg << "{}";
+    }
+    BOOST_CHECK(!CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "two"), 'a'), res, code));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+
+    // One byte over the largest plaintext whose ciphertext stays readable.
+    WriteSafeTensorsOfSize(root / "over", RELEASE_PLAINTEXT_MAX_BYTES + 1);
+    BOOST_CHECK(!CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "over"), 'a'), res, code));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+    BOOST_CHECK_EQUAL(campaign_count(), 0U);
+
+    // At the bound: encrypted, and the ciphertext unlocks again.
+    WriteSafeTensorsOfSize(root / "at", RELEASE_PLAINTEXT_MAX_BYTES);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "at"), 'a'), res, code), code);
+    BOOST_CHECK(res["ciphertext_artifact_id"].get_str() != res["artifact_id"].get_str());
+    const std::string release_id = res["release_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code), code);
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    BOOST_CHECK(res.find_value("unlock_error_code").isNull());
+}
+
+// claimmodelrelease marked the secret disclosed and reported nothing else when
+// the secret did not open the ciphertext, so a failed decryption looked like a
+// ciphertext that was not fetched yet.
+BOOST_AUTO_TEST_CASE(claimmodelrelease_reports_a_ciphertext_its_secret_does_not_open)
+{
+    const fs::path root = m_path_root / "release-unlock-error";
+    ModelCatalog cat{root, 8 << 20};
+    UniValue res;
+    std::string code;
+    // A model that is already a BTXENC2 object: the campaign names it as is.
+    const auto write_wrapped = [&](const fs::path& dir, unsigned char key_byte) {
+        WriteTinySafeTensors(root / "plain", "{}");
+        std::ifstream in(root / "plain" / "toy.safetensors", std::ios::binary);
+        const std::vector<unsigned char> plain{std::istreambuf_iterator<char>(in), {}};
+        const std::vector<unsigned char> secret(32, key_byte);
+        std::vector<unsigned char> wrapped;
+        std::string err;
+        BOOST_REQUIRE(WrapBtxEnc2(secret, plain, wrapped, err));
+        fs::create_directories(dir);
+        std::ofstream out(dir / "model.btxenc", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(wrapped.data()), static_cast<std::streamsize>(wrapped.size()));
+    };
+
+    // Wrapped under 0xbb, campaign secret 0xaa.
+    write_wrapped(root / "other", 0xbb);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "other"), 'a'), res, code), code);
+    BOOST_CHECK_EQUAL(res["ciphertext_artifact_id"].get_str(), res["artifact_id"].get_str());
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(res["release_id"].get_str(), 'a'), res, code), code);
+    BOOST_CHECK(res["secret_disclosed"].get_bool());
+    BOOST_CHECK(!res["unlocked_locally"].get_bool());
+    BOOST_CHECK(!res["plaintext_verified"].get_bool());
+    BOOST_CHECK_EQUAL(res.find_value("unlock_error_code").getValStr(), "DECRYPT_FAILED");
+    BOOST_CHECK(!res.find_value("unlock_error").getValStr().empty());
+
+    // Control: wrapped under the campaign's own secret, it unlocks.
+    write_wrapped(root / "own", 0xcc);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "own"), 'c'), res, code), code);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(res["release_id"].get_str(), 'c'), res, code), code);
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    BOOST_CHECK(res.find_value("unlock_error_code").isNull());
+}
+
+// claimmodelrelease marked the campaign disclosed in memory and ignored the
+// result of saving campaigns.json. When the save failed the claim still
+// reported SECRET_DISCLOSED, and after a restart the campaign was FUNDING
+// again. A claim that cannot be saved is now refused and changes nothing.
+BOOST_AUTO_TEST_CASE(claimmodelrelease_refuses_a_disclosure_it_cannot_save)
+{
+    // root ignores directory permissions, so the save below would not fail.
+    if (geteuid() == 0) return;
+    const fs::path root = m_path_root / "release-claim-save";
+    WriteTinySafeTensors(root / "a.dir", "{}");
+    ModelCatalog cat{root, 8 << 20};
+    const fs::path helper_dir = cat.Store().Root().parent_path();
+    UniValue res;
+    std::string code;
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "a.dir"), 'a'), res, code), code);
+    const std::string release_id = res["release_id"].get_str();
+    const auto disclosed_on_disk = [&] {
+        std::vector<ReleaseCampaign> on_disk;
+        std::string err;
+        BOOST_REQUIRE(LoadCampaigns(helper_dir, on_disk, err));
+        BOOST_REQUIRE_EQUAL(on_disk.size(), 1U);
+        return on_disk[0].secret_disclosed;
+    };
+
+    // No new file can be created next to campaigns.json, so it cannot be saved.
+    const auto perms = fs::status(helper_dir).permissions();
+    fs::permissions(helper_dir, fs::perms::owner_read | fs::perms::owner_exec);
+    const bool claimed{CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code)};
+    const std::string claim_code{code};
+    fs::permissions(helper_dir, perms);
+    BOOST_CHECK_MESSAGE(!claimed && claim_code == "INTERNAL", "claimmodelrelease reported a disclosure it did not save");
+    BOOST_CHECK(!disclosed_on_disk());
+    BOOST_REQUIRE(CallHelper(cat, "getmodelrelease", OneParam(release_id), res, code));
+    BOOST_CHECK(!res["campaigns"][0]["secret_disclosed"].get_bool());
+
+    // Once the file can be written, the same claim is saved.
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code), code);
+    BOOST_CHECK(res["secret_disclosed"].get_bool());
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    BOOST_CHECK(disclosed_on_disk());
 }
 #endif // WIN32
 

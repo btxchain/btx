@@ -149,11 +149,28 @@ def _require_lock_terms(view, terms):
 
 
 def _locked_txid(driver, contract, lock_id_hex, terms):
-    logs = _rpc(driver, 'eth_getLogs', {
-        'address': contract, 'fromBlock': '0x0', 'toBlock': 'latest',
-        'topics': [_LOCKED_TOPIC, '0x' + lock_id_hex],
-    })
-    require(type(logs) is list and len(logs) <= 64, 'FUNDING_LOOKUP', 'Funding output lookup cannot be completed')
+    # A range-capped node refuses a genesis-to-tip filter. Read the same
+    # 1024-block windows the claim-log path uses, walking back a limited
+    # number of them. A miss returns the unknown txid; it does not raise.
+    latest = _rpc(driver, 'eth_getBlockByNumber', 'latest', False)
+    require(isinstance(latest, dict) and isinstance(latest.get('number'), str),
+            'FUNDING_LOOKUP', 'Funding output lookup cannot be completed')
+    tip = int(latest['number'], 16)
+    span = 1024
+    logs = []
+    for step in range(16):
+        end = tip - step * span
+        if end < 0:
+            break
+        start = 0 if end < span else end - span + 1
+        window = _rpc(driver, 'eth_getLogs', {
+            'address': contract, 'fromBlock': hex(start), 'toBlock': hex(end),
+            'topics': [_LOCKED_TOPIC, '0x' + lock_id_hex],
+        })
+        require(type(window) is list and len(window) <= 64, 'FUNDING_LOOKUP', 'Funding output lookup cannot be completed')
+        logs.extend(window)
+        if window or start == 0:
+            break
     refund = '0x' + address_bytes(terms.refund_key).hex().rjust(64, '0')
     claim = '0x' + address_bytes(terms.claim_key).hex().rjust(64, '0')
     want = '0x' + lock_id_hex
@@ -341,7 +358,7 @@ def _scan_utxo_history(driver, terms):
 
 
 def _utxo_history(driver, terms):
-    require(driver.family in ('btc', 'btx'), 'FUNDING_LOOKUP', 'Unsupported historical recovery')
+    require(driver.family in ('btc', 'ltc', 'btx'), 'FUNDING_LOOKUP', 'Unsupported historical recovery')
     tip = driver.rpc('getbestblockhash')
     candidates = {}
     live = _scan_utxo(driver, terms)

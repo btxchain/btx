@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/migration-journal.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "source_digest",
+    "source_format",
+    "state",
+    "result"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$"
+    },
+    "source_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "source_format": {
+      "enum": [
+        "BTXENC2",
+        "BTXAUTH1-EXPORT",
+        "BTXCCAE1",
+        "PLAINTEXT_IMPORT"
+      ]
+    },
+    "state": {
+      "enum": [
+        "WRITING",
+        "STAGED",
+        "BACKED_UP",
+        "COMMITTED",
+        "RETIRED",
+        "ABORTED",
+        "ROLLED_BACK",
+        "ROLLING_BACK"
+      ]
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "header",
+            "count",
+            "length",
+            "content_digest"
+          ],
+          "properties": {
+            "header": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "version",
+                "cipher",
+                "wrap",
+                "kek_ref",
+                "wrapped_key_b64",
+                "artifact_id",
+                "chunk_bytes",
+                "source_digest_algorithm",
+                "source_digest",
+                "source_format",
+                "key_origin"
+              ],
+              "properties": {
+                "version": {
+                  "const": 1
+                },
+                "cipher": {
+                  "const": "AES-256-GCM"
+                },
+                "wrap": {
+                  "const": "AES-256-KW"
+                },
+                "kek_ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+                },
+                "wrapped_key_b64": {
+                  "type": "string",
+                  "contentEncoding": "base64",
+                  "maxLength": 172
+                },
+                "artifact_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]*$"
+                },
+                "chunk_bytes": {
+                  "const": 1048576
+                },
+                "source_digest_algorithm": {
+                  "const": "BTXCC-CONTENT-1"
+                },
+                "source_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{96}$"
+                },
+                "source_format": {
+                  "enum": [
+                    "BTXENC2",
+                    "BTXAUTH1-EXPORT",
+                    "BTXCCAE1",
+                    "PLAINTEXT_IMPORT"
+                  ]
+                },
+                "key_origin": {
+                  "enum": [
+                    "NATIVE_GENERATED",
+                    "IMPORTED_LEGACY",
+                    "EXTERNAL_VALIDATED",
+                    "DATA_ONLY"
+                  ]
+                }
+              }
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1048576
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1099511627776
+            },
+            "content_digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{96}$"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

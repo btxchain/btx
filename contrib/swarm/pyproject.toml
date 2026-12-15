@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "BTX 0.35 swarm, model evolution and bounded economy runtime"
 requires-python = ">=3.11"
 license = {text = "MIT"}
-dependencies = ["aiohttp>=3.13.3,<4", "cryptography>=46.0.4,<47", "safetensors>=0.7.0,<0.8", "numpy>=1.24,<3"]
+dependencies = ["aiohttp>=3.13.3,<4", "cryptography>=51.0.1,<52", "safetensors>=0.7.0,<0.8", "numpy>=1.24,<3"]
 
 [project.optional-dependencies]
 training = ["torch>=2.10,<2.11"]

@@ -11,12 +11,12 @@ export class Bridge{
  async connect(endpoint){const e=await this.invoke('atlas_connect',{endpoint});this.mode='native';this.connected=true;this.epoch=e.epoch;this.available=null;return e;}
  async read(method,params=[],wallet=null){
   if(this.mode==='demo')return{ok:true,observed_at:Date.now(),epoch:this.epoch,result:demoReply(method,params),complete:false,synthetic:true};
-  return this.invoke('atlas_read',{request:{method,params_json:typeof params==='string'?params:encodeJson(params),wallet:wallet||null}});
+  return this.invoke('atlas_read',{request:{method,params_json:typeof params==='string'?params:encodeJson(params),wallet:wallet??null}});
  }
  async discover(){const e=await this.read('help');this.available=new Set(String(e.result||'').split('\n').map(x=>x.trim().match(/^([a-z][a-z0-9_]*)\b/)?.[1]).filter(Boolean));return this.available;}
  async help(method){return(await this.read('help',[method])).result;}
  supported(method){return this.available===null?null:this.available.has(method);}
- async prepare(method,params,wallet=null){if(this.mode==='demo')throw Error('Demo mode cannot prepare, sign, execute, or spend');return this.invoke('atlas_prepare',{request:{method,params_json:typeof params==='string'?params:encodeJson(params),wallet:wallet||null}});}
+ async prepare(method,params,wallet=null){if(this.mode==='demo')throw Error('Demo mode cannot prepare, sign, execute, or spend');return this.invoke('atlas_prepare',{request:{method,params_json:typeof params==='string'?params:encodeJson(params),wallet:wallet??null}});}
  async execute(id){return this.invoke('atlas_execute',{id});}
  async cancel(id){return this.invoke('atlas_cancel',{id});}
  async money(action,{id=null,draft=null}={}){return this.invoke('atlas_money',{action,id,draft});}

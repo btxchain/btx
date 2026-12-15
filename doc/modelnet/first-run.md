@@ -1,6 +1,7 @@
 # First run — host, seed, search, share
 
-**Candidate and evidence:** this source tree is **0.35.0rc1** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=1`); the last shipping tag recorded here is **v0.34.15**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+See [ModelNet release and evidence](README.md#release-and-evidence) for the
+build version, downloads and scope of the linked evidence.
 
 This is the **people** walkthrough. You do not need a wallet, coins, mining,
 or a chain sync to host a local model and share its `btx://` URI. Inference
@@ -21,8 +22,6 @@ synthetic MODEL token (not a hosted model):
 ```text
 btx://pqwy06q0q7wwzy70aeq45sxnlvq3mr067yt4jzphzvnfn2c4zc24zxz665zdprf0nwgskvqq9cq365u9n8l25
 ```
-
-This tree is **0.35.0rc1**. The last shipping tag remains **v0.34.15**.
 
 ## Swarm inside btxd
 
@@ -387,10 +386,10 @@ contrib/modelnet/btx-model watch-scan
 Empty `-modelwatch` is off. The doctor reports the configured path.
 
 This **filesystem drop folder is not a publisher watch**. Publisher /
-collection follow, event journal, and optional cloud backing exist in this
-**0.35.0rc1** helper (this surface originated in 0.34.9-dev; native release evidence remains separate). FakeS3 is
-unit-tested; live HTTPS/R2 is **NOT_RUN** (OpenSSL HTTPS transport is
-compiled; live R2 WAN is not PASS). SCALE huge / 400GiB body stream is
+collection follow, event journal, and optional cloud backing originated in
+0.34.9-dev and are available in the current helper. Native release evidence
+remains separate. FakeS3 is unit-tested; live HTTPS/R2 is **NOT_RUN** (OpenSSL
+HTTPS transport is compiled; live R2 WAN is not PASS). SCALE huge / 400GiB body stream is
 **NOT_RUN**. The CLI wrapper still fails closed if an older helper has no
 method. GUI watches are 0.34.8-dev source (`BUILD_GUI=OFF`; do not claim
 `bitcoin-qt` was built). See [watches.md](watches.md), [events.md](events.md),
@@ -497,9 +496,9 @@ the agent door (stdout only). People keep stderr hints without `--json`.
 R2 AUTO is `SOURCE_FILES` + `STREAM_FILE`. Pieces remain the swarm unit.
 FakeS3 is unit-tested. Live HTTPS/R2 is **NOT_RUN** (transport compiled; WAN
 not PASS). SCALE huge is **NOT_RUN**. GUI watches are 0.34.8-dev source
-(`BUILD_GUI=OFF`). `CLIENT_VERSION_IS_RELEASE=true` for the 0.35.0rc1 candidate (native release evidence remains separate). HF/Xet/torrent adapters
-are local-native (pin/SSRF/CAS/infohash). They do **not** download from the
-public internet in this tree. See
+(`BUILD_GUI=OFF`). Native release evidence remains separate.
+HF/Xet/torrent adapters are local-native (pin/SSRF/CAS/infohash). They do
+**not** download from the public internet in this tree. See
 [storage-backends.md](storage-backends.md) and
 [cloud-seeding.md](cloud-seeding.md).
 

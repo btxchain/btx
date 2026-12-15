@@ -2519,6 +2519,22 @@ class msg_sworeq(msg_swapnet):
     __slots__ = ()
     msgtype = b"sworeq"
 
+class msg_swdget(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swdget"
+
+class msg_swdir(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swdir"
+
+class msg_swrget(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swrget"
+
+class msg_swref(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swref"
+
 class TestFrameworkScript(unittest.TestCase):
     def test_ser_vector_preserves_order_and_alternate_serializer(self):
         calls = []

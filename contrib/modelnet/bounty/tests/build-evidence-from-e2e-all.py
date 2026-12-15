@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build evidence JSON from an executed e2e-all log. Never invent PASS."""
+"""Build evidence JSON from an executed e2e-all log retained inside this checkout."""
 from __future__ import annotations
 
 import hashlib
@@ -31,18 +31,14 @@ def need(log: str, needles: list[str]) -> bool:
     return all(n in log for n in needles)
 
 
-def row(test_id: str, status: str, command: str, notes: str, log_path: Path, log_sha: str, source: str) -> dict:
+def row(test_id: str, status: str, command: str, notes: str, log_ref: Path, log_sha: str, source: str) -> dict:
     return {
         "test_id": test_id,
         "status": status,
         "source_sha": source,
         "command": command,
         "environment": "isolated-regtest TMPDIR=/tmp build-gcc13 Release GCC13 BUILD_GUI=OFF CLIENT_VERSION_IS_RELEASE=false",
-        "evidence_path": (
-            str(Path(log_path).resolve().relative_to(ROOT))
-            if str(Path(log_path).resolve()).startswith(str(ROOT))
-            else "e2e-scratch/e2e-all-reconcile.log"
-        ),
+        "evidence_path": str(log_ref),
         "evidence_sha256": log_sha,
         "executed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "notes": notes,
@@ -51,9 +47,14 @@ def row(test_id: str, status: str, command: str, notes: str, log_path: Path, log
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("usage: build-evidence-from-e2e-all.py E2E_ALL.log [OUT.json]", file=sys.stderr)
+        print("usage: build-evidence-from-e2e-all.py IN_CHECKOUT.log [OUT.json]", file=sys.stderr)
         return 2
     log_path = Path(sys.argv[1]).resolve()
+    try:
+        log_ref = log_path.relative_to(ROOT)
+    except ValueError:
+        print("Copy the log inside the checkout and rerun with that path.", file=sys.stderr)
+        return 1
     log = log_path.read_text(encoding="utf-8", errors="replace")
     log_sha = sha256_file(log_path)
     source = git_sha()
@@ -69,7 +70,7 @@ def main() -> int:
         if needles and not need(log, needles):
             return
         for i in ids:
-            rows.append(row(i, status, command, notes, log_path, log_sha, source))
+            rows.append(row(i, status, command, notes, log_ref, log_sha, source))
 
     add(
         [f"BOUNTY-AUTH-{i:03d}" for i in range(1, 31)],

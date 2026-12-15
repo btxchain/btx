@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:swapnet:rpc-verifyswapreceipt-result:v2",
+  "title": "Read-only historical receipt review",
+  "type": "object",
+  "properties": {
+    "receipt_signature_verified": {
+      "type": "boolean"
+    },
+    "bilateral_terms_verified": {
+      "type": "boolean"
+    },
+    "independently_claimed_htlcs": {
+      "type": "boolean"
+    },
+    "wallet_delivery_verified": {
+      "type": "boolean"
+    },
+    "reorg_sensitive": {
+      "type": "boolean"
+    },
+    "historical_evidence_only": {
+      "const": true
+    },
+    "authorizes_financial_action": {
+      "const": false
+    },
+    "trusted_signing_time_verified": {
+      "const": false
+    },
+    "reported_outcome": {
+      "type": "string"
+    },
+    "checked_at": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "legs": {
+      "type": "object"
+    },
+    "evm_withdrawal_assurance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assurance": {
+      "type": "string"
+    },
+    "signature_evidence": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "enum": [
+              "receipt",
+              "quote",
+              "agreement_initiator",
+              "agreement_responder"
+            ]
+          },
+          "identity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "verified": {
+            "const": true
+          },
+          "signature_profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "credential_current": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "authorization": {
+            "const": false
+          },
+          "historical_only": {
+            "const": true
+          },
+          "trusted_signing_time": {
+            "const": false
+          },
+          "original_signing_service_qualified": {
+            "const": false
+          },
+          "approved_verification_service": {
+            "type": "boolean"
+          },
+          "key_id": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "key_sha384": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "algorithm": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "organization": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "enrollment_proof_sha384": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "assurance": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "credential_version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enrollment_epoch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "revocation_epoch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "credential_not_before": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "credential_not_after": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_before": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_after": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "role",
+          "identity",
+          "verified",
+          "signature_profile",
+          "credential_current",
+          "authorization",
+          "historical_only",
+          "trusted_signing_time",
+          "original_signing_service_qualified"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "receipt_signature_verified",
+    "bilateral_terms_verified",
+    "independently_claimed_htlcs",
+    "wallet_delivery_verified",
+    "reorg_sensitive",
+    "historical_evidence_only",
+    "authorizes_financial_action",
+    "trusted_signing_time_verified",
+    "reported_outcome",
+    "checked_at",
+    "legs",
+    "evm_withdrawal_assurance",
+    "assurance",
+    "signature_evidence"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,11 @@
+{
+  "format": "BTXCC-ENTRYPOINT-1",
+  "kind": "PYTHON_ISOLATED",
+  "program": "python/bin/python3",
+  "script": "app/policy_entry.py",
+  "arguments": [
+    "serve",
+    "--config",
+    "/etc/btx-cryptocore/custody.json"
+  ]
+}

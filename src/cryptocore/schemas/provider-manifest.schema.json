@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/provider-manifest.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "mode",
+    "key_directory",
+    "vault_kek_file",
+    "keks"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "mode": {
+      "enum": [
+        "APPROVED",
+        "PUBLIC_TEST"
+      ]
+    },
+    "provider_version": {
+      "const": "3.5.9"
+    },
+    "module_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "module_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "integrity_config_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "operating_environment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "qualification_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "deployment_qualified": {
+      "type": "boolean"
+    },
+    "key_directory": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "vault_kek_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "keks": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,96}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^/",
+        "maxLength": 4096
+      }
+    },
+    "qualification_claim_file": {
+      "type": "string",
+      "pattern": "^/",
+      "maxLength": 4096
+    },
+    "qualification_claim_sha384": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    },
+    "gateway": {
+      "$ref": "gateway.schema.json"
+    },
+    "external_signers": {
+      "type": "object",
+      "maxProperties": 256,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,96}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "qualification_file",
+          "authority_key_file",
+          "authority_algorithm",
+          "authority_key_sha384",
+          "pin_envelope_file",
+          "pin_kek_ref",
+          "minimum_revocation_epoch",
+          "purpose"
+        ],
+        "properties": {
+          "qualification_file": {
+            "type": "string",
+            "pattern": "^/",
+            "maxLength": 4096
+          },
+          "authority_key_file": {
+            "type": "string",
+            "pattern": "^/",
+            "maxLength": 4096
+          },
+          "authority_algorithm": {
+            "enum": [
+              "ML-DSA-44",
+              "ML-DSA-87",
+              "SLH-DSA-SHAKE-128s"
+            ]
+          },
+          "authority_key_sha384": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{96}$"
+          },
+          "pin_envelope_file": {
+            "type": "string",
+            "pattern": "^/",
+            "maxLength": 4096
+          },
+          "pin_kek_ref": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,96}$"
+          },
+          "minimum_revocation_epoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "purpose": {
+            "enum": [
+              "TREASURY_BCP1",
+              "IDENTITY",
+              "RECEIPT",
+              "RELEASE",
+              "AUTHORIZATION",
+              "TRANSPORT"
+            ]
+          }
+        }
+      }
+    },
+    "approved_imports": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[0-9a-f]{96}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "algorithm",
+          "purpose",
+          "origin_ref",
+          "source_generation_qualified"
+        ],
+        "properties": {
+          "algorithm": {
+            "enum": [
+              "ML-DSA-44",
+              "ML-DSA-87",
+              "SLH-DSA-SHAKE-128s",
+              "ML-KEM-768",
+              "ML-KEM-1024"
+            ]
+          },
+          "purpose": {
+            "enum": [
+              "TREASURY_BCP1",
+              "IDENTITY",
+              "RECEIPT",
+              "RELEASE",
+              "AUTHORIZATION",
+              "TRANSPORT",
+              "ENCRYPTION"
+            ]
+          },
+          "origin_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "source_generation_qualified": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "modelnet": {
+      "$ref": "modelnet-runtime.schema.json"
+    },
+    "swapnet": {
+      "$ref": "swapnet-private-endpoint.schema.json"
+    },
+    "swapnet_identity": {
+      "$ref": "swapnet-private-identity.schema.json"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "APPROVED"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "provider_version",
+          "module_file",
+          "module_sha256",
+          "integrity_config_file",
+          "config_sha256",
+          "operating_environment",
+          "qualification_id",
+          "deployment_qualified"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "deployment_qualified"
+        ],
+        "properties": {
+          "deployment_qualified": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "qualification_claim_file",
+          "qualification_claim_sha384"
+        ]
+      }
+    }
+  ]
+}

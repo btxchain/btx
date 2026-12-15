@@ -14,3 +14,4 @@ where = ["."]
 include = ["swapnet*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-rs"

@@ -38,6 +38,7 @@ exit 1
 EOF
 chmod +x "$SCRATCH/fakebin/sudo" "$SCRATCH/fakebin/pkexec"
 
+command -v xdg-mime >/dev/null 2>&1 || die "xdg-mime is required to verify user-local registration"
 export XDG_DATA_HOME="$SCRATCH/data"
 export XDG_CONFIG_HOME="$SCRATCH/config"
 export BTX_OPEN="$OPEN"
@@ -53,10 +54,8 @@ if printf '%s\n' "$exec_line" | grep -Eq '^Exec=(sh|bash|dash|zsh)( |$)'; then
   die "Exec must not be a shell"
 fi
 grep -q 'Exec=.*%u' "$DESK" || die "desktop %u"
-if [[ -f "$XDG_CONFIG_HOME/mimeapps.list" ]]; then
-  grep -q 'x-scheme-handler/btx=btx-open.desktop' "$XDG_CONFIG_HOME/mimeapps.list" || \
-    die "mimeapps.list missing btx handler"
-fi
+registered="$(xdg-mime query default x-scheme-handler/btx)" || die "cannot query the default BTX URI handler"
+[[ "$registered" == "btx-open.desktop" ]] || die "default BTX URI handler is ${registered:-unset}, expected btx-open.desktop"
 echo "E2E_OS_HANDLER_USER_LOCAL PASS"
 
 # GUI first-run --system: pkexec preferred, then sudo. Never write /usr.

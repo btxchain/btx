@@ -5,6 +5,9 @@
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
 #include <wallet/wallettool.h>
+#ifdef BTX_WALLET_CRYPTOCORE
+#include <wallet/cryptocore_protection.h>
+#endif
 
 #include <common/args.h>
 #include <tinyformat.h>
@@ -186,6 +189,18 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         return false;
     }
     const fs::path& path{*path_res};
+#ifdef BTX_WALLET_CRYPTOCORE
+    if (command == "migrateprotection") {
+        std::string error;
+        if (!MigrateWalletProtection(args, name, path, error)) {
+            tfm::format(std::cerr, "Wallet protection migration rejected: %s\n", error);
+            return false;
+        }
+        tfm::format(std::cout, "Protected wallet copy verified and published. Original wallet retained. Native seeds and addresses preserved.\n");
+        return true;
+    }
+#endif
+
 
     if (command == "create") {
         DatabaseOptions options;

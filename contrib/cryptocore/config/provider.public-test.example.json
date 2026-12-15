@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "mode": "PUBLIC_TEST",
+  "key_directory": "/var/lib/btx-cryptocore-test/keys",
+  "vault_kek_file": "/var/lib/btx-cryptocore-test/vault-kek",
+  "keks": {
+    "storage": "/var/lib/btx-cryptocore-test/storage-kek"
+  }
+}

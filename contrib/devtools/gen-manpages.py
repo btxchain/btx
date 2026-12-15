@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -80,19 +81,32 @@ if any(verstr.endswith('-dirty') for (_, verstr, _) in versions):
 
 basename_binaries = tuple(s.rpartition('/')[2] for s in BINARIES)
 
-for (abspath, verstr, copyright) in versions:
-  with tempfile.NamedTemporaryFile('w', suffix='.h2m') as footer:
-    # Create copyright footer, and write it to a temporary include file.
-    # Copyright is the same for all binaries, so just use the first.
-    footer.write('[COPYRIGHT]\n')
-    footer.write('\n'.join(versions[0][2]).strip())
-    # Create SEE ALSO section
-    footer.write('\n[SEE ALSO]\n')
-    footer.write(', '.join(s + "(1)" for s in basename_binaries if not abspath.endswith("/" + s)))
-    footer.write('\n')
-    footer.flush()
+# Keep the previous manuals until every selected generator succeeds.
+with tempfile.TemporaryDirectory(prefix='.btx-manpages-', dir=mandir) as staging:
+    pages = []
+    for abspath, verstr, _ in versions:
+        with tempfile.NamedTemporaryFile('w', suffix='.h2m') as footer:
+            # The copyright is the same for all binaries.
+            footer.write('[COPYRIGHT]\n')
+            footer.write('\n'.join(versions[0][2]).strip())
+            footer.write('\n[SEE ALSO]\n')
+            footer.write(', '.join(s + "(1)" for s in basename_binaries if not abspath.endswith("/" + s)))
+            footer.write('\n')
+            footer.flush()
 
-    # Call the binaries through help2man to produce a manual page for each of them.
-    outname = os.path.join(mandir, os.path.basename(abspath) + '.1')
-    print(f'Generating {outname}…')
-    subprocess.run([help2man, '-N', '--version-string=' + verstr, '--include=' + footer.name, '-o', outname, abspath], check=True)
+            name = os.path.basename(abspath) + '.1'
+            outname = os.path.join(mandir, name)
+            staged_page = os.path.join(staging, name)
+            print(f'Generating {outname}…')
+            subprocess.run(
+                [help2man, '-N', '--version-string=' + verstr, '--include=' + footer.name, '-o', staged_page, abspath],
+                check=True,
+            )
+            if not os.path.isfile(staged_page):
+                raise FileNotFoundError(staged_page)
+            if os.path.isfile(outname):
+                shutil.copymode(outname, staged_page)
+            pages.append((staged_page, outname))
+
+    for staged_page, outname in pages:
+        os.replace(staged_page, outname)

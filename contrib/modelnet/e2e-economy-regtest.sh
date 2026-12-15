@@ -37,7 +37,7 @@ cleanup() {
       sleep 1
     fi
   fi
-  rm -rf "$WORKDIR" /tmp/test_runner_* 2>/dev/null || true
+  rm -rf "$WORKDIR" 2>/dev/null || true
   exit "$rc"
 }
 trap cleanup EXIT
@@ -155,7 +155,8 @@ opts = {
     "release_id": rid,
     "key_hash": kh,
     "claimant": dummy(0x21),
-    "refund_pubkey": dummy(0x31),
+    # Omitted on purpose. The wallet mints the refund key it can sign.
+    # A fixed placeholder is refused: "refund pubkey is not a key this wallet can sign".
     "refund_height": height,
     "amount_atoms": 100000,
     "auto_pay": False,

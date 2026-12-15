@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/swapnet-private-unavailable.schema.json",
+  "title": "Native optional private service unavailable",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "const": "PRIVATE_SERVICE_UNAVAILABLE"
+    },
+    "runtime_active": {
+      "const": false
+    },
+    "private_required": {
+      "const": true
+    },
+    "financial_public_fallback": {
+      "const": false
+    },
+    "new_financial_authorization": {
+      "const": false
+    },
+    "monetary_node_independent": {
+      "const": true
+    },
+    "automatic_spend_atoms": {
+      "const": "0"
+    },
+    "recovery_worker_active": {
+      "const": false
+    },
+    "legacy_obligations_recovery_required": {
+      "type": "boolean"
+    },
+    "private_migration": {
+      "enum": [
+        "MIGRATION_RECOVERY_REQUIRED",
+        "PREFLIGHT_UNAVAILABLE"
+      ]
+    },
+    "recovery_action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "required": [
+    "status",
+    "runtime_active",
+    "private_required",
+    "financial_public_fallback",
+    "new_financial_authorization",
+    "monetary_node_independent",
+    "automatic_spend_atoms",
+    "recovery_worker_active",
+    "legacy_obligations_recovery_required",
+    "private_migration",
+    "recovery_action"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "legacy_obligations_recovery_required": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "private_migration": {
+            "const": "MIGRATION_RECOVERY_REQUIRED"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "private_migration": {
+            "const": "PREFLIGHT_UNAVAILABLE"
+          }
+        }
+      }
+    }
+  ]
+}

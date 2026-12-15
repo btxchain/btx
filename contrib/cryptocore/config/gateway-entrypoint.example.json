@@ -1,0 +1,11 @@
+{
+  "format": "BTXCC-ENTRYPOINT-1",
+  "kind": "NATIVE",
+  "program": "bin/btx-cryptocore-gateway",
+  "script": null,
+  "arguments": [
+    "server",
+    "--manifest",
+    "/etc/btx-cryptocore/gateway.json"
+  ]
+}

@@ -77,6 +77,8 @@ from test_framework.messages import (
     msg_sendheaders,
     msg_sendtxrcncl,
     msg_swcap,
+    msg_swdget,
+    msg_swdir,
     msg_swget,
     msg_swhello,
     msg_swoffer,
@@ -86,7 +88,9 @@ from test_framework.messages import (
     msg_swprov,
     msg_swquote,
     msg_swreceipt,
+    msg_swref,
     msg_swrfq,
+    msg_swrget,
     msg_swterms,
     msg_tx,
     MSG_TX,
@@ -179,6 +183,8 @@ MESSAGEMAP = {
     b"sendheaders": msg_sendheaders,
     b"sendtxrcncl": msg_sendtxrcncl,
     b"swcap": msg_swcap,
+    b"swdget": msg_swdget,
+    b"swdir": msg_swdir,
     b"swget": msg_swget,
     b"swhello": msg_swhello,
     b"swoffer": msg_swoffer,
@@ -188,7 +194,9 @@ MESSAGEMAP = {
     b"swprov": msg_swprov,
     b"swquote": msg_swquote,
     b"swreceipt": msg_swreceipt,
+    b"swref": msg_swref,
     b"swrfq": msg_swrfq,
+    b"swrget": msg_swrget,
     b"swterms": msg_swterms,
     b"tx": msg_tx,
     b"verack": msg_verack,
@@ -610,6 +618,8 @@ class P2PInterface(P2PConnection):
     def on_sendheaders(self, message): pass
     def on_sendtxrcncl(self, message): pass
     def on_swcap(self, message): pass
+    def on_swdget(self, message): pass
+    def on_swdir(self, message): pass
     def on_swget(self, message): pass
     def on_swhello(self, message): pass
     def on_swoffer(self, message): pass
@@ -619,7 +629,9 @@ class P2PInterface(P2PConnection):
     def on_swprov(self, message): pass
     def on_swquote(self, message): pass
     def on_swreceipt(self, message): pass
+    def on_swref(self, message): pass
     def on_swrfq(self, message): pass
+    def on_swrget(self, message): pass
     def on_swterms(self, message): pass
     def on_tx(self, message): pass
     def on_wtxidrelay(self, message): pass

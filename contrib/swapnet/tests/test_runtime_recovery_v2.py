@@ -1,8 +1,12 @@
 """Application wire-path and recovery tests. Ledgers are deterministic test doubles."""
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 import json,os
+import hashlib
+import sqlite3
 import pytest
+from swapnet import recovery
 from swapnet.application import Application
 from swapnet.authorization import Principal,PeerPrincipal
 from swapnet.canonical import loads,dumps
@@ -87,6 +91,121 @@ def test_encrypted_recovery_roundtrip(tmp_path):
     finally:restored.close()
     rv=ForeignKeyVault(dest/'foreign-vault.json',(dest/'vault.key').read_bytes())
     assert rv.public_key(k,family='btc',genesis='22'*32,role='claim')==v.public_key(k,family='btc',genesis='22'*32,role='claim')
+
+
+def test_export_audit_failure_preserves_existing_backup_and_allows_retry(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    store, journal, vault, key = recovery_source(source)
+    password = 'independent offline recovery passphrase 123'
+    try:
+        prior = export_bundle(journal, source, password, NETWORK)
+        prior_path = Path(prior['path'])
+        prior_bytes = prior_path.read_bytes()
+        audit_head = store.verify_audit()
+        append_audit = store._audit
+
+        def fail_before_commit(db, event):
+            assert event['type'] == 'recovery_exported'
+            append_audit(db, event)
+            raise sqlite3.OperationalError('fixture failure before audit commit')
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(store, '_audit', fail_before_commit)
+            with pytest.raises(sqlite3.OperationalError, match='fixture failure before audit commit'):
+                export_bundle(journal, source, password, NETWORK)
+
+        failed_files = set(prior_path.parent.iterdir()) - {prior_path}
+        assert prior_path.read_bytes() == prior_bytes
+        assert store.verify_audit() == audit_head
+
+        retry = export_bundle(journal, source, password, NETWORK)
+        retry_path = Path(retry['path'])
+        assert retry_path != prior_path
+        assert hashlib.sha256(retry_path.read_bytes()).hexdigest() == retry['sha256']
+        assert loads(store.db.execute('SELECT body FROM audit ORDER BY seq DESC LIMIT 1').fetchone()[0]) == {
+            'type': 'recovery_exported', 'sha256': retry['sha256'],
+        }
+        assert store.verify_audit() != audit_head
+        assert prior_path.read_bytes() == prior_bytes
+    finally:
+        store.close()
+
+    destination = tmp_path / 'restored'
+    assert restore_bundle(retry_path, destination, password, NETWORK)['restored']
+    restored = Store(destination / 'state.sqlite')
+    try:
+        assert Journal(restored).setting('recovery_test') == 'durable'
+    finally:
+        restored.close()
+    restored_vault = ForeignKeyVault(destination / 'foreign-vault.json', (destination / 'vault.key').read_bytes())
+    assert restored_vault.public_key(key, family='btc', genesis='22'*32, role='claim') == vault.public_key(
+        key, family='btc', genesis='22'*32, role='claim',
+    )
+    unreceipted_count = len(failed_files)
+    print('audit_rollback=ok previous_backup=unchanged retry_digest=matched offline_restore=ok '
+          f'unreceipted_files={unreceipted_count}')
+    assert unreceipted_count == 0, f'failed audit left {unreceipted_count} unreceipted backup file(s)'
+
+
+def test_export_refuses_an_existing_backup_filename(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    store, journal, _, _ = recovery_source(source)
+    password = 'independent offline recovery passphrase 123'
+    try:
+        prior = export_bundle(journal, source, password, NETWORK)
+        prior_path = Path(prior['path'])
+        prior_bytes = prior_path.read_bytes()
+        audit_head = store.verify_audit()
+        prefix = prior['sha256'][:24]
+
+        def colliding_sha256(raw):
+            digest = hashlib.sha256(raw).hexdigest()
+            return SimpleNamespace(hexdigest=lambda: prefix + digest[24:])
+
+        refusal = None
+        with monkeypatch.context() as scoped:
+            scoped.setattr(recovery, 'hashlib', SimpleNamespace(sha256=colliding_sha256))
+            try:
+                export_bundle(journal, source, password, NETWORK)
+            except SwapError as error:
+                refusal = error.code
+
+        previous_backup_intact = prior_path.read_bytes() == prior_bytes
+        audit_unchanged = store.verify_audit() == audit_head
+        print(f'collision_refusal={refusal} prior_bytes_intact={previous_backup_intact} audit_unchanged={audit_unchanged}')
+        assert refusal == 'BACKUP_EXISTS'
+        assert previous_backup_intact
+        assert audit_unchanged
+    finally:
+        store.close()
+
+
+def test_export_preserves_the_audit_error_if_cleanup_fails(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    store, journal, _, _ = recovery_source(source)
+    password = 'independent offline recovery passphrase 123'
+    original_unlink = Path.unlink
+
+    def fail_audit(db, event):
+        raise sqlite3.OperationalError('fixture audit write failed')
+
+    def refuse_backup_unlink(path, *args, **kwargs):
+        if path.suffix == '.snr':
+            raise PermissionError('fixture cleanup write failed')
+        return original_unlink(path, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(store, '_audit', fail_audit)
+            scoped.setattr(Path, 'unlink', refuse_backup_unlink)
+            with pytest.raises(sqlite3.OperationalError, match='fixture audit write failed') as failure:
+                export_bundle(journal, source, password, NETWORK)
+        cleanup_chained = isinstance(failure.value.__cause__, PermissionError)
+        print(f'sqlite_error_primary=True cleanup_failure_chained={cleanup_chained}')
+        assert cleanup_chained
+    finally:
+        store.close()
+
 
 def test_recovery_wrong_password_network_and_nonempty_refused(tmp_path):
     store,j,_,_=recovery_source(tmp_path/'source');password='correct password long enough 12345'

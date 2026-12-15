@@ -485,9 +485,14 @@ class ConfArgsTest(BitcoinTestFramework):
     def test_acceptstalefeeestimates_arg_support(self):
         self.log.info("Test -acceptstalefeeestimates option support")
         conf_file = self.nodes[0].datadir_path / "bitcoin.conf"
-        for chain, chain_name in {("main", ""), ("test", "testnet3"), ("signet", "signet"), ("testnet4", "testnet4")}:
+        for chain, chain_name in [("main", ""), ("test", "testnet3"), ("signet", "signet"), ("testnet4", "testnet4")]:
             util.write_config(conf_file, n=0, chain=chain_name, extra_config='acceptstalefeeestimates=1\n', config=self.config)
-            self.nodes[0].assert_start_raises_init_error(expected_msg=f'Error: acceptstalefeeestimates is not supported on {chain} chain.')
+            # The framework adds -matmulvalidation=economic to this regtest node,
+            # and mainnet refuses that mode before the fee estimator is built.
+            # Auto-update is on by default on mainnet; keep it off in case the
+            # node starts.
+            extra_args = ['-matmulvalidation=consensus', '-autoupdate=0'] if chain == "main" else None
+            self.nodes[0].assert_start_raises_init_error(extra_args=extra_args, expected_msg=f'Error: acceptstalefeeestimates is not supported on {chain} chain.')
         util.write_config(conf_file, n=0, chain="regtest", config=self.config)  # Reset to regtest
 
     def test_testnet3_deprecation_msg(self):
@@ -526,6 +531,7 @@ class ConfArgsTest(BitcoinTestFramework):
         self.test_invalid_command_line_options()
         self.test_ignored_conf()
         self.test_ignored_default_conf()
+        self.test_acceptstalefeeestimates_arg_support()
         self.test_testnet3_deprecation_msg()
 
         # Remove the -datadir argument so it doesn't override the config file

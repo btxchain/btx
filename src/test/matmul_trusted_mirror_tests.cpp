@@ -2862,6 +2862,88 @@ BOOST_AUTO_TEST_CASE(attestor_drift_yield_follows_longer_attested_chain)
     BOOST_CHECK(!AttestorYieldMustReadmitRetainedBody(true, true, false));
 }
 
+BOOST_AUTO_TEST_CASE(getmmattest_ingress_budget_boundaries)
+{
+    using node::matmul_trusted::GetMmAttestIngressBudget;
+    using node::matmul_trusted::GETMMATTEST_INGRESS_BURST;
+    using namespace std::chrono_literals;
+
+    GetMmAttestIngressBudget budget;
+    // A legitimate zero mock timestamp must not act as an uninitialized
+    // sentinel that replenishes the bucket on the next call.
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(budget.Consume(0us));
+    }
+    BOOST_CHECK(!budget.Consume(0us));
+    BOOST_CHECK(!budget.Consume(250ms));
+    BOOST_CHECK(!budget.Consume(499999us));
+    BOOST_CHECK(budget.Consume(500ms));
+    BOOST_CHECK(!budget.Consume(500ms));
+
+    // A rollback neither creates tokens nor moves the high-water mark.
+    BOOST_CHECK(!budget.Consume(0us));
+    BOOST_CHECK(!budget.Consume(500ms));
+    BOOST_CHECK(budget.Consume(1s));
+    BOOST_CHECK(!budget.Consume(1s));
+
+    // Long silence refills only one burst, and peers have independent state.
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(budget.Consume(13h));
+    }
+    BOOST_CHECK(!budget.Consume(13h));
+    GetMmAttestIngressBudget other_peer;
+    BOOST_CHECK(other_peer.Consume(13h));
+    BOOST_CHECK(!budget.Consume(13h));
+
+    // Even the largest representable forward gap clamps to one burst and
+    // does not overflow signed duration arithmetic. A rollback then mints none.
+    GetMmAttestIngressBudget full_range;
+    const auto earliest{std::chrono::microseconds::min()};
+    const auto latest{std::chrono::microseconds::max()};
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(full_range.Consume(earliest));
+    }
+    BOOST_CHECK(!full_range.Consume(earliest));
+    for (int i = 0; i < static_cast<int>(GETMMATTEST_INGRESS_BURST); ++i) {
+        BOOST_REQUIRE(full_range.Consume(latest));
+    }
+    BOOST_CHECK(!full_range.Consume(latest));
+    BOOST_CHECK(!full_range.Consume(earliest));
+    BOOST_CHECK(!full_range.Consume(latest));
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_ingress_allows_combined_serve_refill)
+{
+    using node::matmul_trusted::GetMmAttestIngressBudget;
+    using namespace std::chrono_literals;
+    GetMmAttestIngressBudget budget;
+    // Existing live + historical buckets can sustain 1 + 0.25 requests/s.
+    // Exercise eight minutes of that aggregate cadence, well beyond the
+    // initial burst: a stricter 1/s ingress bucket would eventually starve it.
+    for (int i = 0; i < 600; ++i) {
+        BOOST_REQUIRE(budget.Consume(i * 800ms));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(getmmattest_refusal_strikes_saturate)
+{
+    using node::matmul_trusted::AddGetMmAttestRefusalStrike;
+    using node::matmul_trusted::AggressiveGetMmAttestShouldBan;
+    using node::matmul_trusted::GETMMATTEST_HAMMER_BAN_AFTER;
+    BOOST_CHECK_EQUAL(AddGetMmAttestRefusalStrike(0), 1);
+    BOOST_CHECK_EQUAL(AddGetMmAttestRefusalStrike(31), GETMMATTEST_HAMMER_BAN_AFTER);
+    BOOST_CHECK_EQUAL(AddGetMmAttestRefusalStrike(32), GETMMATTEST_HAMMER_BAN_AFTER);
+    BOOST_CHECK_EQUAL(AddGetMmAttestRefusalStrike(std::numeric_limits<int>::max()),
+                      GETMMATTEST_HAMMER_BAN_AFTER);
+    BOOST_CHECK_EQUAL(AddGetMmAttestRefusalStrike(std::numeric_limits<int>::min()), 1);
+    int strikes{0};
+    for (int i = 0; i < 1000; ++i) {
+        strikes = AddGetMmAttestRefusalStrike(strikes);
+        BOOST_CHECK_EQUAL(AggressiveGetMmAttestShouldBan(strikes),
+                          i + 1 >= GETMMATTEST_HAMMER_BAN_AFTER);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(signer_getmmattest_historical_and_hammer_ban)
 {
     using node::matmul_trusted::AggressiveGetMmAttestShouldBan;

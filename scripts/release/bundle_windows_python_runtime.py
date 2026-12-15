@@ -66,8 +66,8 @@ def bundle_windows_python(release_root, runtime):
     if len(native_cffi) != 1:
         raise RuntimeError('Native CFFI package is missing or ambiguous')
     metadata = list(site.glob('cryptography-*.dist-info/METADATA'))
-    if len(metadata) != 1 or '\nVersion: 46.0.4\n' not in ('\n' + metadata[0].read_text()):
-        raise RuntimeError('cryptography must match the tested runtime pin 46.0.4')
+    if len(metadata) != 1 or '\nVersion: 51.0.1\n' not in ('\n' + metadata[0].read_text()):
+        raise RuntimeError('cryptography must match the tested runtime pin 51.0.1')
     with zipfile.ZipFile(source / (stem + '.zip')) as stdlib:
         if 'encodings/__init__.pyc' not in stdlib.namelist() or 'os.pyc' not in stdlib.namelist():
             raise RuntimeError('Embeddable standard library is incomplete')

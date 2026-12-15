@@ -77,6 +77,7 @@ import posixpath
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1152,6 +1153,7 @@ def archive_member_problems(archive: Path) -> list[str]:
     extracted. Python < 3.12 has no extraction filter.
     """
     entries: list[tuple[str, str, int, int | None, int | None, str]] = []  # name, kind, mode, uid, gid, owner
+    problems = []
     if archive.name.lower().endswith(".zip"):
         try:
             with zipfile.ZipFile(archive) as handle:
@@ -1178,6 +1180,11 @@ def archive_member_problems(archive: Path) -> list[str]:
             seen.add(name)
             if member.isfile():
                 regular.add(name)
+                directory, filename = posixpath.split(name)
+                if (posixpath.basename(directory) == "bin"
+                        and filename in {"btxd", "btx-cli"}
+                        and not member.mode & stat.S_IXUSR):
+                    problems.append(f"{name}: launcher is not executable by its owner")
             if member.issym() or member.islnk():
                 # A symlink target is relative to its directory; a hard link names a member.
                 base = posixpath.dirname(name) if member.issym() else ""
@@ -1219,7 +1226,6 @@ def archive_member_problems(archive: Path) -> list[str]:
         if name.startswith("/") or ".." in name.split("/"):
             raise VerifyError(f"{archive}: unsafe member name {name}")
 
-    problems = []
     owners = sorted({owner for _, _, _, uid, gid, owner in entries if (uid, gid) not in ((0, 0), (None, None))})
     if owners:
         count = sum(1 for e in entries if (e[3], e[4]) not in ((0, 0), (None, None)))
@@ -1240,6 +1246,36 @@ def archive_member_problems(archive: Path) -> list[str]:
              if kind == "dir" and name != "." and name not in holders]
     if empty:
         problems.append(f"empty directories packed: {', '.join(empty)}")
+    return problems
+
+
+# A packaged BTX program prints FormatFullVersion(), "v<version>", which is compiled in.
+# The official v0.34.18 Linux archive shipped btx-cli, btx-tx, btx-util, btx-wallet,
+# btx-hcpd, btx-capability and btx-capabilityd that print v0.34.17, and three more
+# helpers that carry v0.34.17 or v0.34.16 (#1135): older builds packaged next to a
+# v0.34.18 btxd. A binary under bin/ or libexec/ that names any version must name the
+# release's, which the archive's top directory btx-<version>/ states. A binary that
+# names none (btx-guardd, btx-security) is not judged.
+VERSION_STRING_RE = re.compile(rb"v([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc[0-9]+)?")
+RELEASE_DIR_RE = re.compile(r"btx-([0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?)")
+
+
+def release_version_problems(root: Path, binaries: list[Path]) -> list[str]:
+    tops = [path for path in root.iterdir() if path.is_dir()]
+    match = RELEASE_DIR_RE.fullmatch(tops[0].name) if len(tops) == 1 else None
+    if match is None:
+        return []
+    want = f"v{match.group(1)}"
+    problems = []
+    for path in binaries:
+        rel = path.relative_to(tops[0])
+        if rel.parts[0] not in ("bin", "libexec"):
+            continue
+        found = {m.group(0).decode() for m in VERSION_STRING_RE.finditer(path.read_bytes())}
+        if found and want not in found:
+            newest = max(found, key=lambda v: version_key(re.sub(r"rc[0-9]+$", "", v[1:])))
+            problems.append(f"{path.relative_to(root)}: built as {newest}, not {want}: an older build "
+                            f"packaged into the {want} archive")
     return problems
 
 
@@ -1277,6 +1313,7 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
                    if not {name, f"{name}.real", f"{name}.exe"} & present]
         if missing:
             problems.append(f"model helpers missing: {', '.join(missing)}")
+    problems += release_version_problems(root, elves + pes + machos)
     return problems
 
 

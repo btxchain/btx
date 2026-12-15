@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://btx.invalid/cryptocore/schema/swapnet-private-assurance.schema.json",
+  "title": "Private transport and separate settlement assurance",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "required": {
+      "const": true
+    },
+    "profile": {
+      "const": "ENROLLED_DIRECT_PQ"
+    },
+    "configured_counterparties": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "connected_counterparties": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 32
+    },
+    "financial_public_fallback": {
+      "const": false
+    },
+    "financial_application_relay": {
+      "const": false
+    },
+    "operation_identity": {
+      "const": "DURABLE_SWAPNET_JOURNAL"
+    },
+    "automatic_spend_atoms": {
+      "const": "0"
+    },
+    "settlement_policy": {
+      "enum": [
+        "NATIVE_ONLY",
+        "COMPATIBILITY"
+      ]
+    },
+    "high_assurance": {
+      "type": "boolean"
+    },
+    "transport_assurance": {
+      "const": "ENROLLED_PQ_CHANNEL"
+    },
+    "settlement_routes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 33,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "asset",
+          "assurance",
+          "permitted_for_new_commitment"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "assurance": {
+            "enum": [
+              "NATIVE_PQ_AUTHORIZATION",
+              "QUANTUM_VULNERABLE_EXTERNAL",
+              "EXTERNAL_UNQUALIFIED"
+            ]
+          },
+          "permitted_for_new_commitment": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "complete_pq_settlement_required": {
+      "type": "boolean"
+    },
+    "external_compatibility_explicit": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "required",
+    "profile",
+    "configured_counterparties",
+    "connected_counterparties",
+    "financial_public_fallback",
+    "financial_application_relay",
+    "operation_identity",
+    "automatic_spend_atoms",
+    "settlement_policy",
+    "high_assurance",
+    "transport_assurance",
+    "settlement_routes",
+    "complete_pq_settlement_required",
+    "external_compatibility_explicit"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "settlement_policy": {
+            "const": "NATIVE_ONLY"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "complete_pq_settlement_required": {
+            "const": true
+          },
+          "external_compatibility_explicit": {
+            "const": false
+          },
+          "settlement_routes": {
+            "maxItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "complete_pq_settlement_required": {
+            "const": false
+          },
+          "external_compatibility_explicit": {
+            "const": true
+          },
+          "high_assurance": {
+            "const": false
+          }
+        }
+      }
+    }
+  ]
+}
