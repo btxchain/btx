@@ -11,14 +11,14 @@ class RuntimeTest(unittest.TestCase):
   for n in ('python312.dll','python3.dll'):(self.source/n).write_bytes(self.pe)
   (self.release/'bin/btxd.exe').write_bytes(self.pe);(self.source/'LICENSE.txt').write_text('licence')
   with zipfile.ZipFile(self.source/'python312.zip','w') as z:z.writestr('encodings/__init__.pyc',b'x');z.writestr('os.pyc',b'x')
-  site=self.source/'Lib/site-packages';(site/'cryptography').mkdir(parents=True);(site/'cryptography/__init__.py').write_text('');(site/'cryptography-50.0.0.dist-info').mkdir();(site/'cryptography-50.0.0.dist-info/METADATA').write_text('Version: 50.0.0\n');(site/'_cffi_backend.pyd').write_bytes(self.pe);(site/'cryptography/hazmat/bindings').mkdir(parents=True);(site/'cryptography/hazmat/bindings/_rust.pyd').write_bytes(self.pe)
+  site=self.source/'Lib/site-packages';(site/'cryptography').mkdir(parents=True);(site/'cryptography/__init__.py').write_text('');(site/'cryptography-51.0.1.dist-info').mkdir();(site/'cryptography-51.0.1.dist-info/METADATA').write_text('Version: 51.0.1\n');(site/'_cffi_backend.pyd').write_bytes(self.pe);(site/'cryptography/hazmat/bindings').mkdir(parents=True);(site/'cryptography/hazmat/bindings/_rust.pyd').write_bytes(self.pe)
   self.verify=types.SimpleNamespace(classify=lambda p:'pe',pe_imports=lambda p:['python312.dll'] if p.name=='btxd.exe' else ['python3.dll'] if p.name=='_rust.pyd' else ['python312.dll'] if p.name=='python3.dll' else [],WINDOWS_SYSTEM_DLLS=set(),pe_problems=lambda *a:[])
   self.mock=patch.object(m,'verifier',return_value=self.verify);self.mock.start();self.addCleanup(self.mock.stop)
  def test_required_runtime(self):
   with self.assertRaisesRegex(RuntimeError,'requires'):m.bundle_windows_python(self.release,None)
  def test_layout_and_transitive_adjacent_alias(self):
   m.bundle_windows_python(self.release,self.source);out=self.release/'bin';nested=out/'Lib/site-packages/cryptography/hazmat/bindings'
-  self.assertEqual((nested/'python312.dll').read_bytes(),bytes(self.pe));self.assertEqual((out/'python312._pth').read_text(),'python312.zip\n.\nLib/site-packages\n');self.assertTrue((out/'Lib/site-packages/cryptography-50.0.0.dist-info/METADATA').exists())
+  self.assertEqual((nested/'python312.dll').read_bytes(),bytes(self.pe));self.assertEqual((out/'python312._pth').read_text(),'python312.zip\n.\nLib/site-packages\n');self.assertTrue((out/'Lib/site-packages/cryptography-51.0.1.dist-info/METADATA').exists())
  def test_conflicting_nested_python_refused(self):
   (self.source/'Lib/site-packages/cryptography/hazmat/bindings/python312.dll').write_bytes(bytes(self.pe)+b'different')
   with self.assertRaisesRegex(RuntimeError,'Conflicting runtime dependency'):m.bundle_windows_python(self.release,self.source)

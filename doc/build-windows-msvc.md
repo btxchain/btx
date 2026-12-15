@@ -148,7 +148,7 @@ To improve the build process performance, one might add the Bitcoin repository d
 
 ## BTX on this tree
 
-`contrib/devtools/build-btx-windows.ps1` is the Windows configure-and-build entry. SwapNet is part of the node, so the script installs Python 3.11 and the pin in `contrib/swapnet/requirements-tested-runtime.txt` when `-InstallDependencies` is set. Those pins are `cryptography==50.0.0` and `cffi==2.0.0`.
+`contrib/devtools/build-btx-windows.ps1` is the Windows configure-and-build entry. SwapNet is part of the node, so the script installs Python 3.11 and the pin in `contrib/swapnet/requirements-tested-runtime.txt` when `-InstallDependencies` is set. Those pins are `cryptography==51.0.1` and `cffi==2.1.1`.
 
 The node links that Python. SwapNet's embedded interpreter does not read `PYTHONPATH` or the user site directory. It does load `cryptography` from the configure-time prefix's site-packages, so write access to that Python install is write access to the node. The Linux release archive is different: it points Python at the interpreter shipped under `lib/`.
 

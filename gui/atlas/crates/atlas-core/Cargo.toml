@@ -9,11 +9,11 @@ rust-version.workspace = true
 name = "atlas_core"
 
 [dependencies]
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = { version = "=1.0.145", features = ["arbitrary_precision"] }
-sha2 = "=0.10.9"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision"] }
+sha2 = "=0.11.3"
 base64 = "=0.22.1"
-zeroize = "=1.8.2"
-getrandom = "=0.3.4"
-tempfile = "=3.23.0"
-qrcode = { version = "=0.14.1", default-features = false }
+zeroize = "=1.9.2"
+getrandom = "=0.4.4"
+tempfile = "=3.27.0"
+qrcode = { version = "=0.15.0", default-features = false }
