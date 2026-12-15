@@ -1008,6 +1008,107 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_is_not_replaced)
     BOOST_CHECK(read().find(bounty_id) != std::string::npos);
 }
 
+// A bounty-store.json that parses as JSON but holds a field of the wrong type
+// threw out of Load (and so out of Bind), past the unreadable-file handling
+// above. A signed record whose signature is not a string threw in
+// EnvelopeFromJson; with that fixed it must not be dropped at the next save.
+BOOST_AUTO_TEST_CASE(type_broken_bounty_store_is_not_replaced)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-type-broken";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    std::string code, err;
+    UniValue result;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    const auto draft = [&](BountyStore& store) {
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err);
+    };
+    const auto read = [&] {
+        std::ifstream in{file, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    {
+        BountyStore store;
+        store.Bind(dir, ZeroNet());
+        BOOST_REQUIRE_MESSAGE(draft(store), err);
+        UniValue pub(UniValue::VOBJ);
+        pub.pushKV("draft_id", result["draft_id"].get_str());
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("publishbounty", one(pub), result, code, err), err);
+    }
+    UniValue good;
+    BOOST_REQUIRE(good.read(read()));
+    BOOST_REQUIRE(good["terms"].isObject() && good["terms"].size() > 0);
+
+    UniValue bad_signature = good;
+    {
+        UniValue terms = good["terms"];
+        const std::string key = terms.getKeys()[0];
+        UniValue env = terms[key];
+        env.pushKV("signature", 5);
+        terms.pushKV(key, env);
+        bad_signature.pushKV("terms", terms);
+    }
+    UniValue bad_epoch = good;
+    bad_epoch.pushKV("epoch", "not a number");
+    for (const UniValue& broken : {bad_signature, bad_epoch}) {
+        {
+            std::ofstream out{file, std::ios::trunc};
+            out << broken.write();
+        }
+        const std::string before{read()};
+        BountyStore restarted;
+        BOOST_CHECK_NO_THROW(restarted.Bind(dir, ZeroNet()));
+        BOOST_CHECK(!draft(restarted));
+        BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
+        BOOST_CHECK(read() == before);
+    }
+
+    // Repaired: changes save again.
+    {
+        std::ofstream out{file, std::ios::trunc};
+        out << good.write();
+    }
+    BountyStore repaired;
+    repaired.Bind(dir, ZeroNet());
+    BOOST_CHECK_MESSAGE(draft(repaired), err);
+}
+
+// The two parsers return an error for a field of the wrong type instead of
+// throwing.
+BOOST_AUTO_TEST_CASE(envelope_parsers_refuse_wrong_types)
+{
+    using namespace modelnet;
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("envelope_version", 1);
+    body.pushKV("record_type", "ComputeOffer");
+    body.pushKV("network_id", ZeroNet().Hex());
+    body.pushKV("signer_id", 5);
+    body.pushKV("public_key_hex", "00");
+    body.pushKV("delegation_id", "");
+    body.pushKV("payload", UniValue(UniValue::VOBJ));
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("body", body);
+    o.pushKV("signature", 5);
+    SignedEnvelope env;
+    std::string err;
+    bool ok{true};
+    BOOST_CHECK_NO_THROW(ok = EnvelopeFromJson(o, env, err));
+    BOOST_CHECK(!ok);
+    o.pushKV("signature", "00");
+    BOOST_REQUIRE(EnvelopeFromJson(o, env, err));
+    BOOST_CHECK_NO_THROW(ok = VerifySignedEnvelope(env, ZeroNet(), err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK_EQUAL(err, "wrong signer");
+}
+
 BOOST_AUTO_TEST_CASE(bounty_signed_records_survive_a_store_restart)
 {
     // The store saves drafts, bounties, submissions, jobs and awards, but kept
