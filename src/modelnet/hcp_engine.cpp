@@ -3585,8 +3585,8 @@ int RunHostedCli(const std::vector<std::string>& args, std::string& out, std::st
         out = acc.write() + "\n";
         return 0;
     }
-    out = eng->ConnectorStatus().write() + "\n";
-    return 0;
+    err = "unknown command: " + args[1] + " (see btx-hosted help)\n";
+    return 2;
 }
 
 } // namespace modelnet
