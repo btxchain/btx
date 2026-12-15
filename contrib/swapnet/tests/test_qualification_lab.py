@@ -1,7 +1,6 @@
 """The lab builder writes a lab.json the live market runner accepts, for every pair it offers.
 No node is started here; qualification/lab.py up does that."""
 import errno
-import fcntl
 import json
 import os
 import runpy
@@ -544,7 +543,9 @@ def test_balance_report_accounts_for_receipt_status(pair, outcome, tmp_path, cap
     assert report['b'] == {'locked': 0, 'gas': 3, 'received': received}
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX record locks')
 def test_stop_waits_until_the_datadir_lock_is_free(tmp_path):
+    import fcntl
     market = load('live_market.py')
     net = tmp_path / 'regtest'
     net.mkdir()
