@@ -1,20 +1,22 @@
 // Copyright (c) 2026 The BTX developers. Distributed under the MIT license.
 #include <btx/cryptocore/build_identity.hpp>
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
 #include <openssl/ssl.h>
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <filesystem>
-#include <fcntl.h>
 #include <fstream>
 #include <sstream>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string_view>
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+#include <dlfcn.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -23,6 +25,10 @@
 #endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#endif
+#if defined(_WIN32)
+#include "win_trust.hpp"
+#include <psapi.h>
 #endif
 
 namespace btx::cryptocore {
@@ -165,10 +171,41 @@ BuildIdentity capture_build_identity(const Provider& provider,bool require_root)
     check(identity.files[0].path!=identity.files[1].path && identity.files[0].path!=identity.files[2].path &&
           identity.files[1].path!=identity.files[2].path, "qualified macOS layout requires distinct application, libcrypto and libssl");
     return identity;
-#elif !defined(__linux__)
-    (void)provider; (void)require_root;
-    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"approved executable binding requires a Linux or macOS loader");
-#else
+#elif defined(_WIN32)
+    check(!GetEnvironmentVariableA("OPENSSL_CONF", nullptr, 0) && !GetEnvironmentVariableA("OPENSSL_MODULES", nullptr, 0), "uncontrolled cryptographic loader environment");
+    std::wstring executable(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    check(n > 0 && n < executable.size(), "executable identity unavailable");
+    executable.resize(n);
+    auto identify = [&](const char* role, const std::wstring& path) {
+        auto bytes = wintrust::read_file(std::filesystem::path(path), 512ull * 1024 * 1024, require_root);
+        auto digest = provider.hash(Digest::Sha384, bytes);
+        std::string hex; hex.reserve(digest.size() * 2);
+        static constexpr char digits[] = "0123456789abcdef";
+        for (auto b : digest) { hex.push_back(digits[b >> 4]); hex.push_back(digits[b & 15]); }
+        auto utf8 = std::filesystem::path(path).u8string();
+        return BuildFile{role, std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size()), hex};
+    };
+    auto module_path = [](const void* symbol) {
+        HMODULE module = nullptr;
+        check(GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCSTR>(symbol), &module), "loaded cryptographic library not identifiable");
+        std::wstring path(32768, L'\0');
+        DWORD got = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        check(got > 0 && got < path.size(), "loaded cryptographic library path unavailable");
+        path.resize(got);
+        return path;
+    };
+    BuildIdentity identity{provider.evidence().library_version, {}};
+    identity.files.push_back(identify("application", executable));
+    auto crypto = module_path(reinterpret_cast<const void*>(&OpenSSL_version));
+    auto ssl = module_path(reinterpret_cast<const void*>(&TLS_method));
+    identity.files.push_back(identify("libcrypto", crypto));
+    identity.files.push_back(identify("libssl", ssl));
+    check(identity.files[0].path != identity.files[1].path && identity.files[0].path != identity.files[2].path &&
+          identity.files[1].path != identity.files[2].path, "qualified Windows layout requires distinct application, libcrypto and libssl");
+    return identity;
+#elif defined(__linux__)
     // A service is launched by the authenticated release launcher/systemd, with
     // a controlled environment. Refuse loader injection settings at the boundary.
     for(auto* name:{"LD_PRELOAD","LD_AUDIT","LD_LIBRARY_PATH","LD_ORIGIN_PATH"})
@@ -191,6 +228,9 @@ BuildIdentity capture_build_identity(const Provider& provider,bool require_root)
     identity.files.push_back(identify(provider,"libcrypto",library_path(reinterpret_cast<const void*>(&OpenSSL_version)),require_root,&crypto_inode));
     identity.files.push_back(identify(provider,"libssl",library_path(reinterpret_cast<const void*>(&TLS_method)),require_root,&ssl_inode));
     return identity;
+#else
+    (void)provider; (void)require_root;
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment, "approved executable binding requires Linux, macOS, or Windows");
 #endif
 }
 void verify_build_identity(const Provider& provider,const BuildIdentity& expected,bool require_root) {

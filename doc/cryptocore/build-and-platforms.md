@@ -18,9 +18,7 @@ validation. `production_qualified` stays false. `automatic_spend_atoms` stays
 
 OpenSSL 3.5 or newer is required because the CryptoCore library requires it.
 `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
-The configure-time fatal error for non-Linux is gone. Approved executable
-binding remains Linux-only and returns unqualified on the other systems; public
-startup does not call it. The private gateway is not a peer and it does not
+The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. The private gateway is not a peer and it does not
 sign blocks.
 
 An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the compatibility check:
@@ -70,9 +68,7 @@ remains the integrating branch's own release gate.
 `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows,
 so the tool and gateway build with CryptoCore on those systems, including the
 Linux x86_64 CUDA 13 build of the same sources. The explicit cache value in the
-Linux integration configure above matches that default. Approved executable
-binding remains Linux-only and returns unqualified on macOS and Windows; public
-startup does not call it. Approved mode still requires an explicit manifest.
+Linux integration configure above matches that default. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. Approved mode still requires an explicit manifest.
 
 Expected outputs include `btxd`, `btx-cli`, `btx-wallet`, `btx-modeld`,
 `btx-modelnet-crypto`, `btx-cryptocore-tool`, `btx-cryptocore-gateway` and the

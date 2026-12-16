@@ -1,5 +1,8 @@
 // Copyright (c) 2026 The BTX developers. Distributed under the MIT license.
 #pragma once
+#if defined(_WIN32)
+#include "win_trust.hpp"
+#endif
 #include <btx/cryptocore/hsm.hpp>
 #include <univalue.h>
 #include <openssl/evp.h>
@@ -33,8 +36,8 @@ inline Bytes binary(const std::string&s,std::size_t cap){
 inline std::string hex(ByteView b){constexpr char h[]="0123456789abcdef";std::string s;for(auto c:b){s+=h[c>>4];s+=h[c&15];}return s;}
 inline Bytes file(const std::string&name,std::size_t limit,bool root_only,bool secret=false){
 #if defined(_WIN32)
- (void)name;(void)limit;(void)root_only;(void)secret;
- throw CryptoError(ErrorCode::UnqualifiedEnvironment,"HSM trusted file requires a POSIX owner check");
+ (void)secret;
+ return wintrust::read_file(std::filesystem::path(name),limit,root_only);
 #else
  std::filesystem::path path(name);require(path.is_absolute()&&path.lexically_normal()==path,"HSM file requires canonical absolute path");
  struct Fd{int n;~Fd(){if(n>=0)::close(n);}} fd{::open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC)};require(fd.n>=0,"HSM file root unavailable");

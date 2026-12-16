@@ -22,6 +22,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include "src/win_trust.hpp"
 #endif
 namespace btx::cryptocore {
 namespace {
@@ -36,7 +38,7 @@ bool signature_algorithm(Algorithm a){return a==Algorithm::MlDsa44||a==Algorithm
 void check_name(const std::string&s){check(!s.empty()&&s.size()<=64&&std::all_of(s.begin(),s.end(),[](char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-';}),"invalid provider parameter name");}
 Bytes read_module(const std::string& file){
 #ifdef _WIN32
- (void)file;fail(ErrorCode::UnqualifiedEnvironment,"qualified HSM module loader currently requires POSIX");
+ return wintrust::read_file(std::filesystem::path(file),256*1024*1024,true);
 #else
  std::filesystem::path path(file);check(path.is_absolute()&&path==path.lexically_normal(),"HSM module path must be absolute and normalized");
  int fd=::open("/",O_DIRECTORY|O_RDONLY|O_CLOEXEC);if(fd<0)fail(ErrorCode::UnsafePath,"HSM trusted root unavailable");

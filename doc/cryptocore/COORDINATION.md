@@ -62,8 +62,7 @@ independently invent new signature domains, algorithm aliases or policy exclusio
    validation. `production_qualified` stays false. `automatic_spend_atoms` stays
    `"0"`. Consensus is unchanged. `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults
    `ON` on Linux, Darwin, and Windows. The configure-time fatal error for
-   non-Linux is gone. Approved executable binding remains Linux-only and
-   returns unqualified on the other systems; public startup does not call it.
+   non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it.
    An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the compatibility
    check. Include the full daemon, CLI, wallet tool, ModelNet helper,
    provisioning tool, gateway and native service bridge. Preserve normal

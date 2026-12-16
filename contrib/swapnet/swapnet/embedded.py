@@ -33,7 +33,7 @@ NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','ge
  'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
  'decodescript','decodepsbt','decoderawtransaction','createpsbt','finalizepsbt','sendrawtransaction','testmempoolaccept',
  'listwallets','getwalletinfo','getnewaddress','getaddressinfo','listunspent','listlockunspent','lockunspent','gettransaction','listtransactions',
- 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
+ 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_public_sign','_swapnet_public_verify','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
 
 class Host:
     def __init__(self,config_json,core_call,send):
@@ -74,7 +74,8 @@ class Host:
             # identity service; public discovery keeps its native wallet binding.
             if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
         self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
-                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline)
+                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline,
+                                     cryptocore_active=self.config.get('cryptocore_active') is True)
         native_asset=Asset('btx',self.network).id
         self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
                            network=self.network,confirmations=self.config.get('btx_confirmations',20))}

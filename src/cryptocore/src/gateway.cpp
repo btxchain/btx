@@ -107,8 +107,11 @@ Bytes local_call(const UniValue& c,ByteView original,const ChannelEvidence& chan
     UniValue transport(UniValue::VOBJ);transport.pushKV("source","NATIVE_PQ_TLS");transport.pushKV("profile_id",channel.profile);transport.pushKV("organization",channel.organization);transport.pushKV("node",channel.node);transport.pushKV("service",channel.service);transport.pushKV("endpoint",channel.endpoint);transport.pushKV("application",channel.application);transport.pushKV("spki_sha384",hex(channel.spki_sha384));transport.pushKV("credential_version",channel.credential_version);transport.pushKV("revocation_epoch",channel.revocation_epoch);transport.pushKV("exporter_b64",b64(channel.exporter));transport.pushKV("provider_approved",channel.provider_approved);transport.pushKV("tls_qualification_id",str(c,"tls_qualification_id"));message.pushKV("transport",transport);auto encoded=message.write();ByteView request=bytes_of(encoded);
     require(request.size()<=TlsChannel::MAX_FRAME+16*1024,"gateway transport evidence overhead limit");
 #if defined(_WIN32)
-    ConnectPolicySocket(str(c,"policy_socket"),num(c,"policy_uid"),num(c,"policy_gid"));
-    bad("Windows policy peer UID/GID cannot be verified");
+    const int native=ConnectPolicySocket(str(c,"policy_socket"),num(c,"policy_uid"),num(c,"policy_gid"));
+    struct Closer{int n;~Closer(){if(n>=0)closesocket(static_cast<SOCKET>(n));}} fd{native};
+    auto sendall=[&](ByteView b){std::size_t p=0;while(p<b.size()){auto n=send(static_cast<SOCKET>(fd.n),reinterpret_cast<const char*>(b.data()+p),static_cast<int>(b.size()-p),0);require(n>0,"IPC write");p+=static_cast<std::size_t>(n);}};
+    auto readn=[&](std::size_t count){Bytes b(count);std::size_t p=0;while(p<count){auto n=recv(static_cast<SOCKET>(fd.n),reinterpret_cast<char*>(b.data()+p),static_cast<int>(count-p),0);require(n>0,"IPC read");p+=static_cast<std::size_t>(n);}return b;};
+    Bytes header;for(int i=3;i>=0;--i)header.push_back(request.size()>>(i*8));sendall(header);sendall(request);auto h=readn(4);std::size_t n=0;for(auto b:h)n=(n<<8)|b;require(n>0&&n<=TlsChannel::MAX_FRAME,"policy reply limit");return readn(n);
 #else
     Fd fd(ConnectPolicySocket(str(c,"policy_socket"),num(c,"policy_uid"),num(c,"policy_gid")));
     Bytes header;for(int i=3;i>=0;--i)header.push_back(request.size()>>(i*8));writeall(fd.n,header);writeall(fd.n,request);auto h=readexact(fd.n,4);std::size_t n=0;for(auto b:h)n=(n<<8)|b;require(n>0&&n<=TlsChannel::MAX_FRAME,"policy reply limit");return readexact(fd.n,n);

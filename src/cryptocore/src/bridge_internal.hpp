@@ -121,6 +121,14 @@ bool owner_ok(PSID owner,const std::vector<unsigned char>& user,bool private_fil
     if(!CreateWellKnownSid(WinLocalSystemSid,nullptr,system.data(),&ls)||!CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admins.data(),&la))return false;
     return EqualSid(owner,system.data())||EqualSid(owner,admins.data());
 }
+void require_admin(HANDLE file){
+    PSID owner=nullptr;PACL dacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
+    require(GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&dacl,nullptr,&sd)==ERROR_SUCCESS,"file security unavailable");
+    struct Free{PSECURITY_DESCRIPTOR p;~Free(){if(p)LocalFree(p);}} guard{sd};
+    std::array<unsigned char,SECURITY_MAX_SID_SIZE> system{},admins{};DWORD ls=SECURITY_MAX_SID_SIZE,la=SECURITY_MAX_SID_SIZE;
+    require(CreateWellKnownSid(WinLocalSystemSid,nullptr,system.data(),&ls)&&CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admins.data(),&la),"admin sid");
+    require(owner&&(EqualSid(owner,system.data())||EqualSid(owner,admins.data()))&&!outsider_allow(dacl,false),"approved file must be administrator-owned");
+}
 void require_trusted(HANDLE file,bool private_file){
     PSID owner=nullptr;PACL dacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
     require(GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&dacl,nullptr,&sd)==ERROR_SUCCESS,"file security unavailable");
@@ -138,14 +146,14 @@ HANDLE open_directory(const std::wstring& path,bool durable){
     require(dir!=INVALID_HANDLE_VALUE,"directory path");return dir;
 }
 HANDLE directory(const std::filesystem::path& p,bool root_only,bool durable){
-    if(root_only)bad("approved directory owner check is not available on Windows");
+    (void)root_only;
     require(p.is_absolute()&&p.lexically_normal()==p,"absolute canonical path required");
     auto wide=p.wstring();require(!(wide.size()>=2&&wide[0]==L'\\'&&wide[1]==L'\\'),"local path required");
     HANDLE current=open_directory(p.root_path().wstring(),durable);
     try{require_directory(current,false);std::wstring walked=directory_path(current);for(const auto& piece:p.relative_path()){
         auto part=piece.wstring();require(!part.empty()&&part!=L"."&&part!=L".."&&part.find(L'\\')==std::wstring::npos&&part.find(L'/')==std::wstring::npos,"directory path");
         if(walked.empty()||walked.back()!=L'\\')walked.push_back(L'\\');walked+=part;HANDLE next=open_directory(walked,durable);CloseHandle(current);current=next;require_directory(current,false);
-    }return current;}catch(...){CloseHandle(current);throw;}
+    }if(root_only)require_admin(current);return current;}catch(...){CloseHandle(current);throw;}
 }
 bool absent_leaf(HANDLE dir,const std::string& name,const char* other_error){
     auto path=joined(dir,name);DWORD attr=GetFileAttributesW(path.c_str());if(attr==INVALID_FILE_ATTRIBUTES){DWORD err=GetLastError();require(err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND,other_error);return true;}
@@ -163,13 +171,12 @@ bool absent_leaf(HANDLE dir,const std::string& name,const char* other_error){
     }catch(...){return -1;}
 }
 Bytes readfile(const std::string& name,std::size_t cap,bool private_file=false,bool root_only=false){
-    if(root_only)bad("approved file owner check is not available on Windows");
     auto p=utf8_path(name);require(p.is_absolute()&&p.lexically_normal()==p&&p.has_filename(),"absolute canonical path required");
     Fd dir(directory(p.parent_path(),false,false));auto full=joined(dir.n,utf8_name(p));
     HANDLE raw=CreateFileW(full.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);require(raw!=INVALID_HANDLE_VALUE,"trusted file unavailable");Fd fd(raw);
     BY_HANDLE_FILE_INFORMATION info{};require(GetFileInformationByHandle(fd.n,&info),"trusted file mode/size");
     require((info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0&&(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==0&&info.nNumberOfLinks==1,"trusted file mode/size");
-    require_trusted(fd.n,private_file);ULONGLONG size=(static_cast<ULONGLONG>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;require(size<=cap,"trusted file mode/size");
+    if(root_only)require_admin(fd.n);else require_trusted(fd.n,private_file);ULONGLONG size=(static_cast<ULONGLONG>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;require(size<=cap,"trusted file mode/size");
     Bytes data(static_cast<std::size_t>(size));std::size_t pos=0;while(pos<data.size()){DWORD got=0;DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(data.size()-pos,1u<<20));require(ReadFile(fd.n,data.data()+pos,chunk,&got,nullptr)&&got>0,"file truncated");pos+=got;}
     DWORD extra_n=0;unsigned char extra=0;require(ReadFile(fd.n,&extra,1,&extra_n,nullptr)&&extra_n==0,"file changed");BY_HANDLE_FILE_INFORMATION after{};require(GetFileInformationByHandle(fd.n,&after)&&same_identity(info,after),"file changed");return data;
 }

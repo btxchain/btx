@@ -22,9 +22,7 @@ and the private gateway still require an explicit manifest or config. A missing
 private config does not stop monetary validation. `production_qualified` stays
 false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
-The configure-time fatal error for non-Linux is gone. Approved executable
-binding remains Linux-only and returns unqualified on the other systems; public
-startup does not call it. The approved ModelNet profile still requires
+The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. The approved ModelNet profile still requires
 `-modelcryptomanifest`. An absent manifest keeps the existing public PQ1
 transport. An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the
 compatibility check.

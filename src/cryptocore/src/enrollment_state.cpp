@@ -1,15 +1,50 @@
 // Copyright (c) 2026 The BTX developers. MIT license.
 #include <btx/cryptocore/enrollment_state.hpp>
 #if defined(_WIN32)
+#include "win_trust.hpp"
 namespace btx::cryptocore {
-Bytes read_authority_file(const std::string&,std::uint64_t,std::size_t){
-    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+Bytes read_authority_file(const std::string& path,std::uint64_t uid,std::size_t limit){
+    auto file=std::filesystem::path(path);
+    wintrust::need(wintrust::owner_rid_is(file,uid),ErrorCode::UnsafePath,"authority owner does not match the configured identity");
+    return wintrust::read_file(file,limit,uid==0);
 }
-EnrollmentCheckpoint::EnrollmentCheckpoint(std::string,std::string,std::uint64_t,bool){
-    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+EnrollmentCheckpoint::EnrollmentCheckpoint(std::string state,std::string authority,std::uint64_t uid,bool separate)
+    : state_file_(std::move(state)),authority_file_(std::move(authority)),authority_uid_(uid){
+    auto state_path=std::filesystem::path(state_file_);
+    auto authority_path=std::filesystem::path(authority_file_);
+    wintrust::need(state_path.lexically_normal()!=authority_path.lexically_normal(),ErrorCode::InvalidArgument,"checkpoint domains must differ");
+    wintrust::walk(state_path.parent_path(),false,true);
+    wintrust::walk(authority_path.parent_path(),uid==0,false);
+    if(separate){
+        const auto user=wintrust::current_sid();
+        HANDLE handle=wintrust::open_existing(authority_path.parent_path().wstring());
+        struct Close{HANDLE h;~Close(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} guard{handle};
+        PSID owner=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
+        wintrust::need(GetSecurityInfo(handle,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,&owner,nullptr,nullptr,nullptr,&sd)==ERROR_SUCCESS,ErrorCode::UnsafePath,"authority owner");
+        struct Free{PSECURITY_DESCRIPTOR p;~Free(){if(p)LocalFree(p);}} hold{sd};
+        wintrust::need(!EqualSid(owner,const_cast<unsigned char*>(user.data())),ErrorCode::UnsafePath,"approved enrollment authority must use a separate owner");
+    }
 }
-void EnrollmentCheckpoint::accept(const std::string&,std::uint64_t,ByteView){
-    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+void EnrollmentCheckpoint::accept(const std::string& organization,std::uint64_t epoch,ByteView hash){
+    wintrust::need(hash.size()==48&&epoch>0&&!organization.empty(),ErrorCode::InvalidArgument,"checkpoint organization or digest");
+    auto authority=read_authority_file(authority_file_,authority_uid_,1024);
+    wintrust::need(!authority.empty(),ErrorCode::InvalidArgument,"authority checkpoint empty");
+    auto path=std::filesystem::path(state_file_);
+    auto lock_path=path;lock_path+=".lock";
+    HANDLE lock=CreateFileW(lock_path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    wintrust::need(lock!=INVALID_HANDLE_VALUE,ErrorCode::CryptoFailure,"checkpoint lock unavailable");
+    struct Close{HANDLE h;~Close(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} guard{lock};
+    OVERLAPPED over{};wintrust::need(LockFileEx(lock,LOCKFILE_EXCLUSIVE_LOCK,0,1,0,&over),ErrorCode::CryptoFailure,"checkpoint locking failed");
+    std::string text="BTXCE1\n"+organization+"\n"+std::to_string(epoch)+"\n";
+    static constexpr char digits[]="0123456789abcdef";
+    for(auto v:hash){text.push_back(digits[v>>4]);text.push_back(digits[v&15]);}
+    text.push_back('\n');
+    auto temp=path;temp+=".new";
+    HANDLE out=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    wintrust::need(out!=INVALID_HANDLE_VALUE,ErrorCode::CryptoFailure,"checkpoint temporary file unavailable");
+    DWORD wrote=0;BOOL ok=WriteFile(out,text.data(),static_cast<DWORD>(text.size()),&wrote,nullptr);ok=ok&&wrote==text.size()&&FlushFileBuffers(out);CloseHandle(out);
+    wintrust::need(ok&&MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),ErrorCode::CryptoFailure,"checkpoint durable replacement failed");
+    UnlockFileEx(lock,0,1,0,&over);
 }
 }
 #else

@@ -32,9 +32,9 @@ PACKET_COMMANDS={'rfq':'swrfq','quote':'swquote','decline':'swquote','proposal':
                  'funded':'swreceipt','cancel':'swterms','ack':'swreceipt'}
 
 class NativeIdentity:
-    def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False):
+    def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False,cryptocore_active=False):
         self.network,self.journal,self.rpc,self.wallet=network,journal,rpc,wallet
-        self.private,self.offline_recovery=private,offline_recovery
+        self.private,self.offline_recovery,self.cryptocore_active=private,offline_recovery,cryptocore_active is True
     @staticmethod
     def private_financial_message(message):
         return type(message) is str and message.partition(':')[0] in {
@@ -54,6 +54,11 @@ class NativeIdentity:
             require(type(signature) is str and signature.startswith('BTXCCSIG1:'),
                     'PRIVATE_SIGNATURE','Qualified private signer returned an invalid profile')
             return signature
+        if self.cryptocore_active:
+            signature=self.wallet('_swapnet_public_sign',self.address(),message)
+            require(type(signature) is str and signature.startswith('BTXCCPUB1:'),
+                    'PUBLIC_SIGNATURE','Public CryptoCore signer returned an invalid profile')
+            return signature
         return self.wallet('signmessage',self.address(),message)
     def verify(self,address,signature,message):
         try:
@@ -63,6 +68,8 @@ class NativeIdentity:
                 # Only explicit offline recovery can read legacy financial
                 # evidence. Its runtime blocks new trades and financial I/O.
                 if not self.offline_recovery:return False
+            elif type(signature) is str and signature.startswith('BTXCCPUB1:'):
+                return self.rpc('_swapnet_public_verify',address,signature,message) is True
             return self.rpc('verifymessage',address,signature,message) is True
         except SwapError:return False
 
@@ -71,6 +78,14 @@ class NativeIdentity:
         # coordinator verifier, and its result cannot authorize a commitment.
         require(self.private_financial_message(message),'EVIDENCE_DOMAIN','Unsupported historical signature domain')
         require(type(signature) is str and len(signature)<=16384,'SIGNATURE','Invalid evidence signature')
+        if signature.startswith('BTXCCPUB1:'):
+            try:valid=self.rpc('_swapnet_public_verify',address,signature,message) is True
+            except SwapError:valid=False
+            return {'verified':valid,'authorization':False,'historical_only':True,
+                    'signature_profile':'BTXCCPUB1','trusted_signing_time':False,
+                    'credential_current':False,'approved_verification_service':False,
+                    'original_signing_service_qualified':False,
+                    'assurance':'public CryptoCore signature integrity; no approved-service or organizational-authority claim'}
         if signature.startswith('BTXCCSIG1:'):
             try:
                 report=self.rpc('_swapnet_private_verify_evidence',address,signature,message)

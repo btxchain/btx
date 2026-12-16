@@ -5,6 +5,7 @@
 #if __has_include(<afunix.h>)
 #include <afunix.h>
 #endif
+#include "win_trust.hpp"
 #else
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -40,10 +41,13 @@ inline int ConnectPolicySocket(const std::string& path, std::uint64_t policy_uid
     const DWORD milliseconds=static_cast<DWORD>(std::min<unsigned int>(timeout_seconds,4000000u))*1000u;
     const bool opted=setsockopt(connected,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&milliseconds),sizeof(milliseconds))==0&&
                      setsockopt(connected,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&milliseconds),sizeof(milliseconds))==0;
+    require(policy_gid==policy_uid,"Windows policy peer is one owner SID");
+    require(wintrust::owner_rid_is(socket_path,policy_uid),"policy socket owner mismatch");
     const bool linked=opted&&connect(connected,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0;
-    closesocket(connected);
     require(linked,"policy unavailable");
-    bad("Windows policy peer UID/GID cannot be verified");
+    require(wintrust::owner_rid_is(socket_path,policy_uid),"policy socket changed while connecting");
+    require(connected<=static_cast<SOCKET>(INT_MAX),"socket handle");
+    return static_cast<int>(connected);
 #endif
 #else
     require(policy_uid<=std::numeric_limits<uid_t>::max()&&policy_gid<=std::numeric_limits<gid_t>::max(),"policy UID/GID range");
