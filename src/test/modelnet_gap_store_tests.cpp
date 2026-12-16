@@ -11,8 +11,10 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef WIN32
@@ -42,6 +44,23 @@ void WriteBytes(const fs::path& path, const std::vector<unsigned char>& bytes)
     }
     out.flush();
     BOOST_REQUIRE(out);
+}
+
+//! Runs fn(0) .. fn(n - 1) on n threads that start at the same moment, and
+//! waits for all of them.
+template <typename Fn>
+void RunAtOnce(int n, Fn fn)
+{
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < n; ++t) {
+        threads.emplace_back([&, t] {
+            while (!go.load()) std::this_thread::yield();
+            fn(t);
+        });
+    }
+    go = true;
+    for (auto& thread : threads) thread.join();
 }
 
 } // namespace
@@ -178,5 +197,34 @@ BOOST_AUTO_TEST_CASE(short_writes_preserve_piece_metadata_and_remove_staging)
     BOOST_CHECK(!read_proof());
 }
 #endif
+
+// The helper's main loop sets the AUTO quota every minute while its RPC workers
+// and the watch-folder thread read it (ImportPath, getmodelnetworkinfo, checkmodelsetup).
+// Run under ThreadSanitizer, this case reports a data race when QuotaBytes()
+// reads the quota without the store lock that SetQuotaBytes() writes it under.
+BOOST_AUTO_TEST_CASE(quota_read_while_the_quota_changes)
+{
+    modelnet::ModelStore store{m_path_root / "quota-read-concurrent", 1000};
+    // The values differ in the high word, so a torn read fails the case on a 32-bit build.
+    constexpr uint64_t HIGH{(uint64_t{1} << 32) + 2000};
+    std::atomic<bool> done{false};
+    bool only_set_values{true};
+    uint64_t reads{0};
+    RunAtOnce(2, [&](int t) {
+        if (t == 0) {
+            for (int i = 0; i < 20000; ++i) store.SetQuotaBytes(i % 2 ? 1000 : HIGH);
+            done = true;
+            return;
+        }
+        do {
+            const uint64_t quota{store.QuotaBytes()};
+            if (quota != 1000 && quota != HIGH) only_set_values = false;
+            ++reads;
+        } while (!done.load());
+    });
+    BOOST_CHECK(reads > 0);
+    BOOST_CHECK(only_set_values);
+    BOOST_CHECK_EQUAL(store.QuotaBytes(), 1000U);
+}
 
 BOOST_AUTO_TEST_SUITE_END()
