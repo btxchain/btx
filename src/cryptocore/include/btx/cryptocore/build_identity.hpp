@@ -16,8 +16,8 @@ struct BuildIdentity {
     std::vector<BuildFile> files;
     bool operator==(const BuildIdentity&) const = default;
 };
-// Captures this process, not a caller-selected executable. Approved mode only
-// supports a qualified Linux installation with administrator-owned paths.
+// Captures this process, not a caller-selected executable. Approved mode checks
+// a root-owned Linux or macOS loader. Windows does not claim that binding.
 BuildIdentity capture_build_identity(const Provider& provider, bool require_root = true);
 void verify_build_identity(const Provider& provider, const BuildIdentity& expected,
                            bool require_root = true);

@@ -6,6 +6,7 @@
 #ifdef BTX_WALLET_CRYPTOCORE
 #include <wallet/cryptocore_protection.h>
 #include <btx/cryptocore/provider.hpp>
+#include <common/args.h>
 #endif
 
 #include <common/system.h>
@@ -95,7 +96,10 @@ bool CCrypter::SetKeyFromPassphrase(const SecureString& key_data, const std::spa
     CleanKey();
     m_cryptocore_master = false;
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (derivation_method != 2 && WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+    // Method 0 stays BytesToKeySHA512AES even when the public provider is live.
+    // Method 2 uses the provider below. Any other method still needs the legacy
+    // migration latch while CryptoCore is enabled.
+    if (derivation_method != 0 && derivation_method != 2 && WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
     if (derivation_method == 2) {
         try {
             auto provider = WalletCryptoCoreProvider();
@@ -187,7 +191,7 @@ bool CCrypter::Decrypt(const std::span<const unsigned char> ciphertext, CKeyingM
 bool EncryptSecret(const CKeyingMaterial& vMasterKey, const CKeyingMaterial &vchPlaintext, const uint256& nIV, std::vector<unsigned char> &vchCiphertext)
 {
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (WalletCryptoCoreEnabled()) return EncryptCryptoCoreSecret(vMasterKey, vchPlaintext, nIV, "native-private-key", vchCiphertext);
+    if (WalletCryptoCoreManifestSelected()) return EncryptCryptoCoreSecret(vMasterKey, vchPlaintext, nIV, "native-private-key", vchCiphertext);
 #endif
     CCrypter cKeyCrypter;
     std::vector<unsigned char> chIV(WALLET_CRYPTO_IV_SIZE);
@@ -202,7 +206,7 @@ bool DecryptSecret(const CKeyingMaterial& master_key, const std::span<const unsi
     plaintext.clear();
 #ifdef BTX_WALLET_CRYPTOCORE
     if (IsCryptoCoreSecret(ciphertext)) return DecryptCryptoCoreSecret(master_key, ciphertext, iv, "native-private-key", plaintext);
-    if (WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+    if (WalletCryptoCoreManifestSelected() && !WalletLegacyMigrationAllowed()) return false;
 #else
     if (ciphertext.size() >= 8 && std::memcmp(ciphertext.data(), "BTXAUTH2", 8) == 0) return false;
 #endif
@@ -222,7 +226,7 @@ bool EncryptAuthenticatedSecret(const CKeyingMaterial& master_key,
                                 const std::string_view purpose)
 {
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (WalletCryptoCoreEnabled()) return EncryptCryptoCoreSecret(master_key, plaintext, iv, purpose, ciphertext);
+    if (WalletCryptoCoreManifestSelected()) return EncryptCryptoCoreSecret(master_key, plaintext, iv, purpose, ciphertext);
 #endif
     if (master_key.size() != WALLET_CRYPTO_KEY_SIZE) return false;
 
@@ -270,7 +274,7 @@ bool DecryptAuthenticatedSecret(const CKeyingMaterial& master_key,
         if (was_authenticated) *was_authenticated = true;
         return true;
     }
-    if (WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
+    if (WalletCryptoCoreManifestSelected() && !WalletLegacyMigrationAllowed()) return false;
 #else
     if (ciphertext.size() >= 8 && std::memcmp(ciphertext.data(), "BTXAUTH2", 8) == 0) return false;
 #endif

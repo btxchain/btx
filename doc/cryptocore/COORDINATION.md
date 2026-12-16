@@ -36,7 +36,7 @@ Keep each lane's edits separate and integrate reviewed commits in order.
 
 | Worker | Ownership | Required completion evidence |
 |---|---|---|
-| 1 — provider/build | `src/cryptocore/provider.cpp`, build identity, common service headers, dependency configuration | Actual approved provider matrices; no fallback; public build remains optional; exact binary/library hashes |
+| 1 — provider/build | `src/cryptocore/provider.cpp`, build identity, common service headers, dependency configuration | Actual approved provider matrices; no fallback; public provider (`Mode::PublicTest`) active in-process by default; approved mode stays on an explicit manifest; exact binary/library hashes |
 | 2 — ModelNet | `src/modelnet/`, `src/modeld.cpp`, ModelNet crypto tool and runtime tests | Real two-helper transfer on a host permitting Unix sockets; enrollment/revocation; native BTXENC3 conversion and release lifecycle |
 | 3 — private application | `src/swapnet/`, `contrib/swapnet/` | Actual dispatcher routing, current identity signing, historical receipt review, strict route policy, migration preflight, reconnect/recovery |
 | 4 — custody/wallet | `src/wallet/`, custody RPC, Python custody/node adapters | Funded isolated regtest lifecycle; genuine distinct node identity; watch-only restrictions; wallet migration/rotation/corruption and byte-order regressions |
@@ -53,11 +53,21 @@ independently invent new signature domains, algorithm aliases or policy exclusio
 1. **Source gate.** Verify manifest and baseline/first-package preimages. Review
    the protected-source inventory. Preserve the exact native verifier, mining,
    chain parameters, seed derivation and historical SLH code.
-2. **Build gate.** The default Linux build has `BTX_WITH_CRYPTOCORE=ON`, with
-   platform services and tests on and protected endpoints inactive. Also build
-   one explicit `-DBTX_WITH_CRYPTOCORE=OFF` configuration.
-   Include the full daemon, CLI, wallet tool, ModelNet helper, provisioning tool,
-   gateway and native service bridge. Preserve normal release dependencies.
+2. **Build gate.** `BTX_WITH_CRYPTOCORE` stays `ON` by default. The public
+   provider (`Mode::PublicTest`) is active in-process on Linux x86_64, Linux
+   x86_64 CUDA 13 (the same sources), macOS arm64, and Windows. Ordinary wallet
+   encryption stays derivation method 0. Method 2 is available on those
+   platforms. Approved mode and the private gateway still require an explicit
+   manifest or config. A missing private config does not stop monetary
+   validation. `production_qualified` stays false. `automatic_spend_atoms` stays
+   `"0"`. Consensus is unchanged. `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults
+   `ON` on Linux, Darwin, and Windows. The configure-time fatal error for
+   non-Linux is gone. Approved executable binding remains Linux-only and
+   returns unqualified on the other systems; public startup does not call it.
+   An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the compatibility
+   check. Include the full daemon, CLI, wallet tool, ModelNet helper,
+   provisioning tool, gateway and native service bridge. Preserve normal
+   release dependencies.
 3. **Application gate.** Run all native and Python suites with the compiled CLI;
    run wallet migration, funded custody, BCP/SLH activation-height regression,
    optional-service outage and mixed-version

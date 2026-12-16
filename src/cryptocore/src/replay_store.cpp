@@ -1,5 +1,17 @@
 // Copyright (c) 2026 The BTX developers. MIT license.
 #include <btx/cryptocore/replay_store.hpp>
+#if defined(_WIN32)
+namespace btx::cryptocore {
+PersistentReplayStore::PersistentReplayStore(std::shared_ptr<Provider> provider,const std::string&){
+    if(!provider)throw CryptoError(ErrorCode::InvalidArgument,"replay provider required");
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"replay-store directory owner walk is POSIX-only; Windows does not claim it");
+}
+PersistentReplayStore::~PersistentReplayStore(){}
+bool PersistentReplayStore::consume(const MessageBinding&,ByteView){
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"replay-store directory owner walk is POSIX-only; Windows does not claim it");
+}
+}
+#else
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -80,3 +92,4 @@ bool PersistentReplayStore::consume(const MessageBinding& binding,ByteView hash)
     }catch(...){if(fd>=0)close(fd);throw;}
 }
 }
+#endif

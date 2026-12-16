@@ -4,12 +4,14 @@
 #include <univalue.h>
 #include <openssl/evp.h>
 #include <algorithm>
-#include <cerrno>
 #include <filesystem>
 #include <set>
+#if !defined(_WIN32)
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace btx::cryptocore::bridge {
 namespace hsm_detail {
@@ -30,6 +32,10 @@ inline Bytes binary(const std::string&s,std::size_t cap){
 }
 inline std::string hex(ByteView b){constexpr char h[]="0123456789abcdef";std::string s;for(auto c:b){s+=h[c>>4];s+=h[c&15];}return s;}
 inline Bytes file(const std::string&name,std::size_t limit,bool root_only,bool secret=false){
+#if defined(_WIN32)
+ (void)name;(void)limit;(void)root_only;(void)secret;
+ throw CryptoError(ErrorCode::UnqualifiedEnvironment,"HSM trusted file requires a POSIX owner check");
+#else
  std::filesystem::path path(name);require(path.is_absolute()&&path.lexically_normal()==path,"HSM file requires canonical absolute path");
  struct Fd{int n;~Fd(){if(n>=0)::close(n);}} fd{::open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC)};require(fd.n>=0,"HSM file root unavailable");
  auto safe_owner=[root_only](uid_t owner){return owner==0||(!root_only&&owner==geteuid());};
@@ -40,6 +46,7 @@ inline Bytes file(const std::string&name,std::size_t limit,bool root_only,bool s
  }
  require(st.st_nlink==1&&(!secret||!(st.st_mode&0077))&&st.st_size>=0&&static_cast<std::uint64_t>(st.st_size)<=limit,"HSM trusted file links/mode/size");
  Bytes data(st.st_size);std::size_t done=0;while(done<data.size()){auto n=::read(fd.n,data.data()+done,data.size()-done);if(n<0&&errno==EINTR)continue;require(n>0,"HSM file truncated");done+=n;}unsigned char extra;require(::read(fd.n,&extra,1)==0,"HSM file changed");return data;
+#endif
 }
 inline HsmQualification qualification(const UniValue&v){
  shape(v,{"version","id","certificate_id","approved_service_reference","module_file","module_sha256","provider_name","provider_version","operating_environment","key_uri","public_key_sha384","algorithm","signature_contexts","approved_indicator_parameter","not_before_utc","expires_utc","revocation_epoch","max_message_bytes","qualification_signature"},{"token_module_file","token_module_sha256"});

@@ -9,15 +9,25 @@ constructing any `Pq1Context` or starting workers. Every subsequently constructe
 default `Pq1Context`, including retrieve, search, transfer and background helper
 callers, uses that same selected context.
 
-An absent option retains the existing public PQ1 transport and BTXENC2 writer.
+An absent option keeps the public PQ1 transport and installs the in-process public CryptoCore provider. New release artifacts use that provider (BTXENC3). Existing BTXENC2 artifacts still open. Approved enrollment still requires the manifest.
 An explicit selection that fails validation latches failure and exits the model
 helper. It cannot create a public fallback context. This failure does not change
 block validity or make the monetary process depend on an approved provider.
 
-The full Linux service implementation is built only when both
-`BTX_WITH_CRYPTOCORE` and `BTX_CRYPTOCORE_PLATFORM_SERVICES` are enabled. Public
-Windows, macOS and Linux builds do not acquire this service dependency by
-default.
+`BTX_WITH_CRYPTOCORE` stays `ON` by default. The public provider
+(`Mode::PublicTest`) is active in-process on Linux x86_64, Linux x86_64 CUDA 13
+(the same sources), macOS arm64, and Windows. Ordinary wallet encryption stays
+derivation method 0. Method 2 is available on those platforms. Approved mode
+and the private gateway still require an explicit manifest or config. A missing
+private config does not stop monetary validation. `production_qualified` stays
+false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
+The configure-time fatal error for non-Linux is gone. Approved executable
+binding remains Linux-only and returns unqualified on the other systems; public
+startup does not call it. The approved ModelNet profile still requires
+`-modelcryptomanifest`. An absent manifest keeps the existing public PQ1
+transport. An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the
+compatibility check.
 
 ## Transport binding
 

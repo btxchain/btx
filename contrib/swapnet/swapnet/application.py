@@ -91,7 +91,8 @@ class NativeIdentity:
 
 class Application:
     def __init__(self,store,network,identity,vault,drivers,send,*,clock=None,policy=None,configure_asset=None,
-                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None,private_transport=None):
+                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None,private_transport=None,
+                 cryptocore_active=False,cryptocore_mode=None,cryptocore_network_sha384=None):
         self.store,self.network,self.identity,self.vault,self.drivers,self.send=store,hex32(network),identity,vault,drivers,send
         self.private_transport = PrivateRoutingPolicy(self.network, private_transport) if private_transport is not None else None
         if self.private_transport:
@@ -104,6 +105,9 @@ class Application:
         # The host build, e.g. "v0.34.17". VERSION names the SwapNet protocol source, not the release.
         # It is only reported, so an unusable value is dropped instead of stopping the runtime.
         self.client_version=client_version if type(client_version) is str and 0<len(client_version)<=128 else None
+        self.cryptocore_active=cryptocore_active is True
+        self.cryptocore_mode=cryptocore_mode if type(cryptocore_mode) is str and cryptocore_mode in {'PUBLIC_TEST','APPROVED'} else None
+        self.cryptocore_network_sha384=cryptocore_network_sha384 if type(cryptocore_network_sha384) is str and len(cryptocore_network_sha384)==96 and all(c in '0123456789abcdef' for c in cryptocore_network_sha384) else None
         self.service=Service(store,network,identity.verify,clock=self.now,enqueue=lambda *args:None)
         self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy,
                                      route_guard=self.private_transport.require_settlement if self.private_transport else None)
@@ -333,8 +337,11 @@ class Application:
         return {'version':VERSION,'protocol':2,'network':self.network,'discovery_default':True,'peers':len(self.peers),
                 'providers':n,'routes':len(self.routes),'automatic_spend_atoms':'0','in_process':True,
                 'execution':'durable_htlc_coordinator','last_tick_error':self.last_tick_error,'packet_errors':self.packet_errors,
-                'recent_packet_errors':self.recent_packet_errors,'wallet_loaded':wallet.get('wallet_loaded'),
-                'wallet_warning':wallet.get('wallet_warning')}
+                'recent_packet_errors':self.recent_packet_errors,                'wallet_loaded':wallet.get('wallet_loaded'),
+                'wallet_warning':wallet.get('wallet_warning'),
+                'cryptocore_active':self.cryptocore_active,
+                'cryptocore_mode':self.cryptocore_mode,
+                'cryptocore_network_sha384':self.cryptocore_network_sha384}
     def rpc_getswapcapabilities(self,ctx):
         return {'methods':[{'name':k,'scope':v} for k,v in METHODS.items()],
                 'assets':list(self.drivers),'settlement':['sha256-htlc-v1'],'partial_fills':False,'multihop_settlement':False}

@@ -554,7 +554,7 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
-option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. Activation stays opt-in; approved deployment is separately qualified" ON)
+option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ON)
 if(BTX_WITH_CRYPTOCORE)
   add_subdirectory(cryptocore)
 endif()
@@ -2095,8 +2095,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   $<$<TARGET_EXISTS:bitcoin_wallet>:wallet/init.cpp>
   $<$<NOT:$<TARGET_EXISTS:bitcoin_wallet>>:dummywallet.cpp>
 )
-if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WALLET_CRYPTOCORE=1)
+  target_link_libraries(bitcoin_node PRIVATE btx_cryptocore)
 endif()
 target_link_libraries(bitcoin_node
   PUBLIC

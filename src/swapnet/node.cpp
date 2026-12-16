@@ -7,6 +7,7 @@
 #ifdef BTX_SWAPNET_CRYPTOCORE
 #include <swapnet/private_router.h>
 #include <swapnet/private_identity.h>
+#include <btx/cryptocore/provider.hpp>
 #endif
 #include <chainparams.h>
 #include <clientversion.h>
@@ -320,6 +321,21 @@ bool StartNode(node::NodeContext& node, std::string& error) {
         config.pushKV("directory_url", args.GetArg("-swapneturl", ""));
         config.pushKV("directory_endpoint", args.GetArg("-swapnetendpoint", ""));
         config.pushKV("datadir",fs::PathToString(args.GetDataDirNet()));config.pushKV("wallet",args.GetArg("-swapnetwallet",""));
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        {
+            auto provider=std::make_shared<btx::cryptocore::Provider>(btx::cryptocore::Config::public_test());
+            provider->require_healthy();
+            if(provider->mode()!=btx::cryptocore::Mode::PublicTest)
+                throw std::runtime_error("SwapNet public CryptoCore provider must stay unqualified");
+            const auto digest=provider->hash(btx::cryptocore::Digest::Sha384,btx::cryptocore::bytes_of(genesis));
+            std::string digest_hex;digest_hex.reserve(digest.size()*2);
+            static constexpr char kHex[]="0123456789abcdef";
+            for(auto byte:digest){digest_hex.push_back(kHex[byte>>4]);digest_hex.push_back(kHex[byte&15]);}
+            config.pushKV("cryptocore_active",true);
+            config.pushKV("cryptocore_mode","PUBLIC_TEST");
+            config.pushKV("cryptocore_network_sha384",digest_hex);
+        }
+#endif
         try {
             btx::p2p::StartRuntime(genesis, args.GetDataDirNet() / "shared-p2p", GetRandHash().GetHex());
         } catch (const std::exception& e) {

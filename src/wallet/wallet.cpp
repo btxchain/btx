@@ -1402,7 +1402,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     CMasterKey kMasterKey;
     CCrypter crypter;
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (WalletCryptoCoreEnabled()) {
+    if (WalletCryptoCoreManifestSelected()) {
         try {
             auto provider = WalletCryptoCoreProvider();
             if (!provider) return false;

@@ -9,16 +9,13 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto SSL)
 find_package(Threads REQUIRED)
-# Only Linux institutional services are supported by this integration. Public nodes
-# on every platform retain their preexisting dependency and operation paths.
+# Platform services ship on Linux, Darwin, and Windows. Other hosts stay off
+# unless the option is set explicitly. There is no fatal rejection for non-Linux.
 set(_btx_services_default OFF)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Windows")
   set(_btx_services_default ON)
 endif()
-option(BTX_CRYPTOCORE_PLATFORM_SERVICES "Build native approved application integrations (Linux)" ${_btx_services_default})
-if(BTX_CRYPTOCORE_PLATFORM_SERVICES AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  message(FATAL_ERROR "CryptoCore approved application services are currently supported for Linux builds only")
-endif()
+option(BTX_CRYPTOCORE_PLATFORM_SERVICES "Build native approved application integrations (Linux, Darwin, Windows)" ${_btx_services_default})
 add_library(btx_cryptocore STATIC provider.cpp hsm.cpp)
 target_include_directories(btx_cryptocore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(btx_cryptocore PUBLIC cxx_std_20)

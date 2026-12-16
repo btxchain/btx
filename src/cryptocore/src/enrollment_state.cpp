@@ -1,5 +1,18 @@
 // Copyright (c) 2026 The BTX developers. MIT license.
 #include <btx/cryptocore/enrollment_state.hpp>
+#if defined(_WIN32)
+namespace btx::cryptocore {
+Bytes read_authority_file(const std::string&,std::uint64_t,std::size_t){
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+}
+EnrollmentCheckpoint::EnrollmentCheckpoint(std::string,std::string,std::uint64_t,bool){
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+}
+void EnrollmentCheckpoint::accept(const std::string&,std::uint64_t,ByteView){
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"enrollment authority UID check is POSIX-only; Windows does not claim it");
+}
+}
+#else
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -124,3 +137,4 @@ void EnrollmentCheckpoint::accept(const std::string& organization,std::uint64_t 
     save(dir.fd,path.filename(),text);
 }
 }
+#endif

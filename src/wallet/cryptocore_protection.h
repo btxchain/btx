@@ -11,6 +11,8 @@ namespace btx::cryptocore { class Provider; }
 namespace wallet {
 class WalletDatabase;
 bool WalletCryptoCoreEnabled();
+// True only when -walletcryptocoremanifest is set. A live public provider does not select method 2.
+bool WalletCryptoCoreManifestSelected();
 bool WalletLegacyMigrationAllowed();
 std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::string& service="wallet_protection");
 bool IsCryptoCoreSecret(std::span<const unsigned char> payload);

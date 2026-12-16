@@ -13,6 +13,9 @@
 #include <crypto/sha256.h>
 #include <modelnet/community.h>
 #include <modelnet/crypto.h>
+#ifdef BTX_WITH_CRYPTOCORE
+#include <modelnet/pq1_approved.h>
+#endif
 #include <modelnet/free_grant.h>
 #include <modelnet/funding.h>
 #include <modelnet/identity.h>
@@ -7611,7 +7614,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("cryptographic_profile", pq.CryptoProfile());
         result.pushKV("organization_enrollment_required", pq.EnrolledRuntime());
         result.pushKV("approved_provider_selected", pq.ApprovedProvider());
-        result.pushKV("new_release_encryption", pq.EnrolledRuntime() ? "BTXENC3_AES_256_GCM" : "BTXENC2_XCHACHA20_POLY1305");
+        result.pushKV("new_release_encryption",
+#ifdef BTX_WITH_CRYPTOCORE
+                      SelectedModelStorageProvider() ? "BTXENC3_AES_256_GCM" :
+#endif
+                      "BTXENC2_XCHACHA20_POLY1305");
         result.pushKV("legacy_release_conversion_required", pq.EnrolledRuntime());
         result.pushKV("quic", false);
         result.pushKV("evaluated_transport", [] {

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The BTX developers. Distributed under the MIT license.
 #include <btx/cryptocore/build_identity.hpp>
+#if defined(__linux__) || defined(__APPLE__)
 #include <openssl/ssl.h>
 #include <algorithm>
 #include <array>
@@ -15,12 +16,19 @@
 #include <set>
 #include <string_view>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/sysmacros.h>
+#endif
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace btx::cryptocore {
 namespace {
 void check(bool ok, const char* why) { if (!ok) throw CryptoError(ErrorCode::Integrity, why); }
+#if defined(__linux__)
 struct File { int n; explicit File(int fd):n(fd){} ~File(){if(n>=0)close(n);} };
 std::string hex(ByteView b) {
     constexpr char digits[]="0123456789abcdef"; std::string out; out.reserve(b.size()*2);
@@ -101,11 +109,65 @@ struct stat loaded_inode(const void* symbol){
         }
     }throw CryptoError(ErrorCode::Integrity,"cryptographic symbol is not in a loaded file");
 }
+#endif
+#if defined(__APPLE__)
+struct FileGuard { int n; explicit FileGuard(int fd):n(fd){} ~FileGuard(){if(n>=0)close(n);} };
+std::string hex_bytes(ByteView b) {
+    constexpr char digits[]="0123456789abcdef"; std::string out; out.reserve(b.size()*2);
+    for (auto c:b) { out.push_back(digits[c>>4]); out.push_back(digits[c&15]); } return out;
+}
+std::string apple_canonical(const std::string& input) {
+    check(!input.empty() && input[0]=='/', "build object path must be absolute");
+    std::error_code ec; auto result=std::filesystem::canonical(input,ec);
+    check(!ec && result.is_absolute(), "build object is unavailable"); return result.string();
+}
+BuildFile apple_identify(const Provider& provider, const char* role, const std::string& path, bool require_root) {
+    const auto canonical=apple_canonical(path);
+    FileGuard opened(open(canonical.c_str(), O_RDONLY|O_CLOEXEC));
+    check(opened.n>=0, "build file unavailable");
+    struct stat before{}, after{};
+    check(fstat(opened.n,&before)==0 && S_ISREG(before.st_mode) && before.st_nlink==1 &&
+          before.st_size>0 && before.st_size<=512ll*1024*1024, "unsafe build file");
+    if (require_root) check(before.st_uid==0 && !(before.st_mode&0022), "approved macOS object must be root-owned");
+    std::array<unsigned char,4> magic{};
+    check(pread(opened.n,magic.data(),magic.size(),0)==static_cast<ssize_t>(magic.size()), "build object header unavailable");
+    const bool macho=magic==std::array<unsigned char,4>{0xcf,0xfa,0xed,0xfe} ||
+                      magic==std::array<unsigned char,4>{0xca,0xfe,0xba,0xbe} ||
+                      magic==std::array<unsigned char,4>{0xfe,0xed,0xfa,0xcf};
+    check(macho, "qualified macOS build object must be Mach-O");
+    if (lseek(opened.n,0,SEEK_SET)<0) check(false, "build file rewind failed");
+    std::uint64_t total=0;
+    auto digest=provider.hash_stream(Digest::Sha384,[&](std::span<std::uint8_t> buffer){
+        ssize_t n;do{n=read(opened.n,buffer.data(),buffer.size());}while(n<0&&errno==EINTR);
+        check(n>=0,"build file read failed");total+=static_cast<std::uint64_t>(n);return static_cast<std::size_t>(n);
+    },512ull*1024*1024);
+    check(total==static_cast<std::uint64_t>(before.st_size) && fstat(opened.n,&after)==0 &&
+          before.st_dev==after.st_dev && before.st_ino==after.st_ino && before.st_size==after.st_size,
+          "build file changed during verification");
+    return {role, canonical, hex_bytes(digest)};
+}
+std::string apple_library(const void* symbol) {
+    Dl_info info{}; check(dladdr(symbol,&info)!=0 && info.dli_fname, "loaded cryptographic library not identifiable");
+    return apple_canonical(info.dli_fname);
+}
+#endif
 }
 BuildIdentity capture_build_identity(const Provider& provider,bool require_root) {
-#if !defined(__linux__)
+#if defined(__APPLE__)
+    for (auto* name:{"DYLD_INSERT_LIBRARIES","DYLD_LIBRARY_PATH"})
+        check(!std::getenv(name) || !*std::getenv(name), "uncontrolled dynamic-loader environment");
+    std::array<char,8192> raw{}; uint32_t raw_size=static_cast<uint32_t>(raw.size());
+    check(_NSGetExecutablePath(raw.data(),&raw_size)==0, "executable identity unavailable");
+    BuildIdentity identity{provider.evidence().library_version,{}};
+    identity.files.push_back(apple_identify(provider,"application",raw.data(),require_root));
+    identity.files.push_back(apple_identify(provider,"libcrypto",apple_library(reinterpret_cast<const void*>(&OpenSSL_version)),require_root));
+    identity.files.push_back(apple_identify(provider,"libssl",apple_library(reinterpret_cast<const void*>(&TLS_method)),require_root));
+    check(identity.files[0].path!=identity.files[1].path && identity.files[0].path!=identity.files[2].path &&
+          identity.files[1].path!=identity.files[2].path, "qualified macOS layout requires distinct application, libcrypto and libssl");
+    return identity;
+#elif !defined(__linux__)
     (void)provider; (void)require_root;
-    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"approved executable binding requires qualified Linux loader");
+    throw CryptoError(ErrorCode::UnqualifiedEnvironment,"approved executable binding requires a Linux or macOS loader");
 #else
     // A service is launched by the authenticated release launcher/systemd, with
     // a controlled environment. Refuse loader injection settings at the boundary.
