@@ -157,7 +157,7 @@ scanmodelwatch                   # filesystem -modelwatch=<dir>; not a publisher
 searchmodels | getmodel (FREE_ONLY) | exportmodelpath
 loadmodel | unloadmodel | generatemodel | getmodelhostprofile
 createbountydraft | listbountydrafts | getbountydraft | updatebountydraft | deletebountydraft | validatebountyterms
-# Helper RPCs (this tree is 0.34.18; fail closed if an older helper lacks the method):
+# Helper RPCs (this tree is 0.34.19; fail closed if an older helper lacks the method):
 getcloudstorageinfo | testcloudstorage | setcloudstorage
 # catalog aliases (result.alias_of names the private method):
 addmodelstorage | listmodelstorage | getmodelcapabilities
