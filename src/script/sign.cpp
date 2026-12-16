@@ -529,6 +529,7 @@ enum class P2MRLeafType {
     HTLC,
     HTLC_TX,
     HTLC_SHA256,
+    COMMITMENT,
 };
 
 struct P2MRLeafInfo {
@@ -746,6 +747,13 @@ static bool ExtractP2MRLeafInfo(Span<const unsigned char> script, P2MRLeafInfo& 
         return true;
     }
 
+    // The mr() commit() leaf, OP_RETURN <32-byte hash>. It is a known leaf that
+    // can never be satisfied; the other leaves of the tree stay spendable.
+    if (script.size() == 34 && script[0] == OP_RETURN && script[1] == 32) {
+        info.type = P2MRLeafType::COMMITMENT;
+        return true;
+    }
+
     if (script.size() > 35 && script[0] == 32 && script[33] == OP_CHECKTEMPLATEVERIFY && script[34] == OP_DROP) {
         P2MRLeafInfo csfs_info;
         size_t consumed{0};
@@ -916,6 +924,9 @@ std::optional<P2MRWitness> MaximumP2MRLeafWitness(const P2MRLeafInfo& info)
         return P2MRWitness{
             MaximumP2MRScriptSignature(info.htlc_algo),
             std::vector<unsigned char>(32)};
+    case P2MRLeafType::COMMITMENT:
+        // An OP_RETURN leaf has no satisfying witness.
+        return std::nullopt;
     }
     return std::nullopt;
 }
@@ -972,6 +983,9 @@ std::optional<P2MRWitness> SelectedP2MRLeafWitness(
     case P2MRLeafType::HTLC_SHA256:
         // These paths require a caller-supplied message, preimage, or matching
         // transaction template. A provider alone cannot prove satisfiability.
+        return std::nullopt;
+    case P2MRLeafType::COMMITMENT:
+        // An OP_RETURN leaf has no satisfying witness.
         return std::nullopt;
     }
     return std::nullopt;
@@ -1040,6 +1054,8 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     for (const auto& [script, controls] : spenddata.scripts) {
         P2MRLeafInfo info;
         if (!ExtractP2MRLeafInfo(script, info)) return std::nullopt;
+        // A commitment leaf can never be spent, so it does not bound the input.
+        if (info.type == P2MRLeafType::COMMITMENT) continue;
         const auto base_witness{MaximumP2MRLeafWitness(info)};
         if (!base_witness) return std::nullopt;
 
@@ -1145,6 +1161,7 @@ bool HasGenericP2MRSigningPath(
         case P2MRLeafType::HTLC:
         case P2MRLeafType::HTLC_TX:
         case P2MRLeafType::HTLC_SHA256:
+        case P2MRLeafType::COMMITMENT:
             break;
         }
     }
@@ -1202,6 +1219,15 @@ static bool IsHTLCSha256ClaimLeaf(Span<const unsigned char> script)
     std::vector<unsigned char> pubkey;
     PQAlgorithm algo{PQAlgorithm::ML_DSA_44};
     return ParseP2MRHTLCSha256Leaf(script, hash, algo, pubkey);
+}
+
+/** Leaves that start with <32-byte template hash> OP_CHECKTEMPLATEVERIFY. */
+static bool IsP2MRCTVLeaf(P2MRLeafType type)
+{
+    return type == P2MRLeafType::CTV_ONLY ||
+           type == P2MRLeafType::CTV_CSFS_ONLY ||
+           type == P2MRLeafType::CTV_CHECKSIG ||
+           type == P2MRLeafType::CTV_MULTISIG;
 }
 
 static bool SignP2MR(const SigningProvider& provider,
@@ -1274,6 +1300,15 @@ static bool SignP2MR(const SigningProvider& provider,
 
         P2MRLeafInfo leaf_info;
         if (!ExtractP2MRLeafInfo(script, leaf_info)) continue;
+
+        // A CTV leaf can only spend the transaction it commits to. Unless the
+        // caller selected it or it is the only known leaf, do not let a leaf
+        // whose template does not match this transaction shadow the others.
+        if (IsP2MRCTVLeaf(leaf_info.type) && sigdata.p2mr_leaf_script.empty() &&
+            sigdata.p2mr_spenddata.scripts.size() > 1 &&
+            !creator.Checker().CheckCTVHash(leaf_info.ctv_hash)) {
+            continue;
+        }
 
         const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, script);
         const std::vector<unsigned char> script_bytes(script.begin(), script.end());
@@ -1480,6 +1515,9 @@ static bool SignP2MR(const SigningProvider& provider,
             commit_candidate(priority, std::move(candidate), script_bytes, *control);
             continue;
         }
+        case P2MRLeafType::COMMITMENT:
+            // An OP_RETURN leaf has no satisfying witness.
+            continue;
         }
     }
 
@@ -1725,7 +1763,7 @@ struct Stacks
 }
 
 // Extracts signatures and scripts from incomplete scriptSigs. Please do not extend this, use PSBT instead
-SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout)
+SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout, const PrecomputedTransactionData* txdata, bool slhdsa_fips205)
 {
     SignatureData data;
     assert(tx.vin.size() > nIn);
@@ -1734,9 +1772,10 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     Stacks stack(data);
 
     // Get signatures
-    MutableTransactionSignatureChecker tx_checker(&tx, nIn, txout.nValue, MissingDataBehavior::FAIL);
+    MutableTransactionSignatureChecker tx_checker{txdata ? MutableTransactionSignatureChecker{&tx, nIn, txout.nValue, *txdata, MissingDataBehavior::FAIL} :
+                                                           MutableTransactionSignatureChecker{&tx, nIn, txout.nValue, MissingDataBehavior::FAIL}};
     SignatureExtractorChecker extractor_checker(data, tx_checker);
-    if (VerifyScript(data.scriptSig, txout.scriptPubKey, &data.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, extractor_checker)) {
+    if (VerifyScript(data.scriptSig, txout.scriptPubKey, &data.scriptWitness, SigningVerifyFlags(slhdsa_fips205), extractor_checker)) {
         data.complete = true;
         return data;
     }
@@ -2174,6 +2213,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
     };
 
     std::vector<P2MRTimelockedInput> p2mr_timelocked_inputs;
+    // P2MR signatures made by the probe, kept per input so the signing pass
+    // below does not compute a second PQ signature over the same sighash.
+    std::vector<decltype(SignatureData::p2mr_script_sigs)> probe_p2mr_sigs(mtx.vin.size());
     {
         const PrecomputedTransactionData probe_txdata = build_txdata(mtx);
         for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
@@ -2187,6 +2229,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
             MutableTransactionSignatureCreator probe_creator(mtx, i, coin->second.out.nValue, &probe_txdata, nHashType);
             probe_creator.SetSlhdsaFips205(slhdsa_fips205);
             ProduceSignature(*keystore, probe_creator, coin->second.out.scriptPubKey, probe_sigdata);
+            probe_p2mr_sigs[i] = std::move(probe_sigdata.p2mr_script_sigs);
             if (!probe_sigdata.p2mr_leaf_script.empty()) {
                 p2mr_timelocked_inputs.push_back({i, std::move(probe_sigdata.p2mr_leaf_script)});
             }
@@ -2206,6 +2249,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
             return false;
         }
         if (timelock_adjustment) RecordP2MRTimelockAdjustment(before, mtx, *timelock_adjustment);
+        // The adjusted fields are committed to by the sighash, so the probe
+        // signatures do not apply to the transaction signed below.
+        probe_p2mr_sigs.clear();
     }
 
     // Use CTransaction for the constant parts of the
@@ -2239,6 +2285,9 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
 
         SignatureData sigdata = DataFromTransaction(mtx, i, coin->second.out);
         sigdata.preferred_pq_signing_algo = preferred_pq_signing_algo;
+        // CreateP2MRScriptSig checks each reused signature against this
+        // transaction and signs again only if the check fails.
+        if (i < probe_p2mr_sigs.size()) sigdata.p2mr_script_sigs.merge(probe_p2mr_sigs[i]);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {
             MutableTransactionSignatureCreator creator(mtx, i, amount, &txdata, nHashType);

@@ -3310,7 +3310,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, std::optional<PQAlgorithm
     return SignTransaction(tx, coins, SIGHASH_DEFAULT, input_errors, /*inputs_amount_sum=*/nullptr, preferred_pq_signing_algo);
 }
 
-bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum, std::optional<PQAlgorithm> preferred_pq_signing_algo, bool adjust_timelocks, P2MRTimelockAdjustment* timelock_adjustment) const
+bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum, std::optional<PQAlgorithm> preferred_pq_signing_algo, bool adjust_timelocks, P2MRTimelockAdjustment* timelock_adjustment, std::optional<bool> slhdsa_fips205_mode) const
 {
     // C-002 / FIPS-205: the transaction we are signing will be validated no
     // earlier than the next block. At/after the C-002 activation height, SLH-DSA
@@ -3319,7 +3319,8 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     // the verifier (GetBlockScriptFlags) uses, so the whole C-002 upgrade is
     // atomic. (Spends authored within one block of the boundary should be mined
     // promptly; a tx signed in one regime is rejected once the other activates.)
-    const bool slhdsa_fips205 = SlhdsaFips205ForNextBlock();
+    // A caller whose signature is not checked in a block passes its own mode.
+    const bool slhdsa_fips205 = slhdsa_fips205_mode.has_value() ? *slhdsa_fips205_mode : SlhdsaFips205ForNextBlock();
 
     // Try to sign with all ScriptPubKeyMans
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
@@ -3393,7 +3394,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     return false;
 }
 
-std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool adjust_timelocks, bilingual_str* error_detail, P2MRTimelockAdjustment* timelock_adjustment, const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare, bool htlc_presign) const
+std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& complete, int sighash_type, bool sign, bool bip32derivs, size_t * n_signed, bool finalize, bool adjust_timelocks, bilingual_str* error_detail, P2MRTimelockAdjustment* timelock_adjustment, const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare, bool htlc_presign, std::optional<PQAlgorithm> preferred_pq_signing_algo) const
 {
     if (n_signed) {
         *n_signed = 0;
@@ -3490,7 +3491,7 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
     for (ScriptPubKeyMan* spk_man : spk_mans) {
         int n_signed_this_spkm = 0;
         LOCK(cs_wallet);
-        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign)};
+        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, preferred_pq_signing_algo)};
         if (error) {
             return error;
         }
@@ -3589,7 +3590,13 @@ SigningResult CWallet::SignMessage(const MessageSignatureFormat format, const st
             coins.emplace(to_sign.vin[0].prevout, Coin(txs->m_to_spend.vout[0], 1, false));
 
             std::map<int, bilingual_str> errors;
-            if (SignTransaction(to_sign, coins, SIGHASH_ALL, errors)) {
+            // A message proof is not checked in a block. MessageVerify checks
+            // SLH-DSA without SCRIPT_VERIFY_SLHDSA_FIPS205, and
+            // SignMessageBIP322 signs that way, so sign the same way here
+            // whatever the next block requires.
+            if (SignTransaction(to_sign, coins, SIGHASH_ALL, errors, /*inputs_amount_sum=*/nullptr,
+                                /*preferred_pq_signing_algo=*/std::nullopt, /*adjust_timelocks=*/true,
+                                /*timelock_adjustment=*/nullptr, /*slhdsa_fips205_mode=*/false)) {
                 // P2MR BIP-322 signatures are witness-only. A scriptSig is the
                 // classical P2PKH path and must not be emitted.
                 if (!to_sign.vin[0].scriptSig.empty() || to_sign.vin[0].scriptWitness.IsNull()) {

@@ -18,6 +18,8 @@
 
 #include <key.h>
 #include <key_io.h>
+#include <pubkey.h>
+#include <random.h>
 #include <wallet/wallet.h>
 #include <wallet/test/util.h>
 #include <walletinitinterface.h>
@@ -84,10 +86,9 @@ void TestAddAddressesToSendBook(interfaces::Node& node)
         wallet->SetupDescriptorScriptPubKeyMans();
     }
 
-    auto build_address = [&wallet]() {
-        CKey key = GenerateRandomKey();
-        CTxDestination dest(GetDestinationForKey(
-            key.GetPubKey(), wallet->m_default_address_type));
+    // BTX sends only to P2MR, so sending addresses are P2MR.
+    auto build_address = []() {
+        CTxDestination dest{WitnessV2P2MR{GetRandHash()}};
 
         return std::make_pair(dest, QString::fromStdString(EncodeDestination(dest)));
     };
@@ -160,6 +161,22 @@ void TestAddAddressesToSendBook(interfaces::Node& node)
             ).arg(preexisting_s_address).arg(s_label));
     check_addbook_size(2);
     QCOMPARE(table_view->model()->rowCount(), 1);
+
+    // Other address types still decode, but they are not valid BTX send
+    // targets, so they are refused like any invalid address.
+    const CPubKey pubkey{GenerateRandomKey().GetPubKey()};
+    for (const CTxDestination& dest : {CTxDestination{PKHash{pubkey}},
+                                       CTxDestination{WitnessV0KeyHash{pubkey}},
+                                       CTxDestination{WitnessV1Taproot{XOnlyPubKey{pubkey}}}}) {
+        const QString address{QString::fromStdString(EncodeDestination(dest))};
+        QVERIFY2(IsValidDestinationString(address.toStdString()), qPrintable(address));
+        QVERIFY2(!walletModel.validateAddress(address), qPrintable(address));
+        EditAddressAndSubmit(
+            &editAddressDialog, QString("not p2mr"), address,
+            QString("The entered address \"%1\" is not a valid BTX address.").arg(address));
+        check_addbook_size(2);
+        QCOMPARE(table_view->model()->rowCount(), 1);
+    }
 
     // Submit a new address which should add successfully - we expect the
     // warning message to be blank.

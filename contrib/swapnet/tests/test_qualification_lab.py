@@ -563,12 +563,15 @@ def test_stop_waits_until_the_datadir_lock_is_free(tmp_path):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         assert holder.stdout.read(1) == b'1'
-        other = os.open(lock, os.O_RDWR)
-        try:
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(other, fcntl.LOCK_UN)
-        finally:
-            os.close(other)
+        if sys.platform.startswith('linux'):
+            # On Linux flock and record locks are independent. On macOS they are
+            # not: flock fails while another process holds a record lock.
+            other = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(other, fcntl.LOCK_UN)
+            finally:
+                os.close(other)
         probe = os.open(lock, os.O_RDWR)
         try:
             with pytest.raises(OSError):

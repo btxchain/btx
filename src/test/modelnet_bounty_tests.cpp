@@ -1008,6 +1008,107 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_is_not_replaced)
     BOOST_CHECK(read().find(bounty_id) != std::string::npos);
 }
 
+// A bounty-store.json that parses as JSON but holds a field of the wrong type
+// threw out of Load (and so out of Bind), past the unreadable-file handling
+// above. A signed record whose signature is not a string threw in
+// EnvelopeFromJson; with that fixed it must not be dropped at the next save.
+BOOST_AUTO_TEST_CASE(type_broken_bounty_store_is_not_replaced)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-type-broken";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    std::string code, err;
+    UniValue result;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    const auto draft = [&](BountyStore& store) {
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err);
+    };
+    const auto read = [&] {
+        std::ifstream in{file, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    {
+        BountyStore store;
+        store.Bind(dir, ZeroNet());
+        BOOST_REQUIRE_MESSAGE(draft(store), err);
+        UniValue pub(UniValue::VOBJ);
+        pub.pushKV("draft_id", result["draft_id"].get_str());
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("publishbounty", one(pub), result, code, err), err);
+    }
+    UniValue good;
+    BOOST_REQUIRE(good.read(read()));
+    BOOST_REQUIRE(good["terms"].isObject() && good["terms"].size() > 0);
+
+    UniValue bad_signature = good;
+    {
+        UniValue terms = good["terms"];
+        const std::string key = terms.getKeys()[0];
+        UniValue env = terms[key];
+        env.pushKV("signature", 5);
+        terms.pushKV(key, env);
+        bad_signature.pushKV("terms", terms);
+    }
+    UniValue bad_epoch = good;
+    bad_epoch.pushKV("epoch", "not a number");
+    for (const UniValue& broken : {bad_signature, bad_epoch}) {
+        {
+            std::ofstream out{file, std::ios::trunc};
+            out << broken.write();
+        }
+        const std::string before{read()};
+        BountyStore restarted;
+        BOOST_CHECK_NO_THROW(restarted.Bind(dir, ZeroNet()));
+        BOOST_CHECK(!draft(restarted));
+        BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
+        BOOST_CHECK(read() == before);
+    }
+
+    // Repaired: changes save again.
+    {
+        std::ofstream out{file, std::ios::trunc};
+        out << good.write();
+    }
+    BountyStore repaired;
+    repaired.Bind(dir, ZeroNet());
+    BOOST_CHECK_MESSAGE(draft(repaired), err);
+}
+
+// The two parsers return an error for a field of the wrong type instead of
+// throwing.
+BOOST_AUTO_TEST_CASE(envelope_parsers_refuse_wrong_types)
+{
+    using namespace modelnet;
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("envelope_version", 1);
+    body.pushKV("record_type", "ComputeOffer");
+    body.pushKV("network_id", ZeroNet().Hex());
+    body.pushKV("signer_id", 5);
+    body.pushKV("public_key_hex", "00");
+    body.pushKV("delegation_id", "");
+    body.pushKV("payload", UniValue(UniValue::VOBJ));
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("body", body);
+    o.pushKV("signature", 5);
+    SignedEnvelope env;
+    std::string err;
+    bool ok{true};
+    BOOST_CHECK_NO_THROW(ok = EnvelopeFromJson(o, env, err));
+    BOOST_CHECK(!ok);
+    o.pushKV("signature", "00");
+    BOOST_REQUIRE(EnvelopeFromJson(o, env, err));
+    BOOST_CHECK_NO_THROW(ok = VerifySignedEnvelope(env, ZeroNet(), err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK_EQUAL(err, "wrong signer");
+}
+
 BOOST_AUTO_TEST_CASE(bounty_signed_records_survive_a_store_restart)
 {
     // The store saves drafts, bounties, submissions, jobs and awards, but kept
@@ -3783,6 +3884,66 @@ BOOST_AUTO_TEST_CASE(helper_keeps_an_unreadable_research_identity)
         BOOST_CHECK_EQUAL(ReadWhole(ident), broken);
     }
     GlobalSafety().ResetForTests();
+}
+
+// searchbounties and getmodelbounties with a scope other than LOCAL add what
+// each fanout peer's ext/search reply carries. They passed its cards and
+// records on unparsed, and one record whose object_kind was not a string threw
+// and failed the whole search.
+BOOST_AUTO_TEST_CASE(network_bounty_search_takes_verified_peer_records_only)
+{
+    using namespace modelnet;
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+    const int64_t now = 500'000; // MakeSigned records expire at 1'000'000
+    const auto signed_bounty = [&](const std::string& name, uint8_t tag) {
+        auto r = MakeSigned(name, pk, sk, tag);
+        r.object_kind = "BOUNTY";
+        r.bounty_id = r.model_id.Hex();
+        BOOST_REQUIRE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err));
+        BOOST_REQUIRE_MESSAGE(VerifySearchRecord(r, now, err), err);
+        return r;
+    };
+    const auto good = signed_bounty("Japanese repository maintenance", 0x41);
+
+    UniValue bad_kind = SearchRecordToJson(signed_bounty("Bounty with a numeric kind", 0x42));
+    bad_kind.pushKV("object_kind", 5);
+    UniValue first_records(UniValue::VARR);
+    first_records.push_back(bad_kind);
+    first_records.push_back(SearchRecordToJson(good));
+    UniValue first(UniValue::VOBJ);
+    first.pushKV("records", first_records);
+    UniValue cards;
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(first, now));
+    BOOST_CHECK_EQUAL(cards.size(), 1U);
+
+    // The unsigned result card, a record changed after signing, a record whose
+    // bounty_id is not its signed model_id and a MODEL record add nothing.
+    auto tampered = signed_bounty("Tampered bounty", 0x43);
+    tampered.short_description = "changed after signing";
+    auto relabelled = signed_bounty("Relabelled bounty", 0x44);
+    relabelled.bounty_id = good.model_id.Hex();
+    SearchHit hit;
+    hit.rec = good;
+    UniValue results(UniValue::VARR);
+    results.push_back(SearchResultCard(hit));
+    UniValue records(UniValue::VARR);
+    records.push_back(SearchRecordToJson(tampered));
+    records.push_back(SearchRecordToJson(relabelled));
+    records.push_back(SearchRecordToJson(MakeSigned("A model, not a bounty", pk, sk, 0x45)));
+    records.push_back(SearchRecordToJson(good));
+    UniValue reply(UniValue::VOBJ);
+    reply.pushKV("results", results);
+    reply.pushKV("records", records);
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(reply, now));
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), good.model_id.Hex());
+    BOOST_CHECK_EQUAL(cards[0]["object_kind"].get_str(), "BOUNTY");
+    BOOST_CHECK(cards[0]["signed_metadata"].get_bool());
+
+    // An expired record adds nothing either.
+    BOOST_CHECK_EQUAL(PeerBountySearchCards(reply, 2'000'000).size(), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

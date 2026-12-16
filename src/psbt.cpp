@@ -580,7 +580,7 @@ PrecomputedTransactionData PrecomputePSBTData(const PartiallySignedTransaction& 
     return txdata;
 }
 
-bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index, const PrecomputedTransactionData* txdata, int sighash,  SignatureData* out_sigdata, bool finalize, bool slhdsa_fips205, bool htlc_presign)
+bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index, const PrecomputedTransactionData* txdata, int sighash,  SignatureData* out_sigdata, bool finalize, bool slhdsa_fips205, bool htlc_presign, std::optional<PQAlgorithm> preferred_pq_signing_algo)
 {
     PSBTInput& input = psbt.inputs.at(index);
     const CMutableTransaction& tx = *psbt.tx;
@@ -592,6 +592,7 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
     // Fill SignatureData with input info
     SignatureData sigdata;
     input.FillSignatureData(sigdata);
+    sigdata.preferred_pq_signing_algo = preferred_pq_signing_algo;
 
     // Get UTXO
     bool require_witness_sig = false;

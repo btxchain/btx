@@ -569,6 +569,35 @@ BOOST_AUTO_TEST_CASE(store_08_gc_pins_prevent_eviction)
     BOOST_CHECK(!cat.GetVerifiedPiece(unpinned.artifact_id, 0, 0, bytes, proof, file_size, err));
 }
 
+BOOST_AUTO_TEST_CASE(store_08b_eviction_removes_checkout)
+{
+    // loadmodel and exportmodelpath check a model out into
+    // <helper dir>/checkout/<artifact id>. removemodel deletes that directory;
+    // quota eviction deleted the pieces and the catalog entry but left the
+    // checkout on disk, outside the quota, with nothing to remove it later.
+    const fs::path tmp = m_path_root / "store-08b";
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    const auto unpinned = ImportTiny(cat, tmp / "u", 0xC0, /*pin=*/false);
+    const auto pinned = ImportTiny(cat, tmp / "p", 0xC1, /*pin=*/true);
+    const fs::path checkout_dir = cat.Store().Root().parent_path() / "checkout";
+    const fs::path unpinned_checkout = checkout_dir / fs::PathFromString(unpinned.artifact_id.Hex());
+    const fs::path pinned_checkout = checkout_dir / fs::PathFromString(pinned.artifact_id.Hex());
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(cat.MaterializeCheckout(unpinned.artifact_id, unpinned_checkout, err), err);
+    BOOST_REQUIRE_MESSAGE(cat.MaterializeCheckout(pinned.artifact_id, pinned_checkout, err), err);
+    BOOST_REQUIRE(!fs::is_empty(unpinned_checkout));
+
+    modelnet::PreservationPolicy p = cat.Policy();
+    p.storage_quota_bytes = cat.UsedBytes() - 1;
+    cat.SetPolicy(p);
+    BOOST_REQUIRE_MESSAGE(cat.EnforceQuota(0, err), err);
+    modelnet::CatalogEntry gone;
+    BOOST_REQUIRE(!cat.Find(unpinned.artifact_id, gone));
+
+    BOOST_CHECK_MESSAGE(!fs::exists(unpinned_checkout), "evicted model's checkout left behind");
+    BOOST_CHECK(!fs::is_empty(pinned_checkout));
+}
+
 BOOST_AUTO_TEST_CASE(store_verified_piece_cache_stable_proofs)
 {
     const fs::path tmp = m_path_root / "store-piece-tree-cache";

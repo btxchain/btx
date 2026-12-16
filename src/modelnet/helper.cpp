@@ -270,7 +270,13 @@ bool UnixConnectedPeerIsSelf(int fd, std::string& err)
 namespace {
 
 constexpr size_t MAX_HTTP_HEADERS = PQ1_HTTP_HEADER_CAP;
-constexpr size_t MAX_RPC_BODY = 256 * 1024;
+constexpr size_t MAX_RPC_BODY = NATIVE_JSON_BODY_MAX;
+/** A manifest lists every file of a model core: up to 1024 files with paths of
+ *  up to 240 characters, about 499 KiB of JSON. */
+constexpr size_t MAX_MANIFEST_BODY = 1 << 20;
+/** btxd and the supervisor read helper replies on the local socket. listmodels
+ *  and getmodeltransfers list every catalog model with its piece ranges. */
+constexpr size_t MAX_UNIX_RPC_REPLY = 32 << 20;
 /** Ordinary unix RPC replies: 120s. Long methods keep 24h. */
 constexpr int UNIX_RPC_REPLY_MS = 120 * 1000;
 constexpr int UNIX_RPC_LONG_REPLY_MS = 24 * 60 * 60 * 1000;
@@ -1811,9 +1817,11 @@ std::string RecvUntil(int fd, size_t cap, std::atomic<bool>* stop, int timeout_m
             if (n < 0 && errno == EAGAIN) continue;
             break;
         }
+        // Look at the new bytes only, so a long reply is read in linear time.
+        const size_t had = out.size();
         out.append(buf, static_cast<size_t>(n));
-        if (out.find('\n') != std::string::npos) break;
-        if (out.find("\r\n\r\n") != std::string::npos) break;
+        if (out.find('\n', had) != std::string::npos) break;
+        if (out.find("\r\n\r\n", had >= 3 ? had - 3 : 0) != std::string::npos) break;
     }
     return out;
 }
@@ -2169,8 +2177,7 @@ struct Pq1Session {
             Close();
             return false;
         }
-        const size_t cap = piece_http ? MAX_PIECE_HTTP
-                         : (file_stream_get ? FULL_FILE_STREAM_HTTP_READ_CAP : MAX_RPC_BODY + 8192);
+        const size_t cap = NativeReplyReadCap(req);
         std::string rerr;
         const std::string raw = SslReadHttp(ssl, fd, cap, wto, stop, &rerr);
         if (file_stream_get) {
@@ -2431,6 +2438,30 @@ bool ParseHttpRequest(const std::string& raw, NativeRequest& req, std::string& e
         if (req.body.size() > v) req.body.resize(v);
     }
     return true;
+}
+
+int NextGossipSearchOffset(int offset, size_t returned, bool truncated)
+{
+    // A full page of records this node already stored is still a full page.
+    // Advance, or the rest of that peer's index is never requested.
+    if (!truncated) return 0;
+    // A peer cuts a page that would pass MAX_RPC_BODY: continue after the last
+    // record it sent. It also drops rows a peer may not see after paging, so
+    // this can ask for some rows twice but skips none. A page with no record
+    // was not cut (one record always fits), so all 16 rows were dropped.
+    constexpr int page{16};
+    const int step = returned == 0 ? page : static_cast<int>(std::min<size_t>(returned, page));
+    return offset > 10000 - step ? 0 : offset + step;
+}
+
+size_t NativeReplyReadCap(const NativeRequest& req)
+{
+    if (req.path.find("/pieces/") != std::string::npos) return MAX_PIECE_HTTP;
+    if (IsFullFileStreamGet(req.method, req.path)) return FULL_FILE_STREAM_HTTP_READ_CAP;
+    if (req.method == "GET" && req.path.rfind(std::string(MODEL_HTTP_ROOT) + "manifests/", 0) == 0) {
+        return MAX_HTTP_HEADERS + MAX_MANIFEST_BODY;
+    }
+    return MAX_RPC_BODY + 8192;
 }
 
 std::string FormatHttpResponse(const NativeResponse& resp)
@@ -3754,6 +3785,9 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         pub.pushKV("schema_version", 2);
         pub.pushKV("coverage", "incomplete");
         UniValue models(UniValue::VARR);
+        // A peer reads a body of at most MAX_RPC_BODY. List the models that fit.
+        size_t used = o.write().size() + pub.write().size() + 256;
+        bool truncated = false;
         if (listed.exists("models")) {
             for (const auto& m : listed["models"].getValues()) {
                 if (!PeerMayListModel(cat, m)) continue;
@@ -3781,11 +3815,18 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                 if (!complete) {
                     one.pushKV("partial", true);
                 }
+                const size_t bytes = one.write().size() + 1;
+                if (used + bytes > MAX_RPC_BODY) {
+                    truncated = true;
+                    break;
+                }
+                used += bytes;
                 models.push_back(one);
             }
         }
         pub.pushKV("models", models);
         pub.pushKV("local_count", static_cast<int>(models.size()));
+        if (truncated) pub.pushKV("truncated", true);
         o.pushKV("local", pub);
         resp.body = o.write();
         return true;
@@ -4140,6 +4181,10 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         q.scope = SearchScope::LOCAL;
         auto hits = g_search_idx.Search(q, ConnNowMs());
+        // Search() applied offset and limit to every row. Whether more follow is
+        // decided before rows are hidden below: the peer's next offset counts the
+        // unfiltered rows, and a short page would stop its pager on this page.
+        bool truncated = static_cast<int>(hits.size()) >= q.limit;
         // IngestCatalogIntoSearch adds every local catalog row to the index
         // with no peer filter. A peer may only see the rows PeerMayListModel
         // allows, as the availability and ext/resolve routes already enforce.
@@ -4166,8 +4211,22 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                            }),
                        hits.end());
         }
-        UniValue o = SearchResponseJson(qid.empty() ? NewSearchQueryId() : qid, "local", hits,
-                                         static_cast<int>(hits.size()) >= q.limit);
+        const std::string reply_id = qid.empty() ? NewSearchQueryId() : qid;
+        // A peer reads a body of at most MAX_RPC_BODY. Send the hits that fit;
+        // the rest is the next page.
+        size_t used = SearchResponseJson(reply_id, "local", {}, true).write().size() + 256;
+        size_t keep = 0;
+        for (const auto& h : hits) {
+            const size_t one = SearchResultCard(h).write().size() + SearchRecordToJson(h.rec).write().size() + 2;
+            if (used + one > MAX_RPC_BODY) break;
+            used += one;
+            ++keep;
+        }
+        if (keep < hits.size()) {
+            hits.resize(keep);
+            truncated = true;
+        }
+        UniValue o = SearchResponseJson(reply_id, "local", hits, truncated);
         o.pushKV("ttl_remaining", std::max(0, ttl - 1));
         o.pushKV("forward", ShouldForwardSearch(ttl - 1, 1));
         o.pushKV("authoritative", false);
@@ -4262,14 +4321,26 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         std::vector<ModelEconomyEntry> entries;
         UniValue recs(UniValue::VARR);
+        FeedCoverage cov;
+        // A peer reads a body of at most MAX_RPC_BODY. Send the items that fit
+        // and continue after the last one sent.
+        size_t used = FeedPageJson({}, {}, fq, cov, g_feed.Sequence(), next).write().size() + 512;
         for (const auto& ev : items) {
             SearchHit h;
             h.rec = ev.rec;
             if (h.rec.model_id.IsNull()) h.rec.model_id = ev.model_id;
-            entries.push_back(EconomyForHit(h, nullptr, /*include_wallet_observation=*/false));
-            recs.push_back(SearchRecordToJson(h.rec));
+            ModelEconomyEntry entry = EconomyForHit(h, nullptr, /*include_wallet_observation=*/false);
+            UniValue rec = SearchRecordToJson(h.rec);
+            const size_t one = FeedStore{}.EventToJson(ev, &entry).write().size() + rec.write().size() + 2;
+            if (used + one > MAX_RPC_BODY) break;
+            used += one;
+            entries.push_back(std::move(entry));
+            recs.push_back(std::move(rec));
         }
-        FeedCoverage cov;
+        if (entries.size() < items.size()) {
+            items.resize(entries.size());
+            next = items.empty() ? std::string{} : items.back().event_id;
+        }
         UniValue o = FeedPageJson(items, entries, fq, cov, g_feed.Sequence(), next);
         DropLocalFundingFields(o);
         o.pushKV("records", recs);
@@ -7448,18 +7519,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
                         ++responses;
                         if (is_index) ++index_queried;
-                        auto take = [&](const UniValue& arr) {
-                            if (!arr.isArray()) return;
-                            for (const auto& card : arr.getValues()) {
-                                if (!card.isObject()) continue;
-                                const std::string kind =
-                                    card.exists("object_kind") ? card["object_kind"].get_str() : std::string{};
-                                if (!kind.empty() && kind != "BOUNTY") continue;
-                                extra.push_back(card);
-                            }
-                        };
-                        if (reply.exists("results")) take(reply["results"]);
-                        if (reply.exists("records")) take(reply["records"]);
+                        for (const auto& card : PeerBountySearchCards(reply, ConnNowMs()).getValues()) {
+                            extra.push_back(card);
+                        }
                     } else if (to) {
                         ++timed;
                     }
@@ -8179,7 +8241,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         std::error_code ec;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(artifact.Hex());
+        const fs::path checkout = cat.CheckoutDir(artifact);
         const uintmax_t removed = fs::remove_all(checkout, ec);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", id.Hex());
@@ -10528,7 +10590,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10596,7 +10658,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err = "incomplete replica cannot be loaded";
             return false;
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10782,7 +10844,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (max_new < 1) max_new = 1;
         if (max_new > 512) max_new = 512;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -13158,7 +13220,7 @@ bool CallUnixRpc(const fs::path& socket_path, const std::string& method, const U
     }
     ::shutdown(fd, SHUT_WR);
     const int timeout_ms = reply_timeout_ms > 0 ? reply_timeout_ms : UnixRpcReplyTimeoutMs(method);
-    const std::string raw = RecvUntil(fd, MAX_RPC_BODY, stop, timeout_ms);
+    const std::string raw = RecvUntil(fd, MAX_UNIX_RPC_REPLY, stop, timeout_ms);
     close(fd);
     UniValue reply;
     if (!reply.read(raw) || !reply.isObject()) {
@@ -13711,6 +13773,31 @@ bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force)
     return SaveGossipSearchIndexLocked(cat, now_ms, force);
 }
 
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms)
+{
+    // A peer's reply carries each hit twice: as an unsigned result card and as
+    // its signed record. Take only records that parse, verify and are BOUNTY
+    // records, as searchmodels does with a peer's records. The raw cards used
+    // to be passed on as they came, and a card whose object_kind was not a
+    // string threw and failed the whole search. The signature does not cover
+    // bounty_id; publishbounty signs the record with model_id set from it, so a
+    // bounty_id that is not the signed model_id is not the publisher's.
+    UniValue cards(UniValue::VARR);
+    if (!reply.isObject() || !reply.exists("records") || !reply["records"].isArray()) return cards;
+    for (const auto& recj : reply["records"].getValues()) {
+        if (!recj.isObject()) continue;
+        ModelSearchRecord rec;
+        std::string err;
+        if (!SearchRecordFromJson(recj, rec, err) || rec.object_kind != "BOUNTY" ||
+            rec.bounty_id != rec.model_id.Hex() || !VerifySearchRecord(rec, now_ms, err)) {
+            continue;
+        }
+        rec.signed_ok = true;
+        cards.push_back(SearchRecordToJson(rec));
+    }
+    return cards;
+}
+
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms)
 {
     EnsureEconomy(cat);
@@ -13768,10 +13855,7 @@ static void GossipSearchOnSession(Pq1Session& sess, ModelCatalog& cat, const std
     (void)StoreGossipSearchReply(cat, reply, endpoint, ConnNowMs());
     const bool more = reply.exists("truncated") && reply["truncated"].isBool() && reply["truncated"].get_bool();
     std::lock_guard<std::mutex> lock(offset_mu);
-    // A full page of records this node already stored is still a full page.
-    // Advance, or the rest of that peer's index is never requested.
-    if (!more) offsets[endpoint] = 0;
-    else offsets[endpoint] = offset > 10000 - 16 ? 0 : offset + 16;
+    offsets[endpoint] = NextGossipSearchOffset(offset, reply["records"].size(), more);
 }
 
 static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::path& pinfile, std::atomic<bool>* stop)

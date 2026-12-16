@@ -876,6 +876,24 @@ static RPCHelpMan combinerawtransaction()
         view.SetBackend(viewDummy); // switch back to avoid locking mempool for too long
     }
 
+    // Checking a P2MR signature or a CTV hash needs precomputed data that
+    // includes the spent outputs. Build it per variant: the CTV hash commits
+    // to the scriptSigs, which the variants need not share.
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(mergedTx.vin.size());
+    for (const CTxIn& txin : mergedTx.vin) {
+        const Coin& coin = view.AccessCoin(txin.prevout);
+        if (coin.IsSpent()) {
+            throw JSONRPCError(RPC_VERIFY_ERROR, "Input not found or already spent");
+        }
+        spent_outputs.push_back(coin.out);
+    }
+    std::vector<PrecomputedTransactionData> variant_txdata(txVariants.size());
+    for (size_t idx{0}; idx < txVariants.size(); ++idx) {
+        variant_txdata[idx].Init(txVariants[idx], std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+    }
+    const bool slhdsa_fips205 = SlhdsaFips205ForNextBlock(request.context);
+
     // Use CTransaction for the constant parts of the
     // transaction to avoid rehashing.
     const CTransaction txConst(mergedTx);
@@ -883,15 +901,13 @@ static RPCHelpMan combinerawtransaction()
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
         CTxIn& txin = mergedTx.vin[i];
         const Coin& coin = view.AccessCoin(txin.prevout);
-        if (coin.IsSpent()) {
-            throw JSONRPCError(RPC_VERIFY_ERROR, "Input not found or already spent");
-        }
         SignatureData sigdata;
 
         // ... and merge in other signatures:
-        for (const CMutableTransaction& txv : txVariants) {
+        for (size_t idx{0}; idx < txVariants.size(); ++idx) {
+            const CMutableTransaction& txv = txVariants[idx];
             if (txv.vin.size() > i) {
-                sigdata.MergeSignatureData(DataFromTransaction(txv, i, coin.out));
+                sigdata.MergeSignatureData(DataFromTransaction(txv, i, coin.out, &variant_txdata[idx], slhdsa_fips205));
             }
         }
         ProduceSignature(DUMMY_SIGNING_PROVIDER, MutableTransactionSignatureCreator(mergedTx, i, coin.out.nValue, 1), coin.out.scriptPubKey, sigdata);

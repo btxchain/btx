@@ -14,7 +14,14 @@ from test_framework.shielded_utils import (
     fund_trusted_transparent_balance,
 )
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+    assert_raises_rpc_error,
+)
+
+# Largest CompactSize length the default byte-vector decoder accepts (serialize.h).
+MAX_SIZE = 0x02000000
 
 
 class WalletBundleArchiveTest(BitcoinTestFramework):
@@ -125,6 +132,33 @@ class WalletBundleArchiveTest(BitcoinTestFramework):
         restored = node.get_wallet_rpc("restored")
         restored.walletpassphrase("pass", 120)
         assert_equal(Decimal(restored.z_getbalance()["balance"]), shielded_balance)
+
+        self.test_archive_larger_than_max_size()
+
+    def test_archive_larger_than_max_size(self):
+        node = self.nodes[0]
+        self.log.info("An archive whose wallet backup is larger than 32 MiB should restore")
+        node.createwallet(wallet_name="large", descriptors=True)
+        large = node.get_wallet_rpc("large")
+        # Every address book entry stores its own copy of the label, so 36
+        # addresses with a 1 MiB label grow wallet.dat past MAX_SIZE.
+        label = "l" * (1 << 20)
+        addresses = [large.getnewaddress(label) for _ in range(36)]
+        assert_greater_than((node.wallets_path / "large" / "wallet.dat").stat().st_size, MAX_SIZE)
+
+        archive = large.backupwalletbundlearchive(node.datadir_path / "large.bundle.btx", "archive-pass")
+        archive_file = Path(archive["archive_file"])
+        assert_equal(archive["archive_sha256"], hashlib.sha256(archive_file.read_bytes()).hexdigest())
+        # The envelope around the encrypted payload is under 100 bytes, so the
+        # payload field itself is larger than MAX_SIZE.
+        assert_greater_than(archive_file.stat().st_size, MAX_SIZE + 1024)
+
+        restore = node.restorewalletbundlearchive("large-restored", archive_file, "archive-pass")
+        assert_equal(restore["name"], "large-restored")
+        assert_equal(restore["bundle_name"], "large.bundle")
+        assert_equal(restore["bundled_manifest"]["wallet_name"], "large")
+        restored = node.get_wallet_rpc("large-restored")
+        assert_equal(sorted(restored.getaddressesbylabel(label)), sorted(addresses))
 
 
 if __name__ == "__main__":

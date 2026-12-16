@@ -154,6 +154,13 @@ bool ParseHttpRequest(const std::string& raw, NativeRequest& req, std::string& e
 /** Write records.json if a record was added to the record cache since it was last written. */
 void FlushRecords(const ModelCatalog& cat);
 std::string FormatHttpResponse(const NativeResponse& resp);
+/** Most bytes a PQ1 client reads of the reply to `req`, status line and
+ *  headers included. A JSON reply may have a body of NATIVE_JSON_BODY_MAX. */
+size_t NativeReplyReadCap(const NativeRequest& req);
+inline constexpr size_t NATIVE_JSON_BODY_MAX{256 * 1024};
+/** The ext/search offset the search-record pager asks a peer for next, after
+ *  a page of 16 rows from `offset` returned `returned` records. */
+int NextGossipSearchOffset(int offset, size_t returned, bool truncated);
 
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp);
 
@@ -169,6 +176,11 @@ inline constexpr int64_t SEARCH_GOSSIP_SAVE_INTERVAL_MS{60 * 1000};
 /** Store the records of a peer's ext/search reply as the participation tick
  *  does. Returns whether search-index.json was saved. */
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms);
+/** What a peer's ext/search reply adds to a network bounty search
+ *  (searchbounties or getmodelbounties with a scope other than LOCAL): its
+ *  signed BOUNTY records that verify at now_ms, as SearchRecordToJson renders
+ *  them. Unsigned result cards and malformed records are dropped. */
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms);
 /** Save what the tick stored and has not saved yet, once the interval is over
  *  or at once with `force` (at shutdown). Returns whether it saved. */
 bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force);
