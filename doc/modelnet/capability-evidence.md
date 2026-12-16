@@ -1,7 +1,7 @@
 # Capability evidence (0.34.9)
 
-**Status:** this tree is **0.34.18**. The last final shipping tag is
-**v0.34.16**. This is the **run**
+**Status:** this tree is **0.34.19**. The shipped release is
+**v0.34.18**. This is the **run**
 question: *can this verified artifact execute here?* It is not a vendor name,
 not a Hugging Face `pipeline_tag`, not a vendor marketing tier, and not a
 reason to collapse identity into a registry.
