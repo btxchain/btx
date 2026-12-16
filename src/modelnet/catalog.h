@@ -21,6 +21,7 @@
 #include <istream>
 #include <streambuf>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -130,6 +131,11 @@ public:
     bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err);
     /** Replay an interrupted import journal. The helper calls this. A second process must not. */
     void RecoverImportJournal();
+    /** Remove the staging of imports that died before their staging was
+     *  renamed or removed (see ImportStagingMarker), and return how many.
+     *  The helper calls this at start, after RecoverImportJournal. A second
+     *  process must not. Does nothing while catalog.json cannot be read. */
+    size_t RemoveLeftoverImportStaging();
     bool Seed(const Digest48& model_id, bool on, std::string& err);
     bool List(UniValue& out) const;
     bool GetManifest(const Digest48& id, UniValue& out, std::string& err) const;
@@ -202,6 +208,32 @@ bool GuessFileRole(const std::string& relpath, FileRole& role);
 bool ImportRegularFile(ModelStore& store, const Digest48& staging_artifact, uint32_t file_index,
                        const fs::path& src, const std::string& relpath, CoreFile& out,
                        QualReport* qual, std::string& err);
+
+/**
+ * Marks the staging artifact of one running import. The marker is the empty
+ * file import-staging/<staging id> next to the store, locked for the life of
+ * this object. ModelCatalog::RemoveLeftoverImportStaging leaves a held marker
+ * alone, in this process or another one. A marker nobody holds was left by an
+ * import that died, and RemoveLeftoverImportStaging removes its staging.
+ */
+class ImportStagingMarker
+{
+    Digest48 m_staging;
+    fs::path m_path;
+    fs::path m_staging_dir;
+    std::unique_ptr<fsbridge::FileLock> m_lock;
+    std::string m_error;
+
+public:
+    ImportStagingMarker(const ModelStore& store, const Digest48& staging);
+    ~ImportStagingMarker();
+    ImportStagingMarker(const ImportStagingMarker&) = delete;
+    ImportStagingMarker& operator=(const ImportStagingMarker&) = delete;
+    /** False when the marker could not be written and locked. */
+    bool Held() const { return m_lock != nullptr; }
+    /** Why it is not held. */
+    const std::string& Error() const { return m_error; }
+};
 
 UniValue CapabilitiesObject();
 void SetAdvertisedCloudCaps(bool cloud_attached, bool direct_cloud_seed);

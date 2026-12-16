@@ -14019,6 +14019,11 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);
     // This process owns catalogue mutations. capabilityd does not replay the journal.
     cat.RecoverImportJournal();
+    // Nor does it remove the staging of an import that a previous helper did
+    // not finish.
+    if (const size_t removed{cat.RemoveLeftoverImportStaging()}) {
+        LogPrintf("btx-modeld: removed the staging of %u import(s) that did not finish\n", static_cast<unsigned>(removed));
+    }
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
     LoadRetrieveJobs(cat);
