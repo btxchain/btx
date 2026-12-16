@@ -554,7 +554,7 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
-option(BTX_WITH_CRYPTOCORE "Build optional CryptoCore services (approved deployment is separately qualified)" OFF)
+option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. Activation stays opt-in; approved deployment is separately qualified" ON)
 if(BTX_WITH_CRYPTOCORE)
   add_subdirectory(cryptocore)
 endif()

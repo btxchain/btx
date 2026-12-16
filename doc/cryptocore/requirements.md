@@ -80,11 +80,13 @@ is not runtime qualification: placeholder hashes and credentials remain unusable
 
 ### G2 — Build and dependency boundaries
 
-Build the native daemon, CLI, wallet tool, model helper and optional service
-executables with the recorded dependency/toolchain configuration. Separately
-build ordinary public operation with CryptoCore off. Confirm that unrelated public targets do not acquire the optional Linux
-service or additional CryptoCore dependency requirements; retain the baseline
-platform toolchain requirements. Record actual binaries and loaded library
+Build the native daemon, CLI, wallet tool, model helper and CryptoCore
+executables with the recorded dependency/toolchain configuration. The default
+build compiles CryptoCore and leaves it inactive. Separately build one
+configuration with CryptoCore off and confirm monetary validation still runs.
+Platform services stay Linux-only. An unrelated public target does not gain a
+required provider. Retain the baseline platform toolchain requirements, plus
+OpenSSL 3.5 where CryptoCore is compiled. Record actual binaries and loaded library
 identities, not only CMake success. A failed build cannot reuse stale binaries as successful acceptance.
 
 ### G3 — Cryptographic enforcement

@@ -1,31 +1,36 @@
 # Build, dependency and platform contract
 
-## Public build remains the default
+## CryptoCore compiles by default and stays inactive
 
-`BTX_WITH_CRYPTOCORE` defaults to `OFF` in the parent build. An ordinary public
-BTX build retains its existing dependencies and decentralized cryptographic
-paths. The optional Linux IPC, ELF identity, filesystem checkpoint and private
-application implementations are not added to a public Windows or macOS target.
-This package does not require a miner or token holder to install a validated
-provider, a hardware token or institutional credentials.
+`BTX_WITH_CRYPTOCORE` defaults to `ON`. An ordinary node still validates and
+spends with the cryptographic paths already in consensus. Compiling CryptoCore
+does not start a protected endpoint, does not set `-walletcryptocoremanifest`,
+and does not require a miner or token holder to install a validated provider,
+a hardware token, or institutional credentials. Wallet encryption stays on the
+existing passphrase derivation until that manifest is set. `production_qualified`
+stays false.
 
-For the existing repository's ordinary release configuration:
+OpenSSL 3.5 or newer is required because the CryptoCore library requires it.
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` remains Linux-only. On Linux it defaults on
+with CryptoCore. On any other operating system an explicit request fails
+configure. The private gateway is a local process. It is not a peer and it does
+not sign blocks.
+
+A build that must match the older public configuration passes
+`-DBTX_WITH_CRYPTOCORE=OFF`:
 
 ```bash
 cmake -S . -B build-public -DBTX_WITH_CRYPTOCORE=OFF
 cmake --build build-public --parallel 4
 ```
 
-Use the repository's documented platform dependency setup and ordinary release
-options. CryptoCore off does not imply turning off the wallet, ModelNet or other
-features. Two complete Linux public configurations were executed: wallet on
-with ModelNet off, and a fresh build with ModelNet on. Both keep CryptoCore off
-and pass isolated daemon RPC start/query/stop checks. The latter also builds and
-runs the CLI and ModelNet helper, contains no CryptoCore/approved-runtime symbols,
-and rejects an explicit approved-service request without fallback. This is
-build/runtime optionality evidence; no public PQ1 network exchange is claimed
-by that smoke test. Actual Windows and macOS builds remain target-platform
-acceptance gates; no simulated cross-build is counted as one.
+CryptoCore off does not imply turning off the wallet, ModelNet, or other
+features. Earlier Linux runs with CryptoCore off passed isolated daemon
+RPC start/query/stop checks and rejected an explicit approved-service request
+without fallback. That remains the evidence for the off configuration. A
+default-on build must still reject a protected request whose config is missing,
+and monetary validation must continue. Actual Windows and macOS builds remain
+target-platform acceptance gates.
 
 ## Complete Linux integration build
 

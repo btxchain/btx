@@ -77,6 +77,6 @@ The Linux runner must support named AF_UNIX sockets and the isolated privileges 
 
 ## Public Windows and macOS builds
 
-Public builds keep `BTX_WITH_CRYPTOCORE=OFF`. They retain the existing project toolchain, dependency and release workflows; the new Linux private gateway is not a prerequisite for a public node. Test these builds as separate platform compatibility jobs using the repository's normal Windows CMake presets or macOS release configuration, with the single explicit `-DBTX_WITH_CRYPTOCORE=OFF` selection. Do not set `BTX_CRYPTOCORE_PLATFORM_SERVICES=ON` on those platforms.
+Public builds default `BTX_WITH_CRYPTOCORE=ON` and leave protected endpoints inactive. The Linux private gateway is not a prerequisite for a public node, and `BTX_CRYPTOCORE_PLATFORM_SERVICES` stays off unless the target is Linux. Windows and macOS jobs use the normal presets and must not pass `-DBTX_CRYPTOCORE_PLATFORM_SERVICES=ON`. An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the compatibility check that monetary validation does not require the library.
 
 For each public platform, configure and build its ordinary daemon/CLI/wallet targets, run the existing platform-supported node tests, and run `feature_cryptocore_optional.py` where the functional framework is available. This verifies monetary-node availability when an operator requests a private service absent from that build. Public-platform compilation is a separate recorded matrix gate; Linux acceptance does not imply that the macOS or Windows job ran.

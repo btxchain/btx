@@ -279,11 +279,11 @@ operational prerequisites. The candidate cannot qualify itself. See
 
 ## Build and acceptance boundary
 
-Public builds default `BTX_WITH_CRYPTOCORE=OFF`. The full optional platform
-service implementation is Linux-first and explicitly gated. Public Windows and
-macOS builds retain their ordinary dependency paths; their platform build jobs
-must still run independently. Linux execution does not establish that those
-jobs passed.
+Public builds default `BTX_WITH_CRYPTOCORE=ON`. Compiling the library does not
+activate a protected endpoint or a wallet manifest. The platform-service
+implementation is Linux-only and explicitly gated. Windows and macOS builds
+keep platform services off; their build jobs must still run independently.
+Linux execution does not establish that those jobs passed.
 
 The current execution host did not complete the required two-helper ModelNet
 process test because the helper's named AF_UNIX socket creation was prohibited.

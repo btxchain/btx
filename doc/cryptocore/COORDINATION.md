@@ -53,8 +53,9 @@ independently invent new signature domains, algorithm aliases or policy exclusio
 1. **Source gate.** Verify manifest and baseline/first-package preimages. Review
    the protected-source inventory. Preserve the exact native verifier, mining,
    chain parameters, seed derivation and historical SLH code.
-2. **Build gate.** Build ordinary public services with CryptoCore off, then a
-   Linux build with `BTX_WITH_CRYPTOCORE=ON`, platform services and tests on.
+2. **Build gate.** The default Linux build has `BTX_WITH_CRYPTOCORE=ON`, with
+   platform services and tests on and protected endpoints inactive. Also build
+   one explicit `-DBTX_WITH_CRYPTOCORE=OFF` configuration.
    Include the full daemon, CLI, wallet tool, ModelNet helper, provisioning tool,
    gateway and native service bridge. Preserve normal release dependencies.
 3. **Application gate.** Run all native and Python suites with the compiled CLI;
