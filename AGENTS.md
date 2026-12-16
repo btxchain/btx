@@ -2,10 +2,10 @@
 
 Humans: read [HUMANS.md](HUMANS.md), then ignore this file. Product overview:
 [README.md](README.md). This is the operations manual for coding agents,
-research agents, and automation on this branch, BTX **0.34.18**
-(`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=18`, `CLIENT_VERSION_RC=0`,
-`IS_RELEASE=true`). `btxd -version` prints `v0.34.18`. The last final shipping tag
-is **v0.34.16**. `v0.34.18` is a prerelease. `v0.34.17` is the previous prerelease. Structure:
+research agents, and automation on this branch, BTX **0.34.19**
+(`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`,
+`IS_RELEASE=true`). `btxd -version` prints `v0.34.19`. The shipped release is
+**v0.34.18**. `v0.34.17` was a prerelease. Structure:
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
 Default posture is **read-only**. Do not compile, commit, push, spend, evaluate,
@@ -264,9 +264,9 @@ do not advertise them in `getbountycapabilities` until execution is real.
 
 ## Release and session constraints
 
-This tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`,
-`CLIENT_VERSION_RC=0`). The last final shipping tag is **v0.34.16**.
-The `v0.34.18` tag is a prerelease. Do not recut `v0.34.16` or earlier
+This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`,
+`CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=19`). `btxd -version` prints
+`v0.34.19`. The shipped release is **v0.34.18**. Do not recut `v0.34.18` or earlier
 final tags.
 
 - No unapproved git push, merge, or `CLIENT_VERSION` bump.

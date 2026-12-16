@@ -172,7 +172,7 @@ Ordinary free model retrieval does not require buying BTX.
 
 ## Contributing
 
-**This tree is 0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`). The **0.34.1 monetary handover** still
+**This tree is 0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=19`). The shipped release is **v0.34.18**. `btxd -version` prints `v0.34.19`. The **0.34.1 monetary handover** still
 stands: further monetary-consensus work is expected from community forks,
 not from a continuing operator release schedule on this line. The Native
 Model Network is an isolated in-tree plane on the 0.34.6 monetary baseline;
