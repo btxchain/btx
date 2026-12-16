@@ -69,8 +69,8 @@ def _shutdown_log(node):
 def _datadir_lock_free(node, log, mark):
  """The .lock file remains after shutdown. btxd holds it with fcntl F_SETLK.
 
- A BSD flock does not conflict with that record lock, so it cannot see the
- process that still owns the directory.
+ On Linux, a BSD flock does not conflict with that record lock, so it cannot
+ see the process that still owns the directory.
  """
  cookie = node.cfg.get('cookie') if isinstance(getattr(node, 'cfg', None), dict) else None
  if not cookie:
