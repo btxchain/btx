@@ -56,6 +56,50 @@ class ApplicationTest(unittest.TestCase):
         quotes=taker.rpc(self.owner,'getswapquotes',{'request_id':r['request_id']})['quotes']
         self.assertEqual(len(quotes),1);self.assertEqual(quotes[0]['minimum_receive_atoms'],'197')
         self.assertEqual(self.apps[0].store.db.execute("SELECT count(*) FROM sn_public_slots WHERE state='quoted'").fetchone()[0],1)
+
+    def test_directed_public_quote_request_survives_transient_queue_error(self):
+        self._assert_public_quote_request_retry(directed=True)
+
+    def test_relayed_public_quote_request_survives_transient_queue_error(self):
+        self._assert_public_quote_request_retry(directed=False)
+
+    def _assert_public_quote_request_retry(self, *, directed):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        taker.alternatives[offer['provider']] = {0: self.now + 120} if directed else {}
+        original_send = taker.send
+        sent = []
+
+        def flaky_send(peer, command, raw):
+            if command == 'sworeq':
+                sent.append(loads(raw)['packet']['body']['request_id'])
+                if len(sent) == 1:
+                    raise RuntimeError('Transport rejected')
+            return original_send(peer, command, raw)
+
+        taker.send = flaky_send
+        request = taker.rpc(self.owner, 'requestpublicswapquote',
+                            {'provider': offer['provider'], 'offer_id': offer['offer_id']})
+        request_id = request['request_id']
+        self.assertEqual(sent, [request_id])
+        self.assertEqual(request['expires_at'], offer['expires_at'])
+        self.assertFalse(request['spending_authority'])
+        self.assertEqual(taker.store.db.execute('SELECT request_id, attempts FROM sn_public_requests').fetchall(),
+                         [(request_id, 1)])
+        self.now += 2
+        self.pump()
+        self.assertEqual(sent, [request_id])
+        self.now += 1
+        self.pump()
+        quote, = taker.rpc(self.owner, 'getswapquotes', {'request_id': request_id})['quotes']
+        self.assertEqual(quote['minimum_receive_atoms'], '197')
+        self.now += 6
+        self.pump()
+        self.assertEqual(sent, [request_id, request_id])
+        self.assertEqual(maker.store.db.execute(
+            "SELECT count(*) FROM sn_public_slots WHERE state='quoted'").fetchone()[0], 1)
+        self.assertEqual(taker.store.db.execute('SELECT count(*) FROM reservations').fetchone()[0], 0)
+
     def test_preview_never_creates_a_mandate_or_reservation(self):
         offer=self.offer()['body'];taker=self.apps[1]
         r=taker.rpc(self.owner,'requestpublicswapquote',{'provider':offer['provider'],'offer_id':offer['offer_id'],'tier':0});self.pump()

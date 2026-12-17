@@ -383,3 +383,32 @@ def test_invalid_standing_requests_are_refused_before_publication(pair, extra, c
     assert error.value.code == code
     assert standing(pair) == []
     assert live(pair) == [] and live(pair, app=0) == []
+
+
+def test_renewal_link_write_failure_leaves_no_untracked_offer_after_restart(pair):
+    original = publish(pair, renew_until=market.NOW + 1800)['offer']['body']['offer_id']
+    maker = pair.apps[0]
+    # Abort just the standing link change. The failure hold can still be saved.
+    maker.store.db.execute("""
+        CREATE TEMP TRIGGER refuse_renewal BEFORE UPDATE OF offer_id ON sn_public_standing
+        BEGIN SELECT RAISE(ABORT, 'test standing-link write failure'); END
+    """)
+    pair.now += 300 - STANDING_LEAD_SECONDS
+    pair.pump()
+    failed, = standing(pair)
+    assert failed['offer_id'] == original and failed['last_reason'] == 'RENEW_FAILED'
+    reopen(pair)  # A new database connection drops the temporary fault.
+    reopened_ids = signed_ids(pair)
+    host_run(pair, STANDING_RETRY_SECONDS)
+    renewed, = standing(pair)
+    successor = renewed['offer_id']
+    assert successor != original and renewed['last_reason'] is None
+    pair.apps[0].rpc(pair.owner, 'withdrawswapoffer', {'offer_id': original})
+    host_run(pair, 1)
+    observed = {
+        'untracked_after_restart': len(reopened_ids - {original}),
+        'local_live_after_withdrawal': len(live(pair, app=0)),
+        'remote_live_after_withdrawal': len(live(pair)),
+    }
+    assert observed == dict.fromkeys(observed, 0)
+    assert standing(pair)[0]['state'] == 'stopped'

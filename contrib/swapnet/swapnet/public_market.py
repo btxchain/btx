@@ -225,7 +225,8 @@ class PublicMarket:
         with store.lock:
             apply_script(store.db, SCHEMA)
 
-    def ingest(self, envelope: dict, now: int, *, local: bool = False, source: str | None = None) -> bool:
+    def ingest(self, envelope: dict, now: int, *, local: bool = False, source: str | None = None,
+               standing_entry: dict | None = None) -> bool:
         body = validate_offer(envelope,self.network,now,self.identity.verify)
         raw = dumps(envelope); key = (body['provider'],body['offer_id'])
         if local:
@@ -290,11 +291,15 @@ class PublicMarket:
                 # already bound to a requester keep their original commitments.
                 db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",
                            (body['offer_id'],))
+            if standing_entry is not None:
+                self._record_standing_renewal(db, standing_entry, body)
         return not readmit
 
     def publish(self, policy: dict, sizes: list[str], kind: str, slots: int, ttl: int,
-                inventory_atoms: str, now: int, *, offer_id: str | None = None) -> dict:
+                inventory_atoms: str, now: int, *, offer_id: str | None = None,
+                standing_entry: dict | None = None) -> dict:
         require(kind in ('indicative','firm'),'OFFER_KIND','Choose indicative or firm')
+        require(standing_entry is None or kind == 'indicative', 'RENEW_KIND', 'Only an indicative offer can stand')
         integer(ttl,lo=10,hi=MAX_TTL);integer(slots,lo=1,hi=MAX_SLOTS)
         require(type(sizes) is list and 1<=len(sizes)<=MAX_TIERS,'OFFER_TIERS','One to eight sizes required')
         require(len(sizes)*slots<=MAX_SLOTS,'OFFER_SLOTS','Too many capacity slots')
@@ -353,7 +358,7 @@ class PublicMarket:
                            (provider,oid,seq,body['expires_at'],dumps(envelope)))
                 db.execute('INSERT OR IGNORE INTO sn_public_sources VALUES(?,?,?)',(provider,oid,LOCAL_SOURCE))
         else:
-            self.ingest(envelope,now,local=True)
+            self.ingest(envelope,now,local=True,standing_entry=standing_entry)
         return envelope
 
     def get(self, provider: str, offer_id: str, now: int, *, require_live: bool = True) -> dict:
@@ -501,12 +506,14 @@ class PublicMarket:
         keys = ('principal','sell_asset','buy_asset','sizes','slots','ttl','until','offer_id','expires','reason')
         return [dict(zip(keys, row), sizes=loads(row[3])) for row in rows]
 
-    def standing_renewed(self, entry: dict, envelope: dict) -> None:
-        b = envelope['body']
-        with self.store.transaction() as db:
-            db.execute('UPDATE sn_public_standing SET previous_offer_id=offer_id,offer_id=?,expires=?,reason=NULL,next_try=0 '
-                       "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active'",
-                       (b['offer_id'], b['expires_at'], entry['principal'], entry['sell_asset'], entry['buy_asset']))
+    def _record_standing_renewal(self, db, entry: dict, body: dict) -> None:
+        # Use the offer's transaction so a failed link cannot leave a live successor.
+        updated = db.execute(
+            'UPDATE sn_public_standing SET previous_offer_id=offer_id,offer_id=?,expires=?,reason=NULL,next_try=0 '
+            "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active' AND offer_id=?",
+            (body['offer_id'], body['expires_at'], entry['principal'], entry['sell_asset'],
+             entry['buy_asset'], entry['offer_id']))
+        require(updated.rowcount == 1, 'RENEW_CHANGED', 'Standing offer changed during renewal')
 
     def standing_held(self, entry: dict, reason: str, now: int) -> None:
         with self.store.transaction() as db:
