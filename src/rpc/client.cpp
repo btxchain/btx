@@ -80,6 +80,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     {"setcommercialprice", 0, "request"},
     {"getcommercialprice", 0, "request"},
     {"bindswapnetoperator", 0, "request"},
+    {"exportcommercialbook", 0, "request"},
+    {"importcommercialbook", 0, "request"},
     // SWAPNET-CLI-CONVERSION
     {"getswapnetworkinfo", 0, "request"},
     {"listswapassets", 0, "request"},

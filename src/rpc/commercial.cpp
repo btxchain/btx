@@ -343,6 +343,35 @@ UniValue Execute(const std::string& name, const UniValue& request, const std::st
     if (name == "getswapnetallowlist") return GetAllowlist(btx::p2p::Service::SwapNet, request);
     if (name == "getcommercialprice") return GetCommercialPrice(request);
     if (name == "getnetworkreputation") return GetReputation(request);
+    if (name == "exportcommercialbook") {
+        RequireCommercialOwner(name, auth_user);
+        RejectUnknown(request, {});
+        UniValue result(UniValue::VOBJ);
+        result.pushKV("book", btx::commercial::Book::Instance().Export());
+        result.pushKV("payment_confirmed", false);
+        result.pushKV("automatic_spend_atoms", "0");
+        return result;
+    }
+    if (name == "importcommercialbook") {
+        RequireCommercialOwner(name, auth_user);
+        RejectUnknown(request, {"book"});
+        const UniValue& body = Required(request, "book", "missing book");
+        if (!body.isStr() || body.get_str().size() > 1024 * 1024) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "book must be a bounded string");
+        }
+        try {
+            btx::commercial::Book::Instance().Import(body.get_str());
+        } catch (const std::invalid_argument& error) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+        } catch (const std::runtime_error& error) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+        }
+        UniValue result(UniValue::VOBJ);
+        result.pushKV("imported", true);
+        result.pushKV("payment_confirmed", false);
+        result.pushKV("automatic_spend_atoms", "0");
+        return result;
+    }
     if (name == "importcommercialterms") return ImportCommercialTerms(request);
     if (name == "importreputationstatement") return ImportReputationStatement(request);
     throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Method not found");
@@ -373,6 +402,8 @@ COMMERCIAL_RPC(importreputationstatement, "Decode a reputation_statement envelop
 COMMERCIAL_RPC(setcommercialprice, "Local configured owner: store the commercial price. Prices are canonical decimal strings.", true)
 COMMERCIAL_RPC(getcommercialprice, "Return the stored commercial price.", false)
 COMMERCIAL_RPC(bindswapnetoperator, "Local configured owner: bind a SwapNet operator name to an identity.", true)
+COMMERCIAL_RPC(exportcommercialbook, "Local configured owner: export allowlists, bindings, price, and reputation evidence.", false)
+COMMERCIAL_RPC(importcommercialbook, "Local configured owner: adopt another operator book. Evidence does not change local counters and nothing spends.", true)
 #undef COMMERCIAL_RPC
 } // namespace
 
@@ -391,6 +422,8 @@ void RegisterCommercialRPCCommands(CRPCTable& table)
         {"commercial", &setcommercialprice},
         {"commercial", &getcommercialprice},
         {"commercial", &bindswapnetoperator},
+        {"commercial", &exportcommercialbook},
+        {"commercial", &importcommercialbook},
     };
     for (const auto& command : commands) table.appendCommand(command.name, &command);
 }

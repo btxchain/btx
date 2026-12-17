@@ -68,6 +68,11 @@ public:
     // BTX requires price_per_hour == native_price_atoms_per_hour.
     void SetPrice(const Price& price);
     Price GetPrice() const;
+    // The text is the on-disk book plus evidence lines. Import replaces the
+    // allowlists, bindings, and price. Evidence becomes statements and does
+    // not change Observe counters.
+    std::string Export() const;
+    void Import(std::string_view text);
     void Observe(btx::p2p::Service service, const Id& identity, Outcome outcome);
     // Counts a lease outcome once for this process. A later call with the same
     // lease id, including a journal replay after restart inside one process, does not add again.

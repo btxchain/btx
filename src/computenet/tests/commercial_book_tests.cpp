@@ -188,6 +188,24 @@ void Persistence()
     statement.cancelled = 3;
     book.RememberStatement(statement);
     Check(ReadFile(file) == stored, "Observe, NoteLease, and RememberStatement do not rewrite storage");
+    const auto subject = IdFrom(7);
+    book.SetAllowlist(btx::p2p::Service::ModelNet, {subject});
+    book.Observe(btx::p2p::Service::ModelNet, subject, btx::commercial::Outcome::Completed);
+    btx::commercial::Statement foreign;
+    foreign.signer = IdFrom(8);
+    foreign.subject = subject;
+    foreign.service = btx::p2p::Service::ModelNet;
+    foreign.completed = 9;
+    book.RememberStatement(foreign);
+    const auto exported = book.Export();
+    book.SetAllowlist(btx::p2p::Service::ModelNet, {IdFrom(8)});
+    book.Import(exported);
+    const auto adopted = book.Allowlist(btx::p2p::Service::ModelNet);
+    const auto local = book.Get(btx::p2p::Service::ModelNet, subject);
+    const auto stored_statement = book.LatestStatement(btx::p2p::Service::ModelNet, subject);
+    Check(adopted.size() == 1 && adopted[0] == subject, "import adopts the other operator allowlist");
+    Check(local.completed == 1, "imported evidence does not add to the local counter");
+    Check(stored_statement && stored_statement->completed == 9, "imported evidence stays a statement");
     const auto still = book.Get(btx::p2p::Service::SwapNet, op);
     Check(still.completed == 0 && still.faulted == 0 && still.cancelled == 0, "reputation stays 0 across reload");
 }

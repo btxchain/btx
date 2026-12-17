@@ -659,6 +659,104 @@ std::optional<Statement> Book::LatestStatement(btx::p2p::Service service, const 
     return found->second;
 }
 
+std::string Book::Export() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ == nullptr) return "btx-commercial-1\n";
+    std::string out = SerializeBook(state_->allowlists, state_->bindings, state_->price);
+    for (const auto& entry : state_->statements) {
+        const Statement& statement = entry.second;
+        out += "evidence ";
+        out += btx::p2p::Name(statement.service);
+        out += ' ';
+        out += Hex(statement.subject);
+        out += ' ';
+        out += std::to_string(statement.completed);
+        out += ' ';
+        out += std::to_string(statement.faulted);
+        out += ' ';
+        out += std::to_string(statement.cancelled);
+        out += ' ';
+        out += std::to_string(statement.observed_through_ms);
+        out += ' ';
+        out += Hex(statement.signer);
+        out += '\n';
+    }
+    return out;
+}
+
+void Book::Import(std::string_view text)
+{
+    std::string policy = "btx-commercial-1\n";
+    std::vector<Statement> evidence;
+    bool header = false;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t end = text.find('\n', pos);
+        const std::string_view line = text.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos);
+        pos = end == std::string_view::npos ? text.size() : end + 1;
+        if (!header) {
+            if (line != "btx-commercial-1") throw std::invalid_argument("commercial book file is invalid");
+            header = true;
+            continue;
+        }
+        if (line.rfind("evidence ", 0) != 0) {
+            policy.append(line);
+            policy.push_back('\n');
+            continue;
+        }
+        const auto fields = SplitFields(line);
+        if (fields.size() != 8) throw std::invalid_argument("commercial book file is invalid");
+        const auto service = ParseService(fields[1]);
+        if (!service) throw std::invalid_argument("commercial book file is invalid");
+        Statement statement;
+        statement.service = *service;
+        statement.subject = ParseCommercialId(fields[2]);
+        const auto completed = ParseU64(fields[3]);
+        const auto faulted = ParseU64(fields[4]);
+        const auto cancelled = ParseU64(fields[5]);
+        if (completed > UINT32_MAX || faulted > UINT32_MAX || cancelled > UINT32_MAX) {
+            throw std::invalid_argument("reputation count exceeds 32 bits");
+        }
+        statement.completed = static_cast<std::uint32_t>(completed);
+        statement.faulted = static_cast<std::uint32_t>(faulted);
+        statement.cancelled = static_cast<std::uint32_t>(cancelled);
+        statement.observed_through_ms = ParseU64(fields[6]);
+        statement.signer = ParseCommercialId(fields[7]);
+        evidence.push_back(statement);
+    }
+    if (!header) throw std::invalid_argument("commercial book file is invalid");
+    decltype(State::allowlists) allowlists;
+    decltype(State::bindings) bindings;
+    Price price;
+    try {
+        LoadBook(policy, allowlists, bindings, price);
+    } catch (const std::runtime_error& error) {
+        throw std::invalid_argument(error.what());
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& state = Mutable();
+    const auto previous_allow = state.allowlists;
+    const auto previous_bind = state.bindings;
+    const auto previous_price = state.price;
+    const auto previous_statements = state.statements;
+    state.allowlists = std::move(allowlists);
+    state.bindings = std::move(bindings);
+    state.price = price;
+    for (const Statement& statement : evidence) {
+        state.statements[State::Subject{statement.service, statement.subject}] = statement;
+    }
+    try {
+        SaveIfStored(state.storage, state.allowlists, state.bindings, state.price);
+    } catch (...) {
+        state.allowlists = previous_allow;
+        state.bindings = previous_bind;
+        state.price = previous_price;
+        state.statements = previous_statements;
+        throw;
+    }
+}
+
 Id ParseId(std::string_view hex)
 {
     if (hex.size() != 64) {
