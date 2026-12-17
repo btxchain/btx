@@ -1,0 +1,69 @@
+// Copyright (c) 2026 The BTX developers. MIT software license.
+#ifndef BITCOIN_COMPUTENET_MAILBOX_H
+#define BITCOIN_COMPUTENET_MAILBOX_H
+#include <computenet/ledger.h>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+namespace computenet {
+// Evidence-only slice of usage receipts. It does not accept usage or create debt.
+struct ReceiptHistoryPage {
+    std::vector<Envelope> records;
+    Id cursor{};
+    Id next_cursor{};
+    bool complete{false};
+};
+// The requester mailbox stores authenticated evidence only. It has no capacity,
+// mandate, execution, debt, wallet or settlement transition. Incoming records
+// must be signed by a provider and addressed to this exact local identity;
+// outgoing records must be locally signed owner/requester messages.
+// Connection ChannelHello proofs are ephemeral and forbidden in both directions.
+//
+// history_request (kind 19) and history_page (kind 20) are private receipt-history
+// evidence carried on the encrypted peer route. The cursor is the record id of the
+// last covered usage receipt, or 32 zero bytes to start at receipt_sequence 1.
+// A page starts strictly after that cursor, holds at most eight receipts, and never
+// accepts usage, creates an obligation, or authorizes a wallet transaction.
+class Mailbox final {
+public:
+    Mailbox(std::shared_ptr<CryptoContext> crypto, Id genesis, Id local_identity,
+            std::string absolute_journal_path);
+    ~Mailbox();
+    Mailbox(const Mailbox&) = delete;
+    Mailbox& operator=(const Mailbox&) = delete;
+    ApplyResult Store(const Envelope& envelope, bool outgoing, std::uint64_t now_ms);
+    RecordPage List(bool outgoing, std::size_t limit = 64,
+                    const std::string& cursor = {}) const;
+    // Read a bounded usage chain for this exact lease, attempt and requester.
+    // A zero cursor starts at sequence 1. next_cursor is the last included id
+    // and is excluded from the following page. Holes and overlaps throw.
+    ReceiptHistoryPage ReceiptHistory(const Id& lease_id, const Id& attempt_id,
+                                      const Id& requester, const Id& cursor,
+                                      std::size_t page_limit) const;
+    std::optional<Envelope> Get(const Id& record_id) const;
+    std::uint64_t NextSequence() const;
+    static constexpr std::size_t MAX_RECORDS{8192};
+    static constexpr std::uint64_t MAX_JOURNAL_BYTES{128ULL * 1024 * 1024};
+private:
+    struct State;
+    std::shared_ptr<CryptoContext> m_crypto;
+    Id m_genesis{}, m_local_identity{};
+    std::string m_path;
+    std::unique_ptr<State> m_state;
+    mutable std::mutex m_mutex;
+    int m_fd{-1}, m_directory_fd{-1};
+    std::uint64_t m_size{0}, m_sequence{0};
+    Id m_hash{};
+    bool m_fenced{false};
+    void Check() const;
+    void OpenAndReplay();
+    void Append(std::span<const std::uint8_t> payload);
+    ApplyResult StoreTo(State& state, const Envelope& envelope, bool outgoing,
+                        std::uint64_t now_ms, bool replay);
+    void ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const;
+    friend struct HistoryWalk;
+};
+} // namespace computenet
+#endif

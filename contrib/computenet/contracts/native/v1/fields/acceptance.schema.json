@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:fields:acceptance",
+  "title": "Native ComputeNet acceptance decoded fields",
+  "type": "object",
+  "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
+  "properties": {
+    "accepted_active_ms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "accepted_charge_atoms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "lease_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "receipt_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  },
+  "required": [
+    "accepted_active_ms",
+    "accepted_charge_atoms",
+    "attempt_id",
+    "lease_id",
+    "receipt_id"
+  ],
+  "additionalProperties": false
+}

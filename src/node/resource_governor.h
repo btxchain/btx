@@ -42,6 +42,7 @@ enum class GovernorJob {
     QUALIFICATION,
     CACHE_GC,
     SEARCH_MAINTENANCE,
+    HOSTED_COMPUTE,
 };
 
 enum class ThermalState { UNKNOWN = 0, NORMAL, WARM, HOT, CRITICAL };

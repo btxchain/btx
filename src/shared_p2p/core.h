@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,8 +20,18 @@
 #endif
 
 namespace btx::p2p {
-enum class Service : unsigned char { SwapNet=1, ModelNet=2 };
-inline const char* Name(Service s) { return s==Service::SwapNet?"swapnet":"modelnet"; }
+enum class Service : unsigned char { SwapNet=1, ModelNet=2, ComputeNet=3 };
+inline bool KnownService(Service s) {
+    return s==Service::SwapNet || s==Service::ModelNet || s==Service::ComputeNet;
+}
+inline const char* Name(Service s) {
+    switch(s) {
+    case Service::SwapNet: return "swapnet";
+    case Service::ModelNet: return "modelnet";
+    case Service::ComputeNet: return "computenet";
+    }
+    return "unknown";
+}
 inline std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -59,6 +70,11 @@ class Core {
     std::uint64_t next_{0};
     bool running_{false};
     bool storage_failed_{false};
+    // Compute failures fence only this optional service. Existing service files,
+    // byte budgets and startup semantics retain their original encodings.
+    bool compute_enabled_{false};
+    bool compute_storage_failed_{false};
+    std::map<std::string,Bucket> compute_peer_buckets_;
     struct Route {std::string hop;std::int64_t expires;};
     std::map<Service,std::map<std::string,std::vector<Route>>> routes_;
     static void Put32(std::ostream& s,std::uint32_t n) {
@@ -106,7 +122,7 @@ class Core {
         auto n=Get32(file);if(n>2048)throw std::runtime_error("catalog count limit");
         std::map<std::string,Record> loaded;
         while(n--) {
-            auto key=GetString(file,512),seq=GetString(file,20),exp=GetString(file,20),payload=GetString(file,24576);
+            auto key=GetString(file,512),seq=GetString(file,20),exp=GetString(file,20),payload=GetString(file,service==Service::ComputeNet?32768:24576);
             if(seq.empty()||exp.empty()||seq.find_first_not_of("0123456789")!=std::string::npos||exp.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("invalid catalog integer");
             Record r{key,payload,std::stoull(seq),std::stoll(exp)};
             if(!loaded.emplace(key,std::move(r)).second)throw std::runtime_error("duplicate catalog key");
@@ -134,50 +150,76 @@ public:
         buckets_[Service::ModelNet]={32*1024*1024,32*1024*1024,16*1024*1024,now};
         running_=true;
     }
+    bool EnableComputeNet() {
+        std::lock_guard<std::mutex> l(mutex_);
+        if(!running_ || compute_storage_failed_)return false;
+        if(compute_enabled_)return true;
+        try {if(!directory_.empty())LoadLocked(Service::ComputeNet);}
+        catch(...) {compute_storage_failed_=true;return false;}
+        const auto now=NowMs();
+        buckets_[Service::ComputeNet]={512*1024,512*1024,128*1024,now};
+        compute_enabled_=true;return true;
+    }
+    void DisableComputeNet() {
+        std::lock_guard<std::mutex> l(mutex_);compute_enabled_=false;
+        for(auto i=sessions_.begin();i!=sessions_.end();) {
+            if(i->second.service==Service::ComputeNet)i=sessions_.erase(i);else ++i;
+        }
+        compute_peer_buckets_.clear();
+    }
+    bool ComputeNetAvailable()const {std::lock_guard<std::mutex> l(mutex_);return running_&&compute_enabled_&&!compute_storage_failed_;}
     bool Running()const {std::lock_guard<std::mutex> l(mutex_);return running_;}
     std::string Network()const {std::lock_guard<std::mutex> l(mutex_);return network_;}
     std::string Admit(Service service,const std::string& identity,const std::string& netgroup,const std::string& assurance,std::int64_t now=NowMs()) {
         std::lock_guard<std::mutex> l(mutex_);
         auto& m=metrics_[service];
-        for(auto i=sessions_.begin();i!=sessions_.end();) {if(i->second.service==Service::ModelNet && now-i->second.touched_ms>180000)i=sessions_.erase(i);else ++i;}
+        // ComputeNet sessions are bound to a live native connection and its
+        // fresh challenge proof. PeerClosed/Stop removes them. Expiring only
+        // the shared-core half would leave a connected transport with a stale
+        // session ID that could never receive the proof needed to reconnect.
+        for(auto i=sessions_.begin();i!=sessions_.end();) {if(i->second.service==Service::ModelNet && now-i->second.touched_ms>180000){i=sessions_.erase(i);}else ++i;}
         std::size_t count=0,group_count=0;
         for(const auto& [id,s]:sessions_)if(s.service==service){++count;if(s.netgroup==netgroup)++group_count;}
-        if(!running_||identity.empty()||identity.size()>256||netgroup.size()>256||count>=128||group_count>=32||
+        if(!running_||!KnownService(service)||(service==Service::ComputeNet&&(!compute_enabled_||compute_storage_failed_))||identity.empty()||identity.size()>256||netgroup.size()>256||count>=128||group_count>=32||
            (service==Service::ModelNet&&assurance!="PQ1/TLS1.3/MLKEM768/MLDSA44")||
-           (service==Service::SwapNet&&assurance!="BTX_VERSION_HANDSHAKE")) {++m.rejected;return {};}
+           (service==Service::SwapNet&&assurance!="BTX_VERSION_HANDSHAKE")||
+           (service==Service::ComputeNet&&assurance!="CRYPTOCORE_PRIVATE/MLDSA87/MLKEM1024")) {++m.rejected;return {};}
         std::string id=std::string(Name(service))+":"+std::to_string(++next_);
-        sessions_.emplace(id,Session{service,identity,netgroup,assurance,now});++m.admitted;return id;
+        sessions_.emplace(id,Session{service,identity,netgroup,assurance,now});
+        if(service==Service::ComputeNet)compute_peer_buckets_[id]={65536,65536,16384,now};
+        ++m.admitted;return id;
     }
     bool Charge(Service service,const std::string& id,std::uint64_t bytes,bool outbound,std::int64_t now=NowMs()) {
         std::lock_guard<std::mutex> l(mutex_);auto& m=metrics_[service];auto i=sessions_.find(id);
-        if(!running_||i==sessions_.end()||i->second.service!=service||bytes>32*1024*1024||!buckets_[service].Charge(bytes,now)) {++m.rejected;return false;}
+        if(!running_||!KnownService(service)||i==sessions_.end()||i->second.service!=service||bytes>32*1024*1024||
+           (service==Service::ComputeNet&&(!compute_enabled_||compute_storage_failed_||bytes>65536||!compute_peer_buckets_[id].Charge(bytes,now)))||!buckets_[service].Charge(bytes,now)) {++m.rejected;return false;}
         i->second.touched_ms=std::max(i->second.touched_ms,now);
         if(outbound){m.egress_bytes+=bytes;i->second.egress+=bytes;}else{m.ingress_bytes+=bytes;i->second.ingress+=bytes;}
         return true;
     }
     void Close(Service service,const std::string& id) {
-        std::lock_guard<std::mutex> l(mutex_);auto i=sessions_.find(id);if(i!=sessions_.end()&&i->second.service==service)sessions_.erase(i);
+        std::lock_guard<std::mutex> l(mutex_);auto i=sessions_.find(id);if(i!=sessions_.end()&&i->second.service==service){compute_peer_buckets_.erase(id);sessions_.erase(i);}
     }
     bool PublishVerified(Service service,Record record,std::int64_t now_epoch) {
         std::lock_guard<std::mutex> l(mutex_);
-        if(!running_||storage_failed_||record.key.empty()||record.key.size()>512||record.payload.size()>24576||record.sequence==0||record.expires<=now_epoch||record.expires>now_epoch+86400)return false;
+        if(!running_||!KnownService(service)||(service==Service::ComputeNet?(!compute_enabled_||compute_storage_failed_):storage_failed_)||record.key.empty()||record.key.size()>512||record.payload.size()>(service==Service::ComputeNet?32768:24576)||record.sequence==0||record.expires<=now_epoch||record.expires>now_epoch+86400)return false;
         auto next=records_[service];
-        for(auto i=next.begin();i!=next.end();) {if(i->second.expires<=now_epoch)i=next.erase(i);else ++i;}
+        for(auto i=next.begin();i!=next.end();) {if(service!=Service::ComputeNet&&i->second.expires<=now_epoch)i=next.erase(i);else ++i;}
         auto old=next.find(record.key);
         if(old!=next.end()) {
             if(record.sequence<old->second.sequence)return false;
             if(record.sequence==old->second.sequence)return record.payload==old->second.payload;
         } else if(next.size()>=2048)return false;
-        next[record.key]=std::move(record);try{SaveLocked(service,next);}catch(...){storage_failed_=true;throw;}records_[service]=std::move(next);return true;
+        next[record.key]=std::move(record);try{SaveLocked(service,next);}catch(...){if(service==Service::ComputeNet)compute_storage_failed_=true;else storage_failed_=true;throw;}records_[service]=std::move(next);return true;
     }
     std::vector<Record> Page(Service service,const std::string& after,std::size_t limit,std::int64_t now_epoch)const {
-        std::lock_guard<std::mutex> l(mutex_);std::vector<Record> out;if(limit>64)return out;
+        std::lock_guard<std::mutex> l(mutex_);std::vector<Record> out;if(!KnownService(service)||limit>64||(service==Service::ComputeNet&&!compute_enabled_))return out;
         auto m=records_.find(service);if(m==records_.end())return out;
         for(auto i=m->second.upper_bound(after);i!=m->second.end()&&out.size()<limit;++i)if(i->second.expires>now_epoch)out.push_back(i->second);return out;
     }
     bool LearnRoute(Service service,const std::string& identity,const std::string& hop,std::int64_t expires,std::int64_t now_epoch) {
         std::lock_guard<std::mutex> l(mutex_);
-        if(!running_||identity.empty()||identity.size()>512||hop.empty()||hop.size()>300||expires<=now_epoch||expires>now_epoch+3600)return false;
+        if(!running_||!KnownService(service)||(service==Service::ComputeNet&&!compute_enabled_)||identity.empty()||identity.size()>512||hop.empty()||hop.size()>300||expires<=now_epoch||expires>now_epoch+3600)return false;
         auto& table=routes_[service];
         if(!table.count(identity)&&table.size()>=8192)return false;
         auto& hops=table[identity];hops.erase(std::remove_if(hops.begin(),hops.end(),[&](const Route& r){return r.expires<=now_epoch;}),hops.end());

@@ -152,6 +152,9 @@
 
 #include <boost/signals2/signal.hpp>
 #include <swapnet/node.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 #include <swapnet/wallet_bridge.h>
 
 #ifdef ENABLE_ZMQ
@@ -364,6 +367,9 @@ void Interrupt(NodeContext& node)
 
 void Shutdown(NodeContext& node)
 {
+#ifdef BTX_WITH_COMPUTENET
+    computenet::StopNode();
+#endif
     // SWAPNET-STOP-BEFORE-WALLET
     swapnet::StopNode();
 
@@ -618,6 +624,9 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 {
     // SWAPNET-ARGUMENTS
     swapnet::SetupArgs(argsman);
+#ifdef BTX_WITH_COMPUTENET
+    computenet::SetupArgs(argsman);
+#endif
 
     SetupHelpOptions(argsman);
     argsman.AddArg("-help-debug", "Print help message with debugging options and exit", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // server-only for now
@@ -4672,6 +4681,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         return InitError(Untranslated(strprintf("SwapNet could not start (%s). No funds were authorized by startup. "
             "See debug.log, or start with -swapnet=0 to run the node without SwapNet (existing swaps then have no recovery worker).", swapnet_error)));
     }
+#ifdef BTX_WITH_COMPUTENET
+    // Optional ComputeNet failure fences only ComputeNet, never monetary startup.
+    computenet::StartNode(node);
+#endif
     SetRPCWarmupFinished();
 
     // Notify only once RPC is out of warmup and no startup step can still fail.

@@ -96,6 +96,9 @@
 #include <typeinfo>
 #include <utility>
 #include <swapnet/node.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 
 using namespace util::hex_literals;
 
@@ -8348,6 +8351,9 @@ void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     // SWAPNET-DISCONNECT
     swapnet::PeerClosed(node.GetId());
+#ifdef BTX_WITH_COMPUTENET
+    computenet::PeerClosed(node.GetId());
+#endif
 
     if (const auto chunk_hash{DropInboundBlockChunks(node.GetId())}) {
         LogDebug(BCLog::NET,
@@ -18197,6 +18203,16 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                                      const std::chrono::microseconds time_received,
                                      const std::atomic<bool>& interruptMsgProc)
 {
+#ifdef BTX_WITH_COMPUTENET
+    if (computenet::KnownCommand(msg_type)) {
+        if (pfrom.fSuccessfullyConnected && vRecv.size() <= 65536) {
+            computenet::PeerReady(pfrom.GetId(), pfrom.addr.ToStringAddr());
+            const auto* data = reinterpret_cast<const std::uint8_t*>(vRecv.data());
+            computenet::Receive(pfrom.GetId(), msg_type, std::vector<std::uint8_t>(data, data + vRecv.size()));
+        }
+        return;
+    }
+#endif
     // SWAPNET-RECEIVE
     if (swapnet::Transport::KnownCommand(msg_type)) {
         if (pfrom.fSuccessfullyConnected && vRecv.size() <= swapnet::Transport::MAX_FRAME) {
@@ -24393,6 +24409,18 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             m_connman.PushMessage(pto, std::move(msg));
         }
     }
+
+#ifdef BTX_WITH_COMPUTENET
+    if (pto->fSuccessfullyConnected) {
+        computenet::PeerReady(pto->GetId(), pto->addr.ToStringAddr());
+        for (auto& frame : computenet::Drain(pto->GetId())) {
+            CSerializedNetMsg message;
+            message.m_type = frame.command;
+            message.data.assign(frame.payload.begin(), frame.payload.end());
+            m_connman.PushMessage(pto, std::move(message));
+        }
+    }
+#endif
 
     // Note: MaybeRotateEpoch() is called from the scheduler every MONITOR_INTERVAL;
     // no need to call it here on every SendMessages() invocation.

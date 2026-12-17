@@ -44,6 +44,30 @@ struct RPCConversion
  */
 static const CRPCConvertParam vRPCConvertParams[] =
 {
+    // ComputeNet strict object conversion; old PWC and ModelNet names retain their definitions.
+    {"getcomputenetstatus", 0, "request"},
+    {"getcomputenetcapabilities", 0, "request"},
+    {"listcomputenetoffers", 0, "request"},
+    {"getcomputenetoffer", 0, "request"},
+    {"quotecomputenetlease", 0, "request"},
+    {"setcomputenetpolicy", 0, "request"},
+    {"getcomputenetpolicy", 0, "request"},
+    {"reservecomputenetlease", 0, "request"},
+    {"getcomputenetlease", 0, "request"},
+    {"startcomputenetjob", 0, "request"},
+    {"cancelcomputenetjob", 0, "request"},
+    {"getcomputenetjob", 0, "request"},
+    {"listcomputenetreceipts", 0, "request"},
+    {"verifycomputenetreceipt", 0, "request"},
+    {"getcomputenetsettlementstatus", 0, "request"},
+    {"importcomputenetrecord", 0, "request"},
+    {"publishcomputenetoffer", 0, "request"},
+    {"sendcomputenetrecord", 0, "request"},
+    {"listcomputenetmessages", 0, "request"},
+    {"pausecomputenetlease", 0, "request"},
+    {"resumecomputenetlease", 0, "request"},
+    {"checkpointcomputenetledger", 0, "request"},
+    {"paycomputenetobligation", 0, "request"},
     // SWAPNET-CLI-CONVERSION
     {"getswapnetworkinfo", 0, "request"},
     {"listswapassets", 0, "request"},

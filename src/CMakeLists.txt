@@ -555,6 +555,10 @@ target_link_libraries(bitcoin_clientversion
 add_dependencies(bitcoin_clientversion generate_build_info)
 
 option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ON)
+option(WITH_COMPUTENET "Build CryptoCore-backed ComputeNet (runtime discovery and hosting remain opt-in)" ON)
+if(WITH_COMPUTENET AND NOT BTX_WITH_CRYPTOCORE)
+  message(FATAL_ERROR "WITH_COMPUTENET requires BTX_WITH_CRYPTOCORE=ON; set both OFF for a legacy optional-services build")
+endif()
 if(BTX_WITH_CRYPTOCORE)
   add_subdirectory(cryptocore)
 endif()
@@ -2120,6 +2124,13 @@ if(WITH_MODELNET)
   target_sources(bitcoin_node PRIVATE rpc/modelnet.cpp)
   target_link_libraries(bitcoin_node PRIVATE bitcoin_modelnet)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WITH_MODELNET=1)
+endif()
+
+if(WITH_COMPUTENET)
+  add_subdirectory(computenet)
+  target_sources(bitcoin_node PRIVATE computenet/node.cpp rpc/computenet.cpp)
+  target_link_libraries(bitcoin_node PRIVATE btx_computenet)
+  target_compile_definitions(bitcoin_node PUBLIC BTX_WITH_COMPUTENET=1)
 endif()
 
 

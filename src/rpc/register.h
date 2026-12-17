@@ -17,6 +17,9 @@ void RegisterMempoolRPCCommands(CRPCTable&);
 void RegisterMiningRPCCommands(CRPCTable &tableRPC);
 void RegisterMatMulTrustedRPCCommands(CRPCTable&);
 void RegisterComputeRPCCommands(CRPCTable&);
+#ifdef BTX_WITH_COMPUTENET
+void RegisterComputeNetRPCCommands(CRPCTable&);
+#endif
 void RegisterNodeRPCCommands(CRPCTable&);
 void RegisterCustodyRPCCommands(CRPCTable&);
 void RegisterResourceGovernorRPCCommands(CRPCTable&);
@@ -40,6 +43,9 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
     RegisterMiningRPCCommands(t);
     RegisterMatMulTrustedRPCCommands(t);
     RegisterComputeRPCCommands(t);
+#ifdef BTX_WITH_COMPUTENET
+    RegisterComputeNetRPCCommands(t);
+#endif
     RegisterNodeRPCCommands(t);
     RegisterCustodyRPCCommands(t);
     RegisterResourceGovernorRPCCommands(t);

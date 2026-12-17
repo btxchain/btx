@@ -1,0 +1,24 @@
+proposed_schema,native_surface,implementation_scope,remaining_boundary
+provider_offer.schema.json,Kind1 offer,Canonical public native record,Public self-assertion does not prove hardware or confidential execution
+resource_profile.schema.json,Policy plus Offer and Capability,Fixed installed public CPU profile,General container GPU and model profiles unqualified
+capability.schema.json,Kind16 capability,Bounded signed public capability,Unsupported private and GPU claims refused
+provider_policy.schema.json,Local Policy and owner RPC,Durable explicit local owner policy,Not a peer-supplied authority record
+quote_request.schema.json,Kind17 quote_request,Authenticated encrypted requester control,Requires current enrolled connection proof
+quote.schema.json,Kind2 quote,Immutable exact native terms with request_id,Local provider RPC uses zero request_id only
+spend_mandate.schema.json,Kind3 mandate,Exact pinned owner authority and revocation epoch,No wallet transaction created
+lease_reservation.schema.json,Kind4 reservation,Durable idempotent capacity hold,Hold is not running or paid
+lease_ack.schema.json,Kind5 lease_ack,Trusted provider acknowledgement,Exact retry replays existing evidence
+artifact_binding.schema.json,ModelArtifactBinding and fixed worker digest,Independent optional ModelNet verifier plus installed binary pin,Model verification grants no model runtime or upload authority
+job.schema.json,Kind6 job,Public fixed CPU arguments and signed artifact/input binding,Arbitrary program image model and secret input refused
+ready_receipt.schema.json,Kind7 ready plus Kind8 start,Actual preparation followed by separate requester start authorization,Readiness alone bills zero
+usage_receipt.schema.json,Kind9 usage,Chained cumulative signed active meter,One-hour physical accuracy campaign separate
+fault_receipt.schema.json,Kind12 fault,Trusted interruption evidence and billing cutoff,Fault assertion alone cannot release live process capacity
+stop_receipt.schema.json,Kind13 stop plus trusted local observation,Exact final meter and physical stop or distinct NO_START evidence,No fabricated reap on a never-created worker
+job_result.schema.json,Kind14 result,Exactly32 public output bytes and CryptoCore digest binding,Signature and digest do not independently prove correct computation
+acceptance_receipt.schema.json,Kind10 acceptance,Exact requester accepted cumulative receipt,Receiving mailbox evidence never auto-accepts it
+payment_obligation.schema.json,Ledger Obligation,Durable exact ACCRUED_UNSETTLED liability,Internal accounting is not native payment
+payment_status.schema.json,getcomputenetsettlementstatus,Explicit PAYMENT_UNQUALIFIED and false paid/withdrawable,Funded payout and chain confirmation remain unimplemented/unqualified
+health.schema.json,getcomputenetstatus and capabilities,Separate crypto hosting discovery recovery settlement and worker facts,Local sandbox self-check is not enterprise confidential qualification
+event.schema.json,Worker Event plus signed records and polling RPC,Finite native evidence chain and bounded receipt/mailbox pages,No REST gateway or WebSocket stream deployed
+error.schema.json,Native ErrorCode catalog,26 current symbolic error classes with explicit reconciliation,Subsystem boundary errors may also occur
+seicurity_adapter_allocation.schema.json,External application-only example,Cumulative accepted minor-unit allocation illustration,No mandatory fee or proprietary Seicurity business logic in native BTX
