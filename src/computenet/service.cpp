@@ -164,10 +164,26 @@ Envelope Service::Publish() {
     Require(policy.capacity_slots <= worker::HostCpuCount(), ErrorCode::ResourceExhausted, "advertised slots exceed measured host CPUs");
     const auto health = m_ledger.Health();
     const auto occupied = health.held_slots + health.active_slots + health.paused_slots + health.draining_slots;
-    return Sign(Kind::Offer, {}, {{"asset", "BTX"}, {"capacity_slots", std::to_string(policy.capacity_slots > occupied ? policy.capacity_slots - occupied : 0)},
+    const auto price = btx::commercial::Book::Instance().GetPrice();
+    if (price.set && price.unit_code != "BTX") {
+        const auto list = btx::commercial::Book::Instance().Allowlist(btx::p2p::Service::SwapNet);
+        Require(!btx::commercial::Zero(price.swapnet_operator) && std::find(list.begin(), list.end(), price.swapnet_operator) != list.end(),
+                ErrorCode::SpendNotAuthorized, "non-BTX unit requires an allowlisted SwapNet operator");
+    }
+    const auto offer = Sign(Kind::Offer, {}, {{"asset", "BTX"}, {"capacity_slots", std::to_string(policy.capacity_slots > occupied ? policy.capacity_slots - occupied : 0)},
         {"egress_policy", "DENY"}, {"isolation_profile", worker::ISOLATION_PROFILE}, {"max_active_ms", std::to_string(policy.max_active_ms)},
         {"policy_digest", Hex(policy.digest)}, {"price_atoms_per_hour", std::to_string(policy.price_atoms_per_hour)}, {"profile_id", policy.profile},
         {"region", policy.region}, {"runtime_profile", policy.runtime}}, policy.max_offer_ttl_ms);
+    if (!price.set) return offer;
+    // Kind 21 is a private record and rejects a zero recipient. Address the
+    // terms to the provider identity, which is the local sender.
+    Sign(Kind::CommercialTerms, m_config.ledger.provider_identity, {{"native_asset", "BTX"},
+        {"native_price_atoms_per_hour", std::to_string(price.native_price_atoms_per_hour)},
+        {"offer_id", Hex(m_crypto->RecordId(offer))}, {"operator_name", price.operator_name},
+        {"price_per_hour", std::to_string(price.price_per_hour)}, {"quote_id", Hex(Id{})},
+        {"swapnet_operator_id", Hex(price.swapnet_operator)}, {"unit_account_id", Hex(price.unit_account)},
+        {"unit_code", price.unit_code}}, policy.max_offer_ttl_ms);
+    return offer;
 }
 Envelope Service::Quote(const UniValue& request, const Id& request_id) {
     StrictObject(request, {"offer_id", "requester_identity", "max_active_ms", "slots", "max_atoms", "artifact_digest", "input_digest"});

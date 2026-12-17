@@ -2,6 +2,7 @@
   "native_asset": "BTX",
   "native_price_atoms_per_hour": "3600000",
   "offer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "operator_name": "LOCAL",
   "price_per_hour": "3600000",
   "quote_id": "0000000000000000000000000000000000000000000000000000000000000000",
   "swapnet_operator_id": "0000000000000000000000000000000000000000000000000000000000000000",

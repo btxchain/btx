@@ -151,6 +151,7 @@
 #endif
 
 #include <boost/signals2/signal.hpp>
+#include <commercial/book.h>
 #include <swapnet/node.h>
 #ifdef BTX_WITH_COMPUTENET
 #include <computenet/node.h>
@@ -4675,6 +4676,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 #ifdef SWAPNET_WITH_WALLET
     swapnet::InstallWalletBridge();
 #endif
+    try {
+        btx::commercial::Book::Instance().SetStorage(node.args->GetDataDirNet() / "commercial" / "book.txt");
+    } catch (const std::exception& error) {
+        LogPrintf("Commercial book is unavailable (%s); monetary startup continues\n", error.what());
+    } catch (...) {
+        LogPrintf("Commercial book is unavailable; monetary startup continues\n");
+    }
     // SwapNet starts unless -swapnet=0. A start that fails stops the node with
     // an init error that names the reason and -swapnet=0. Startup authorizes no spend.
     if (std::string swapnet_error; !swapnet::StartNode(node, swapnet_error)) {

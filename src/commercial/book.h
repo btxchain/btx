@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -33,15 +34,40 @@ struct Statement {
     std::uint64_t observed_through_ms{0};
 };
 
-// Process-local professional book. An empty allowlist admits every already
-// authenticated identity. Counters come only from Observe. A stored statement
-// is evidence and never adds to those counters. Restart clears this book.
+// Professional book. An empty allowlist admits every already authenticated
+// identity. Counters come only from Observe and NoteLease. A stored statement
+// is evidence and is never added to those counters. Allowlists, operator-name
+// bindings, and the commercial price persist when SetStorage is set. Reputation
+// counters do not persist; ComputeNet rebuilds them from its journal.
+struct Price {
+    std::string unit_code{"BTX"};
+    Id unit_account{};
+    Id swapnet_operator{};
+    std::string operator_name{"LOCAL"};
+    std::uint64_t price_per_hour{0};
+    std::uint64_t native_price_atoms_per_hour{0};
+    bool set{false};
+};
+
 class Book {
 public:
     static Book& Instance();
+    // Load allowlists, bindings, and price from this file. Missing file starts
+    // empty. Later mutations replace the file. Unsafe paths throw std::runtime_error.
+    void SetStorage(const std::filesystem::path& file);
     void SetAllowlist(btx::p2p::Service service, std::vector<Id> identities);
     std::vector<Id> Allowlist(btx::p2p::Service service) const;
     bool Admits(btx::p2p::Service service, const Id& identity) const;
+    // name matches [A-Za-z0-9_.:-]{1,128}. A non-empty allowlist admits that
+    // name only when it is bound to a listed identity.
+    void BindOperator(const std::string& name, const Id& identity);
+    std::optional<Id> BoundOperator(const std::string& name) const;
+    bool AdmitsName(btx::p2p::Service service, const std::string& name) const;
+    // Non-BTX requires a nonzero swapnet_operator that is already allowlisted
+    // for SwapNet, and price_per_hour may differ from the native atom price.
+    // BTX requires price_per_hour == native_price_atoms_per_hour.
+    void SetPrice(const Price& price);
+    Price GetPrice() const;
     void Observe(btx::p2p::Service service, const Id& identity, Outcome outcome);
     // Counts a lease outcome once for this process. A later call with the same
     // lease id, including a journal replay after restart inside one process, does not add again.

@@ -23,6 +23,7 @@
 
 namespace {
 constexpr std::size_t kMaxIdentities = 256;
+constexpr std::uint64_t kMaxUint64 = std::uint64_t{0} - 1;
 
 void RejectUnknown(const UniValue& request, std::initializer_list<const char*> allowed)
 {
@@ -212,25 +213,135 @@ UniValue ImportReputationStatement(const UniValue& request)
 #endif
 }
 
+std::string RequiredString(const UniValue& request, const char* key)
+{
+    const std::string missing = std::string("missing ") + key;
+    const UniValue& value = Required(request, key, missing.c_str());
+    if (!value.isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(key) + " must be a string");
+    return value.get_str();
+}
+
+btx::commercial::Id RequiredId(const UniValue& request, const char* key)
+{
+    try {
+        return btx::commercial::ParseId(RequiredString(request, key));
+    } catch (const std::invalid_argument& error) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+    }
+}
+
+std::uint64_t CanonicalUint64(const std::string& text, const char* key)
+{
+    const std::string message = std::string(key) + " must be a canonical decimal string that fits in uint64";
+    if (text.empty() || text.size() > 20 || (text.size() > 1 && text[0] == '0')) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, message);
+    }
+    std::uint64_t out = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') throw JSONRPCError(RPC_INVALID_PARAMETER, message);
+        const auto digit = static_cast<unsigned>(c - '0');
+        if (out > (kMaxUint64 - digit) / 10) throw JSONRPCError(RPC_INVALID_PARAMETER, message);
+        out = out * 10 + digit;
+    }
+    return out;
+}
+
+UniValue PriceResult(const btx::commercial::Price& price, bool include_set)
+{
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("unit_code", price.unit_code);
+    result.pushKV("unit_account_id", btx::commercial::Hex(price.unit_account));
+    result.pushKV("swapnet_operator_id", btx::commercial::Hex(price.swapnet_operator));
+    result.pushKV("operator_name", price.operator_name);
+    result.pushKV("price_per_hour", std::to_string(price.price_per_hour));
+    result.pushKV("native_price_atoms_per_hour", std::to_string(price.native_price_atoms_per_hour));
+    result.pushKV("payment_confirmed", false);
+    result.pushKV("automatic_spend_atoms", "0");
+    if (include_set) result.pushKV("set", price.set);
+    return result;
+}
+
+UniValue SetCommercialPrice(const UniValue& request)
+{
+    RejectUnknown(request, {"unit_code", "unit_account_id", "swapnet_operator_id", "operator_name", "price_per_hour", "native_price_atoms_per_hour"});
+    btx::commercial::Price price;
+    price.unit_code = RequiredString(request, "unit_code");
+    price.unit_account = RequiredId(request, "unit_account_id");
+    price.swapnet_operator = RequiredId(request, "swapnet_operator_id");
+    price.operator_name = RequiredString(request, "operator_name");
+    price.price_per_hour = CanonicalUint64(RequiredString(request, "price_per_hour"), "price_per_hour");
+    price.native_price_atoms_per_hour = CanonicalUint64(RequiredString(request, "native_price_atoms_per_hour"), "native_price_atoms_per_hour");
+    try {
+        auto& book = btx::commercial::Book::Instance();
+        book.SetPrice(price);
+        return PriceResult(book.GetPrice(), false);
+    } catch (const std::invalid_argument& error) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+    }
+}
+
+UniValue GetCommercialPrice(const UniValue& request)
+{
+    RejectUnknown(request, {});
+    return PriceResult(btx::commercial::Book::Instance().GetPrice(), true);
+}
+
+UniValue BindSwapnetOperator(const UniValue& request)
+{
+    RejectUnknown(request, {"operator_name", "identity"});
+    const std::string name = RequiredString(request, "operator_name");
+    const auto identity = RequiredId(request, "identity");
+    try {
+        btx::commercial::Book::Instance().BindOperator(name, identity);
+    } catch (const std::invalid_argument& error) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+    }
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("operator_name", name);
+    result.pushKV("identity", btx::commercial::Hex(identity));
+    return result;
+}
+
+void RequireCommercialOwner(const std::string& method, const std::string& auth_user)
+{
+#ifdef BTX_WITH_COMPUTENET
+    (void)method;
+    if (!computenet::LocalOwner(auth_user)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "SPEND_NOT_AUTHORIZED: owner RPC identity is not authorized by local configuration");
+    }
+#else
+    (void)auth_user;
+    throw JSONRPCError(RPC_MISC_ERROR, "COMPUTENET_UNAVAILABLE: " + method + " requires ComputeNet");
+#endif
+}
+
 UniValue Execute(const std::string& name, const UniValue& request, const std::string& auth_user)
 {
     if (!request.isObject()) throw JSONRPCError(RPC_INVALID_PARAMETER, "request must be an object");
     if (name == "setcomputenetallowlist") {
-#ifdef BTX_WITH_COMPUTENET
-        if (!computenet::LocalOwner(auth_user)) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "SPEND_NOT_AUTHORIZED: owner RPC identity is not authorized by local configuration");
-        }
-#else
-        (void)auth_user;
-        throw JSONRPCError(RPC_MISC_ERROR, "COMPUTENET_UNAVAILABLE: setcomputenetallowlist requires ComputeNet");
-#endif
+        RequireCommercialOwner(name, auth_user);
         return SetAllowlist(btx::p2p::Service::ComputeNet, request);
     }
-    if (name == "setmodelnetallowlist") return SetAllowlist(btx::p2p::Service::ModelNet, request);
-    if (name == "setswapnetallowlist") return SetAllowlist(btx::p2p::Service::SwapNet, request);
+    if (name == "setmodelnetallowlist") {
+        RequireCommercialOwner(name, auth_user);
+        return SetAllowlist(btx::p2p::Service::ModelNet, request);
+    }
+    if (name == "setswapnetallowlist") {
+        RequireCommercialOwner(name, auth_user);
+        return SetAllowlist(btx::p2p::Service::SwapNet, request);
+    }
+    if (name == "setcommercialprice") {
+        RequireCommercialOwner(name, auth_user);
+        return SetCommercialPrice(request);
+    }
+    if (name == "bindswapnetoperator") {
+        RequireCommercialOwner(name, auth_user);
+        return BindSwapnetOperator(request);
+    }
     if (name == "getcomputenetallowlist") return GetAllowlist(btx::p2p::Service::ComputeNet, request);
     if (name == "getmodelnetallowlist") return GetAllowlist(btx::p2p::Service::ModelNet, request);
     if (name == "getswapnetallowlist") return GetAllowlist(btx::p2p::Service::SwapNet, request);
+    if (name == "getcommercialprice") return GetCommercialPrice(request);
     if (name == "getnetworkreputation") return GetReputation(request);
     if (name == "importcommercialterms") return ImportCommercialTerms(request);
     if (name == "importreputationstatement") return ImportReputationStatement(request);
@@ -251,14 +362,17 @@ RPCHelpMan CommercialRPC(const std::string& name, const std::string& description
 }
 #define COMMERCIAL_RPC(name, description, required) RPCHelpMan name() { return CommercialRPC(#name, description, required); }
 COMMERCIAL_RPC(setcomputenetallowlist, "Local configured owner: replace the ComputeNet allowlist. An empty list is open.", true)
-COMMERCIAL_RPC(setmodelnetallowlist, "Replace the local ModelNet allowlist. An empty list is open.", true)
-COMMERCIAL_RPC(setswapnetallowlist, "Replace the local SwapNet allowlist. An empty list is open.", true)
+COMMERCIAL_RPC(setmodelnetallowlist, "Local configured owner: replace the local ModelNet allowlist. An empty list is open.", true)
+COMMERCIAL_RPC(setswapnetallowlist, "Local configured owner: replace the local SwapNet allowlist. An empty list is open.", true)
 COMMERCIAL_RPC(getcomputenetallowlist, "Return the local ComputeNet allowlist.", false)
 COMMERCIAL_RPC(getmodelnetallowlist, "Return the local ModelNet allowlist.", false)
 COMMERCIAL_RPC(getswapnetallowlist, "Return the local SwapNet allowlist.", false)
 COMMERCIAL_RPC(getnetworkreputation, "Return local Observe counters. A stored statement is separate evidence and is not added to those counters.", true)
 COMMERCIAL_RPC(importcommercialterms, "Decode a commercial_terms envelope. A non-BTX unit requires an allowlisted SwapNet operator.", true)
 COMMERCIAL_RPC(importreputationstatement, "Decode a reputation_statement envelope and store it as evidence.", true)
+COMMERCIAL_RPC(setcommercialprice, "Local configured owner: store the commercial price. Prices are canonical decimal strings.", true)
+COMMERCIAL_RPC(getcommercialprice, "Return the stored commercial price.", false)
+COMMERCIAL_RPC(bindswapnetoperator, "Local configured owner: bind a SwapNet operator name to an identity.", true)
 #undef COMMERCIAL_RPC
 } // namespace
 
@@ -274,6 +388,9 @@ void RegisterCommercialRPCCommands(CRPCTable& table)
         {"commercial", &getnetworkreputation},
         {"commercial", &importcommercialterms},
         {"commercial", &importreputationstatement},
+        {"commercial", &setcommercialprice},
+        {"commercial", &getcommercialprice},
+        {"commercial", &bindswapnetoperator},
     };
     for (const auto& command : commands) table.appendCommand(command.name, &command);
 }

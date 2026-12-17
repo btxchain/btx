@@ -51,7 +51,10 @@ void SetupArgs(ArgsManager& args) {
 void StartNode(node::NodeContext& node) noexcept {
     try {
         const auto& args = *node.args;
-        { std::lock_guard lock(g_mutex); g_requested = args.GetBoolArg("-computenet", false); if (!g_requested) return; }
+        std::set<std::string> owners; for (const auto& owner : args.GetArgs("-computenetowner")) {
+            if (owner.empty() || owner.size() > 128) throw Error(ErrorCode::InvalidArgument, "invalid ComputeNet RPC owner"); owners.insert(owner);
+        }
+        { std::lock_guard lock(g_mutex); g_owners = std::move(owners); g_requested = args.GetBoolArg("-computenet", false); if (!g_requested) return; }
         const auto genesis = ParseId(Params().GenesisBlock().GetHash().GetHex());
         auto identity = LoadLocalIdentity(args.GetArg("-computenetmanifest", ""), genesis, args.GetChainType() == ChainType::REGTEST);
         const auto directory = args.GetDataDirNet() / "computenet";
@@ -75,16 +78,13 @@ void StartNode(node::NodeContext& node) noexcept {
             if (auto wire = weak_transport.lock()) return wire->QueueToPeer(peer, envelope);
             return false;
         });
-        std::set<std::string> owners; for (const auto& owner : args.GetArgs("-computenetowner")) {
-            if (owner.empty() || owner.size() > 128) throw Error(ErrorCode::InvalidArgument, "invalid ComputeNet RPC owner"); owners.insert(owner);
-        }
         std::map<std::string, Id> principals;
         for (const auto& entry : args.GetArgs("-computenetprincipal")) {
             const auto colon = entry.find(':');
             if (colon == std::string::npos || colon == 0 || colon > 128) throw Error(ErrorCode::InvalidArgument, "invalid ComputeNet principal mapping");
             if (!principals.emplace(entry.substr(0, colon), ParseId(entry.substr(colon + 1))).second) throw Error(ErrorCode::Conflict, "duplicate ComputeNet principal mapping");
         }
-        { std::lock_guard lock(g_mutex); g_service = std::move(service); g_transport = std::move(transport); g_owners = std::move(owners); g_principals = std::move(principals); g_error.clear(); }
+        { std::lock_guard lock(g_mutex); g_service = std::move(service); g_transport = std::move(transport); g_principals = std::move(principals); g_error.clear(); }
         LogPrintf("ComputeNet: optional control service started; hosting requires local policy; automatic spending remains zero\n");
     } catch (const std::exception& error) {
         std::lock_guard lock(g_mutex); g_error = "COMPUTENET_STARTUP_FAILED";
@@ -98,7 +98,7 @@ void StopNode() noexcept {
 }
 bool LocalOwner(const std::string& user) {
     std::lock_guard lock(g_mutex);
-    return static_cast<bool>(g_service) && g_owners.contains(user);
+    return g_owners.contains(user);
 }
 UniValue ExecuteRPC(const JSONRPCRequest& request, const std::string& method, const UniValue& parameters) {
     std::shared_ptr<Service> service; std::shared_ptr<Transport> transport; Caller caller; std::string error; bool requested;

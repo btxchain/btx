@@ -149,6 +149,8 @@ def schema_property(key: str, kind: str) -> dict:
         return {"const": "BTX" if key != "egress_policy" else "DENY"}
     if key == "unit_code":
         return {"type": "string", "pattern": "^[A-Z0-9]{2,8}$"}
+    if key == "operator_name":
+        return {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"}
     if key == "service_id":
         return {"type": "string", "enum": ["1", "2", "3"]}
     return {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"}
@@ -173,7 +175,7 @@ def sample(key: str, kind: str) -> str:
             "isolation_profile": "linux-exec-sealed-seccomp-cpu-v1", "sandbox_profile": "linux-exec-sealed-seccomp-cpu-v1",
             "region": "UNSPECIFIED", "data_class": "PUBLIC", "reason": "OWNER_CANCEL",
             "fault_code": "RESOURCE_EXHAUSTED", "result_class": "BATCH_CPU", "complete": "true",
-            "receipt_chain": "a" * 128, "unit_code": "BTX", "service_id": "1"}.get(key, "fixture")
+            "receipt_chain": "a" * 128, "unit_code": "BTX", "service_id": "1", "operator_name": "LOCAL"}.get(key, "fixture")
 
 
 def write(path: Path, data: object) -> None:

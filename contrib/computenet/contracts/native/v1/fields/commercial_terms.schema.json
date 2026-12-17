@@ -21,6 +21,12 @@
         "const": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
+    "operator_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
     "price_per_hour": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$",
@@ -51,6 +57,7 @@
     "native_asset",
     "native_price_atoms_per_hour",
     "offer_id",
+    "operator_name",
     "price_per_hour",
     "quote_id",
     "swapnet_operator_id",

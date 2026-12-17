@@ -2,9 +2,19 @@
 #include <commercial/book.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 void Check(bool value, const char* text)
@@ -63,13 +73,133 @@ void AllowlistAndReputation()
     catch (const std::invalid_argument&) { duplicate = true; }
     Check(duplicate, "a duplicate identity is refused");
 }
+std::string ReadFile(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("commercial book file is missing");
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+std::filesystem::path PrivateDirectory()
+{
+#ifndef _WIN32
+    auto sticky_root = [](const char* path) {
+        struct stat st{};
+        if (::lstat(path, &st) != 0) return false;
+        return S_ISDIR(st.st_mode) && st.st_uid == 0 && (st.st_mode & S_ISVTX) != 0;
+    };
+    std::string pattern;
+    if (sticky_root("/tmp")) {
+        pattern = "/tmp/btx-commercial-book-XXXXXX";
+    } else {
+        const std::filesystem::path base = "/home/administrator/private-btx035/cn-tmp";
+        if (std::filesystem::is_symlink(base)) throw std::runtime_error("cn-tmp is a symlink");
+        if (!std::filesystem::exists(base)) {
+            if (::mkdir(base.c_str(), 0700) != 0) throw std::runtime_error("cn-tmp create failed");
+        } else if (!std::filesystem::is_directory(base)) {
+            throw std::runtime_error("cn-tmp is not a directory");
+        }
+        if (::chmod(base.c_str(), 0700) != 0) throw std::runtime_error("cn-tmp mode failed");
+        pattern = (base / "book-XXXXXX").string();
+    }
+    std::vector<char> buf(pattern.begin(), pattern.end());
+    buf.push_back('\0');
+    char* made = ::mkdtemp(buf.data());
+    if (!made) throw std::runtime_error("mkdtemp failed");
+    return made;
+#else
+    throw std::runtime_error("commercial book persistence test requires POSIX");
+#endif
+}
+struct TempTree {
+    std::filesystem::path path;
+    explicit TempTree(std::filesystem::path made) : path(std::move(made)) {}
+    ~TempTree()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+void Persistence()
+{
+    TempTree tree(PrivateDirectory());
+#ifndef _WIN32
+    struct stat dir_st{};
+    Check(::lstat(tree.path.c_str(), &dir_st) == 0 && S_ISDIR(dir_st.st_mode) && (dir_st.st_mode & 0777) == 0700,
+          "persistence directory is mode 0700");
+#endif
+    const auto file = tree.path / "commercial.book";
+    auto& book = btx::commercial::Book::Instance();
+    const auto op = IdFrom(7);
+    const auto account = IdFrom(8);
+    const auto before = book.Get(btx::p2p::Service::SwapNet, op);
+    Check(before.completed == 0 && before.faulted == 0 && before.cancelled == 0, "reputation starts at 0");
+    book.SetStorage(file);
+    book.SetAllowlist(btx::p2p::Service::SwapNet, {op});
+    book.BindOperator("desk.one", op);
+    btx::commercial::Price price;
+    price.unit_code = "USD";
+    price.unit_account = account;
+    price.swapnet_operator = op;
+    price.operator_name = "desk.one";
+    price.price_per_hour = 1500;
+    price.native_price_atoms_per_hour = 250000;
+    book.SetPrice(price);
+#ifndef _WIN32
+    struct stat file_st{};
+    Check(::lstat(file.c_str(), &file_st) == 0 && S_ISREG(file_st.st_mode) && (file_st.st_mode & 0777) == 0600,
+          "commercial book file is mode 0600");
+#endif
+    const auto stored = ReadFile(file);
+    const std::string header = "btx-commercial-1\n";
+    Check(stored.compare(0, header.size(), header) == 0, "commercial book starts with btx-commercial-1");
+    Check(stored.find("allow swapnet " + btx::commercial::Hex(op)) != std::string::npos, "allow line stored");
+    Check(stored.find("bind desk.one " + btx::commercial::Hex(op)) != std::string::npos, "bind line stored");
+    Check(stored.find("price USD " + btx::commercial::Hex(account) + " " + btx::commercial::Hex(op) + " desk.one 1500 250000") != std::string::npos,
+          "price line stored");
+    Check(stored.find("reputation") == std::string::npos && stored.find("statement") == std::string::npos, "reputation is not stored");
+    book.SetStorage(file);
+    Check(ReadFile(file) == stored, "reloading does not rewrite the book");
+    const auto list = book.Allowlist(btx::p2p::Service::SwapNet);
+    Check(list.size() == 1 && list[0] == op, "swapnet allowlist reloaded");
+    const auto bound = book.BoundOperator("desk.one");
+    Check(bound.has_value() && *bound == op, "operator binding reloaded");
+    const auto loaded = book.GetPrice();
+    Check(loaded.set && loaded.unit_code == "USD" && loaded.unit_account == account && loaded.swapnet_operator == op, "price identity reloaded");
+    Check(loaded.operator_name == "desk.one" && loaded.price_per_hour == 1500 && loaded.native_price_atoms_per_hour == 250000, "price amounts reloaded");
+    const auto after = book.Get(btx::p2p::Service::SwapNet, op);
+    Check(after.completed == 0 && after.faulted == 0 && after.cancelled == 0, "reputation stays 0 across reload");
+    const auto prior = book.Get(btx::p2p::Service::ComputeNet, IdFrom(1));
+    Check(prior.completed == 1 && prior.faulted == 0 && prior.cancelled == 0, "reload leaves in-memory reputation untouched");
+    const auto evidence = book.LatestStatement(btx::p2p::Service::ComputeNet, IdFrom(1));
+    Check(evidence && evidence->completed == 9 && evidence->faulted == 4, "reload leaves statement evidence untouched");
+    Check(book.Admits(btx::p2p::Service::SwapNet, op), "reloaded swapnet identity is admitted");
+    Check(!book.Admits(btx::p2p::Service::SwapNet, IdFrom(2)), "reloaded swapnet allowlist still rejects a stranger");
+    Check(book.AdmitsName(btx::p2p::Service::SwapNet, "desk.one"), "bound name is admitted");
+    Check(!book.AdmitsName(btx::p2p::Service::SwapNet, "missing"), "unbound name is refused when the allowlist is set");
+    Check(book.AdmitsName(btx::p2p::Service::ComputeNet, "missing"), "an empty allowlist admits an unbound name");
+    book.Observe(btx::p2p::Service::ComputeNet, IdFrom(4), btx::commercial::Outcome::Completed);
+    Check(!book.NoteLease(btx::p2p::Service::ComputeNet, IdFrom(9), IdFrom(1), btx::commercial::Outcome::Completed), "noted lease survives reload");
+    btx::commercial::Statement statement;
+    statement.signer = IdFrom(2);
+    statement.subject = IdFrom(1);
+    statement.service = btx::p2p::Service::ComputeNet;
+    statement.completed = 9;
+    statement.faulted = 4;
+    statement.cancelled = 3;
+    book.RememberStatement(statement);
+    Check(ReadFile(file) == stored, "Observe, NoteLease, and RememberStatement do not rewrite storage");
+    const auto still = book.Get(btx::p2p::Service::SwapNet, op);
+    Check(still.completed == 0 && still.faulted == 0 && still.cancelled == 0, "reputation stays 0 across reload");
+}
 } // namespace
 int main()
 {
     try {
         AllowlistAndReputation();
         std::cout << "PASS commercial_allowlist_and_reputation\n";
-        std::cout << "{\"suite\":\"computenet_commercial_book\",\"passed\":1,\"failed\":0,\"automatic_spend_atoms\":\"0\"}\n";
+        Persistence();
+        std::cout << "PASS commercial_book_persistence\n";
+        std::cout << "{\"suite\":\"computenet_commercial_book\",\"passed\":2,\"failed\":0,\"automatic_spend_atoms\":\"0\"}\n";
         return 0;
     } catch (const std::exception& error) {
         std::cout << "FAIL commercial_allowlist_and_reputation: " << error.what() << '\n';

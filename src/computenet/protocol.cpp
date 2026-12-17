@@ -52,7 +52,7 @@ const std::vector<std::string>& Keys(Kind kind)
         {Kind::ChannelHello, {"challenge", "local_challenge"}},
         {Kind::HistoryRequest, {"attempt_id", "cursor", "lease_id", "page_limit", "requester_identity"}},
         {Kind::HistoryPage, {"attempt_id", "complete", "cursor", "lease_id", "next_cursor", "page_size", "receipt_chain", "request_id", "requester_identity"}},
-        {Kind::CommercialTerms, {"native_asset", "native_price_atoms_per_hour", "offer_id", "price_per_hour", "quote_id", "swapnet_operator_id", "unit_account_id", "unit_code"}},
+        {Kind::CommercialTerms, {"native_asset", "native_price_atoms_per_hour", "offer_id", "operator_name", "price_per_hour", "quote_id", "swapnet_operator_id", "unit_account_id", "unit_code"}},
         {Kind::ReputationStatement, {"cancelled", "completed", "faulted", "observed_through_ms", "service_id", "subject_identity"}},
     };
     auto it = keys.find(kind); if (it == keys.end()) Invalid("unknown record kind"); return it->second;
@@ -181,6 +181,7 @@ void ValidateFields(Kind kind,const Fields& fields)
         else if(key=="output_hex") { if(value.size()!=64) Invalid("fixed CPU output must be exactly 32 bytes"); ParseHex(value,32); }
         else if(key=="process_terminated"||key=="sandbox_disposed"||key=="private_workloads"||key=="complete") { if(value!="true"&&value!="false") Invalid("invalid boolean field"); }
         else if(key=="receipt_chain") ParseHex(value,static_cast<std::size_t>(MAX_HISTORY_PAGE_SIZE)*32);
+        else if(key=="operator_name") { if(value.size()>128||!std::all_of(value.begin(),value.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='.'||c==':'||c=='-';})) Invalid("operator_name must match [A-Za-z0-9_.:-]{1,128}"); }
         else if(value.size()>128||!std::all_of(value.begin(),value.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'||c==':';})) Invalid("invalid bounded token field");
     }
     if(kind==Kind::HistoryRequest&&Number(fields,"page_limit",MAX_HISTORY_PAGE_SIZE)==0) Invalid("history page limit must be positive");
@@ -195,6 +196,8 @@ void ValidateFields(Kind kind,const Fields& fields)
         const auto price=Number(fields,"price_per_hour",MAX_ATOMS);
         const auto& unit=Field(fields,"unit_code");
         if(unit.size()<2||unit.size()>8||!std::all_of(unit.begin(),unit.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');})) Invalid("unit_code must match [A-Z0-9]{2,8}");
+        const auto& name=Field(fields,"operator_name");
+        if(name.size()<1||name.size()>128||!std::all_of(name.begin(),name.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='.'||c==':'||c=='-';})) Invalid("operator_name must match [A-Za-z0-9_.:-]{1,128}");
         if(unit=="BTX"){ if(price!=native_price) Invalid("BTX unit price must equal the native price"); }
         else if(IsZero(IdField(fields,"swapnet_operator_id",true))) Invalid("non-BTX unit requires a swapnet operator");
     }

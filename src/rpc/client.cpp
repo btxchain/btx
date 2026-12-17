@@ -77,6 +77,9 @@ static const CRPCConvertParam vRPCConvertParams[] =
     {"getnetworkreputation", 0, "request"},
     {"importcommercialterms", 0, "request"},
     {"importreputationstatement", 0, "request"},
+    {"setcommercialprice", 0, "request"},
+    {"getcommercialprice", 0, "request"},
+    {"bindswapnetoperator", 0, "request"},
     // SWAPNET-CLI-CONVERSION
     {"getswapnetworkinfo", 0, "request"},
     {"listswapassets", 0, "request"},

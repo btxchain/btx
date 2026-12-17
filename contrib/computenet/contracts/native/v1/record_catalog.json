@@ -3,7 +3,7 @@
   "service_id": 3,
   "status": "IMPLEMENTED_NATIVE_FIELD_REGISTRY",
   "source": "src/computenet/protocol.cpp",
-  "source_sha256": "2ce152cdb9b68a41fe04f3103f5cfe6fa77f0749152c7ae479d1d9e464310808",
+  "source_sha256": "0d169fcca0f8f7220c8a2bb8e70bc55e83d13b5813bc228207d33430b08192fe",
   "canonical_encoding": "binary big-endian, bytewise-sorted string map; JSON is diagnostic only",
   "signature": "CryptoCore ML-DSA-87, context BTX/ComputeNet/Record/v1",
   "records": [
@@ -336,6 +336,7 @@
         "native_asset",
         "native_price_atoms_per_hour",
         "offer_id",
+        "operator_name",
         "price_per_hour",
         "quote_id",
         "swapnet_operator_id",

@@ -110,15 +110,19 @@ bool NativeObjectAbsent(const UniValue& error) {
     }
     return false;
 }
-// Parses a 64-hex commercial id and asks the process-local book. An empty
-// allowlist admits. Route strings that are not 64 hex are not commercial ids:
-// they stay admitted only while that allowlist is still empty.
+// 64 lowercase hex is a commercial id. Any other string is an operator name.
+// An empty allowlist admits both.
 bool SwapNetAllowlistAdmits(const std::string& identity_hex) {
     auto& book = btx::commercial::Book::Instance();
+    if (book.Allowlist(btx::p2p::Service::SwapNet).empty()) return true;
+    const bool hex64 = identity_hex.size() == 64 && std::all_of(identity_hex.begin(), identity_hex.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
     try {
-        return book.Admits(btx::p2p::Service::SwapNet, btx::commercial::ParseId(identity_hex));
+        if (hex64) return book.Admits(btx::p2p::Service::SwapNet, btx::commercial::ParseId(identity_hex));
+        return book.AdmitsName(btx::p2p::Service::SwapNet, identity_hex);
     } catch (const std::exception&) {
-        return book.Allowlist(btx::p2p::Service::SwapNet).empty();
+        return false;
     }
 }
 const std::set<std::string> NATIVE_METHODS={

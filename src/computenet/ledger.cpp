@@ -304,6 +304,8 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         const auto price=Number(f,"price_per_hour",MAX_ATOMS);
         const auto& unit=Field(f,"unit_code");
         Require(unit.size()>=2&&unit.size()<=8&&std::all_of(unit.begin(),unit.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');}),ErrorCode::InvalidArgument,"unit_code must match [A-Z0-9]{2,8}");
+        const auto& name=Field(f,"operator_name");
+        Require(name.size()>=1&&name.size()<=128&&std::all_of(name.begin(),name.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='.'||c==':'||c=='-';}),ErrorCode::InvalidArgument,"operator_name must match [A-Za-z0-9_.:-]{1,128}");
         IdField(f,"quote_id",true);IdField(f,"offer_id");IdField(f,"unit_account_id");
         if(unit=="BTX"){Require(price==native_price,ErrorCode::InvalidArgument,"BTX unit price must equal the native price");IdField(f,"swapnet_operator_id",true);}
         else IdField(f,"swapnet_operator_id");
