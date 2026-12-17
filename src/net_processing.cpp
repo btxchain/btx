@@ -18184,13 +18184,25 @@ static bool ShouldLogIgnoredNonAuthorityMsg(const std::string& msg_type)
     return false;
 }
 
+//! SwapNet frames are relay traffic. Keep them off block-relay-only links,
+//! for the same reason tx and addr relay skip those links: traffic beyond
+//! blocks would make the link easier to infer. Feeler and addr-fetch links
+//! are short-lived and only test reachability or fetch addresses.
+static bool SwapNetAllowed(const CNode& node)
+{
+    return !node.IsBlockOnlyConn() && !node.IsFeelerConn() && !node.IsAddrFetchConn();
+}
+
 void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv,
                                      const std::chrono::microseconds time_received,
                                      const std::atomic<bool>& interruptMsgProc)
 {
     // SWAPNET-RECEIVE
+    // Frames from a connection that does not run SwapNet are dropped
+    // without penalty, like oversized frames.
     if (swapnet::Transport::KnownCommand(msg_type)) {
-        if (pfrom.fSuccessfullyConnected && vRecv.size() <= swapnet::Transport::MAX_FRAME) {
+        if (pfrom.fSuccessfullyConnected && SwapNetAllowed(pfrom) &&
+            vRecv.size() <= swapnet::Transport::MAX_FRAME) {
             swapnet::PeerReady(pfrom.GetId());
             swapnet::Receive(pfrom.GetId(), msg_type,
                 std::string(reinterpret_cast<const char*>(vRecv.data()), vRecv.size()));
@@ -24375,7 +24387,7 @@ bool PeerManagerImpl::SetupAddressRelay(const CNode& node, Peer& peer)
 bool PeerManagerImpl::SendMessages(CNode* pto)
 {
     // SWAPNET-SEND
-    if (pto->fSuccessfullyConnected) {
+    if (pto->fSuccessfullyConnected && SwapNetAllowed(*pto)) {
         swapnet::PeerReady(pto->GetId());
         for (auto& frame : swapnet::Drain(pto->GetId())) {
             CSerializedNetMsg msg;

@@ -114,6 +114,7 @@ BASE_SCRIPTS = [
     "feature_swapnet_market.py --descriptors",
     "rpc_swapnet_principal.py --descriptors",
     "p2p_swapnet_frames.py",
+    "p2p_swapnet_connection_types.py",
     "wallet_swapnet_relock.py --descriptors",
     # Scripts that are run by default.
     # Longest test should go first, to favor running tests in parallel
