@@ -974,15 +974,24 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
             if self.private_transport:
                 self._route(provider,'sworeq',packet,0)
-            elif candidates and attempt<len(candidates):
-                self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
-            elif self.market_peers:
-                peers = sorted(self.market_peers)
-                # After directed attempts, try the next group on each bounded retry.
-                fanout = 8
-                start = (attempt - len(candidates)) * fanout % len(peers)
-                for peer in (peers[start:] + peers[:start])[:fanout]:
-                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode())
+            else:
+                targets = []
+                if candidates and attempt < len(candidates):
+                    targets = [candidates[attempt]]
+                elif self.market_peers:
+                    peers = sorted(self.market_peers)
+                    # After directed attempts, try the next group on each bounded retry.
+                    fanout = 8
+                    start = (attempt - len(candidates)) * fanout % len(peers)
+                    targets = (peers[start:] + peers[:start])[:fanout]
+                raw = dumps({'packet':packet,'hops':4}).decode()
+                for peer in targets:
+                    try:
+                        self.send(peer,'sworeq',raw)
+                    except RuntimeError:
+                        # A native queue exception leaves the saved request eligible
+                        # for its usual retry, just like a queue refusal.
+                        continue
             with self.store.transaction() as db:
                 db.execute('UPDATE sn_public_requests SET attempts=attempts+1,next_try=? WHERE request_id=?',(now+min(20,3*(attempt+1)),rid))
 
