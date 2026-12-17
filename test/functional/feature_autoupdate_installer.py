@@ -653,7 +653,8 @@ def _status_events(path):
             map(json.loads, path.read_text(encoding="utf8").splitlines())]
 
 
-def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True, intermediate=False):
+def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False,
+                           restart=True, intermediate=False, serving_current=False):
     with Scenario("running-release") as scenario:
         install = scenario.tmp / "install"
         current = install / "current"
@@ -694,6 +695,10 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
             (staged / "manifest.json").write_text(json.dumps({"git_commit": "b" * 40}), encoding="utf8")
             current.unlink()
             current.symlink_to(staged)
+        elif serving_current:
+            current.unlink()
+            current.symlink_to(running)
+            shutil.rmtree(requested)
 
         scenario.target = subprocess.Popen([str(running / "bin" / "btxd"), f"-datadir={datadir}"])
         try:
@@ -722,11 +727,16 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
             elif not restart:
                 assert_success(result)
                 assert ("complete", "already-current") not in events, events
-                assert ("stop-node", "begin") not in events, "restart-disabled updater stopped the running daemon"
+                assert ("stop-node", "begin") not in events and scenario.target.poll() is None, (
+                    f"restart-disabled updater stopped the running daemon: pid_alive={scenario.target.poll() is None}"
+                )
                 assert ("restart", "pending") in events
                 assert "running node still needs a restart" in result.stdout
                 if intermediate:
                     assert current.resolve() == staged.resolve()
+                if serving_current:
+                    assert current.resolve() == running
+                    assert (requested / "bin" / "btxd").is_file()
                 assert scenario.target.poll() is None
             elif unhealthy:
                 assert ("rollback", "begin") in events, events
@@ -770,6 +780,10 @@ def test_already_installed_release_rolls_back_to_the_old_running_daemon():
 
 def test_already_installed_release_reports_pending_restart_when_disabled():
     _check_running_release(restart=False)
+
+
+def test_restart_disabled_keeps_the_current_serving_release():
+    _check_running_release(restart=False, serving_current=True)
 
 
 def test_three_version_rollback_recovers_the_running_daemon():
@@ -1428,6 +1442,7 @@ def main():
         test_already_installed_release_replaces_the_old_running_daemon,
         test_already_installed_release_rolls_back_to_the_old_running_daemon,
         test_already_installed_release_reports_pending_restart_when_disabled,
+        test_restart_disabled_keeps_the_current_serving_release,
         test_three_version_rollback_recovers_the_running_daemon,
         test_three_version_healthy_upgrade_activates_the_new_daemon,
         test_three_version_upgrade_can_stage_without_restarting,
