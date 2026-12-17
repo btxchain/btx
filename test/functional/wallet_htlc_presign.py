@@ -141,6 +141,16 @@ class WalletHtlcPresignTest(BitcoinTestFramework):
         psbt, amount = self.claim_psbt(txid, vout, value, dest)
         claim_leaf = {f"{txid}:{vout}": 0}
 
+        self.log.info("createpsbt refuses a p2mr_leaf it cannot store without the descriptor")
+        selected = node.decodepsbt(claimer.walletprocesspsbt(psbt, {"sign": False, "p2mr_leaf": claim_leaf})["psbt"])
+        claim_script = selected["inputs"][0]["p2mr_leaf_script"]
+        for leaf in (claim_script, 0):
+            assert_raises_rpc_error(-8, "createpsbt cannot store a p2mr_leaf selection",
+                                    node.createpsbt, [{"txid": txid, "vout": vout, "p2mr_leaf": leaf}], [{dest: amount}], 0, True)
+        # The documented route keeps the selection: the same script hex given to walletprocesspsbt.
+        by_script = claimer.walletprocesspsbt(psbt, {"sign": False, "p2mr_leaf": {f"{txid}:{vout}": claim_script}})["psbt"]
+        assert_equal(node.decodepsbt(by_script)["inputs"][0]["p2mr_leaf_script"], claim_script)
+
         self.log.info("Without htlc_presign the claim leaf is not signed without the preimage")
         assert_raises_rpc_error(None, "requires the 32-byte preimage",
                                 claimer.walletprocesspsbt, psbt, {"p2mr_leaf": claim_leaf})
