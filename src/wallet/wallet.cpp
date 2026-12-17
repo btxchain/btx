@@ -1983,6 +1983,14 @@ bool CWallet::SlhdsaFips205ForNextBlock() const
     return Params().GetConsensus().IsShieldedC002Active(next_height);
 }
 
+std::optional<PQAlgorithm> CWallet::PQSigningAlgoForNextBlock(std::optional<PQAlgorithm> requested) const
+{
+    if (requested) return requested;
+    // The node's own mempool rule, so the wallet switches at the same block.
+    if (HaveChain() && chain().isMLDSADisallowedForNextBlock()) return PQAlgorithm::SLH_DSA_128S;
+    return std::nullopt;
+}
+
 void CWallet::MarkInputsDirty(const CTransactionRef& tx)
 {
     for (const CTxIn& txin : tx->vin) {
@@ -3321,6 +3329,9 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
     // promptly; a tx signed in one regime is rejected once the other activates.)
     // A caller whose signature is not checked in a block passes its own mode.
     const bool slhdsa_fips205 = slhdsa_fips205_mode.has_value() ? *slhdsa_fips205_mode : SlhdsaFips205ForNextBlock();
+    // Inside the ML-DSA disable window the mempool refuses an ML-DSA leaf
+    // spend, so without an explicit choice sign the SLH-DSA backup leaf.
+    preferred_pq_signing_algo = PQSigningAlgoForNextBlock(preferred_pq_signing_algo);
 
     // Try to sign with all ScriptPubKeyMans
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
@@ -3593,9 +3604,11 @@ SigningResult CWallet::SignMessage(const MessageSignatureFormat format, const st
             // A message proof is not checked in a block. MessageVerify checks
             // SLH-DSA without SCRIPT_VERIFY_SLHDSA_FIPS205, and
             // SignMessageBIP322 signs that way, so sign the same way here
-            // whatever the next block requires.
+            // whatever the next block requires. The BIP-322 verifier has no
+            // ML-DSA disable rule: keep the ML-DSA-first leaf order whatever
+            // the next block's mempool rule is.
             if (SignTransaction(to_sign, coins, SIGHASH_ALL, errors, /*inputs_amount_sum=*/nullptr,
-                                /*preferred_pq_signing_algo=*/std::nullopt, /*adjust_timelocks=*/true,
+                                PQAlgorithm::ML_DSA_44, /*adjust_timelocks=*/true,
                                 /*timelock_adjustment=*/nullptr, /*slhdsa_fips205_mode=*/false)) {
                 // P2MR BIP-322 signatures are witness-only. A scriptSig is the
                 // classical P2PKH path and must not be emitted.

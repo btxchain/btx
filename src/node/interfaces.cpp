@@ -827,6 +827,11 @@ public:
     {
         return ::nBytesPerSigOp;
     }
+    bool isMLDSADisallowedForNextBlock() override
+    {
+        const int height{WITH_LOCK(::cs_main, return chainman().ActiveChain().Height())};
+        return IsMLDSADisallowedForMempool(chainman().GetConsensus(), height + 1);
+    }
     bool havePruned() override
     {
         LOCK(::cs_main);
