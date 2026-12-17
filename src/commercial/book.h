@@ -43,6 +43,9 @@ public:
     std::vector<Id> Allowlist(btx::p2p::Service service) const;
     bool Admits(btx::p2p::Service service, const Id& identity) const;
     void Observe(btx::p2p::Service service, const Id& identity, Outcome outcome);
+    // Counts a lease outcome once for this process. A later call with the same
+    // lease id, including a journal replay after restart inside one process, does not add again.
+    bool NoteLease(btx::p2p::Service service, const Id& lease, const Id& identity, Outcome outcome);
     Reputation Get(btx::p2p::Service service, const Id& identity) const;
     void RememberStatement(const Statement& statement);
     std::optional<Statement> LatestStatement(btx::p2p::Service service, const Id& subject) const;

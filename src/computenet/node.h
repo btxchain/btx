@@ -14,6 +14,7 @@ void SetupArgs(ArgsManager& args);
 void StartNode(node::NodeContext& node) noexcept;
 void StopNode() noexcept;
 UniValue ExecuteRPC(const JSONRPCRequest& request, const std::string& method, const UniValue& parameters);
+bool LocalOwner(const std::string& user);
 void PeerReady(std::int64_t peer, const std::string& netgroup);
 void PeerClosed(std::int64_t peer);
 bool Receive(std::int64_t peer, const std::string& command, std::vector<std::uint8_t> payload);

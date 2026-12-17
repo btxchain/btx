@@ -51,6 +51,7 @@ struct Book::State {
     std::map<btx::p2p::Service, std::vector<Id>, ServiceLess> allowlists;
     std::map<Subject, Reputation> reputation;
     std::map<Subject, Statement> statements;
+    std::map<Subject, bool> noted_leases;
 };
 
 Book& Book::Instance()
@@ -118,6 +119,21 @@ void Book::Observe(btx::p2p::Service service, const Id& identity, Outcome outcom
     if (outcome == Outcome::Completed) Bump(rep.completed);
     else if (outcome == Outcome::Faulted) Bump(rep.faulted);
     else Bump(rep.cancelled);
+}
+
+bool Book::NoteLease(btx::p2p::Service service, const Id& lease, const Id& identity, Outcome outcome)
+{
+    if (outcome != Outcome::Completed && outcome != Outcome::Faulted && outcome != Outcome::Cancelled) {
+        throw std::invalid_argument("unknown outcome");
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& noted = Mutable().noted_leases;
+    if (!noted.emplace(State::Subject{service, lease}, true).second) return false;
+    auto& rep = Mutable().reputation[State::Subject{service, identity}];
+    if (outcome == Outcome::Completed) Bump(rep.completed);
+    else if (outcome == Outcome::Faulted) Bump(rep.faulted);
+    else Bump(rep.cancelled);
+    return true;
 }
 
 Reputation Book::Get(btx::p2p::Service service, const Id& identity) const

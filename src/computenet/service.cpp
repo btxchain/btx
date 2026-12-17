@@ -98,6 +98,12 @@ Service::Service(std::shared_ptr<CryptoContext> crypto, ServiceConfig config)
         }
         cursor = page.next_cursor;
     } while (!cursor.empty());
+    for (const auto& lease : m_ledger.GetLeases()) {
+        const bool finished = lease.accepted_atoms > 0 || !IsZero(lease.result_id);
+        if (lease.state == LeaseState::Closed && finished) NoteCommercialOutcomeLocked(lease.id, false, Kind::Stop);
+        else if (lease.state == LeaseState::Interrupted) NoteCommercialOutcomeLocked(lease.id, true, Kind::Fault);
+        else if ((lease.state == LeaseState::Closed || lease.state == LeaseState::Expired) && !finished) NoteCommercialOutcomeLocked(lease.id, true, Kind::Cancel);
+    }
     try { ConfigureWorkerLocked(); }
     catch (const std::exception&) { m_failure = "SANDBOX_QUALIFICATION_FAILED"; }
     m_monitor = std::thread([this] { Monitor(); });
@@ -274,7 +280,7 @@ void Service::NoteCommercialOutcomeLocked(const Id& lease_id, bool record_kind, 
     else if (lease->state == LeaseState::Closed && finished) outcome = btx::commercial::Outcome::Completed;
     else return;
     m_commercial_noted.insert(lease_id);
-    btx::commercial::Book::Instance().Observe(btx::p2p::Service::ComputeNet, lease->requester, outcome);
+    btx::commercial::Book::Instance().NoteLease(btx::p2p::Service::ComputeNet, lease_id, lease->requester, outcome);
 }
 void Service::ReplayEvidenceLocked(const Id& lease_id) {
     if (!m_emit) return;

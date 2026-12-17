@@ -3,6 +3,9 @@
 #include <string_view>
 
 #include <commercial/book.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 #include <rpc/server.h>
 #include <rpc/util.h>
 #ifdef BTX_WITH_COMPUTENET
@@ -209,10 +212,20 @@ UniValue ImportReputationStatement(const UniValue& request)
 #endif
 }
 
-UniValue Execute(const std::string& name, const UniValue& request)
+UniValue Execute(const std::string& name, const UniValue& request, const std::string& auth_user)
 {
     if (!request.isObject()) throw JSONRPCError(RPC_INVALID_PARAMETER, "request must be an object");
-    if (name == "setcomputenetallowlist") return SetAllowlist(btx::p2p::Service::ComputeNet, request);
+    if (name == "setcomputenetallowlist") {
+#ifdef BTX_WITH_COMPUTENET
+        if (!computenet::LocalOwner(auth_user)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "SPEND_NOT_AUTHORIZED: owner RPC identity is not authorized by local configuration");
+        }
+#else
+        (void)auth_user;
+        throw JSONRPCError(RPC_MISC_ERROR, "COMPUTENET_UNAVAILABLE: setcomputenetallowlist requires ComputeNet");
+#endif
+        return SetAllowlist(btx::p2p::Service::ComputeNet, request);
+    }
     if (name == "setmodelnetallowlist") return SetAllowlist(btx::p2p::Service::ModelNet, request);
     if (name == "setswapnetallowlist") return SetAllowlist(btx::p2p::Service::SwapNet, request);
     if (name == "getcomputenetallowlist") return GetAllowlist(btx::p2p::Service::ComputeNet, request);
@@ -233,11 +246,11 @@ RPCHelpMan CommercialRPC(const std::string& name, const std::string& description
         RPCExamples{HelpExampleCli(name, "'{}'")},
         [name](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             const UniValue parameters = request.params.empty() || request.params[0].isNull() ? UniValue(UniValue::VOBJ) : request.params[0];
-            return Execute(name, parameters);
+            return Execute(name, parameters, request.authUser);
         }};
 }
 #define COMMERCIAL_RPC(name, description, required) RPCHelpMan name() { return CommercialRPC(#name, description, required); }
-COMMERCIAL_RPC(setcomputenetallowlist, "Replace the local ComputeNet allowlist. An empty list is open.", true)
+COMMERCIAL_RPC(setcomputenetallowlist, "Local configured owner: replace the ComputeNet allowlist. An empty list is open.", true)
 COMMERCIAL_RPC(setmodelnetallowlist, "Replace the local ModelNet allowlist. An empty list is open.", true)
 COMMERCIAL_RPC(setswapnetallowlist, "Replace the local SwapNet allowlist. An empty list is open.", true)
 COMMERCIAL_RPC(getcomputenetallowlist, "Return the local ComputeNet allowlist.", false)

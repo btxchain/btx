@@ -96,6 +96,10 @@ void StopNode() noexcept {
     { std::lock_guard lock(g_mutex); service = std::move(g_service); transport = std::move(g_transport); }
     if (service) service->Stop(); if (transport) transport->Stop();
 }
+bool LocalOwner(const std::string& user) {
+    std::lock_guard lock(g_mutex);
+    return static_cast<bool>(g_service) && g_owners.contains(user);
+}
 UniValue ExecuteRPC(const JSONRPCRequest& request, const std::string& method, const UniValue& parameters) {
     std::shared_ptr<Service> service; std::shared_ptr<Transport> transport; Caller caller; std::string error; bool requested;
     { std::lock_guard lock(g_mutex); service = g_service; transport = g_transport; error = g_error; requested = g_requested;

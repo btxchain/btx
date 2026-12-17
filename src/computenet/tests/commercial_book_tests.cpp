@@ -40,7 +40,9 @@ void AllowlistAndReputation()
     book.SetAllowlist(btx::p2p::Service::SwapNet, {listed});
     Check(NonBtxListed(listed), "a non-BTX unit is admitted for the listed SwapNet operator");
     Check(!NonBtxListed(stranger), "a non-BTX unit stays refused for an unlisted operator");
-    book.Observe(btx::p2p::Service::ComputeNet, listed, btx::commercial::Outcome::Completed);
+    const auto lease = IdFrom(9);
+    Check(book.NoteLease(btx::p2p::Service::ComputeNet, lease, listed, btx::commercial::Outcome::Completed), "the first lease outcome counts");
+    Check(!book.NoteLease(btx::p2p::Service::ComputeNet, lease, listed, btx::commercial::Outcome::Completed), "replaying that lease does not count again");
     btx::commercial::Statement statement;
     statement.signer = stranger;
     statement.subject = listed;
