@@ -51,11 +51,17 @@ enum class Kind : std::uint8_t {
     // pagination only. A page does not accept usage, create debt, or authorize a
     // wallet transaction.
     HistoryRequest = 19, // requester asks for one bounded lease-scoped page
-    HistoryPage = 20     // provider returns that page's exact usage-receipt chain
+    HistoryPage = 20,    // provider returns that page's exact usage-receipt chain
+    // Kinds 21 and 22 are requester statements. They do not create an obligation,
+    // change a lease, or authorize a wallet transaction.
+    CommercialTerms = 21,
+    ReputationStatement = 22
 };
 static_assert(static_cast<unsigned>(Kind::ChannelHello) == 18, "kind ids 1..18 stay stable");
 static_assert(static_cast<unsigned>(Kind::HistoryRequest) == 19, "history_request is kind 19");
 static_assert(static_cast<unsigned>(Kind::HistoryPage) == 20, "history_page is kind 20");
+static_assert(static_cast<unsigned>(Kind::CommercialTerms) == 21, "commercial_terms is kind 21");
+static_assert(static_cast<unsigned>(Kind::ReputationStatement) == 22, "reputation_statement is kind 22");
 // Eight receipt ids fill the existing 512-byte field maximum (8 * 64 hex chars).
 inline constexpr std::uint64_t MAX_HISTORY_PAGE_SIZE{8};
 enum class Role : std::uint8_t { Provider = 1, Owner = 2, Requester = 3 };

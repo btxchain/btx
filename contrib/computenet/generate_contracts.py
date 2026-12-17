@@ -21,6 +21,7 @@ ID_FIELDS = {
     "provider_identity", "lease_id", "mandate_id", "quote_id", "offer_id", "job_id", "meter_epoch",
     "ready_id", "receipt_id", "prev_receipt_id", "last_receipt_id", "evidence_digest", "output_digest",
     "idempotency_key", "request_id", "challenge", "local_challenge", "cursor", "next_cursor",
+    "swapnet_operator_id", "unit_account_id", "subject_identity",
 }
 NUMERIC_FIELDS = {
     "capacity_slots", "slots", "max_active_ms", "price_atoms_per_hour", "max_atoms", "fee_cap_atoms",
@@ -28,6 +29,8 @@ NUMERIC_FIELDS = {
     "receipt_sequence", "window_start_ns", "window_end_ns", "accepted_active_ms", "accepted_charge_atoms",
     "final_active_ms", "output_size_bytes", "max_control_frame_bytes",
     "workload_dimension", "workload_iterations", "workload_seed", "page_limit", "page_size",
+    "native_price_atoms_per_hour", "price_per_hour", "cancelled", "completed", "faulted",
+    "observed_through_ms",
 }
 ROLES = {
     "Offer": "provider", "Quote": "provider", "Mandate": "owner", "Reservation": "requester",
@@ -35,6 +38,7 @@ ROLES = {
     "Usage": "provider", "Acceptance": "requester", "Cancel": "requester", "Fault": "provider",
     "Stop": "provider", "Result": "provider", "Revoke": "owner", "Capability": "provider", "QuoteRequest": "requester", "ChannelHello": "requester",
     "HistoryRequest": "requester", "HistoryPage": "provider",
+    "CommercialTerms": "requester", "ReputationStatement": "requester",
 }
 
 # This registry documents the actual explicit-object RPC API. Check its method
@@ -112,7 +116,15 @@ def rpc_contracts() -> None:
         "native_implementation": "src/computenet/service.cpp", "methods": methods})
 
 
-def schema_property(key: str) -> dict:
+def allows_zero_id(key: str, kind: str) -> bool:
+    if key in {"prev_receipt_id", "last_receipt_id", "request_id", "cursor"}:
+        return True
+    # quote_id and swapnet_operator_id may be zero only on commercial terms.
+    # Kinds 1..20 keep the nonzero quote_id schema.
+    return kind == "CommercialTerms" and key in {"quote_id", "swapnet_operator_id"}
+
+
+def schema_property(key: str, kind: str) -> dict:
     if key == "result_class":
         return {"const": "BATCH_CPU"}
     if key == "output_size_bytes":
@@ -122,7 +134,7 @@ def schema_property(key: str) -> dict:
                 "description": "Exactly 32 public CPU result bytes; native verification checks output_digest independently."}
     if key in ID_FIELDS:
         rule = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-        if key not in {"prev_receipt_id", "last_receipt_id", "request_id", "cursor"}:
+        if not allows_zero_id(key, kind):
             rule["not"] = {"const": "0" * 64}
         return rule
     if key in NUMERIC_FIELDS:
@@ -133,29 +145,35 @@ def schema_property(key: str) -> dict:
     if key == "receipt_chain":
         return {"type": "string", "pattern": "^(?:[0-9a-f]{64}){1,8}$",
                 "description": "Concatenated usage receipt ids, 1 through 8, in page order."}
-    if key in {"asset", "egress_policy"}:
-        return {"const": "BTX" if key == "asset" else "DENY"}
+    if key in {"asset", "native_asset", "egress_policy"}:
+        return {"const": "BTX" if key != "egress_policy" else "DENY"}
+    if key == "unit_code":
+        return {"type": "string", "pattern": "^[A-Z0-9]{2,8}$"}
+    if key == "service_id":
+        return {"type": "string", "enum": ["1", "2", "3"]}
     return {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.:-]+$"}
 
 
-def sample(key: str) -> str:
+def sample(key: str, kind: str) -> str:
     if key == "output_hex":
         return "0" * 64
     if key in ID_FIELDS:
-        return "0" * 64 if key in {"prev_receipt_id", "last_receipt_id", "request_id", "cursor"} else "a" * 64
+        return "0" * 64 if allows_zero_id(key, kind) else "a" * 64
     if key in NUMERIC_FIELDS:
         return {"max_active_ms": "1000", "price_atoms_per_hour": "3600000", "max_atoms": "1000",
                 "cumulative_active_ms": "100", "cumulative_charge_atoms": "100", "accepted_active_ms": "100",
                 "accepted_charge_atoms": "100", "fee_cap_atoms": "0", "revocation_epoch": "0",
                 "ready_deadline_ms": "1800000060000", "window_start_ns": "1000000000", "window_end_ns": "1100000000",
                 "max_control_frame_bytes": "32768", "max_output_bytes": "4096", "page_limit": "2", "page_size": "2", "workload_dimension": "32",
-                "workload_iterations": "100", "workload_seed": "1", "output_size_bytes": "32"}.get(key, "1")
-    return {"asset": "BTX", "egress_policy": "DENY", "process_terminated": "true", "sandbox_disposed": "true",
+                "workload_iterations": "100", "workload_seed": "1", "output_size_bytes": "32",
+                "native_price_atoms_per_hour": "3600000", "price_per_hour": "3600000",
+                "cancelled": "0", "completed": "1", "faulted": "0", "observed_through_ms": "1700000000000"}.get(key, "1")
+    return {"asset": "BTX", "native_asset": "BTX", "egress_policy": "DENY", "process_terminated": "true", "sandbox_disposed": "true",
             "private_workloads": "false", "profile_id": "btx-cpu-matmul-v1", "runtime_profile": "btx-cpu-matmul-v1",
             "isolation_profile": "linux-exec-sealed-seccomp-cpu-v1", "sandbox_profile": "linux-exec-sealed-seccomp-cpu-v1",
             "region": "UNSPECIFIED", "data_class": "PUBLIC", "reason": "OWNER_CANCEL",
             "fault_code": "RESOURCE_EXHAUSTED", "result_class": "BATCH_CPU", "complete": "true",
-            "receipt_chain": "a" * 128}.get(key, "fixture")
+            "receipt_chain": "a" * 128, "unit_code": "BTX", "service_id": "1"}.get(key, "fixture")
 
 
 def write(path: Path, data: object) -> None:
@@ -180,9 +198,9 @@ def main() -> None:
         schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": f"urn:btx:computenet:v1:fields:{wire_name}",
                   "title": f"Native ComputeNet {wire_name} decoded fields", "type": "object",
                   "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
-                  "properties": {key: schema_property(key) for key in properties}, "required": properties, "additionalProperties": False}
+                  "properties": {key: schema_property(key, name) for key in properties}, "required": properties, "additionalProperties": False}
         write(OUT / "fields" / f"{wire_name}.schema.json", schema)
-        write(OUT / "examples" / f"{wire_name}.fields.json", {key: sample(key) for key in properties})
+        write(OUT / "examples" / f"{wire_name}.fields.json", {key: sample(key, name) for key in properties})
         records.append({"kind": wire_name, "kind_id": kind_ids[name], "required_role": ROLES[name], "required_fields": properties,
                         "schema": f"fields/{wire_name}.schema.json", "example": f"examples/{wire_name}.fields.json"})
     write(OUT / "record_catalog.json", {"protocol_version": 1, "service_id": 3, "status": "IMPLEMENTED_NATIVE_FIELD_REGISTRY",

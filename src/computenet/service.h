@@ -8,6 +8,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <set>
 #include <thread>
 
 namespace computenet {
@@ -64,6 +65,8 @@ private:
     std::optional<worker::Qualification> m_qualification;
     std::optional<worker::PerformanceSample> m_performance;
     std::map<Id, std::uint64_t> m_harvested;
+    // Lease ids already reported to the commercial book. The book itself is process-local.
+    std::set<Id> m_commercial_noted;
     std::thread m_monitor;
     bool m_stopping{false};
     std::string m_failure;
@@ -74,6 +77,8 @@ private:
     Envelope Publish();
     Envelope Quote(const UniValue& request, const Id& request_id = {});
     ApplyResult ApplyLocked(const Envelope& envelope);
+    // record_kind is false when a local observation closed the lease without a new envelope.
+    void NoteCommercialOutcomeLocked(const Id& lease_id, bool record_kind, Kind kind);
     void ReplayEvidenceLocked(const Id& lease_id);
     void HarvestLocked();
     void Monitor() noexcept;

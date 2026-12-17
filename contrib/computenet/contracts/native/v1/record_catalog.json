@@ -3,7 +3,7 @@
   "service_id": 3,
   "status": "IMPLEMENTED_NATIVE_FIELD_REGISTRY",
   "source": "src/computenet/protocol.cpp",
-  "source_sha256": "bac1c4b4c5a8f3becd723a92ac1a9f454e3bffe4d36a45c65de54e5c67ff24d1",
+  "source_sha256": "2ce152cdb9b68a41fe04f3103f5cfe6fa77f0749152c7ae479d1d9e464310808",
   "canonical_encoding": "binary big-endian, bytewise-sorted string map; JSON is diagnostic only",
   "signature": "CryptoCore ML-DSA-87, context BTX/ComputeNet/Record/v1",
   "records": [
@@ -327,6 +327,38 @@
       ],
       "schema": "fields/history_page.schema.json",
       "example": "examples/history_page.fields.json"
+    },
+    {
+      "kind": "commercial_terms",
+      "kind_id": 21,
+      "required_role": "requester",
+      "required_fields": [
+        "native_asset",
+        "native_price_atoms_per_hour",
+        "offer_id",
+        "price_per_hour",
+        "quote_id",
+        "swapnet_operator_id",
+        "unit_account_id",
+        "unit_code"
+      ],
+      "schema": "fields/commercial_terms.schema.json",
+      "example": "examples/commercial_terms.fields.json"
+    },
+    {
+      "kind": "reputation_statement",
+      "kind_id": 22,
+      "required_role": "requester",
+      "required_fields": [
+        "cancelled",
+        "completed",
+        "faulted",
+        "observed_through_ms",
+        "service_id",
+        "subject_identity"
+      ],
+      "schema": "fields/reputation_statement.schema.json",
+      "example": "examples/reputation_statement.fields.json"
     }
   ]
 }

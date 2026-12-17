@@ -52,6 +52,8 @@ const std::vector<std::string>& Keys(Kind kind)
         {Kind::ChannelHello, {"challenge", "local_challenge"}},
         {Kind::HistoryRequest, {"attempt_id", "cursor", "lease_id", "page_limit", "requester_identity"}},
         {Kind::HistoryPage, {"attempt_id", "complete", "cursor", "lease_id", "next_cursor", "page_size", "receipt_chain", "request_id", "requester_identity"}},
+        {Kind::CommercialTerms, {"native_asset", "native_price_atoms_per_hour", "offer_id", "price_per_hour", "quote_id", "swapnet_operator_id", "unit_account_id", "unit_code"}},
+        {Kind::ReputationStatement, {"cancelled", "completed", "faulted", "observed_through_ms", "service_id", "subject_identity"}},
     };
     auto it = keys.find(kind); if (it == keys.end()) Invalid("unknown record kind"); return it->second;
 }
@@ -63,7 +65,8 @@ bool IdentifierField(const std::string& key)
            key == "job_id" || key == "meter_epoch" || key == "ready_id" || key == "receipt_id" ||
            key == "prev_receipt_id" || key == "last_receipt_id" || key == "evidence_digest" ||
            key == "output_digest" || key == "idempotency_key" || key == "request_id" || key == "challenge" || key == "local_challenge" ||
-           key == "cursor" || key == "next_cursor";
+           key == "cursor" || key == "next_cursor" || key == "swapnet_operator_id" ||
+           key == "unit_account_id" || key == "subject_identity";
 }
 bool NumericField(const std::string& key)
 {
@@ -74,7 +77,9 @@ bool NumericField(const std::string& key)
            key == "window_start_ns" || key == "window_end_ns" || key == "accepted_active_ms" ||
            key == "accepted_charge_atoms" || key == "final_active_ms" || key == "output_size_bytes" ||
            key == "max_control_frame_bytes" || key == "workload_dimension" || key == "workload_iterations" || key == "workload_seed" ||
-           key == "page_limit" || key == "page_size";
+           key == "page_limit" || key == "page_size" || key == "native_price_atoms_per_hour" ||
+           key == "price_per_hour" || key == "cancelled" || key == "completed" || key == "faulted" ||
+           key == "observed_through_ms";
 }
 void Header(const Envelope& e)
 {
@@ -114,18 +119,19 @@ const char* KindName(Kind kind) noexcept
         K(Job,"job"); K(Ready,"ready"); K(Start,"start"); K(Usage,"usage"); K(Acceptance,"acceptance");
         K(Cancel,"cancel"); K(Fault,"fault"); K(Stop,"stop"); K(Result,"result"); K(Revoke,"revoke"); K(Capability,"capability"); K(QuoteRequest,"quote_request"); K(ChannelHello,"channel_hello");
         K(HistoryRequest,"history_request"); K(HistoryPage,"history_page"); // 19 and 20; kinds 1..18 unchanged
+        K(CommercialTerms,"commercial_terms"); K(ReputationStatement,"reputation_statement"); // 21 and 22; kinds 1..20 unchanged
 #undef K
     }
     return "unknown";
 }
-Kind ParseKind(std::string_view name) { for (unsigned i = 1; i <= static_cast<unsigned>(Kind::HistoryPage); ++i) if (name == KindName(static_cast<Kind>(i))) return static_cast<Kind>(i); Invalid("unknown record kind"); }
+Kind ParseKind(std::string_view name) { for (unsigned i = 1; i <= static_cast<unsigned>(Kind::ReputationStatement); ++i) if (name == KindName(static_cast<Kind>(i))) return static_cast<Kind>(i); Invalid("unknown record kind"); }
 const char* RoleName(Role r) noexcept { switch (r) { case Role::Provider: return "provider"; case Role::Owner: return "owner"; case Role::Requester: return "requester"; } return "unknown"; }
 Role RequiredRole(Kind kind)
 {
     switch (kind) {
     case Kind::Offer: case Kind::Quote: case Kind::LeaseAck: case Kind::Ready: case Kind::Usage: case Kind::Fault: case Kind::Stop: case Kind::Result: case Kind::Capability: case Kind::HistoryPage: return Role::Provider;
     case Kind::Mandate: case Kind::Revoke: return Role::Owner;
-    case Kind::Reservation: case Kind::Job: case Kind::Start: case Kind::Acceptance: case Kind::Cancel: case Kind::QuoteRequest: case Kind::ChannelHello: case Kind::HistoryRequest: return Role::Requester;
+    case Kind::Reservation: case Kind::Job: case Kind::Start: case Kind::Acceptance: case Kind::Cancel: case Kind::QuoteRequest: case Kind::ChannelHello: case Kind::HistoryRequest: case Kind::CommercialTerms: case Kind::ReputationStatement: return Role::Requester;
     }
     Invalid("unknown record kind");
 }
@@ -169,7 +175,8 @@ void ValidateFields(Kind kind,const Fields& fields)
     for(const auto& key:expected) {
         const auto& value=Field(fields,key);
         if(value.empty()||value.size()>MAX_FIELD_BYTES||!std::all_of(value.begin(),value.end(),[](unsigned char c){return c>=32&&c<=126;})) Invalid("invalid bounded ASCII field");
-        if(IdentifierField(key)) IdField(fields,key,key=="prev_receipt_id"||key=="last_receipt_id"||key=="request_id"||key=="cursor");
+        const bool allow_zero=key=="prev_receipt_id"||key=="last_receipt_id"||key=="request_id"||key=="cursor"||key=="swapnet_operator_id"||(key=="quote_id"&&kind==Kind::CommercialTerms);
+        if(IdentifierField(key)) IdField(fields,key,allow_zero);
         else if(NumericField(key)) Number(fields,key);
         else if(key=="output_hex") { if(value.size()!=64) Invalid("fixed CPU output must be exactly 32 bytes"); ParseHex(value,32); }
         else if(key=="process_terminated"||key=="sandbox_disposed"||key=="private_workloads"||key=="complete") { if(value!="true"&&value!="false") Invalid("invalid boolean field"); }
@@ -182,9 +189,24 @@ void ValidateFields(Kind kind,const Fields& fields)
         const auto ids=ReceiptChain(fields);
         if(ids.back()!=IdField(fields,"next_cursor")) Invalid("history next_cursor is not the last receipt");
     }
+    if(kind==Kind::CommercialTerms){
+        if(Field(fields,"native_asset")!="BTX") Invalid("native asset must be BTX");
+        const auto native_price=Number(fields,"native_price_atoms_per_hour",MAX_ATOMS);
+        const auto price=Number(fields,"price_per_hour",MAX_ATOMS);
+        const auto& unit=Field(fields,"unit_code");
+        if(unit.size()<2||unit.size()>8||!std::all_of(unit.begin(),unit.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');})) Invalid("unit_code must match [A-Z0-9]{2,8}");
+        if(unit=="BTX"){ if(price!=native_price) Invalid("BTX unit price must equal the native price"); }
+        else if(IsZero(IdField(fields,"swapnet_operator_id",true))) Invalid("non-BTX unit requires a swapnet operator");
+    }
+    if(kind==Kind::ReputationStatement){
+        const auto& service=Field(fields,"service_id");
+        if(service!="1"&&service!="2"&&service!="3") Invalid("service_id must be 1, 2, or 3");
+        Number(fields,"cancelled",UINT32_MAX);Number(fields,"completed",UINT32_MAX);Number(fields,"faulted",UINT32_MAX);
+        Number(fields,"observed_through_ms");
+    }
     if(fields.contains("asset")&&Field(fields,"asset")!="BTX") Invalid("unsupported asset in native v1");
     if(fields.contains("max_active_ms")&&(Number(fields,"max_active_ms",MAX_ACTIVE_MS)==0)) Invalid("duration must be positive");
-    for(const auto* key:{"price_atoms_per_hour","max_atoms","fee_cap_atoms","cumulative_charge_atoms","accepted_charge_atoms"}) if(fields.contains(key)) Number(fields,key,MAX_ATOMS);
+    for(const auto* key:{"price_atoms_per_hour","native_price_atoms_per_hour","price_per_hour","max_atoms","fee_cap_atoms","cumulative_charge_atoms","accepted_charge_atoms"}) if(fields.contains(key)) Number(fields,key,MAX_ATOMS);
     if(fields.contains("slots")&&(Number(fields,"slots",1024)==0)) Invalid("slot count must be positive");
     if(fields.contains("capacity_slots")) Number(fields,"capacity_slots",1024);
     if(fields.contains("workload_dimension")&&(Number(fields,"workload_dimension",64)<16||Number(fields,"workload_iterations",1000000)==0)) Invalid("invalid fixed CPU workload bounds");

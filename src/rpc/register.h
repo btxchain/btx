@@ -20,6 +20,7 @@ void RegisterComputeRPCCommands(CRPCTable&);
 #ifdef BTX_WITH_COMPUTENET
 void RegisterComputeNetRPCCommands(CRPCTable&);
 #endif
+void RegisterCommercialRPCCommands(CRPCTable&);
 void RegisterNodeRPCCommands(CRPCTable&);
 void RegisterCustodyRPCCommands(CRPCTable&);
 void RegisterResourceGovernorRPCCommands(CRPCTable&);
@@ -46,6 +47,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
 #ifdef BTX_WITH_COMPUTENET
     RegisterComputeNetRPCCommands(t);
 #endif
+    RegisterCommercialRPCCommands(t);
     RegisterNodeRPCCommands(t);
     RegisterCustodyRPCCommands(t);
     RegisterResourceGovernorRPCCommands(t);

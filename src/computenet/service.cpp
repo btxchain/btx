@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The BTX developers. MIT software license.
 #include <computenet/service.h>
+#include <commercial/book.h>
 #include <algorithm>
 #include <chrono>
 #include <set>
@@ -35,6 +36,11 @@ UniValue PolicyJson(const Policy& policy) {
 }
 Fields LeaseFields(const Lease& lease) {
     return {{"lease_id", Hex(lease.id)}, {"attempt_id", Hex(lease.attempt_id)}, {"job_id", Hex(lease.job_id)}};
+}
+void RequireAdmittedCounterparty(const Id& sender, const Id& provider, Kind kind) {
+    if (sender == provider || (kind != Kind::Reservation && kind != Kind::QuoteRequest && kind != Kind::Offer)) return;
+    Require(btx::commercial::Book::Instance().Admits(btx::p2p::Service::ComputeNet, sender),
+            ErrorCode::SpendNotAuthorized, "counterparty is outside the ComputeNet allowlist");
 }
 }
 std::uint64_t EpochMs() {
@@ -134,7 +140,8 @@ Envelope Service::Sign(Kind kind, const Id& recipient, Fields fields, std::uint6
     envelope.created_ms = EpochMs(); envelope.expires_ms = envelope.created_ms + std::min<std::uint64_t>(ttl, 86400000);
     envelope.fields = std::move(fields); m_config.sign(envelope);
     Require(envelope.sender == m_config.ledger.provider_identity, ErrorCode::WrongRole, "provider signing identity changed");
-    m_ledger.Apply(envelope, EpochMs());
+    const auto applied = m_ledger.Apply(envelope, EpochMs());
+    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id, true, envelope.kind);
     if (envelope.kind == Kind::Offer || envelope.kind == Kind::Capability) m_public_catalog[envelope.sender] = envelope;
     // Emitter only queues immutable envelopes. It must never synchronously call
     // transport Receive/Seal or this service while their admission locks are held.
@@ -173,6 +180,13 @@ Envelope Service::Quote(const UniValue& request, const Id& request_id) {
         {"runtime_profile", policy.runtime}, {"slots", "1"}}, policy.max_quote_ttl_ms);
 }
 ApplyResult Service::ApplyLocked(const Envelope& envelope) {
+    RequireAdmittedCounterparty(envelope.sender, m_config.ledger.provider_identity, envelope.kind);
+    if (envelope.kind == Kind::CommercialTerms && Field(envelope.fields, "unit_code") != "BTX") {
+        const auto op = IdField(envelope.fields, "swapnet_operator_id", true);
+        const auto list = btx::commercial::Book::Instance().Allowlist(btx::p2p::Service::SwapNet);
+        Require(!btx::commercial::Zero(op) && std::find(list.begin(), list.end(), op) != list.end(),
+                ErrorCode::SpendNotAuthorized, "non-BTX unit requires an allowlisted SwapNet operator");
+    }
     Require(envelope.role != Role::Provider, ErrorCode::WrongRole, "provider evidence is produced only by the trusted supervisor");
     if (envelope.kind == Kind::Cancel) HarvestLocked();
     // Verify concrete signed inputs before committing an executable job.
@@ -194,6 +208,7 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
         job.max_wall_ms = lease->max_active_ms + 10000; job.confidential_payload = Field(fields, "data_class") != "PUBLIC";
     }
     const auto applied = m_ledger.Apply(envelope, EpochMs());
+    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id, true, envelope.kind);
     if (envelope.kind == Kind::QuoteRequest) {
         if (auto prior = m_ledger.FindQuoteForRequest(applied.record_id)) {
             if (m_emit) m_emit(*prior);
@@ -248,6 +263,19 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
     if (applied.duplicate && !IsZero(applied.lease_id)) ReplayEvidenceLocked(applied.lease_id);
     return applied;
 }
+void Service::NoteCommercialOutcomeLocked(const Id& lease_id, bool record_kind, Kind kind) {
+    if (IsZero(lease_id) || m_commercial_noted.count(lease_id)) return;
+    const auto lease = m_ledger.GetLease(lease_id);
+    if (!lease || IsZero(lease->requester)) return;
+    const bool finished = lease->accepted_atoms > 0 || !IsZero(lease->result_id);
+    btx::commercial::Outcome outcome;
+    if (record_kind && kind == Kind::Fault) outcome = btx::commercial::Outcome::Faulted;
+    else if (record_kind && kind == Kind::Cancel && !finished) outcome = btx::commercial::Outcome::Cancelled;
+    else if (lease->state == LeaseState::Closed && finished) outcome = btx::commercial::Outcome::Completed;
+    else return;
+    m_commercial_noted.insert(lease_id);
+    btx::commercial::Book::Instance().Observe(btx::p2p::Service::ComputeNet, lease->requester, outcome);
+}
 void Service::ReplayEvidenceLocked(const Id& lease_id) {
     if (!m_emit) return;
     // Replaying exact prior provider evidence can recover a lost READY or STOP.
@@ -276,6 +304,7 @@ ApplyResult Service::ImportPublic(const Envelope& envelope) {
         Require(m_ledger.GetRecord(id).has_value(), ErrorCode::WrongRole, "local record must originate in trusted service");
         return {id, {}, true};
     }
+    RequireAdmittedCounterparty(envelope.sender, m_config.ledger.provider_identity, envelope.kind);
     const auto prior = m_public_catalog.find(envelope.sender);
     if (prior != m_public_catalog.end()) {
         Require(envelope.sequence >= prior->second.sequence, ErrorCode::Replay, "public identity sequence rollback");
@@ -546,6 +575,7 @@ void Service::HarvestLocked() {
                 fields["process_terminated"] = "true"; fields["sandbox_disposed"] = "true"; fields["reason"] = "SUPERVISOR_REAPED";
                 const auto stop = Sign(Kind::Stop, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 m_ledger.ObservePhysicalStop(lease.id, lease.attempt_id, m_crypto->RecordId(stop));
+                NoteCommercialOutcomeLocked(lease.id, false, Kind::Stop);
             }
             m_harvested[job_id] = event.sequence;
         }

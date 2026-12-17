@@ -36,6 +36,7 @@
 #include <netbase.h>
 #include <netgroup.h>
 #include <shared_p2p/runtime.h>
+#include <commercial/book.h>
 #include <swapnet/directory_candidates.h>
 #include <algorithm>
 #include <cerrno>
@@ -108,6 +109,17 @@ bool NativeObjectAbsent(const UniValue& error) {
         if (message.size() >= n && message.compare(0, n, prefix) == 0) return true;
     }
     return false;
+}
+// Parses a 64-hex commercial id and asks the process-local book. An empty
+// allowlist admits. Route strings that are not 64 hex are not commercial ids:
+// they stay admitted only while that allowlist is still empty.
+bool SwapNetAllowlistAdmits(const std::string& identity_hex) {
+    auto& book = btx::commercial::Book::Instance();
+    try {
+        return book.Admits(btx::p2p::Service::SwapNet, btx::commercial::ParseId(identity_hex));
+    } catch (const std::exception&) {
+        return book.Allowlist(btx::p2p::Service::SwapNet).empty();
+    }
 }
 const std::set<std::string> NATIVE_METHODS={
  "getblockchaininfo","getblockhash","getblockcount","getbestblockhash","getblockheader","getblock",
@@ -203,6 +215,8 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         if (op=="status") return out.write();
         if (op=="learn") {
             if (!body.exists("identity")||!body.exists("peer")||!body.exists("expires_at")) throw std::runtime_error("Missing route scope");
+            if (body["identity"].isStr() && !SwapNetAllowlistAdmits(body["identity"].get_str()))
+                throw std::runtime_error("counterparty is outside the SwapNet allowlist");
             const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             out.pushKV("recorded",core.LearnRoute(btx::p2p::Service::SwapNet,body["identity"].get_str(),body["peer"].get_str(),body["expires_at"].getInt<int64_t>(),now));
             return out.write();
@@ -585,7 +599,12 @@ void StopNode() {
 }
 void PeerReady(PeerId peer) {if(auto r=Current())r->Wire().PeerReady(peer,NowMS());}
 void PeerClosed(PeerId peer) {if(auto r=Current())r->Wire().PeerClosed(peer);}
-bool Receive(PeerId peer,const std::string& command,const std::string& payload) {if(auto r=Current())return r->Wire().Receive(peer,command,payload,NowMS());return false;}
+bool Receive(PeerId peer,const std::string& command,const std::string& payload) {
+    // Payload bytes are not an authenticated identity. Do not reject the peer here.
+    // SwapNetAllowlistAdmits runs on route learn when body["identity"] is present.
+    if(auto r=Current())return r->Wire().Receive(peer,command,payload,NowMS());
+    return false;
+}
 std::vector<Frame> Drain(PeerId peer) {
     std::vector<Frame> frames;if(auto r=Current())for(int i=0;i<8;++i){auto f=r->Wire().TakeOutboundForPeer(peer);if(!f)break;frames.push_back(std::move(*f));}return frames;
 }

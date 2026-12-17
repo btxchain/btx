@@ -298,6 +298,20 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         const auto slots=Number(q.fields,"slots");Require(slots<=s.policy.capacity_slots&&occupied<=s.policy.capacity_slots-slots&&slots<=s.policy.per_requester_slots&&buyer<=s.policy.per_requester_slots-slots,ErrorCode::ResourceExhausted,"atomic provider/requester capacity exhausted");
         Lease l;l.id=lid;l.quote_id=qid;l.mandate_id=mid;l.requester=e.sender;l.provider=m_config.provider_identity;l.attempt_id=attempt;l.artifact_digest=IdField(q.fields,"artifact_digest");l.policy_digest=IdField(q.fields,"policy_digest");l.profile=Field(q.fields,"profile_id");l.slots=slots;l.max_active_ms=Number(q.fields,"max_active_ms");l.max_atoms=Number(q.fields,"max_atoms");l.price_atoms_per_hour=Number(q.fields,"price_atoms_per_hour");l.deadline_ms=Number(q.fields,"ready_deadline_ms");l.mandate_expires_ms=mandate.expires_ms;
         s.leases.emplace(lid,l);s.reservations.emplace(idem,id);s.quote_leases.emplace(qid,lid);s.mandate_leases.emplace(mid,lid);
+    }else if(e.kind==Kind::CommercialTerms){
+        Require(Field(f,"native_asset")=="BTX",ErrorCode::InvalidArgument,"native asset must be BTX");
+        const auto native_price=Number(f,"native_price_atoms_per_hour",MAX_ATOMS);
+        const auto price=Number(f,"price_per_hour",MAX_ATOMS);
+        const auto& unit=Field(f,"unit_code");
+        Require(unit.size()>=2&&unit.size()<=8&&std::all_of(unit.begin(),unit.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');}),ErrorCode::InvalidArgument,"unit_code must match [A-Z0-9]{2,8}");
+        IdField(f,"quote_id",true);IdField(f,"offer_id");IdField(f,"unit_account_id");
+        if(unit=="BTX"){Require(price==native_price,ErrorCode::InvalidArgument,"BTX unit price must equal the native price");IdField(f,"swapnet_operator_id",true);}
+        else IdField(f,"swapnet_operator_id");
+    }else if(e.kind==Kind::ReputationStatement){
+        const auto& service=Field(f,"service_id");
+        Require(service=="1"||service=="2"||service=="3",ErrorCode::InvalidArgument,"service_id must be 1, 2, or 3");
+        Number(f,"cancelled",UINT32_MAX);Number(f,"completed",UINT32_MAX);Number(f,"faulted",UINT32_MAX);
+        Number(f,"observed_through_ms");IdField(f,"subject_identity");
     }else{
         const auto lid=IdField(f,"lease_id");result.lease_id=lid;auto it=s.leases.find(lid);Require(it!=s.leases.end(),ErrorCode::NotFound,"lease not found");auto& l=it->second;
         Require(IdField(f,"attempt_id")==l.attempt_id,ErrorCode::Conflict,"attempt substitution rejected");
