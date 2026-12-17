@@ -7,6 +7,7 @@
 #include <hash.h>
 #include <key.h>
 #include <wallet/db.h>
+#include <wallet/shielded_wallet.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 #include <wallet/walletutil.h>
@@ -135,9 +136,16 @@ bool MigrateWalletProtection(const ArgsManager& args,const std::string& source_n
         }
         must(!old_master.empty(),"migration requires an encrypted native wallet");
         auto random=p->random(32);CKeyingMaterial new_master(random.data(),random.data()+random.size());std::size_t converted=0;
-        const std::set<std::string> plaintext_types{DBKeys::KEY,DBKeys::OLD_KEY,DBKeys::WALLETDESCRIPTORKEY,DBKeys::PQMASTERSEED,DBKeys::WALLETDESCRIPTORPQSEED,DBKeys::WALLETDESCRIPTORPQSEEDMAP,DBKeys::SHIELDEDSTATE};
+        const std::set<std::string> plaintext_types{DBKeys::KEY,DBKeys::OLD_KEY,DBKeys::WALLETDESCRIPTORKEY,DBKeys::PQMASTERSEED,DBKeys::WALLETDESCRIPTORPQSEED,DBKeys::WALLETDESCRIPTORPQSEEDMAP};
         for(auto& row:rows){auto key=row.key.bytes;auto value=row.value.bytes;std::string type;key>>type;
             must(!plaintext_types.count(type),"plaintext key material in encrypted wallet requires native recovery before migration");
+            if(type==DBKeys::SHIELDEDSTATE){
+                // A locked encrypted wallet persists its public tree and scan cursor
+                // here on every block. Retain exactly that; any other plaintext
+                // shielded state may hold secrets and needs native recovery.
+                only_end(key);std::vector<unsigned char> state;ClearVector clear_state{state};value>>state;only_end(value);
+                must(IsTreeOnlyShieldedStateRecord(state),"plaintext key material in encrypted wallet requires native recovery before migration");continue;
+            }
             DataStream replacement;
             if(type==DBKeys::MASTER_KEY){
                 unsigned int id;key>>id;only_end(key);CMasterKey master;value>>master;only_end(value);

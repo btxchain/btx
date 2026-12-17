@@ -1605,6 +1605,21 @@ void LogPersistedShieldedIdentitySalvage(const PersistedShieldedState& state,
 
 } // namespace
 
+bool IsTreeOnlyShieldedStateRecord(Span<const unsigned char> record)
+{
+    PersistedShieldedState state;
+    try {
+        DataStream ss{record};
+        ss >> state;
+        if (!ss.empty()) return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+    return state.version >= 1 && state.version <= SHIELDED_STATE_VERSION &&
+           state.key_sets.empty() && state.notes.empty() &&
+           state.note_classes.empty() && state.witnesses.empty();
+}
+
 std::string ShieldedAddress::Encode() const
 {
     if (!IsValid()) return {};
