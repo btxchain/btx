@@ -386,7 +386,10 @@ def list_refs(directory: Path) -> None:
         return
     shas = load_shas(directory)
     lines = []
-    head_ref = "refs/heads/main" if "refs/heads/main" in shas else ("refs/heads/master" if "refs/heads/master" in shas else "")
+    branches = [ref for ref in tips if ref.startswith("refs/heads/") and shas.get(ref)]
+    head_ref = next((ref for ref in ("refs/heads/main", "refs/heads/master") if ref in branches), None)
+    if head_ref is None and len(branches) == 1:
+        head_ref = branches[0]
     if head_ref:
         lines.append(f"@{head_ref} HEAD")
     for ref, (sequence, record_id) in sorted(tips.items()):
