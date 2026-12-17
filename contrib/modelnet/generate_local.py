@@ -7,7 +7,8 @@ Reads one JSON object from stdin:
 Writes one JSON line to stdout. Never downloads, never trust_remote_code,
 never a network server, never spends.
 
-SafeTensors: transformers + local_files_only. GGUF: BTX_LLAMA_CLI.
+SafeTensors: transformers + local_files_only + use_safetensors; other weight
+formats and pickle fail closed. GGUF: BTX_LLAMA_CLI.
 Missing deps → ok=false NOT_RUN (not a fake generate).
 """
 from __future__ import annotations
@@ -81,6 +82,40 @@ def find_safetensors(root: Path) -> Path | None:
     return root
 
 
+# Pickle containers and the other weight formats transformers can load.
+NON_SAFETENSORS_SUFFIXES = (".bin", ".ckpt", ".h5", ".msgpack", ".pickle", ".pkl", ".pt", ".pth")
+
+
+def require_safetensors_only(model_dir: Path) -> None:
+    for path in sorted(model_dir.rglob("*")):
+        name = path.name.lower()
+        if (name.endswith(NON_SAFETENSORS_SUFFIXES) or ".ckpt." in name) and path.is_file():
+            fail(f"unsafe_format: {path.relative_to(model_dir).as_posix()} is not SafeTensors")
+
+    # With peft installed, transformers would load the base model this file
+    # names, from a directory these checks do not cover.
+    if (model_dir / "adapter_config.json").exists():
+        fail("unsafe_format: adapter_config.json (a PEFT adapter) is not supported")
+
+    # transformers loads every shard the index names, and reads a shard as
+    # SafeTensors only when its name ends in .safetensors.
+    index = model_dir / "model.safetensors.index.json"
+    if not index.is_file():
+        return
+    try:
+        shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        fail(f"unsafe_format: {index.name}: {type(e).__name__}")
+    for shard in sorted(shards, key=str):
+        if (
+            not isinstance(shard, str)
+            or not shard.endswith(".safetensors")
+            or Path(shard).name != shard
+            or not (model_dir / shard).is_file()
+        ):
+            fail(f"unsafe_format: {index.name} names {str(shard)[:200]!r}, not a SafeTensors file in the model directory")
+
+
 def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
     cli = os.environ.get("BTX_LLAMA_CLI", "")
     if not cli or not os.path.isfile(cli) or not os.access(cli, os.X_OK):
@@ -137,6 +172,7 @@ def generate_gguf(gguf: Path, prompt: str, max_new: int) -> None:
 
 
 def generate_safetensors(root: Path, prompt: str, max_new: int) -> None:
+    require_safetensors_only(root)
     try:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -151,6 +187,7 @@ def generate_safetensors(root: Path, prompt: str, max_new: int) -> None:
             str(root),
             local_files_only=True,
             trust_remote_code=False,
+            use_safetensors=True,
             torch_dtype=torch.bfloat16 if device == "cuda" else torch.float32,
             device_map="auto" if device == "cuda" else None,
         )

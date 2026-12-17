@@ -20,7 +20,7 @@ RPC catalogue: [rpc.md](rpc.md). Adapter: [../../contrib/modelnet/generate_local
 | Artifact | This host must have | Adapter |
 |---|---|---|
 | **GGUF** | `BTX_LLAMA_CLI` executable, **or** `BTX_MODEL_GENERATE` | llama.cpp, or `generate_local.py` wrapping it |
-| **Allowlisted SafeTensors** | `BTX_MODEL_GENERATE` pointing at a stdin-JSON adapter | typically `generate_local.py` (`transformers`, `local_files_only=True`) |
+| **Allowlisted SafeTensors** | `BTX_MODEL_GENERATE` pointing at a stdin-JSON adapter | typically `generate_local.py` (`transformers`, `local_files_only=True`, `use_safetensors=True`) |
 | **EXL3** | `BTX_EXL3_CLI` executable | same stdin JSON contract as `BTX_MODEL_GENERATE` (`--dir`, `--max-new-tokens`). Not llama.cpp and not the SafeTensors adapter. |
 
 Allowlisted `config.json` `architectures[]` include Llama, Mistral, Mixtral,
@@ -38,6 +38,11 @@ closed (`no_gguf_backend`). EXL3 without `BTX_EXL3_CLI` fails closed
 (`custom_code`). A `quant_method: exl3` declaration is not handed to the
 generic SafeTensors loader. Search label `weight_format=exl3` is not part
 of the model-core hash (`format_profile` stays 1, the SafeTensors container).
+
+`generate_local.py` also fails closed (`unsafe_format`) on a `.bin`,
+`.ckpt`, `.h5` or `.msgpack` file in the model directory, on a PEFT
+`adapter_config.json`, and on a `model.safetensors.index.json` entry that
+is not a `.safetensors` file in that directory.
 
 CUDA xor-smoke (`BTX_MODEL_CUDA_LOADER --hold --smoke`) is **not** generate.
 `getmodelhostprofile` sets `cuda_smoke_is_not_generate=true`. `generatemodel`
