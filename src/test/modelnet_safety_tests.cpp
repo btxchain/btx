@@ -587,6 +587,83 @@ BOOST_AUTO_TEST_CASE(import_requires_weights_and_cleans_failed_staging)
     BOOST_CHECK_EQUAL(cat.UsedBytes(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(helper_start_sweeps_abandoned_import_staging)
+{
+    // ImportPath stages under store/artifacts/<staging id> and writes
+    // import-staging/<staging id> while it runs. A killed helper leaves both.
+    // RecoverImportJournal does not see them: the journal is written only
+    // after staging completes. The helper start calls the sweep. Constructing
+    // a catalog, which is all btx-capabilityd does, must not.
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "safety-import-killed";
+    std::string err;
+    modelnet::Digest48 dead, unmarked;
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(std::string(96, 'a'), dead, err));
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(std::string(96, 'b'), unmarked, err));
+    const std::vector<unsigned char> piece(1000, 0x5a);
+    modelnet::CatalogEntry model;
+    bool seeded = false;
+    uint64_t model_bytes = 0;
+    {
+        modelnet::ModelCatalog cat{dir, 1 << 20};
+        model = ImportTiny(cat);
+        seeded = model.seeded;
+        BOOST_REQUIRE(seeded);
+        model_bytes = cat.Store().ArtifactBytes(model.artifact_id);
+        BOOST_REQUIRE(model_bytes > 0);
+        BOOST_REQUIRE_MESSAGE(cat.Store().PutVerifiedPiece(dead, 0, 0, piece, modelnet::ChunkLeaf(0, piece), err), err);
+        fs::create_directories(dir / "import-staging");
+        {
+            std::ofstream marker{dir / "import-staging" / dead.Hex().c_str()};
+            BOOST_REQUIRE(marker);
+        }
+        BOOST_REQUIRE_MESSAGE(cat.Store().PutVerifiedPiece(unmarked, 0, 0, piece, modelnet::ChunkLeaf(0, piece), err), err);
+        // A marker named like the completed artifact must not make the sweep
+        // delete it. That directory is the hosted model, including one whose
+        // plaintext a release holds back.
+        {
+            std::ofstream live_marker{dir / "import-staging" / model.artifact_id.Hex().c_str()};
+            BOOST_REQUIRE(live_marker);
+        }
+    }
+    const fs::path arts = dir / "store" / "artifacts";
+    const fs::path staged = arts / dead.Hex().c_str();
+    const fs::path marker = dir / "import-staging" / dead.Hex().c_str();
+    const fs::path kept = arts / model.artifact_id.Hex().c_str();
+    const fs::path unmarked_dir = arts / unmarked.Hex().c_str();
+    {
+        // capabilityd opens a catalog and does not sweep or replay the journal.
+        modelnet::ModelCatalog opened{dir, 1 << 20};
+        BOOST_CHECK(fs::exists(staged));
+        BOOST_CHECK(fs::exists(marker));
+        BOOST_CHECK(fs::exists(kept));
+        BOOST_CHECK(fs::exists(unmarked_dir));
+        modelnet::CatalogEntry found;
+        BOOST_REQUIRE(opened.Find(model.model_id, found));
+        BOOST_CHECK_EQUAL(found.seeded, seeded);
+        BOOST_CHECK_EQUAL(opened.Store().ArtifactBytes(model.artifact_id), model_bytes);
+    }
+    modelnet::ModelCatalog started{dir, 1 << 20};
+    started.RecoverImportJournal();
+    BOOST_CHECK_EQUAL(started.RemoveLeftoverImportStaging(), 1U);
+    BOOST_CHECK(!fs::exists(staged));
+    BOOST_CHECK(!fs::exists(marker));
+    BOOST_CHECK(fs::exists(kept));
+    BOOST_CHECK(fs::exists(unmarked_dir));
+    BOOST_CHECK(fs::exists(dir / "import-staging" / model.artifact_id.Hex().c_str()));
+    modelnet::CatalogEntry found;
+    BOOST_REQUIRE(started.Find(model.model_id, found));
+    BOOST_CHECK_EQUAL(found.seeded, seeded);
+    BOOST_CHECK_EQUAL(started.Store().ArtifactBytes(model.artifact_id), model_bytes);
+    BOOST_CHECK_EQUAL(started.RemoveLeftoverImportStaging(), 0U);
+    BOOST_CHECK(fs::exists(kept));
+    BOOST_CHECK(fs::exists(unmarked_dir));
+    modelnet::CatalogEntry still;
+    BOOST_REQUIRE(started.Find(model.model_id, still));
+    BOOST_CHECK_EQUAL(still.seeded, seeded);
+    BOOST_CHECK_EQUAL(started.Store().ArtifactBytes(model.artifact_id), model_bytes);
+}
+
 #ifndef WIN32
 BOOST_AUTO_TEST_CASE(unpin_reports_a_failed_save)
 {

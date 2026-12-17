@@ -3215,6 +3215,14 @@ bool PlaintextServeAllowed(ModelCatalog& cat, const CatalogEntry& entry)
     return ServedPrefixIsCiphertext(cat, entry);
 }
 
+bool ImportMayDemandSeed(ModelCatalog& cat, const CatalogEntry& entry)
+{
+    // Same plaintext rule as piece and file serving. A distinct ciphertext
+    // object may still demand-seed. The catalog write uses this result; this
+    // function does not change the catalog.
+    return PlaintextServeAllowed(cat, entry);
+}
+
 bool DemandSeedIfDownloadable(ModelCatalog& cat, const Digest48& id, std::string& err)
 {
     CatalogEntry e;
@@ -5765,7 +5773,11 @@ bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, st
 bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool publish, UniValue& result, std::string& err_code, std::string& err)
 {
     CatalogEntry e;
-    if (!cat.ImportPath(path, pin, e, err)) {
+    // The held-back decision is inside ImportPath's catalog.json rename.
+    // Do not seed here and unseed after the call returns.
+    if (!cat.ImportPath(path, pin, e, err, [&cat](const CatalogEntry& entry) {
+            return ImportMayDemandSeed(cat, entry);
+        })) {
         err_code = "IMPORT_FAILED";
         if (cat.QuotaBytes() == 0) {
             err = err.empty() ? "payload storage is 0 until -modelstorage allocates a quota" : err;
@@ -5783,7 +5795,11 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     result.pushKV("qualification", "structure only; not usefulness, safety, or alignment");
     result.pushKV("seeded", e.seeded);
     result.pushKV("pinned", e.pinned);
-    result.pushKV("propagation", ShouldDemandSeed(cat.Policy(), e.admission) || e.seeded ? "demand" : "local_only");
+    // A pinned import still satisfies ShouldDemandSeed. Held-back plaintext
+    // stays local_only, matching the unseeded bit already stored.
+    const bool withheld = !ImportMayDemandSeed(cat, e);
+    const bool demand = !withheld && (ShouldDemandSeed(cat.Policy(), e.admission) || e.seeded);
+    result.pushKV("propagation", demand ? "demand" : "local_only");
     {
         std::string admission_code;
         if (!LivePathAllowed(e.model_id.Hex(), false, admission_code)) {
@@ -14110,6 +14126,11 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);
     // This process owns catalogue mutations. capabilityd does not replay the journal.
     cat.RecoverImportJournal();
+    // Nor does it sweep staging. The catalog constructor does not either:
+    // capabilityd builds a ModelCatalog and must leave staging in place.
+    if (const size_t removed{cat.RemoveLeftoverImportStaging()}) {
+        LogPrintf("btx-modeld: removed the staging of %u import(s) that did not finish\n", static_cast<unsigned>(removed));
+    }
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
     LoadRetrieveJobs(cat);

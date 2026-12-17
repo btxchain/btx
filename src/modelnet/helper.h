@@ -171,6 +171,11 @@ std::vector<std::string> AdvertisedNativeHttpPaths();
 
 bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& result, std::string& err_code, std::string& err, std::atomic<bool>* stop = nullptr, bool include_wallet_observation = true);
 
+/** False when a local release holds this entry's plaintext back. ImportPath
+ *  stores that decision in the same catalog.json rename that publishes the
+ *  entry. Callers do not demand-seed and then unseed. */
+bool ImportMayDemandSeed(ModelCatalog& cat, const CatalogEntry& entry);
+
 /** The participation tick saves the search records it pulls at most this often. */
 inline constexpr int64_t SEARCH_GOSSIP_SAVE_INTERVAL_MS{60 * 1000};
 /** Store the records of a peer's ext/search reply as the participation tick
