@@ -4,7 +4,7 @@
 
 namespace computenet {
 namespace cc = btx::cryptocore;
-namespace { constexpr std::string_view DOMAIN{"BTX/ComputeNet/Record/v1"}; }
+namespace { constexpr std::string_view RECORD_DOMAIN{"BTX/ComputeNet/Record/v1"}; }
 CryptoContext::CryptoContext(std::shared_ptr<cc::Provider> provider,bool allow_public_test)
     :m_provider(std::move(provider)),m_allow_public_test(allow_public_test) { Check(); }
 void CryptoContext::Check() const
@@ -33,7 +33,7 @@ void CryptoContext::Sign(Envelope& e,const cc::Key& key) const
     Check();if(key.algorithm()!=cc::Algorithm::MlDsa87||!key.has_private()) throw Error(ErrorCode::SignatureInvalid,"dedicated ML-DSA-87 private identity required");
     e.role=RequiredRole(e.kind);e.public_key_der=m_provider->export_public_der(key);e.sender=Identity(e.public_key_der);
     if(IsZero(e.nonce)){auto random=m_provider->random(32);std::copy(random.data(),random.data()+32,e.nonce.begin());}
-    const auto canonical=SigningBytes(e);e.signature=m_provider->sign(key,canonical,cc::bytes_of(DOMAIN));
+    const auto canonical=SigningBytes(e);e.signature=m_provider->sign(key,canonical,cc::bytes_of(RECORD_DOMAIN));
     if(e.signature.size()!=4627) throw Error(ErrorCode::SignatureInvalid,"CryptoCore signature length differs from ML-DSA-87");
 }
 void CryptoContext::Verify(const Envelope& e,const Id& genesis,std::uint64_t now_ms,bool historical) const
@@ -47,6 +47,6 @@ void CryptoContext::Verify(const Envelope& e,const Id& genesis,std::uint64_t now
     }
     if(Identity(e.public_key_der)!=e.sender) throw Error(ErrorCode::SignatureInvalid,"public key does not match sender identity");
     auto key=m_provider->import_public_der(cc::Algorithm::MlDsa87,e.public_key_der);
-    if(!m_provider->verify(key,canonical,e.signature,cc::bytes_of(DOMAIN))) throw Error(ErrorCode::SignatureInvalid,"ComputeNet signature verification failed");
+    if(!m_provider->verify(key,canonical,e.signature,cc::bytes_of(RECORD_DOMAIN))) throw Error(ErrorCode::SignatureInvalid,"ComputeNet signature verification failed");
 }
 } // namespace computenet
