@@ -324,6 +324,7 @@ else
   run_job "swarm_timeout_tests" "${ROOT_DIR}/test/util/codex_swarm_timeout_test.sh"
   run_job "parallel_timeout_guard_tests" bash "${ROOT_DIR}/test/util/test_btx_parallel_timeout_guard_test.sh"
   run_job "production_readiness_parallel_lock_isolation_tests" "${ROOT_DIR}/test/util/verify_btx_production_readiness_parallel_lock_isolation_test.sh"
+  run_job "production_readiness_live_verdict_tests" python3 "${ROOT_DIR}/test/util/verify_btx_production_readiness_live_verdict_test.py"
   if [[ "${SKIP_RECURSIVE_JOBS}" -eq 0 ]]; then
     run_job "production_readiness_timeout_tests" "${ROOT_DIR}/test/util/verify_btx_production_readiness_timeout_guard_test.sh"
   fi
