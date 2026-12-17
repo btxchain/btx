@@ -237,6 +237,12 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
             // Add the difference between max and current to input_weight so that it represents the largest the input could be
             input_weight += weights.GetWeightDiffToMax();
             new_coin_control.SetInputWeight(txin.prevout, input_weight);
+            int64_t input_sigops = static_cast<int64_t>(txin.scriptSig.GetSigOpCount(false)) * WITNESS_SCALE_FACTOR;
+            if (coin.out.scriptPubKey.IsPayToScriptHash()) {
+                input_sigops += static_cast<int64_t>(coin.out.scriptPubKey.GetSigOpCount(txin.scriptSig)) * WITNESS_SCALE_FACTOR;
+            }
+            input_sigops += static_cast<int64_t>(CountWitnessSigOps(txin.scriptSig, coin.out.scriptPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS));
+            new_coin_control.SetInputSigOps(txin.prevout, input_sigops);
         }
     }
 

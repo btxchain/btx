@@ -238,6 +238,9 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
     // If weight was provided, use that.
     std::optional<int64_t> weight;
     if (coin_control && (weight = coin_control->GetInputWeight(txin.prevout))) {
+        if (const auto sigops = coin_control->GetInputSigOps(txin.prevout)) {
+            sigop_cost = *sigops;
+        }
         return weight.value();
     }
 
@@ -420,7 +423,8 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
     for (const COutPoint& outpoint : selected_inputs) {
         int64_t input_bytes = coin_control.GetInputWeight(outpoint).value_or(-1);
         if (input_bytes != -1) {
-            input_bytes = GetVirtualTransactionSize(input_bytes, 0, 0);
+            const int64_t sigop_cost = coin_control.GetInputSigOps(outpoint).value_or(0);
+            input_bytes = GetVirtualTransactionSize(input_bytes, sigop_cost, BytesPerSigOp(&wallet));
         }
         CTxOut txout;
         if (auto ptr_wtx = wallet.GetWalletTx(outpoint.hash)) {
