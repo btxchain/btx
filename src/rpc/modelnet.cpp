@@ -2536,6 +2536,9 @@ static RPCHelpMan preparebountyclaim()
             // Resolve the wallet first: a caller without wallet access must not
             // learn from the secret_ref errors whether a local file exists.
             auto pwallet = WalletForModelFunding(request);
+            // secret_ref is a server path, which a wallet-restricted user may
+            // not name, as for the wallet file RPCs.
+            EnsureNotWalletRestricted(request);
             if (!wallet::LoadBountySecretRef(request.params[0]["secret_ref"].get_str(), plan.claim_preimage, err)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             }
@@ -2584,6 +2587,9 @@ static RPCHelpMan signbountyclaim()
             // Resolve the wallet first: a caller without wallet access must not
             // learn from the secret_ref errors whether a local file exists.
             auto pwallet = WalletForModelFunding(request);
+            // secret_ref is a server path, which a wallet-restricted user may
+            // not name, as for the wallet file RPCs.
+            EnsureNotWalletRestricted(request);
             if (!wallet::LoadBountySecretRef(o["secret_ref"].get_str(), plan.claim_preimage, err)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             }

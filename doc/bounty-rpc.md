@@ -590,7 +590,7 @@ Role: **CREATOR** · Process boundary: **WALLET** · Effect: **PREPARE**
 |---|---|
 | `outpoint` | funded staged `txid:vout` |
 | `destination` | claimant payout address |
-| `secret_ref` | local 32-byte preimage file (64 hex chars or raw). Inline `preimage`/`secret` is refused |
+| `secret_ref` | local 32-byte preimage file (64 hex chars or raw). Inline `preimage`/`secret` is refused. A wallet-restricted `-rpcauth` user is refused |
 | `hashlock_hex` | SHA-256 hashlock that must match `SHA256(secret_ref)` |
 | `claimant_key` | PQ claimant pubkey (this wallet must hold the key) |
 | `refund_key` / `refund_height` | original contributor refund leaf |
