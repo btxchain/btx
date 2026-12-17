@@ -661,8 +661,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                     # let the last one run out.
                     self.public.standing_stopped(entry,'RENEW_UNTIL_REACHED' if expires==entry['until'] else 'MARKET_ENDING')
                     continue
-                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now)
-                self.public.standing_renewed(entry,env)
+                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now,
+                                        standing_entry=entry)
                 self._publish_offer(env)
             except SwapError as error:
                 self.public.standing_held(entry,error.code,now)
