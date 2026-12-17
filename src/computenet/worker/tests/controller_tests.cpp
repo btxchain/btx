@@ -115,6 +115,14 @@ int main(int argc,char** argv){
             Require(second.qualification_id!=first.qualification_id&&second.meter_epoch!=first.meter_epoch,"qualification must execute a fresh handshake");
             for(const auto& event:c.Events(first.qualification_id))Require(event.active_ms==0&&event.kind!=EventKind::STARTED&&event.kind!=EventKind::USAGE&&event.kind!=EventKind::RESULT,"no GO or computation during qualification");
         });
+        Test("delivered_work_is_required_before_capacity_is_real",[&]{
+            const auto o=Policy(p,executable,Temporary());WorkerController c(p,o,[](const JobRequest&){return true;});
+            const auto sample=c.ProvePerformance();
+            Require(sample.delivered&&sample.active_ms>0&&!sample.output_digest.empty()&&sample.process_cpu_us>0,"isolated engine delivered measured CPU work");
+            const auto host=HostCpuCount();Require(host>0,"host CPU affinity is measurable");
+            auto over=o;over.maximum_jobs=host<32?host+1:33;over.state_directory=Temporary();
+            Refused(host<32?"RESOURCE_EXHAUSTED":"POLICY_INVALID",[&]{WorkerController refused(p,over,[](const JobRequest&){return true;});});
+        });
         Test("denied_admission_has_durable_nonexecution_tombstone",[&]{
             const auto o=Policy(p,executable,Temporary());const auto q=Job(p,o,"never-started");Event tombstone;
             {

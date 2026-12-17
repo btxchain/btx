@@ -101,6 +101,7 @@ void Service::SetEmitter(std::function<void(const Envelope&)> emit) { std::lock_
 void Service::SetDirectedEmitter(std::function<bool(std::int64_t, const Envelope&)> emit) { std::lock_guard lock(m_mutex); m_directed_emit = std::move(emit); }
 void Service::ConfigureWorkerLocked() {
     m_qualification.reset();
+    m_performance.reset();
     const auto policy = m_ledger.GetPolicy();
     if (!m_config.allow_hosting || !policy.hosting_enabled || policy.draining) return;
     Require(!m_config.worker_executable.empty() && m_config.worker_sha256.size() == 64 && !m_config.worker_directory.empty(),
@@ -116,6 +117,9 @@ void Service::ConfigureWorkerLocked() {
     m_qualification = m_worker->Qualify();
     Require(m_qualification->sandbox_qualified && m_qualification->physical_stop_confirmed && m_qualification->active_ms == 0,
             ErrorCode::SandboxUnavailable, "fresh worker readiness and physical-stop qualification required");
+    m_performance = m_worker->ProvePerformance();
+    Require(m_performance->delivered && m_performance->active_ms > 0 && !m_performance->output_digest.empty(),
+            ErrorCode::SandboxUnavailable, "advertised capacity requires a completed isolated workload");
     m_failure.clear();
 }
 void Service::RequireOwner(const Caller& caller) const { Require(caller.owner, ErrorCode::SpendNotAuthorized, "owner RPC identity is not authorized by local configuration"); }
@@ -142,6 +146,9 @@ Envelope Service::Publish() {
     Require(m_config.allow_hosting && m_worker, ErrorCode::HostingDisabled, "hosting requires local startup opt-in and configured worker");
     Require(!m_worker->RecoveryRequired(), ErrorCode::RecoveryRequired, "worker journal requires recovery");
     Require(m_qualification && m_qualification->sandbox_qualified, ErrorCode::SandboxUnavailable, "sandbox has not passed its local readiness check");
+    Require(m_performance && m_performance->delivered && m_performance->active_ms > 0 && !m_performance->output_digest.empty(),
+            ErrorCode::SandboxUnavailable, "capacity cannot be advertised before the isolated engine delivers work");
+    Require(policy.capacity_slots <= worker::HostCpuCount(), ErrorCode::ResourceExhausted, "advertised slots exceed measured host CPUs");
     const auto health = m_ledger.Health();
     const auto occupied = health.held_slots + health.active_slots + health.paused_slots + health.draining_slots;
     return Sign(Kind::Offer, {}, {{"asset", "BTX"}, {"capacity_slots", std::to_string(policy.capacity_slots > occupied ? policy.capacity_slots - occupied : 0)},
@@ -325,6 +332,10 @@ UniValue Service::Status() const {
     value.pushKV("next_local_sequence", std::to_string(std::max(m_ledger.NextSequence(m_config.ledger.provider_identity), m_mailbox.NextSequence())));
     value.pushKV("hosting_enabled", m_config.allow_hosting && policy.hosting_enabled && !policy.draining && m_qualification && m_qualification->sandbox_qualified && m_failure.empty() && !health.recovery_required);
     value.pushKV("isolation_qualified", m_qualification && m_qualification->sandbox_qualified);
+    value.pushKV("measured_cpu_slots", static_cast<std::uint64_t>(worker::HostCpuCount()));
+    value.pushKV("performance_qualified", m_performance && m_performance->delivered && m_performance->active_ms > 0);
+    value.pushKV("delivered_active_ms", m_performance ? m_performance->active_ms : 0);
+    value.pushKV("capacity_authenticated", m_config.allow_hosting && policy.hosting_enabled && m_qualification && m_qualification->sandbox_qualified && m_performance && m_performance->delivered && policy.capacity_slots > 0 && policy.capacity_slots <= worker::HostCpuCount());
     if (m_qualification) value.pushKV("isolation_qualification_id", m_qualification->qualification_id);
     value.pushKV("worker_configured", static_cast<bool>(m_worker)); value.pushKV("runtime_profile", worker::CPU_ENGINE);
     value.pushKV("isolation_profile", worker::ISOLATION_PROFILE); value.pushKV("private_workloads_qualified", false); value.pushKV("gpu_qualified", false);
@@ -354,6 +365,7 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
         const bool occupied = health.held_slots + health.active_slots + health.paused_slots + health.draining_slots != 0;
         Policy policy; policy.revision = m_ledger.GetPolicy().revision + 1; policy.hosting_enabled = Boolean(request, "hosting_enabled"); policy.draining = Boolean(request, "draining");
         policy.capacity_slots = JsonUnsigned(request, "capacity_slots", 32); policy.per_requester_slots = JsonUnsigned(request, "per_requester_slots", 32);
+        Require(policy.capacity_slots <= worker::HostCpuCount(), ErrorCode::ResourceExhausted, "policy slots exceed measured host CPUs");
         policy.max_active_ms = JsonUnsigned(request, "max_active_ms", 3600000); policy.price_atoms_per_hour = ParseUnsigned(JsonString(request, "price_atoms_per_hour", 20), MAX_ATOMS);
         policy.profile = worker::CPU_ENGINE; policy.runtime = worker::CPU_ENGINE; policy.region = JsonString(request, "region", 64);
         if (occupied) {

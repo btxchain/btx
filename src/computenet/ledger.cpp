@@ -69,7 +69,7 @@ std::pair<int,std::string> OpenParent(const std::string& path)
 #endif
 Bytes ControlBody(const ControlNote& n)
 {
-    Require(n.kind==NoteKind::Pause||n.kind==NoteKind::Resume||n.kind==NoteKind::Payout,ErrorCode::InvalidArgument,"unknown control note kind");
+    Require(n.kind==NoteKind::Pause||n.kind==NoteKind::Resume||n.kind==NoteKind::Payout||n.kind==NoteKind::Epoch,ErrorCode::InvalidArgument,"unknown control note kind");
     Require(n.sequence>0&&!IsZero(n.nonce)&&!IsZero(n.genesis)&&!IsZero(n.sender)&&!IsZero(n.recipient),ErrorCode::InvalidArgument,"control note is missing identity");
     Require(!IsZero(n.lease_id)&&!IsZero(n.attempt_id),ErrorCode::InvalidArgument,"control note requires a lease and attempt");
     Require(n.expires_ms>n.created_ms&&n.expires_ms-n.created_ms<=MAX_ACTIVE_MS+3600000ULL,ErrorCode::InvalidArgument,"control note validity window is invalid");
@@ -78,6 +78,7 @@ Bytes ControlBody(const ControlNote& n)
     if(n.kind==NoteKind::Pause)Require(IsZero(n.link_id)&&IsZero(n.payer)&&IsZero(n.beneficiary)&&IsZero(n.idempotency_id)&&n.amount_atoms==0,ErrorCode::InvalidArgument,"pause note carries only the meter high-water");
     if(n.kind==NoteKind::Resume)Require(!IsZero(n.link_id)&&IsZero(n.payer)&&IsZero(n.beneficiary)&&IsZero(n.idempotency_id)&&n.amount_atoms==0,ErrorCode::InvalidArgument,"resume note must bind the pause and no payment");
     if(n.kind==NoteKind::Payout)Require(!IsZero(n.receipt_id)&&!IsZero(n.link_id)&&!IsZero(n.payer)&&!IsZero(n.beneficiary)&&!IsZero(n.idempotency_id)&&n.amount_atoms>0,ErrorCode::InvalidArgument,"payout note must bind the exact unpaid obligation");
+    if(n.kind==NoteKind::Epoch)Require(!IsZero(n.link_id)&&n.link_id!=n.attempt_id&&IsZero(n.payer)&&IsZero(n.beneficiary)&&IsZero(n.idempotency_id)&&n.amount_atoms==0,ErrorCode::InvalidArgument,"epoch note names the next attempt and no payment");
     Bytes out{'B','T','X','C','N','C','T','L'};out.push_back(1);out.push_back(static_cast<std::uint8_t>(n.kind));
     AddId(out,n.genesis);AddId(out,n.sender);AddId(out,n.recipient);U64(out,n.sequence);AddId(out,n.nonce);U64(out,n.created_ms);U64(out,n.expires_ms);
     AddId(out,n.lease_id);AddId(out,n.attempt_id);AddId(out,n.receipt_id);AddId(out,n.link_id);AddId(out,n.payer);AddId(out,n.beneficiary);AddId(out,n.idempotency_id);U64(out,n.amount_atoms);
@@ -97,7 +98,7 @@ ControlNote DecodeControlNote(std::span<const std::uint8_t> bytes,bool journal)
     constexpr std::array<std::uint8_t,8> magic{'B','T','X','C','N','C','T','L'};
     Require(std::equal(magic.begin(),magic.end(),bytes.begin()),bad,"invalid control note framing");
     std::size_t p=8;Require(ReadN(bytes,p,1)==1,bad,"unsupported control note version");const auto kind=ReadN(bytes,p,1);
-    ControlNote n;Require(kind==1||kind==2||kind==3,bad,"unknown control note kind");n.kind=static_cast<NoteKind>(kind);
+    ControlNote n;Require(kind==1||kind==2||kind==3||kind==4,bad,"unknown control note kind");n.kind=static_cast<NoteKind>(kind);
     n.genesis=ReadId(bytes,p);n.sender=ReadId(bytes,p);n.recipient=ReadId(bytes,p);n.sequence=ReadN(bytes,p,8);n.nonce=ReadId(bytes,p);n.created_ms=ReadN(bytes,p,8);n.expires_ms=ReadN(bytes,p,8);
     n.lease_id=ReadId(bytes,p);n.attempt_id=ReadId(bytes,p);n.receipt_id=ReadId(bytes,p);n.link_id=ReadId(bytes,p);n.payer=ReadId(bytes,p);n.beneficiary=ReadId(bytes,p);n.idempotency_id=ReadId(bytes,p);n.amount_atoms=ReadN(bytes,p,8);
     const auto key_len=ReadN(bytes,p,4);Require(key_len>0&&key_len<=4096&&p<=bytes.size()&&key_len<=bytes.size()-p,bad,"invalid control note public key");
@@ -449,6 +450,13 @@ ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_
         auto by_ob=s.payout_by_obligation.find(obligation_id);if(by_ob!=s.payout_by_obligation.end())Require(by_ob->second==id,ErrorCode::Conflict,"obligation already has a different payout request");
         PayoutRequest req;req.id=id;req.lease_id=l.id;req.receipt_id=note.receipt_id;req.acceptance_id=note.link_id;req.payer=note.payer;req.beneficiary=note.beneficiary;req.idempotency_id=note.idempotency_id;req.amount_atoms=note.amount_atoms;req.status="PAYMENT_UNQUALIFIED";
         s.payouts.emplace(id,req);s.payout_by_idempotency.emplace(note.idempotency_id,id);s.payout_by_obligation.emplace(obligation_id,id);
+    }else if(note.kind==NoteKind::Epoch){
+        Require(note.sender==m_config.owner_identity,ErrorCode::SpendNotAuthorized,"epoch rollover is not signed by the local owner");
+        Require(note.recipient==m_config.provider_identity,ErrorCode::WrongRecipient,"epoch rollover is not addressed to the configured provider");
+        Require(l.state==LeaseState::Interrupted&&!l.execution_started&&l.active_ms==0&&l.charged_atoms==0,ErrorCode::InvalidState,"epoch rollover requires an interrupted attempt that never started and never billed");
+        Require(note.receipt_id==l.last_receipt_id,ErrorCode::ReceiptGap,"epoch rollover must bind the current receipt high-water");
+        if(!IsZero(l.job_id))s.jobs.erase(l.job_id);
+        l.job_id={};l.attempt_id=note.link_id;l.state=LeaseState::Acknowledged;l.recovery_required=false;
     }else Refuse(ErrorCode::InvalidArgument,"unsupported control note kind");
     s.notes.emplace(id,note);s.control_sequences[seq_key]=note.sequence;s.last_now_ms=now_ms;return {id,l.id,false};
 }

@@ -57,7 +57,7 @@ struct Lease {
 // become a wallet transaction. Pause/resume fence one existing hold. A payout
 // note binds an accepted obligation and stays unpaid.
 inline constexpr std::string_view CONTROL_NOTE_DOMAIN{"BTX/ComputeNet/Control/v1"};
-enum class NoteKind : std::uint8_t { Pause = 1, Resume = 2, Payout = 3 };
+enum class NoteKind : std::uint8_t { Pause = 1, Resume = 2, Payout = 3, Epoch = 4 };
 struct ControlNote {
     NoteKind kind{NoteKind::Pause};
     Id genesis{}, sender{}, recipient{}, nonce{};

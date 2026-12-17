@@ -2313,6 +2313,16 @@ endif()
   install_binary_component(btx-matmul-backend-info)
   btx_set_packaged_lib_runpath(btx-matmul-backend-info)
 
+  if(BTX_ENABLE_CUDA_EXPERIMENTAL)
+    add_executable(btx-cuda-kernel-proof cuda/prove_kernel.cpp)
+    target_link_libraries(btx-cuda-kernel-proof core_interface)
+    if((UNIX AND NOT APPLE) OR MINGW)
+      target_link_btx_linux_archive_group(btx-cuda-kernel-proof ${BTX_BASE_ARCHIVES})
+    else()
+      target_link_libraries(btx-cuda-kernel-proof bitcoin_common)
+    endif()
+  endif()
+
   # NOTE: the legacy standalone MatMul benchmarks (btx-matmul-metal-bench,
   # btx-matmul-solve-bench, btx-matmul-cost-bench) were REMOVED — they measured
   # the superseded v3 solve / Metal-transcript workloads, not ENC_RC v4.6, and so

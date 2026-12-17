@@ -644,6 +644,44 @@ public:
             Refuse("SANDBOX_UNAVAILABLE","qualification readiness/stop evidence is incomplete");
         qualification.sandbox_qualified=true;qualification.physical_stop_confirmed=true;return qualification;
     }
+    PerformanceSample ProvePerformance(){
+        Options current;{std::lock_guard lock(mutex);current=options;}
+        const auto unique=provider.random(32);
+        auto identifier=[&](const char* role){
+            Writer encoded;encoded.String("BTX/ComputeNet/LocalPerformanceSample/v1");encoded.String(role);
+            encoded.bytes.insert(encoded.bytes.end(),unique.data(),unique.data()+unique.size());
+            return Hex(provider.hash(Digest::Sha256,encoded.bytes));
+        };
+        JobRequest q;q.binding.network_genesis=current.network_genesis;q.binding.provider_id=current.provider_id;
+        q.binding.profile_id=current.profile_id;q.binding.policy_digest=current.policy_digest;
+        q.binding.job_id=identifier("performance");q.binding.lease_id=identifier("measured-slot");
+        q.binding.attempt_id=identifier("delivered-run");q.binding.quote_id=identifier("no-economic-contract");
+        q.worker_binary_sha256=current.executable_sha256;q.binding.artifact_digest=current.executable_sha256;
+        q.workload.dimension=32;q.workload.iterations=400;
+        q.max_active_ms=std::min<std::uint64_t>(2000,current.maximum_active_ms);q.max_wall_ms=q.max_active_ms+2000;
+        q.memory_bytes=std::min<std::uint64_t>(128ULL*1024*1024,current.maximum_memory_bytes);
+        q.binding.input_digest=InputDigest(provider,q.workload);
+        Prepare(q);Start(q.binding.job_id);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(q.max_wall_ms+1000);
+        Snapshot done;
+        while(std::chrono::steady_clock::now()<deadline){
+            done=Get(q.binding.job_id);
+            if(!done.output_digest.empty()&&done.active_ms>0)break;
+            if(done.state==State::FAILED||done.state==State::RECOVERY_REQUIRED)
+                Refuse(done.fault_code.empty()?"SANDBOX_UNAVAILABLE":done.fault_code.c_str(),"isolated performance sample failed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        Cancel(q.binding.job_id);
+        {
+            std::unique_lock lock(mutex);auto& entry=Find(q.binding.job_id);
+            changed.wait_for(lock,std::chrono::seconds(2),[&]{return entry.snapshot.physical_stop_confirmed||entry.snapshot.state==State::RECOVERY_REQUIRED;});
+            if(!entry.snapshot.physical_stop_confirmed)Refuse("SANDBOX_UNAVAILABLE","performance sample was not reaped");
+        }
+        done=Get(q.binding.job_id);
+        if(done.output_digest.empty()||done.active_ms==0)Refuse("SANDBOX_UNAVAILABLE","isolated engine did not deliver measured work");
+        PerformanceSample sample;sample.delivered=true;sample.active_ms=done.active_ms;sample.process_cpu_us=done.process_cpu_us;
+        sample.output_digest=done.output_digest;sample.job_id=q.binding.job_id;return sample;
+    }
     Snapshot Start(const std::string& id){
         std::lock_guard lock(mutex);auto& e=Find(id);
         if(e.go_sent&&e.snapshot.state==State::RUNNING)return e.snapshot;
@@ -674,6 +712,7 @@ public:
 #else
     Impl(const Provider& p,Options o,AdmissionGate g):provider(p),options(std::move(o)),gate(std::move(g)){}
     Qualification Qualify(){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
+    PerformanceSample ProvePerformance(){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
     Event AbortUnstarted(const JobRequest&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
     Snapshot Prepare(const JobRequest&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
     Snapshot Start(const std::string&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
@@ -687,7 +726,18 @@ public:
 
 WorkerController::WorkerController(const Provider& p,Options o,AdmissionGate g):m_impl(std::make_unique<Impl>(p,std::move(o),std::move(g))){}
 WorkerController::~WorkerController()=default;
+std::uint32_t HostCpuCount(){
+#ifdef __linux__
+    cpu_set_t available;CPU_ZERO(&available);
+    if(sched_getaffinity(0,sizeof(available),&available)!=0)return 0;
+    const int count=CPU_COUNT(&available);
+    return count>0?static_cast<std::uint32_t>(count):0;
+#else
+    return 0;
+#endif
+}
 Qualification WorkerController::Qualify(){return m_impl->Qualify();}
+PerformanceSample WorkerController::ProvePerformance(){return m_impl->ProvePerformance();}
 Event WorkerController::AbortUnstarted(const JobRequest& q){return m_impl->AbortUnstarted(q);}
 Snapshot WorkerController::Prepare(const JobRequest& q){return m_impl->Prepare(q);}
 Snapshot WorkerController::AuthorizeStart(const std::string& id){return m_impl->Start(id);}

@@ -62,6 +62,7 @@ private:
     std::condition_variable m_condition;
     std::unique_ptr<worker::WorkerController> m_worker;
     std::optional<worker::Qualification> m_qualification;
+    std::optional<worker::PerformanceSample> m_performance;
     std::map<Id, std::uint64_t> m_harvested;
     std::thread m_monitor;
     bool m_stopping{false};

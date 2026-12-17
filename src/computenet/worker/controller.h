@@ -145,6 +145,18 @@ struct Qualification {
     int cpu_id{-1};
 };
 
+/** A completed isolated run. Advertising capacity requires this sample. */
+struct PerformanceSample {
+    bool delivered{false};
+    std::uint64_t active_ms{0};
+    std::uint64_t process_cpu_us{0};
+    std::string output_digest;
+    std::string job_id;
+};
+
+/** CPUs in this process affinity mask. Zero means the host cannot be measured. */
+std::uint32_t HostCpuCount();
+
 /** The daemon must supply its real local resource-governor decision. The gate
  * is queried before admission and throughout execution. A missing gate refuses.
  * It must be thread safe and must not call back into this controller. */
@@ -166,6 +178,9 @@ public:
      * authenticated sealed exec and sandbox READY handshake, then actual
      * cancellation/reaping, without issuing GO or starting billable work. */
     Qualification Qualify();
+    /** Runs the pinned engine to a real result, then reaps the child.
+     *  active_ms and the output digest are the performance evidence. */
+    PerformanceSample ProvePerformance();
 
     /** Local reconciliation after a signed job was admitted upstream but a
      * prelaunch worker check refused it. Atomically proves no worker history or
