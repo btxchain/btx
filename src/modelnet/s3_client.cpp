@@ -568,31 +568,37 @@ bool RecvSome(int fd, SSL* ssl, unsigned char* data, size_t n, size_t& got, std:
     got = 0;
     if (n == 0) return true;
     if (ssl) {
-        const int r = SSL_read(ssl, data, static_cast<int>(std::min(n, kS3HttpsReadBuf)));
-        if (r == 0) return true;
-        if (r < 0) {
-            const int e = SSL_get_error(ssl, r);
-            // As for a write: a read past SO_RCVTIMEO is not the end of the
-            // body, which a response without Content-Length takes it for.
-            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
-                err = FailCloud("s3 https read timed out");
+        for (;;) {
+            errno = 0;
+            const int r = SSL_read(ssl, data, static_cast<int>(std::min(n, kS3HttpsReadBuf)));
+            if (r == 0) return true;
+            if (r < 0) {
+                const int e = SSL_get_error(ssl, r);
+                if (e == SSL_ERROR_SYSCALL && errno == EINTR) continue;
+                // As for a write: a read past SO_RCVTIMEO is not the end of the
+                // body, which a response without Content-Length takes it for.
+                if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
+                    err = FailCloud("s3 https read timed out");
+                    return false;
+                }
+                if (e == SSL_ERROR_ZERO_RETURN) return true;
+                err = FailCloud("s3 https read failed");
                 return false;
             }
-            if (e == SSL_ERROR_ZERO_RETURN) return true;
+            got = static_cast<size_t>(r);
+            return true;
+        }
+    }
+    for (;;) {
+        const ssize_t r = ::recv(fd, data, n, 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
             err = FailCloud("s3 https read failed");
             return false;
         }
         got = static_cast<size_t>(r);
         return true;
     }
-    const ssize_t r = ::recv(fd, data, n, 0);
-    if (r < 0) {
-        if (errno == EINTR) return true;
-        err = FailCloud("s3 https read failed");
-        return false;
-    }
-    got = static_cast<size_t>(r);
-    return true;
 }
 
 int ParseHttpStatus(std::string_view headers)
