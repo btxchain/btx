@@ -509,6 +509,9 @@ def install_archive(
         extract_archive(archive_path, staged)
         daemon = find_binary(staged, ("btxd", "btxd.exe")).relative_to(staged)
         cli = find_binary(staged, ("btx-cli", "btx-cli.exe")).relative_to(staged)
+        for launcher in (daemon, cli):
+            if os.name == "posix" and launcher.suffix != ".exe" and not os.access(staged / launcher, os.X_OK):
+                raise PermissionError(f"Staged launcher is not executable: {launcher}")
         if prepare_macos and sys.platform == "darwin":
             required = []
             for launcher in (daemon, cli):
