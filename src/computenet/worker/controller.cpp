@@ -257,7 +257,7 @@ public:
         if(q.gpu_devices!=0||q.workload.engine!=CPU_ENGINE||!q.modelnet_resource_id.empty())
             Refuse("PROFILE_UNAVAILABLE","engine or ModelNet/GPU runtime has not been qualified");
         if(q.confidential_payload)Refuse("CONFIDENTIALITY_UNQUALIFIED","worker profile accepts public synthetic input only");
-        if(q.workload.dimension<16||q.workload.dimension>64||q.workload.iterations==0||q.workload.iterations>1'000'000||
+        if(q.workload.dimension<16||q.workload.dimension>64||q.workload.iterations==0||q.workload.iterations>200'000'000||
             q.max_active_ms==0||q.max_active_ms>options.maximum_active_ms||q.max_wall_ms<q.max_active_ms||
             q.max_wall_ms>4*q.max_active_ms+10'000||q.memory_bytes<64ULL*1024*1024||q.memory_bytes>options.maximum_memory_bytes)
             Refuse("RESOURCE_EXHAUSTED","job exceeds installed CPU profile or owner limits");

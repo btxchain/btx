@@ -28,9 +28,16 @@ using namespace detail;
 #ifdef __linux__
 bool Send(const ChildMessage& message) noexcept {
     const auto bytes = EncodeChild(message);
-    ssize_t sent;
-    do { sent = send(CHANNEL_FD, bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
-    return sent == static_cast<ssize_t>(bytes.size());
+    for (int attempt = 0; attempt < 3000; ++attempt) {
+        ssize_t sent;
+        do { sent = send(CHANNEL_FD, bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
+        if (sent == static_cast<ssize_t>(bytes.size())) return true;
+        if (sent >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return false;
+        pollfd pfd{CHANNEL_FD, POLLOUT, 0};
+        const int ready = poll(&pfd, 1, 20);
+        if (ready < 0 && errno != EINTR) return false;
+    }
+    return false;
 }
 void Erase(std::span<std::uint8_t> bytes) noexcept {
     volatile std::uint8_t* out = bytes.data();
@@ -52,7 +59,7 @@ std::uint64_t Next(std::uint64_t& state) noexcept {
 bool SafeRequest(const JobRequest& request, int cpu_id, std::uint32_t interval) noexcept {
     const auto& q=request;
     return q.workload.engine == CPU_ENGINE && q.workload.dimension >= 16 && q.workload.dimension <= 64 &&
-        q.workload.iterations > 0 && q.workload.iterations <= 1'000'000 && q.max_active_ms > 0 && q.max_active_ms <= 3'600'000 &&
+        q.workload.iterations > 0 && q.workload.iterations <= 200'000'000 && q.max_active_ms > 0 && q.max_active_ms <= 3'600'000 &&
         q.max_wall_ms >= q.max_active_ms && q.max_wall_ms <= 4*q.max_active_ms+10'000 &&
         q.memory_bytes >= 64ULL*1024*1024 && q.memory_bytes <= 1024ULL*1024*1024 &&
         !q.confidential_payload && q.modelnet_resource_id.empty() && q.gpu_devices == 0 && cpu_id >= 0 &&
@@ -139,12 +146,14 @@ int Run() {
     message.kind=ChildKind::STARTED;message.start_ns=MonotonicNs();message.end_ns=message.start_ns;++message.sequence;
     if(message.start_ns==0||!Send(message))_exit(79);
     const auto started=message.start_ns;
+    const auto cpu_origin=ProcessCpuNs();
     const std::uint64_t maximum_ns=request.max_active_ms*1'000'000ULL;
     const auto wall_deadline=started+request.max_wall_ms*1'000'000ULL;
     auto next_report=started+static_cast<std::uint64_t>(interval)*1'000'000ULL;
     std::uint64_t total_cpu_ns=0,checksum=0,xor_sum=0;
     ChildFault ending=ChildFault::NONE;
-    for(std::uint64_t iteration=0;iteration<request.workload.iterations;++iteration){
+    if(cpu_origin==0){ending=ChildFault::CLOCK_FAILURE;}
+    for(std::uint64_t iteration=0;ending==ChildFault::NONE&&iteration<request.workload.iterations;++iteration){
         const int cmd=Command();
         if(cmd==3){ending=ChildFault::CANCELLED;break;}
         if(cmd<0||cmd==2){ending=ChildFault::IPC_LOST;break;}
@@ -152,8 +161,6 @@ int Run() {
         if(before==0){ending=ChildFault::CLOCK_FAILURE;break;}
         if(before>=wall_deadline){ending=ChildFault::WALL_LIMIT;break;}
         if(total_cpu_ns>=maximum_ns){ending=ChildFault::ACTIVE_LIMIT;break;}
-        const auto cpu_before=ProcessCpuNs();
-        if(cpu_before==0){ending=ChildFault::CLOCK_FAILURE;break;}
         for(std::uint32_t row=0;row<dimension;++row){
             for(std::uint32_t col=0;col<dimension;++col){
                 std::uint64_t sum=0;
@@ -167,12 +174,10 @@ int Run() {
         a[iteration%cells]^=generator;
         b[(iteration*17)%cells]+=checksum;
         const auto cpu_after=ProcessCpuNs(); const auto after=MonotonicNs();
-        if(cpu_after<cpu_before||after<before){ending=ChildFault::CLOCK_FAILURE;break;}
-        // Process CPU-clock accounting can arrive in coarse/virtualized ticks.
-        // One pinned CPU cannot earn more active time than this kernel's actual
-        // monotonic span. Cap each increment (not merely the final total), so
-        // every downstream receipt interval also satisfies the one-core bound.
-        total_cpu_ns+=std::min(cpu_after-cpu_before,after-before);
+        if(cpu_after<cpu_origin||after<started){ending=ChildFault::CLOCK_FAILURE;break;}
+        // A coarse process-CPU tick can be larger than one iteration. Keep the
+        // cumulative sample, and never bill more than one pinned core's wall time.
+        total_cpu_ns=std::min(cpu_after-cpu_origin, after-started);
         message.active_ns=std::min(total_cpu_ns,maximum_ns);message.end_ns=after;message.iterations=iteration+1;
         if(after>=next_report){
             message.kind=ChildKind::USAGE;++message.sequence;

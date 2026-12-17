@@ -194,6 +194,13 @@ int main(int argc,char** argv){
             q=Job(p,o,"unsupported");q.confidential_payload=true;Refused("CONFIDENTIALITY_UNQUALIFIED",[&]{c.Prepare(q);});
             q=Job(p,o,"unsupported");q.workload.engine="/bin/sh";q.binding.input_digest=InputDigest(p,q.workload);
             Refused("PROFILE_UNAVAILABLE",[&]{c.Prepare(q);});
+            q=Job(p,o,"command");q.workload.engine="python3 -c pass";q.binding.input_digest=InputDigest(p,q.workload);
+            Refused("PROFILE_UNAVAILABLE",[&]{c.Prepare(q);});
+            q=Job(p,o,"image");q.workload.engine="docker.io/library/ubuntu:24.04";q.binding.input_digest=InputDigest(p,q.workload);
+            Refused("PROFILE_UNAVAILABLE",[&]{c.Prepare(q);});
+            q=Job(p,o,"model-path");q.modelnet_resource_id="/var/models/weights.gguf";
+            Refused("PROFILE_UNAVAILABLE",[&]{c.Prepare(q);});
+            Require(Job(p,o,"pinned").workload.engine==CPU_ENGINE,"the only engine is btx-cpu-matmul-v1");
         });
         Test("cpu_memory_time_and_history_limits",[&]{
             const auto o=Policy(p,executable,Temporary());WorkerController c(p,o,[](const JobRequest&){return true;});auto q=Job(p,o,"limits");
