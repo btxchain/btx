@@ -794,7 +794,8 @@ def _share_preview(sock: str, source: str, where: str) -> dict[str, Any]:
     Preview only: no fetch, no inference, no wallet, no spend.
     """
     token = _share_token(source, where)
-    result, err = _rpc_any(sock, "openmodelshare", [[source], [token]])
+    # A helper may resolve a file argument in a different working directory.
+    result, err = _try_rpc(sock, "openmodelshare", [token])
     degraded = ""
     if result is None:
         if not _missing_method(err):
@@ -1715,9 +1716,10 @@ def cmd_link(sock: str, args: list[str]) -> None:
     to_stdout = to_stdout or out_path == "-"
     variants: list[list[Any]] = []
     if out_path and not to_stdout:
-        # `exportmodellink ID PATH`: the path is a plain string parameter.
-        variants.append([ref, out_path])
-    variants.append([ref])
+        # The helper writes PATH from its own working directory.
+        variants.append([ref, _caller_path(out_path)])
+    else:
+        variants.append([ref])
     result, err = _rpc_any(sock, "exportmodellink", variants)
     if result is not None:
         # The helper returns the card under `link`; hoist it so every caller sees
