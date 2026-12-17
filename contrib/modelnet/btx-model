@@ -2077,7 +2077,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             "            [--read-strategy AUTO|STREAM_FILE|PIECE_GET]\n"
             "            [--credential-ref env:NAME] [--secret-file PATH]\n"
             "            [--transport fake|https] (default fake; https performs live requests)\n"
-            "            [--allow-request-heavy-cloud-layout]\n"
+            "            [--allow-request-heavy-cloud-layout] [--idempotency-key KEY]\n"
             "  cloud test\n"
             "  cloud status",
             2,
@@ -2157,6 +2157,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         "--credential-ref",
         "--secret-file",
         "--transport",
+        "--idempotency-key",
     }
     opts, pos = _take_opts(rest, valued, {"--allow-request-heavy-cloud-layout"})
     if pos:
@@ -2215,7 +2216,11 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         _die("cloud add: --transport must be fake or https", 2)
     prefix = str(opts.get("--prefix") or "").strip() or None
     region = str(opts.get("--region") or "").strip() or None
+    key = opts.get("--idempotency-key")
+    if key is not None and not key.strip():
+        _die("cloud add: --idempotency-key must be nonempty", 2)
     cfg: dict[str, Any] = {
+        "idempotency_key": key if key is not None else secrets.token_hex(16),
         "endpoint": endpoint,
         "bucket": bucket,
         "prefix": prefix,
