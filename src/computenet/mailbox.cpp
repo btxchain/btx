@@ -242,7 +242,8 @@ void Mailbox::OpenAndReplay()
             "mailbox network or local identity differs from provisioned anchors");
     position = header.size();
     while (position < bytes.size()) {
-        const auto start = position, length = Read(bytes, position, 4);
+        const auto start = position;
+        const auto length = Read(bytes, position, 4);
         Require(length >= 10 && length <= MAX_FRAME_BYTES + 9, ErrorCode::RecoveryRequired, "invalid mailbox record length");
         const auto sequence = Read(bytes, position, 8); const auto previous = ReadId(bytes, position);
         Require(sequence == m_sequence + 1 && previous == m_hash, ErrorCode::RecoveryRequired, "mailbox hash chain or sequence mismatch");
