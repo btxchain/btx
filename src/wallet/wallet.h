@@ -865,6 +865,9 @@ public:
                   const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare = {},
                   bool htlc_presign = false) const;
 
+    /** Relay vsize floor for a shielded transaction including wallet input sigops. */
+    int64_t GetShieldedRelayVirtualSizeWithSigOps(const CTransaction& tx) const;
+
     /**
      * Submit the transaction to the node's mempool and then relay to peers.
      * Should be called after CreateTransaction unless you want to abort

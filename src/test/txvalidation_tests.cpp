@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
 #include <consensus/validation.h>
+#include <script/pqm.h>
 #include <crypto/chacha20poly1305.h>
 #include <crypto/ml_kem.h>
 #include <crypto/sha256.h>
@@ -6184,6 +6186,90 @@ BOOST_FIXTURE_TEST_CASE(version3_tests, RegTestingSetup)
 
     // Configuration where tx has multiple generations of descendants is not tested because that is
     // equivalent to the tx with multiple generations of ancestors.
+}
+
+BOOST_AUTO_TEST_CASE(tx_mempool_counts_transparent_sigops_for_shielded_tx)
+{
+    TestChain100Setup setup;
+    CPQKey k1, k2;
+    k1.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    k2.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    const std::vector<unsigned char> leaf = BuildP2MRMultisigScript(2, {{PQAlgorithm::SLH_DSA_128S, k1.GetPubKey()}, {PQAlgorithm::SLH_DSA_128S, k2.GetPubKey()}});
+    const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf);
+    const CScript ext_spk = GetScriptForDestination(WitnessV2P2MR{leaf_hash});
+
+    CMutableTransaction fund_mtx;
+    fund_mtx.vin.emplace_back(setup.m_coinbase_txns.at(0)->GetHash(), 0);
+    const CAmount fund_val = 10 * COIN;
+    fund_mtx.vout.emplace_back(fund_val, ext_spk);
+    {
+        FillableSigningProvider kp;
+        BOOST_REQUIRE(kp.AddKey(setup.coinbaseKey));
+        MutableTransactionSignatureCreator creator(fund_mtx, 0, setup.m_coinbase_txns.at(0)->vout.at(0).nValue, SIGHASH_ALL);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(kp, creator, setup.m_coinbase_txns.at(0)->vout.at(0).scriptPubKey, sigdata));
+        UpdateInput(fund_mtx.vin[0], sigdata);
+    }
+    const CTransactionRef fund_tx = MakeTransactionRef(fund_mtx);
+    setup.CreateAndProcessBlock({fund_mtx}, GetScriptForDestination(PKHash(setup.coinbaseKey.GetPubKey())));
+
+    auto fixture = test::shielded::BuildV2RebalanceFixture();
+    // 40,000 sat exceeds GetShieldedRelayVirtualSize(tx) * 1 sat/vB + 5,000 premium (36,343 sat),
+    // while 5,500 SLH-DSA sigops require 110,000+ sat at default -bytespersigop=20.
+    const CAmount low_fee = 40'000;
+    fixture.tx.vin = {CTxIn{COutPoint{fund_tx->GetHash(), 0}}};
+    fixture.tx.vout = {CTxOut{fund_val - low_fee, GetScriptForDestination(WitnessV2P2MR(uint256::ONE))}};
+
+    FlatSigningProvider provider;
+    provider.pq_keys.emplace(k1.GetPubKey(), k1);
+    provider.pq_keys.emplace(k2.GetPubKey(), k2);
+    P2MRSpendData sd;
+    sd.scripts[leaf].insert({P2MR_LEAF_VERSION});
+    provider.p2mr_spends.emplace(WitnessV2P2MR{leaf_hash}, std::move(sd));
+    {
+        PrecomputedTransactionData txdata;
+        txdata.Init(fixture.tx, {fund_tx->vout.at(0)}, /*force=*/true);
+        MutableTransactionSignatureCreator creator(fixture.tx, 0, fund_val, &txdata, SIGHASH_DEFAULT);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(provider, creator, ext_spk, sigdata));
+        UpdateInput(fixture.tx.vin[0], sigdata);
+    }
+
+    const CTransactionRef tx = MakeTransactionRef(fixture.tx);
+    BOOST_REQUIRE(tx->HasShieldedBundle());
+    const int64_t sigops = CountWitnessSigOps(tx->vin[0].scriptSig, ext_spk, &tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    BOOST_REQUIRE_GE(sigops, 5000);
+    const int64_t shielded_vsize = GetShieldedRelayVirtualSize(*tx);
+    BOOST_REQUIRE_LT(shielded_vsize + MIN_SHIELDED_RELAY_FEE_PREMIUM, low_fee);
+
+    const MempoolAcceptResult res = WITH_LOCK(
+        cs_main,
+        return setup.m_node.chainman->ProcessTransaction(tx, /*test_accept=*/true));
+    BOOST_CHECK_MESSAGE(res.m_result_type == MempoolAcceptResult::ResultType::INVALID,
+                        "expected rejection for underpaying sigop cost (sigops=" << sigops
+                        << ", shielded_vsize=" << shielded_vsize
+                        << ", low_fee=" << low_fee << ")");
+
+    const CAmount valid_fee = 120'000;
+    CMutableTransaction valid_mtx = fixture.tx;
+    valid_mtx.vin[0].scriptSig.clear();
+    valid_mtx.vin[0].scriptWitness.SetNull();
+    valid_mtx.vout[0].nValue = fund_val - valid_fee;
+    {
+        PrecomputedTransactionData txdata;
+        txdata.Init(valid_mtx, {fund_tx->vout.at(0)}, /*force=*/true);
+        MutableTransactionSignatureCreator creator(valid_mtx, 0, fund_val, &txdata, SIGHASH_DEFAULT);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(provider, creator, ext_spk, sigdata));
+        UpdateInput(valid_mtx.vin[0], sigdata);
+    }
+    const CTransactionRef valid_tx = MakeTransactionRef(valid_mtx);
+    const MempoolAcceptResult valid_res = WITH_LOCK(
+        cs_main,
+        return setup.m_node.chainman->ProcessTransaction(valid_tx, /*test_accept=*/true));
+    BOOST_CHECK_MESSAGE(valid_res.m_result_type == MempoolAcceptResult::ResultType::VALID,
+                        "expected acceptance when sigop-scaled relay fee is paid ("
+                        << valid_res.m_state.ToString() << ")");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

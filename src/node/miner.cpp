@@ -694,7 +694,7 @@ PackageSelectionCandidate BuildPackageSelectionCandidate(const CTxMemPool& mempo
         const bool entry_has_shielded_bundle = entry->GetTx().HasShieldedBundle();
         has_shielded_entry = has_shielded_entry || entry_has_shielded_bundle;
         candidate.total_policy_size += entry_has_shielded_bundle
-            ? static_cast<uint64_t>(GetShieldedRelayVirtualSize(entry->GetTx()))
+            ? static_cast<uint64_t>(std::max<int64_t>(entry->GetTxSize(), GetShieldedRelayVirtualSize(entry->GetTx())))
             : static_cast<uint64_t>(entry->GetTxSize());
         candidate.total_serialized_size += ::GetSerializeSize(TX_WITH_WITNESS(entry->GetTx()));
         candidate.total_weight += entry->GetTxWeight();
