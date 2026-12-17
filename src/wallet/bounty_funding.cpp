@@ -174,6 +174,20 @@ bool EnsureWalletRefundKey(CWallet& wallet, std::string& refund_key, std::string
     return WalletCanSignRefundKey(wallet, refund_key, err);
 }
 
+// A new council escrow must open its award leaf before its refund leaf.
+// With refund_height <= award_height the funder can take the principal
+// back as soon as, or before, the council can award it. Only the funding
+// path checks this: BuildBountyEscrowDescriptor still rebuilds an escrow
+// funded without the check, so its award and refund stay spendable.
+bool CheckAwardBeforeRefund(const BountyEscrowPlan& plan, std::string& err)
+{
+    if (plan.refund_height <= plan.award_height) {
+        err = "refund_height must exceed award_height";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool ExactTwoLeafTree(const std::string& descriptor, std::string& err)
@@ -337,7 +351,7 @@ bool PrepareBountyFunding(CWallet& wallet, BountyEscrowPlan& plan, std::string& 
     if (staged) {
         plan.mode = "STAGED_RELEASE";
         if (!BuildStagedHtlcDescriptor(plan, err)) return false;
-    } else if (!BuildBountyEscrowDescriptor(plan, err)) {
+    } else if (!BuildBountyEscrowDescriptor(plan, err) || !CheckAwardBeforeRefund(plan, err)) {
         return false;
     }
     if (plan.output_script.empty() || !ExactTwoLeafTree(plan.descriptor, err)) {
@@ -384,7 +398,7 @@ bool InspectBountyTransaction(const BountyEscrowPlan& plan_in, const CMutableTra
                         (!plan.hashlock_hex.empty() && !plan.claimant_key.empty());
     if (staged) {
         if (!BuildStagedHtlcDescriptor(plan, err)) return false;
-    } else if (!BuildBountyEscrowDescriptor(plan, err)) {
+    } else if (!BuildBountyEscrowDescriptor(plan, err) || !CheckAwardBeforeRefund(plan, err)) {
         return false;
     }
     if (plan.output_script.empty() || !ExactTwoLeafTree(plan.descriptor, err)) {

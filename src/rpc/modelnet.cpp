@@ -2213,7 +2213,7 @@ static RPCHelpMan preparebountyfunding()
                 {"council_keys", RPCArg::Type::ARR, RPCArg::Optional::OMITTED, "Council pubkeys", {{"key", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "hex"}}},
                 {"threshold", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "m"},
                 {"award_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV award height"},
-                {"refund_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV refund height"},
+                {"refund_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV refund height; must exceed award_height for a council escrow"},
                 {"hashlock_hex", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "SHA-256 hashlock for staged HTLC"},
                 {"claimant_key", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "PQ claimant pubkey for staged HTLC"},
             }},

@@ -262,7 +262,7 @@ One `options` object, the funding plan:
 | `council_keys` | council pubkeys |
 | `threshold` | m |
 | `award_height` | CLTV height of the council leaf |
-| `refund_height` | CLTV height of the refund leaf |
+| `refund_height` | CLTV height of the refund leaf; must exceed `award_height` |
 | `refund_key` | contributor refund pubkey; omitted: this wallet generates one |
 | `fee_reserve_atoms` | fee ceiling |
 

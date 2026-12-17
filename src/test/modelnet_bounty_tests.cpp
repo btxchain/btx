@@ -1186,6 +1186,45 @@ BOOST_AUTO_TEST_CASE(bounty_council_entry_is_one_key)
 #endif
 }
 
+BOOST_AUTO_TEST_CASE(bounty_escrow_refund_after_award)
+{
+#ifdef ENABLE_WALLET
+    using namespace wallet;
+    std::string err;
+    BountyEscrowPlan base;
+    base.award_height = 400;
+    base.threshold = 2;
+    base.principal_atoms = 50'000;
+    base.council_keys = {HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x10)), HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x11))};
+    base.refund_key = HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x31));
+
+    // Inspect a funding transaction that pays the escrow with this refund height.
+    const auto inspect = [&](uint32_t refund_height) {
+        BountyEscrowPlan plan = base;
+        plan.refund_height = refund_height;
+        // The builder still derives the escrow, so an escrow funded before the
+        // check can be rebuilt for its award or refund spend.
+        BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(plan, err), err);
+        CMutableTransaction funding;
+        funding.version = 2;
+        funding.vout.emplace_back(plan.principal_atoms, plan.output_script);
+        plan.unsigned_txid = funding.GetHash().ToUint256();
+        UniValue insp;
+        err.clear();
+        return InspectBountyTransaction(plan, funding, insp, err);
+    };
+
+    const bool ok = inspect(401);
+    BOOST_CHECK_MESSAGE(ok, err);
+    // An equal or lower refund height opens the refund leaf no later than the
+    // award leaf, so the wallet does not fund or sign such an escrow.
+    for (const uint32_t refund_height : {400U, 399U, 1U}) {
+        BOOST_CHECK(!inspect(refund_height));
+        BOOST_CHECK_EQUAL(err, "refund_height must exceed award_height");
+    }
+#endif
+}
+
 BOOST_AUTO_TEST_CASE(bounty_script_001_to_020)
 {
 #ifdef ENABLE_WALLET
