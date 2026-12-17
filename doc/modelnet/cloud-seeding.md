@@ -101,6 +101,9 @@ configured origin. Omitting the option retains `--transport fake`, which
 sends `use_fake:true`; a successful FakeS3 probe is not an R2 round trip.
 Read `use_fake` in `getcloudstorageinfo` before interpreting the health result.
 
+The CLI cloud test exits successfully only when the helper probe succeeds.
+On failure, it exits nonzero and retains the helper result in the JSON output.
+
 Unknown RPC → immediate error (`method not found (0.34.8-dev; fails closed
 if helper lacks method)`). Do not wait.
 
