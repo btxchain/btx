@@ -906,6 +906,8 @@ def cmd_init(sock: str, args: list[str]) -> None:
         },
         "init",
     )
+    if not initialized:
+        raise SystemExit(1)
 
 
 def cmd_doctor(sock: str, args: list[str]) -> None:
@@ -1523,7 +1525,10 @@ def cmd_pins(sock: str, args: list[str]) -> None:
         i += 1
     if kind not in ("pinned", "seeded", "both"):
         _die("pins --type must be pinned, seeded, or both", 2)
-    rows = _local_rows(sock)
+    result = rpc(sock, "listmodels", [])
+    rows = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        _die("pins: listmodels did not return a models array of objects")
 
     def keep(row: dict[str, Any]) -> bool:
         pinned = bool(row.get("pinned"))
