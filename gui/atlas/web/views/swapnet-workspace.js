@@ -67,20 +67,19 @@ export function swapnetWorkspace(app){
   const generation=++epoch;status.replaceChildren(note('Reading native discovery and verifier readiness…'));
   try{
    // Let outstanding status reads finish before the panel uses a native read slot.
-   const observations=await Promise.allSettled([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
+   const sources=['getswapnetworkinfo','getswapreadiness','getswapmode','getswapauthinfo'];
+   const observations=await Promise.allSettled(sources.map(method=>read(method,null,c)));
    if(generation!==epoch||!current(c))return;
-   const failed=observations.find(result=>result.status==='rejected');
-   if(failed){
-    status.replaceChildren(note(failed.reason?.message||String(failed.reason),'warning'));
-    if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
-   }else{
-    const [network,readiness,mode,who]=observations.map(result=>result.value);auth=who;
-    const discovery=mode?.discovery_enabled;
-    discoveryObservation={epoch:c.epoch,wallet:c.wallet,enabled:discovery};
-    const label=discovery===true?'on':discovery===false?'off':'unknown';
-    status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode?.mode??'unknown'}. Discovery: ${label}. Existing authorized swaps continue recovery.`),
-     note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
-   }
+   const [network,readiness,mode,who]=observations.map(result=>result.value);
+   auth=who??null;
+   const discovery=mode?.discovery_enabled;
+   discoveryObservation={epoch:c.epoch,wallet:c.wallet,enabled:discovery};
+   const label=discovery===true?'on':discovery===false?'off':'unknown';
+   const failures=observations.flatMap(({status,reason},i)=>status==='rejected'
+    ?[note(`${sources[i]}: ${reason?.message||String(reason)}`,'warning')]:[]);
+   status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode?.mode??'unknown'}. Discovery: ${label}.`),
+    ...failures,note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
+   if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
    if(refreshPanel)await refreshPanel();
   }catch(e){
    if(generation!==epoch||!current(c))return;

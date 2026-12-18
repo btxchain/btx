@@ -15,6 +15,7 @@ function mount(t,name,modeOverride){
   installDom();
   let current=observed[name];
   let modeError=null;
+  let readinessError=null;
   let listError=null;
   let nextList=null;
   const bridge={
@@ -34,6 +35,7 @@ function mount(t,name,modeOverride){
         return {result:current.offers};
       }
       if(method==='listwallets')return {result:[]};
+      if(method==='getswapreadiness'&&readinessError)throw readinessError;
       if(['getswapnetworkinfo','getswapreadiness','getswapauthinfo'].includes(method))return {result:{}};
       assert.fail(method);
     },
@@ -45,6 +47,7 @@ function mount(t,name,modeOverride){
   return {root,
     use(name){current=observed[name];},
     failMode(error){modeError=error;},
+    failReadiness(error){readinessError=error;},
     failList(error){listError=error;},
     delayNextList(promise){nextList=promise;},
     async click(label){
@@ -69,6 +72,22 @@ test('an empty market retains its active discovery guidance in observe mode',asy
   await settle();
   assert.match(ui.root.textContent,/Mode: observe\. Discovery: on/);
   assert.match(ui.root.textContent,/No live public offers are known\. Discovery remains active/);
+});
+
+test('a separate readiness failure preserves the current native mode',async t=>{
+  const ui=mount(t,'observe');
+  ui.failReadiness(Error('Readiness temporarily unavailable'));
+  await settle();
+  assert.match(ui.root.textContent,/Readiness temporarily unavailable/);
+  assert.match(ui.root.textContent,/Mode: observe\. Discovery: on/);
+  assert.match(ui.root.textContent,/Discovery remains active/);
+
+  ui.use('recovery');
+  await ui.click('Refresh');
+  assert.match(ui.root.textContent,/Readiness temporarily unavailable/);
+  assert.match(ui.root.textContent,/Mode: recovery\. Discovery: off/);
+  assert.match(ui.root.textContent,/Public discovery is paused/);
+  assert.doesNotMatch(ui.root.textContent,/Discovery remains active/);
 });
 
 test('mode changes and unavailable observations update the already open Markets tab',async t=>{
