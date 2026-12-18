@@ -1256,8 +1256,20 @@ def archive_member_problems(archive: Path) -> list[str]:
 # v0.34.18 btxd. A binary under bin/ or libexec/ that names any version must name the
 # release's, which the archive's top directory btx-<version>/ states. A binary that
 # names none (btx-guardd, btx-security) is not judged.
-VERSION_STRING_RE = re.compile(rb"v([0-9]+)\.([0-9]+)\.([0-9]+)(?:rc[0-9]+)?")
-RELEASE_DIR_RE = re.compile(r"btx-([0-9]+\.[0-9]+\.[0-9]+(?:rc[0-9]+)?)")
+VERSION_STRING_RE = re.compile(
+    rb"(?<![A-Za-z0-9._/-])v([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-?rc[0-9]+)?)(?![A-Za-z0-9./_])"
+)
+RELEASE_DIR_RE = re.compile(r"btx-([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-?rc[0-9]+)?)")
+
+
+def _normalize_release_version(version: str) -> str:
+    return re.sub(r"-rc([0-9]+)$", r"rc\1", version)
+
+
+def _version_checked_binary(rel: Path) -> bool:
+    if rel.parts[0] in ("bin", "libexec"):
+        return True
+    return len(rel.parts) >= 4 and rel.parts[0].endswith(".app") and rel.parts[1:3] == ("Contents", "MacOS")
 
 
 def release_version_problems(root: Path, binaries: list[Path]) -> list[str]:
@@ -1266,14 +1278,15 @@ def release_version_problems(root: Path, binaries: list[Path]) -> list[str]:
     if match is None:
         return []
     want = f"v{match.group(1)}"
+    want_norm = _normalize_release_version(want)
     problems = []
     for path in binaries:
         rel = path.relative_to(tops[0])
-        if rel.parts[0] not in ("bin", "libexec"):
+        if not _version_checked_binary(rel):
             continue
-        found = {m.group(0).decode() for m in VERSION_STRING_RE.finditer(path.read_bytes())}
-        if found and want not in found:
-            newest = max(found, key=lambda v: version_key(re.sub(r"rc[0-9]+$", "", v[1:])))
+        found = {f"v{m.group(1).decode()}" for m in VERSION_STRING_RE.finditer(path.read_bytes())}
+        if found and want_norm not in {_normalize_release_version(v) for v in found}:
+            newest = max(found, key=lambda v: version_key(re.sub(r"-?rc[0-9]+$", "", v[1:])))
             problems.append(f"{path.relative_to(root)}: built as {newest}, not {want}: an older build "
                             f"packaged into the {want} archive")
     return problems

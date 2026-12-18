@@ -535,7 +535,12 @@ def snapshot_from_args(args: argparse.Namespace) -> tuple[str, str | None, str, 
     # no sibling snapshot. The caller names the release asset base instead.
     asset_base = getattr(args, "snapshot_asset_base", None)
     if not snapshot_url and snapshot_filename and asset_base:
-        snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        if is_url(asset_base):
+            snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        else:
+            local_snapshot = Path(asset_base).expanduser().resolve() / snapshot_filename
+            if local_snapshot.exists():
+                snapshot_url = local_snapshot.as_uri()
 
     if not snapshot_url:
         raise KeyError(

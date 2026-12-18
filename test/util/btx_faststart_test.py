@@ -940,6 +940,60 @@ class BTXFaststartTest(unittest.TestCase):
             self.module.monitor_chainstates = original_monitor_chainstates
             self.module.rpc_json = original_rpc_json
 
+    def test_local_snapshot_asset_base_resolves_to_downloadable_file_uri(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            bundle_dir = root / "bundle"
+            cache_dir = root / "cache"
+            download_dir = root / "download"
+            bundle_dir.mkdir()
+            cache_dir.mkdir()
+            download_dir.mkdir()
+
+            payload = b"local release bundle snapshot fixture"
+            snapshot_sha = hashlib.sha256(payload).hexdigest()
+            (bundle_dir / "snapshot.dat").write_bytes(payload)
+
+            # btx-agent-setup copies snapshot.manifest.json into cache_dir without snapshot.dat
+            # and passes --snapshot-asset-base=<local bundle dir>.
+            manifest_path = cache_dir / "snapshot.manifest.json"
+            manifest_path.write_text(
+                json.dumps({
+                    "chain": "main",
+                    "filename": "snapshot.dat",
+                    "sha256": snapshot_sha,
+                }),
+                encoding="utf-8",
+            )
+
+            args = argparse.Namespace(
+                snapshot_url=None,
+                snapshot_sha256=None,
+                snapshot_name=None,
+                snapshot_manifest=str(manifest_path),
+                snapshot_asset_base=str(bundle_dir),
+                chain="main",
+            )
+            snapshot_url, resolved_sha, snapshot_name, _entry = self.module.snapshot_from_args(args)
+            dest = download_dir / snapshot_name
+            self.module.download_snapshot(snapshot_url, dest, resolved_sha)
+            self.assertEqual(snapshot_url, (bundle_dir / "snapshot.dat").as_uri())
+            self.assertEqual(resolved_sha, snapshot_sha)
+            self.assertEqual(snapshot_name, "snapshot.dat")
+            self.assertEqual(dest.read_bytes(), payload)
+
+            # URL --snapshot-asset-base continues to join cleanly without file:// conversion.
+            url_args = argparse.Namespace(
+                snapshot_url=None,
+                snapshot_sha256=None,
+                snapshot_name=None,
+                snapshot_manifest=str(manifest_path),
+                snapshot_asset_base="https://example.invalid/releases/v0.34.9/",
+                chain="main",
+            )
+            url_resolved, _, _, _ = self.module.snapshot_from_args(url_args)
+            self.assertEqual(url_resolved, "https://example.invalid/releases/v0.34.9/snapshot.dat")
+
 
 if __name__ == "__main__":
     unittest.main()
