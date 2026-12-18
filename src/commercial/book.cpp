@@ -511,6 +511,11 @@ void Book::SetAllowlist(btx::p2p::Service service, std::vector<Id> identities)
     }
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = Mutable();
+    if (service == btx::p2p::Service::SwapNet && state.price.set && state.price.unit_code != "BTX") {
+        if (std::find(identities.begin(), identities.end(), state.price.swapnet_operator) == identities.end()) {
+            throw std::invalid_argument("cannot remove allowlisted SwapNet operator used by active non-BTX price");
+        }
+    }
     const auto previous = state.allowlists;
     if (identities.empty()) state.allowlists.erase(service);
     else state.allowlists.insert_or_assign(service, std::move(identities));

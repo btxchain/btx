@@ -232,6 +232,25 @@ void Persistence()
     Check(subject_after.completed == 1 && subject_after.faulted == 0 && subject_after.cancelled == 0, "import leaves the observed counter unchanged");
     const auto still = book.Get(btx::p2p::Service::SwapNet, op);
     Check(still.completed == 0 && still.faulted == 0 && still.cancelled == 0, "reputation stays 0 across reload");
+
+    // Removing the SwapNet operator required by an active non-BTX price must be
+    // refused before mutating state or writing an unloadable commercial/book.txt.
+    bool cleared_while_priced = false;
+    try { book.SetAllowlist(btx::p2p::Service::SwapNet, {}); }
+    catch (const std::invalid_argument&) { cleared_while_priced = true; }
+    Check(cleared_while_priced, "clearing SwapNet allowlist while non-BTX price is active must be refused");
+
+    bool replaced_without_op = false;
+    try { book.SetAllowlist(btx::p2p::Service::SwapNet, {IdFrom(19)}); }
+    catch (const std::invalid_argument&) { replaced_without_op = true; }
+    Check(replaced_without_op, "removing active non-BTX SwapNet operator from allowlist must be refused");
+
+    const auto kept = book.Allowlist(btx::p2p::Service::SwapNet);
+    Check(std::find(kept.begin(), kept.end(), op) != kept.end(), "refused allowlist change preserves active SwapNet operator");
+    // Persisted file must remain loadable on restart and keep configured allowlists closed.
+    book.SetStorage(file);
+    Check(!book.Admits(btx::p2p::Service::ModelNet, IdFrom(99)) && !book.Admits(btx::p2p::Service::SwapNet, IdFrom(99)),
+          "reloaded book keeps allowlist enforcement closed");
 }
 } // namespace
 int main()
