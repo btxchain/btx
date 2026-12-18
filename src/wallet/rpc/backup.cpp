@@ -859,12 +859,17 @@ public:
             throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
         }
 
-        m_wallet.TopUpKeyPool();
-        if (m_wallet.m_shielded_wallet) {
-            // cs_wallet before cs_shielded, as everywhere else: rehydration
-            // calls IsLocked() and GetMasterSeed(), which take cs_wallet.
-            LOCK2(m_wallet.cs_wallet, m_wallet.m_shielded_wallet->cs_shielded);
-            m_wallet.m_shielded_wallet->MaybeRehydrateSpendingKeys();
+        try {
+            m_wallet.TopUpKeyPool();
+            if (m_wallet.m_shielded_wallet) {
+                // cs_wallet before cs_shielded, as everywhere else: rehydration
+                // calls IsLocked() and GetMasterSeed(), which take cs_wallet.
+                LOCK2(m_wallet.cs_wallet, m_wallet.m_shielded_wallet->cs_shielded);
+                m_wallet.m_shielded_wallet->MaybeRehydrateSpendingKeys();
+            }
+        } catch (...) {
+            m_wallet.Lock();
+            throw;
         }
         m_unlocked_by_rpc = true;
     }
