@@ -1884,6 +1884,18 @@ function(target_link_btx_linux_archive_group target)
   endif()
 endfunction()
 
+# One archive for commercial/book.cpp. bitcoin_node, bitcoin_modelnet, and
+# btx_computenet all call Book. Do not compile that file into a second
+# archive: btxd's --start-group would extract both book.o copies.
+# Listed in the group so modelnet tools and btxd resolve Book inside it.
+add_library(btx_commercial STATIC EXCLUDE_FROM_ALL
+  commercial/book.cpp
+)
+target_link_libraries(btx_commercial
+  PRIVATE
+    core_interface
+)
+
 set(BTX_BASE_ARCHIVES
   bitcoin_common
   bitcoin_shielded
@@ -1898,6 +1910,7 @@ set(BTX_BASE_ARCHIVES
   bitcoin_crypto
   leveldb
   crc32c
+  btx_commercial
 )
 # D2: HIP device archive participates in the static cycle group when enabled
 # (btx_hip_device ↔ bitcoin_common via btx_matmul_backend).
@@ -2131,9 +2144,8 @@ if(WITH_COMPUTENET)
   target_sources(bitcoin_node PRIVATE computenet/node.cpp rpc/computenet.cpp)
   target_link_libraries(bitcoin_node PRIVATE btx_computenet)
   target_compile_definitions(bitcoin_node PUBLIC BTX_WITH_COMPUTENET=1)
-else()
-  target_sources(bitcoin_node PRIVATE commercial/book.cpp)
 endif()
+target_link_libraries(bitcoin_node PRIVATE btx_commercial)
 target_sources(bitcoin_node PRIVATE rpc/commercial.cpp)
 
 
