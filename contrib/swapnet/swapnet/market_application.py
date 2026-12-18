@@ -856,7 +856,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             integer(b['sequence'],lo=1);integer(b['issued_at']);integer(b['expires_at']);hex32(b['request_id'])
             require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+120,'QUOTE_EXPIRED','Public RFQ expired')
             require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,'IDENTITY','Invalid identity')
-            require(type(p['signature']) is str and 0<len(p['signature'])<=16384,'SIGNATURE','Invalid signature')
+            require(type(p['signature']) is str and 0<len(p['signature'])<=32768,'SIGNATURE','Invalid signature')
             require(self.identity.verify(b['sender'],p['signature'],REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,b)) is True,'BAD_SIGNATURE','Public RFQ signature rejected')
             self._learn_route(b['sender'],peer,b['expires_at'])
             mid=digest(REQUEST_DOMAIN+'/PACKET',p)

@@ -34,7 +34,9 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
         return {'swap_id':swap_id,'kind':kind,'txid':prepared.txid,'replacement_of':None,
                 'fee_atoms':prepared.fee_atoms,'beneficiary_changed':False}
     old=coordinator.journal.operation(oid)
-    require(atoms(old['metadata']['fee_atoms'])<new<=cap,'FEE_CAP','Replacement must increase fee within the signed cap')
+    old_fee=atoms(old['metadata']['fee_atoms'])
+    retry_prepared=old['state']=='prepared' and 'replacement_of' in old['metadata'] and new==old_fee
+    require((retry_prepared and new<=cap) or old_fee<new<=cap,'FEE_CAP','Replacement must increase fee within the signed cap')
     report=driver.observe(leg,s['refs'][name]);require(not report.observation.conflicting,'CHAIN_CONFLICT','Reconcile chain conflict first')
     if kind=='refund':
         now=report.clock.height if leg.lock_domain=='height' else report.clock.timestamp
@@ -53,6 +55,11 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
     if driver.family=='evm':
         # Half the branch cap remains reserved for the mandatory pull withdrawal.
         require(new<=cap//2,'FEE_CAP','Replacement would consume withdrawal gas reserve')
+    if retry_prepared:
+        coordinator.journal.broadcast(oid,driver)
+        return {'swap_id':swap_id,'kind':kind,'txid':old['txid'],'replacement_of':old['metadata']['replacement_of'],
+                'fee_atoms':old['metadata']['fee_atoms'],'beneficiary_changed':False}
+    if driver.family=='evm':
         prepared=driver.replace(old,new_fee_atoms)
     elif kind=='refund':prepared=driver.prepare_refund(swap_id,leg,s['refs'][name],key,new_fee_atoms)
     else:

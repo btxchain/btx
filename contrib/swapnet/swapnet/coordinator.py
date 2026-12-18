@@ -626,12 +626,12 @@ class Coordinator:
             s['stage']=action;self._save(sid,s,rev);self.authority.terminal(s['grant_id'])
         elif action=='freeze_and_reconcile':
             s['stage']='reconciling';self._save(sid,s,rev)
-        elif action=='reconcile_existing_funding' and s.get('fund_op'):
+        elif action=='reconcile_existing_funding':
             own_name,own,_,_=self._own(s,agr)
             report=ra if own_name=='a' else rb
-            if not report.observation.present:self.journal.broadcast(s['fund_op'],self._driver(own.asset))
+            if not report.observation.present and s.get('fund_op'):self.journal.broadcast(s['fund_op'],self._driver(own.asset))
             # Repeat a lost receipt after restart/reconnection; recipients deduplicate.
-            if self.now()-s.get('last_receipt',0)>=30:
+            if s['refs'].get(own_name) and self.now()-s.get('last_receipt',0)>=30:
                 self.emit(s['peer'],'funded',sid,{'agreement_id':agr.id,'leg':own_name,'reference':s['refs'][own_name]})
                 s['last_receipt']=self.now();self._save(sid,s,rev)
         elif s['stage'] in {'complete','refunded'}:

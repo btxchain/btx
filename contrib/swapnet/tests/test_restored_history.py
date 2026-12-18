@@ -154,3 +154,34 @@ def test_review_ambiguity_outpoints(pair,variant):
  d.rpc=r
  with pytest.raises(SwapError) as error:c.tick_one(pair.sid)
  assert error.value.code=='FUNDING_AMBIGUOUS' and d.funding_calls==0
+
+
+def test_adopted_funding_without_fund_op_reemits_lost_receipt_across_restart(pair):
+ c,d,h=setup(pair,'unique');h.add(TXID,0)
+ leg=pair.state('alice')['agreement']['long_leg']
+ pair.a.records[TXID]={'terms':leg,'state':'locked','confirmations':3,'preimage':None}
+ c.tick_one(pair.sid)
+ s=pair.state('alice')
+ assert s['funding_broadcast'] is True and s['refs']['a']=={'txid':TXID,'vout':0}
+ assert not s.get('fund_op')
+ # Simulate outbox expiry while Bob was offline, followed by Alice restarting.
+ pair.queue.clear()
+ pair.restart('alice')
+ c=pair.nodes['alice'][3]
+ pair.time.n+=31
+ c.tick_one(pair.sid)
+ receipts=[m for m in pair.queue if m[2]=='funded' and m[3]==pair.sid]
+ assert len(receipts)==1 and receipts[0][4]['reference']=={'txid':TXID,'vout':0}
+ assert pair.state('alice')['last_receipt']==pair.time.n
+ # Within the 30-second throttle window, another tick does not spam duplicates.
+ pair.queue.clear()
+ pair.time.n+=10
+ c.tick_one(pair.sid)
+ assert not [m for m in pair.queue if m[2]=='funded']
+ # After 30 seconds, even if observation temporarily misses the lock, missing fund_op
+ # does not crash and receipt re-emission still works.
+ pair.a.records.pop(TXID)
+ pair.time.n+=31
+ c.tick_one(pair.sid)
+ assert len([m for m in pair.queue if m[2]=='funded' and m[3]==pair.sid])==1
+

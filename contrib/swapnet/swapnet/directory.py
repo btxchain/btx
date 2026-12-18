@@ -8,6 +8,7 @@ and it does not spend.
 """
 import hashlib
 import ipaddress
+import socket
 from .assets import Asset
 from .canonical import atoms, digest, exact_fields, integer
 from .errors import require, SwapError
@@ -44,8 +45,14 @@ def _host_ok(host):
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            pass
+        else:
+            raise SwapError('DIRECTORY_CONTACT', 'Invalid contact host')
         labels = host.split('.')
-        require(len(labels) >= 2 and not all(label.isdigit() for label in labels),
+        require(len(labels) >= 2 and not labels[-1].isdigit() and not all(label.isdigit() for label in labels),
                 'DIRECTORY_CONTACT', 'Invalid contact host')
         require(all(label and len(label) <= 63 and label.replace('-', '').isalnum()
                     and not label.startswith('-') and not label.endswith('-') for label in labels),
@@ -157,7 +164,7 @@ def _signed_body(envelope, network, now, domain, fields, verify):
     require(body['issued_at'] <= now < body['expires_at'] <= body['issued_at'] + MAX_TTL,
             'DIRECTORY_TTL', 'Directory record is stale or future-dated')
     signature = envelope['signature']
-    require(type(signature) is str and 1 <= len(signature) <= 16384, 'SIGNATURE', 'Invalid signature length')
+    require(type(signature) is str and 1 <= len(signature) <= 32768, 'SIGNATURE', 'Invalid signature length')
     message = domain + ':' + digest(domain, body)
     require(verify(body['identity'], signature, message) is True, 'BAD_SIGNATURE', 'Directory signature rejected')
     return body

@@ -123,7 +123,7 @@ def validate_offer(envelope: dict, network: str, now: int,
         integer(tier['slots'], lo=1, hi=MAX_SLOTS)
     require(sum(t['slots'] for t in body['tiers']) <= MAX_SLOTS,
             'OFFER_SLOTS', 'At most 64 independently allocated slots per offer')
-    require(type(envelope['signature']) is str and 0 < len(envelope['signature']) <= 16384,
+    require(type(envelope['signature']) is str and 0 < len(envelope['signature']) <= 32768,
             'SIGNATURE', 'Invalid offer signature')
     require(len(dumps(envelope)) <= MAX_RECORD, 'OFFER_SIZE', 'Offer exceeds record bound')
     require(verify(body['provider'], envelope['signature'], signing_message(body)) is True,

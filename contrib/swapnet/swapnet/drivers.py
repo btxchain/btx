@@ -190,6 +190,10 @@ class UTXODriver:
             expected.append((spk['hex'],str(value),role))
         require(len(match)==1,'FUNDING_OUTPUT','Expected exactly one exact HTLC output')
         require(input_total-sum(int(o[1]) for o in expected)==fee,'FEE_MISMATCH','Wallet fee does not match chain inputs')
+        refund_cap=getattr(terms,'max_refund_fee_atoms',None)
+        if refund_cap is not None:
+            require(fee+self.initial_spend_fee(refund_cap)<=atoms(max_fee_atoms),
+                    'FEE_CAP','Combined funding and refund fees exceed authorization')
         plan=FundingPlan(self.network,sid,reservation_id,self.asset.id,
                          tuple(f"{v['txid']}:{v['vout']}" for v in decoded['vin']),str(input_total),tuple(expected),max_fee_atoms)
         coins=[{'txid':v['txid'],'vout':v['vout']} for v in decoded['vin']]
