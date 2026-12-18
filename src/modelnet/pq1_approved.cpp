@@ -314,7 +314,11 @@ void SelectPq1ApprovedRuntime(const std::string& path)
     if (path.empty()) {
         require(selection_path.empty(), "approved ModelNet runtime cannot be downgraded");
         if (!public_provider) {
-            auto candidate = std::make_shared<btx::cryptocore::Provider>(btx::cryptocore::Config::public_test());
+            // The same bound as the approved runtime: one release is wrapped in
+            // a single seal, so the provider must accept RELEASE_WRAP_MAX_BYTES.
+            auto public_config = btx::cryptocore::Config::public_test();
+            public_config.max_operation_bytes = RELEASE_WRAP_MAX_BYTES + 1024;
+            auto candidate = std::make_shared<btx::cryptocore::Provider>(public_config);
             candidate->require_healthy();
             require(candidate->mode() == btx::cryptocore::Mode::PublicTest, "public ModelNet provider must stay unqualified");
             public_provider = std::move(candidate);

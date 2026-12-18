@@ -7,6 +7,7 @@
 #include <modelnet/catalog.h>
 #include <modelnet/crypto.h>
 #include <modelnet/helper.h>
+#include <modelnet/pq1_runtime.h>
 #include <modelnet/release.h>
 #include <modelnet/types.h>
 #include <test/util/setup_common.h>
@@ -611,6 +612,27 @@ BOOST_AUTO_TEST_CASE(loadcampaigns_names_the_entries_it_skips)
     BOOST_CHECK(out[0].release_id == a.release_id);
     BOOST_REQUIRE_EQUAL(skipped.size(), 1U);
     BOOST_CHECK_EQUAL(skipped[0], std::string(96, 'b'));
+}
+
+// Starting the helper selects the public CryptoCore provider for new release
+// encryption (ConfigurePq1CryptoRuntime with no manifest). That provider seals
+// one release in a single operation, so it must accept more than its 16 MiB
+// default: a 32 MiB release is encrypted and unlocks again.
+BOOST_AUTO_TEST_CASE(createmodelrelease_above_16_mib_with_the_public_storage_provider)
+{
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(ConfigurePq1CryptoRuntime("", err), err);
+    const fs::path root = m_path_root / "release-public-provider";
+    ModelCatalog cat{root, uint64_t{512} << 20};
+    UniValue res;
+    std::string code;
+    WriteSafeTensorsOfSize(root / "big", uint64_t{32} << 20);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "big"), 'a'), res, code), code);
+    BOOST_CHECK(res["ciphertext_artifact_id"].get_str() != res["artifact_id"].get_str());
+    const std::string release_id = res["release_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code), code);
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    BOOST_CHECK(res.find_value("unlock_error_code").isNull());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
