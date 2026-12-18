@@ -112,6 +112,17 @@ class PublicDownload(unittest.TestCase):
         self.assertEqual(resp.status, 409)
         self.assertIn(b"verified chunks required", body)
 
+    def test_symlink_is_refused_by_open_span(self):
+        decoy = self.file.parent.parent / "decoy-outside"
+        decoy.write_bytes(b"SECRET_DECOY_BYTES")
+        os.symlink(decoy, self.file)
+        self.assertIsNone(mb.open_span(self.file, 0, 1))
+        with mock.patch.object(mb, "verified_file_stat", return_value=(self.file, 18)):
+            resp, body, _ = self.fetch()
+        self.assertEqual(resp.status, 409)
+        self.assertIn(b"verified chunks required", body)
+        self.assertNotIn(b"SECRET_DECOY_BYTES", body)
+
     def test_large_download_is_not_buffered(self):
         # A full download used to hold the span twice (block list plus joined
         # copy) before the first byte went out. Streaming holds one 1 MiB block.

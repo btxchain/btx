@@ -68,12 +68,26 @@ def verified_file_stat(digest_hex: str, file_index: int) -> tuple[Path, int] | N
 
 
 def open_span(path: Path, first: int, last: int) -> BinaryIO | None:
-    """Open path at first, or None if the file no longer reaches last."""
-    fh = path.open("rb")
-    if os.fstat(fh.fileno()).st_size <= last:
-        fh.close()
+    """Open path at first without following symlinks, or None if invalid or too short."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
         return None
-    fh.seek(first)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= last:
+            os.close(fd)
+            return None
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        fh.seek(first)
+    except BaseException:
+        fh.close()
+        raise
     return fh
 
 
