@@ -227,6 +227,20 @@ def test_broadcast_rows_yield_to_a_directed_packet(apps):
  assert j.seen(format(9100,'064x'),now+10,now,sender='one-peer',broadcast=True) is False
  assert alice.store.db.execute('SELECT count(*) FROM sn_inbox_broadcast WHERE sender=?',('one-peer',)).fetchone()[0]==32
 
+def test_directed_rows_are_not_evicted_by_broadcasts(apps):
+ alice=apps[0]['alice'];j=alice.journal;now=alice.now()
+ with alice.store.transaction() as db:
+  db.executemany('INSERT INTO sn_inbox VALUES(?,?)',[(format(i,'064x'),now+600) for i in range(8192)])
+  db.executemany('INSERT INTO sn_inbox_directed VALUES(?,?,?)',[(format(i,'064x'),'peer-%d'%(i//32),now+600) for i in range(8192)])
+ # Directed rows must never be dropped to admit broadcasts when the inbox is full.
+ with pytest.raises(SwapError,match='INBOX_LIMIT'):
+  j.seen('cc'*32,now+600,now,sender='rfq-flooder',broadcast=True)
+ assert alice.store.db.execute('SELECT count(*) FROM sn_inbox').fetchone()[0]==8192
+ assert alice.store.db.execute('SELECT count(*) FROM sn_inbox_directed').fetchone()[0]==8192
+ assert alice.store.db.execute('SELECT count(*) FROM sn_inbox_broadcast').fetchone()[0]==0
+ # An unexpired directed row remains admitted (cannot be replayed).
+ assert j.seen(format(0,'064x'),now+600,now,sender='peer-0',broadcast=False) is True
+
 def test_original_refund_after_recovered_commit(apps):
  nodes,time,ledgers,wire,deliver,step=apps;sid,command,raw,mid=commit_boundary(apps);bob=nodes['bob'];legacy_row(bob,mid,raw);bob.on_message(1,command,raw)
  assert bob.journal.load(sid)[1]['stage']=='committed'
