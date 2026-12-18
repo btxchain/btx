@@ -1287,6 +1287,60 @@ BOOST_AUTO_TEST_CASE(bounty_council_entry_is_one_key)
 #endif
 }
 
+BOOST_AUTO_TEST_CASE(bounty_escrow_refund_after_award)
+{
+#ifdef ENABLE_WALLET
+    using namespace wallet;
+    std::string err;
+    BountyEscrowPlan base;
+    base.award_height = 400;
+    base.threshold = 2;
+    base.principal_atoms = 50'000;
+    base.council_keys = {HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x10)), HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x11))};
+    base.refund_key = HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x31));
+
+    BountyEscrowPlan valid = base;
+    valid.refund_height = 401;
+    BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(valid, err), err);
+    const std::string descriptor = valid.descriptor;
+    const CScript script = valid.output_script;
+    // Refund after award keeps the same mr(cltv_multi_pq(...), refund(...)) form.
+    BountyEscrowPlan again = base;
+    again.refund_height = 401;
+    BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(again, err), err);
+    BOOST_CHECK_EQUAL(again.descriptor, descriptor);
+    BOOST_CHECK(again.output_script == script);
+    BOOST_CHECK(descriptor.find("cltv_multi_pq(400,2,") != std::string::npos);
+    BOOST_CHECK(descriptor.find("refund(401,") != std::string::npos);
+
+    CMutableTransaction funding;
+    funding.version = 2;
+    funding.vout.emplace_back(valid.principal_atoms, script);
+    valid.unsigned_txid = funding.GetHash().ToUint256();
+    UniValue insp;
+    BOOST_REQUIRE_MESSAGE(InspectBountyTransaction(valid, funding, insp, err), err);
+
+    // Equal or lower refund height opens the refund leaf no later than the
+    // award leaf, so the builder refuses and funding inspect does too.
+    for (const uint32_t refund_height : {400U, 399U, 1U}) {
+        BountyEscrowPlan bad = base;
+        bad.refund_height = refund_height;
+        err.clear();
+        BOOST_CHECK(!BuildBountyEscrowDescriptor(bad, err));
+        BOOST_CHECK_EQUAL(err, "refund_height must exceed award_height");
+        BOOST_CHECK(bad.descriptor.empty());
+        CMutableTransaction tx;
+        tx.version = 2;
+        tx.vout.emplace_back(bad.principal_atoms, script);
+        bad.unsigned_txid = tx.GetHash().ToUint256();
+        UniValue bad_insp;
+        err.clear();
+        BOOST_CHECK(!InspectBountyTransaction(bad, tx, bad_insp, err));
+        BOOST_CHECK_EQUAL(err, "refund_height must exceed award_height");
+    }
+#endif
+}
+
 BOOST_AUTO_TEST_CASE(bounty_script_001_to_020)
 {
 #ifdef ENABLE_WALLET

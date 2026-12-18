@@ -2231,7 +2231,7 @@ static RPCHelpMan preparebountyfunding()
                 {"council_keys", RPCArg::Type::ARR, RPCArg::Optional::OMITTED, "Council pubkeys", {{"key", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "hex"}}},
                 {"threshold", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "m"},
                 {"award_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV award height"},
-                {"refund_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV refund height"},
+                {"refund_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "CLTV refund height; must exceed award_height for a council escrow"},
                 {"hashlock_hex", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "SHA-256 hashlock for staged HTLC"},
                 {"claimant_key", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "PQ claimant pubkey for staged HTLC"},
             }},
@@ -2554,6 +2554,9 @@ static RPCHelpMan preparebountyclaim()
             // Resolve the wallet first: a caller without wallet access must not
             // learn from the secret_ref errors whether a local file exists.
             auto pwallet = WalletForModelFunding(request);
+            // secret_ref is a server path, which a wallet-restricted user may
+            // not name, as for the wallet file RPCs.
+            EnsureNotWalletRestricted(request);
             if (!wallet::LoadBountySecretRef(request.params[0]["secret_ref"].get_str(), plan.claim_preimage, err)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             }
@@ -2602,6 +2605,9 @@ static RPCHelpMan signbountyclaim()
             // Resolve the wallet first: a caller without wallet access must not
             // learn from the secret_ref errors whether a local file exists.
             auto pwallet = WalletForModelFunding(request);
+            // secret_ref is a server path, which a wallet-restricted user may
+            // not name, as for the wallet file RPCs.
+            EnsureNotWalletRestricted(request);
             if (!wallet::LoadBountySecretRef(o["secret_ref"].get_str(), plan.claim_preimage, err)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             }
