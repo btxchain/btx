@@ -92,6 +92,11 @@ contrib/modelnet/btx-model --json cloud test
 contrib/modelnet/btx-model --json cloud status
 ```
 
+For a cloud setup you may need to retry, choose a unique operation key and add
+`--idempotency-key KEY` to the first command. Repeat the same options and key
+to replay that request while the same running helper retains it. Use a new key
+for a different configuration. Without the flag, each invocation generates a new key.
+
 `--secret-file /path/to/cloud.cred` (mode 0600) is the file form of the same
 ref. The wrapper **refuses** `--secret` / `--password` on argv.
 
@@ -100,6 +105,9 @@ It selects the compiled live HTTPS transport and may issue requests to the
 configured origin. Omitting the option retains `--transport fake`, which
 sends `use_fake:true`; a successful FakeS3 probe is not an R2 round trip.
 Read `use_fake` in `getcloudstorageinfo` before interpreting the health result.
+
+The CLI cloud test exits successfully only when the helper probe succeeds.
+On failure, it exits nonzero and retains the helper result in the JSON output.
 
 Unknown RPC → immediate error (`method not found (0.34.8-dev; fails closed
 if helper lacks method)`). Do not wait.

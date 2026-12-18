@@ -907,6 +907,8 @@ def cmd_init(sock: str, args: list[str]) -> None:
         },
         "init",
     )
+    if not initialized:
+        raise SystemExit(1)
 
 
 def cmd_doctor(sock: str, args: list[str]) -> None:
@@ -1524,7 +1526,10 @@ def cmd_pins(sock: str, args: list[str]) -> None:
         i += 1
     if kind not in ("pinned", "seeded", "both"):
         _die("pins --type must be pinned, seeded, or both", 2)
-    rows = _local_rows(sock)
+    result = rpc(sock, "listmodels", [])
+    rows = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        _die("pins: listmodels did not return a models array of objects")
 
     def keep(row: dict[str, Any]) -> bool:
         pinned = bool(row.get("pinned"))
@@ -2079,7 +2084,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             "            [--read-strategy AUTO|STREAM_FILE|PIECE_GET]\n"
             "            [--credential-ref env:NAME] [--secret-file PATH]\n"
             "            [--transport fake|https] (default fake; https performs live requests)\n"
-            "            [--allow-request-heavy-cloud-layout]\n"
+            "            [--allow-request-heavy-cloud-layout] [--idempotency-key KEY]\n"
             "  cloud test\n"
             "  cloud status",
             2,
@@ -2121,12 +2126,14 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             _die("cloud test takes no arguments", 2)
         result = _rpc_dev(sock, "testcloudstorage", [[], [{}]])
         src = result if isinstance(result, dict) else {}
+        probe_ok = src.get("probe_ok") is True
         _emit_dev(
             "cloud_storage",
             "testcloudstorage",
             result,
             {
                 "command": "test",
+                "ok": probe_ok,
                 "provider": _pick(src, "provider", "cloud_provider"),
                 "endpoint": _pick(src, "endpoint"),
                 "bucket": _pick(src, "bucket"),
@@ -2145,6 +2152,8 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             ),
             next_actions=["cloud status"],
         )
+        if not probe_ok:
+            raise SystemExit(1)
         return
     if sub != "add":
         _die(f"cloud: unknown subcommand {sub!r} (add|test|status)", 2)
@@ -2159,6 +2168,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         "--credential-ref",
         "--secret-file",
         "--transport",
+        "--idempotency-key",
     }
     opts, pos = _take_opts(rest, valued, {"--allow-request-heavy-cloud-layout"})
     if pos:
@@ -2217,7 +2227,11 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         _die("cloud add: --transport must be fake or https", 2)
     prefix = str(opts.get("--prefix") or "").strip() or None
     region = str(opts.get("--region") or "").strip() or None
+    key = opts.get("--idempotency-key")
+    if key is not None and not key.strip():
+        _die("cloud add: --idempotency-key must be nonempty", 2)
     cfg: dict[str, Any] = {
+        "idempotency_key": key if key is not None else secrets.token_hex(16),
         "endpoint": endpoint,
         "bucket": bucket,
         "prefix": prefix,
