@@ -5621,10 +5621,17 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                 return false;
             }
         }
+        std::vector<DescriptorScriptPubKeyMan*> unlocked_pq;
         for (const auto& spk_man_pair : m_spk_managers) {
             auto* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get());
-            if (desc_spkm != nullptr && !desc_spkm->UnlockPQSeeds(vMasterKeyIn)) {
-                return false;
+            if (desc_spkm != nullptr) {
+                if (!desc_spkm->UnlockPQSeeds(vMasterKeyIn)) {
+                    if (vMasterKey.empty()) {
+                        for (auto* prior : unlocked_pq) prior->LockPQSeeds();
+                    }
+                    return false;
+                }
+                unlocked_pq.push_back(desc_spkm);
             }
         }
         vMasterKey = vMasterKeyIn;
