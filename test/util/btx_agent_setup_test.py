@@ -36,6 +36,17 @@ def load_module():
 class BTXAgentSetupTest(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
+        # Foreign archives use shell fixtures here. Exercise the real signer
+        # in the dedicated Mac cases, where signing is explicitly requested.
+        self.codesign = self.module.adhoc_codesign_macos_binaries
+
+        def sign_required(install_dir, *, required=()):
+            if required:
+                self.codesign(install_dir, required=required)
+
+        signing = mock.patch.object(self.module, "adhoc_codesign_macos_binaries", side_effect=sign_required)
+        signing.start()
+        self.addCleanup(signing.stop)
 
     def test_detect_platform_id_maps_linux_x86_64(self):
         original_platform = self.module.sys.platform
@@ -86,7 +97,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                 with mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
                      mock.patch.object(self.module.subprocess, "run", side_effect=fake_run):
                     self.module.sys.platform = "darwin"
-                    self.module.adhoc_codesign_macos_binaries(install_dir)
+                    self.codesign(install_dir)
             finally:
                 self.module.sys.platform = original_platform
 
@@ -98,8 +109,10 @@ class BTXAgentSetupTest(unittest.TestCase):
         package_root = root / "package"
         bin_dir = package_root / "btx-29.2" / "bin"
         bin_dir.mkdir(parents=True)
-        (bin_dir / "btxd").write_text("#!/bin/sh\n", encoding="utf-8")
-        (bin_dir / "btx-cli").write_text("#!/bin/sh\n", encoding="utf-8")
+        for name in ("btxd", "btx-cli"):
+            launcher = bin_dir / name
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            launcher.chmod(0o755)
         for relpath, text in (extra_files or {}).items():
             path = package_root / "btx-29.2" / relpath
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,6 +232,7 @@ class BTXAgentSetupTest(unittest.TestCase):
             with mock.patch.object(self.module.sys, "platform", "darwin"), \
                  mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
                  mock.patch.object(self.module.subprocess, "run", side_effect=run_signer), \
+                 mock.patch.object(self.module, "adhoc_codesign_macos_binaries", side_effect=self.codesign), \
                  contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
                 try:
                     self.assertEqual(self.module.main([
@@ -1658,6 +1672,48 @@ class BTXAgentSetupTest(unittest.TestCase):
                 self.assertTrue((install_dir / "btx-29.2/bin/btxd").is_file())
                 self.assertEqual(list(root.glob("install.*")), [])
 
+
+    @unittest.skipUnless(os.name == "posix", "Unix executable permissions")
+    def test_non_executable_launcher_preserves_existing_install(self):
+        for name in ("btxd", "btx-cli"):
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                archive = self._build_fake_archive(root)
+                install_dir = root / "install"
+                daemon, cli = self.module.install_archive(archive, install_dir, force=False)
+                for launcher in (daemon, cli):
+                    launcher.write_text("#!/bin/sh\necho previous-launcher\n", encoding="utf-8")
+                package = root / "package" / "btx-29.2"
+                (package / "bin" / name).chmod(0o644)
+                with tarfile.open(archive, "w:gz") as output:
+                    output.add(package, arcname=package.name)
+
+                error = None
+                try:
+                    self.module.install_archive(archive, install_dir, force=True)
+                except PermissionError as exc:
+                    error = str(exc)
+                executable = {p.name: os.access(p, os.X_OK) for p in (daemon, cli)}
+                self.assertIsNotNone(error, f"replacement accepted with launcher modes: {executable}")
+                self.assertIn(name, error)
+                for launcher in (daemon, cli):
+                    result = subprocess.run([str(launcher)], text=True, capture_output=True, check=True)
+                    self.assertEqual(result.stdout.strip(), "previous-launcher")
+                self.assertEqual(list(root.glob("install.*")), [])
+
+    def test_windows_zip_launchers_do_not_need_unix_mode_bits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-windows.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                for name in ("btxd.exe", "btx-cli.exe"):
+                    member = zipfile.ZipInfo(f"bin/{name}")
+                    member.create_system = 3
+                    member.external_attr = 0o100644 << 16
+                    output.writestr(member, name)
+            daemon, cli = self.module.install_archive(archive, root / "install", force=False)
+            for launcher in (daemon, cli):
+                self.assertEqual(launcher.read_text(encoding="utf-8"), launcher.name)
 
     def test_missing_required_launcher_preserves_existing_install(self):
         for missing in ("btxd", "btx-cli"):
