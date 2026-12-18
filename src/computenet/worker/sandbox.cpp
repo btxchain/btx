@@ -448,6 +448,7 @@ bool InstallGpuSandboxLinux() noexcept {
     attr.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
     const long abi = syscall(SYS_landlock_create_ruleset, nullptr, static_cast<std::size_t>(0), LANDLOCK_CREATE_RULESET_VERSION);
     if (abi < 5) return Refuse("landlock ABI cannot restrict device ioctl");
+#if defined(LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET) && defined(LANDLOCK_SCOPE_SIGNAL)
     std::size_t attr_size = offsetof(landlock_ruleset_attr, scoped);
     if (abi >= 6) {
         attr.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL;
@@ -458,6 +459,9 @@ bool InstallGpuSandboxLinux() noexcept {
         attr.scoped = 0;
         ruleset = syscall(SYS_landlock_create_ruleset, &attr, offsetof(landlock_ruleset_attr, scoped), 0);
     }
+#else
+    long ruleset = syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
+#endif
     if (ruleset < 0) return Refuse("landlock ruleset rejected");
     const int rules = static_cast<int>(ruleset);
     bool cuda_dir_granted = false;
