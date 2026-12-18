@@ -298,6 +298,11 @@ class ModelnetWalletRestrictionTest(BitcoinTestFramework):
         helper answers every one of them with {}."""
         pkg = {"path": p}
         return [
+            ("decoderesource", [p]),
+            ("decoderesourceuri", [p]),
+            ("openbtxuri", [p]),
+            ("openmodelshare", [p]),
+            ("getmodel", [p, "FREE_ONLY"]),
             ("importmodel", [p]),
             ("hostmodel", [p]),
             ("previewmodelimport", [p]),

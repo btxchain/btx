@@ -47,7 +47,12 @@ inline bool IsWalletObservationRead(std::string_view method)
 // list disjoint from IsWalletObservationRead.
 inline bool IsServerPathMethod(std::string_view method)
 {
-    return method == "importmodel" ||
+    return method == "decoderesource" ||
+           method == "decoderesourceuri" ||
+           method == "openbtxuri" ||
+           method == "openmodelshare" ||
+           method == "getmodel" ||
+           method == "importmodel" ||
            method == "hostmodel" ||
            method == "previewmodelimport" ||
            method == "exportmodellink" ||
