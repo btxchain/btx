@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -32,7 +33,7 @@ else:
 
 
 class BackupWalletTest(unittest.TestCase):
-    def check_repeat(self, fmt, advance_clock):
+    def check_repeat(self, fmt, advance_clock, default_format=False):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             cli = work / "fake-cli"
@@ -46,7 +47,11 @@ class BackupWalletTest(unittest.TestCase):
             for i in range(2):
                 env = dict(os.environ, RECORD=str(i), STAMP=f"20261130-00000{i if advance_clock else 0}",
                            PATH=str(work) + os.pathsep + os.environ["PATH"])
-                cmd = ["bash", str(SCRIPT), f"--cli={cli}", f"--backup-dir={work / 'backups'}", f"--format={fmt}"]
+                cmd = ["bash", str(SCRIPT), f"--cli={cli}", f"--backup-dir={work / 'backups'}"]
+                if default_format:
+                    env.pop("BTX_WALLET_BACKUP_FORMAT", None)
+                else:
+                    cmd.append(f"--format={fmt}")
                 proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
                 if i and fmt == "bundle":
                     self.assertTrue(outputs[0][1].read_bytes(), "second invocation truncated the first receipt")
@@ -194,6 +199,54 @@ class BackupWalletTest(unittest.TestCase):
                     artifact = (Path(fields["bundle_dir"]) / "fixture" if fmt == "bundle"
                                 else Path(fields["wallet_backup"]))
                     self.assertEqual(artifact.read_text(), "custom node wallet")
+
+    def test_legacy_checksum_follows_moved_wallet_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            cli = work / "fake-cli"
+            cli.write_text(CLI)
+            cli.chmod(0o755)
+            original = work / "original backups"
+            copied = work / "recovery media"
+            copied.mkdir()
+            result = subprocess.run(
+                ["bash", str(SCRIPT), f"--cli={cli}", "--wallet=teams/miner one",
+                 f"--backup-dir={original}", "--format=legacy"],
+                env=dict(os.environ, RECORD="test backup bytes"),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fields = dict(line.split("=", 1) for line in result.stdout.splitlines())
+            backup = Path(fields["wallet_backup"])
+            receipt = Path(fields["checksum"])
+            self.assertEqual(backup.parent, original)
+            self.assertEqual(receipt.parent, original)
+            self.assertEqual(receipt.stat().st_mode & 0o077, 0)
+            self.assertIn("miner one-", backup.name)
+            copy = Path(shutil.copyfile(backup, copied / backup.name))
+            shutil.copyfile(receipt, copied / receipt.name)
+
+            def verify_copy():
+                return subprocess.run(
+                    ["shasum", "-a", "256", "-c", receipt.name],
+                    cwd=copied, capture_output=True, text=True, timeout=10,
+                )
+
+            with self.subTest("changed copy while original exists"):
+                copy.write_bytes(b"modified fixture bytes")
+                check = verify_copy()
+                print(f"changed copy while original exists: checksum exit {check.returncode}", flush=True)
+                self.assertNotEqual(check.returncode, 0, "checksum accepted changed bytes in the copied backup")
+
+            with self.subTest("healthy copy after original moves"):
+                shutil.copyfile(backup, copy)
+                original.rename(work / "original disconnected")
+                check = verify_copy()
+                print(f"healthy copy after original moves: checksum exit {check.returncode}", flush=True)
+                self.assertEqual(check.returncode, 0, check.stderr.replace(str(work), "<fixture>"))
+
+    def test_default_format_still_creates_a_bundle(self):
+        self.check_repeat("bundle", advance_clock=False, default_format=True)
 
     def test_repeated_backups(self):
         for fmt in ("bundle", "legacy"):
