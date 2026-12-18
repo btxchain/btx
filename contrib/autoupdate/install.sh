@@ -2091,12 +2091,6 @@ main() {
   local running_release=""
   if [[ -n "$detected_pid" ]]; then
     running_release="$(running_managed_release "$detected_pid" "$release_root" || true)"
-    # When current still names the live tree, the normal upgrade already
-    # uses that tree as its rollback target. A staged tree is different.
-    if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
-        paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
-      running_release=""
-    fi
   fi
   if [[ -n "$running_release" &&
         "$(json_file_field "$running_release/manifest.json" "git_commit" "")" == "$resolved_commit" ]]; then
@@ -2107,6 +2101,12 @@ main() {
     status_event "restart" "pending"
     note "Requested version is installed; the running node still needs a restart"
     return 0
+  fi
+  # Once restart policy has been handled, the normal upgrade can use
+  # current as its rollback target when it still names the live tree.
+  if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
+      paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
+    running_release=""
   fi
   if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" && -z "$running_release" ]]; then
     activate_release_tree "$release_dir" "$BTX_INSTALL_ROOT" "$BTX_LINK_DIR"
