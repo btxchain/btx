@@ -129,6 +129,9 @@ _FORBIDDEN_SOCKET_MARKERS = (
 USAGE = """\
 usage: btx-model [--socket PATH] [--json] [SOCKET] <verb> [args...]
 
+This source is 0.34.19. Published archives are still 0.34.18.
+A held-back release is not demand-seeded on re-import.
+
 Socket (fail closed; never a live packaged helper):
   1. --socket PATH
   2. env MODELD_SOCK or BTX_MODELD_SOCKET
@@ -157,14 +160,17 @@ Money stays on btx-cli (legacy alias: bitcoin-cli). This CLI never spends.
 
 verbs:
   init                           checkmodelsetup (one_liner on stderr if present);
-                                 create the local research publisher only if missing
+                                 create the local research publisher only if missing.
+                                 Exits unsuccessfully until identity_ready
   doctor                         checkmodelsetup
   host PATH [OPTIONS_JSON]       hostmodel (pin+publish+seed; alias of importmodel)
   host SHARE.btx | 'btx://…'     share link, not weights: getmodel FREE_ONLY
   load URI|ID                    loadmodel (resident CUDA if BTX_MODEL_CUDA_LOADER)
   unload URI|ID                  unloadmodel (helper-spawned loader only)
   generate URI|ID PROMPT [--max-new-tokens N]
-                                 generatemodel (local one-shot; host-profile match)
+                                 generatemodel (local one-shot; host-profile match).
+                                 SafeTensors load uses SafeTensors only and refuses
+                                 pickle and other weight formats
   host-profile                   getmodelhostprofile (GGUF/llama or ST adapter)
   preview PATH                   previewmodelimport (size vs quota; no hash)
   search [TEXT] [--scope LOCAL|PEERS|NETWORK|ALL]
@@ -183,7 +189,8 @@ verbs:
   ls [--incomplete]              getmodeltransfers (name, aliases, bytes, rates);
                                  --incomplete keeps downloading / percent<100 rows
                                  (huggingface-cli resume analog; never fetches)
-  open SHARE|FILE|-              openmodelshare preview (never fetches weights)
+  open SHARE|FILE|-              openmodelshare preview of the token from the
+                                 selected local card (never fetches weights)
   share ID                       getmodelsharecard
   transfers                      getmodeltransfers
   files NAME                     getmodelmanifest: per-file path/role/size/sha384
@@ -194,7 +201,9 @@ verbs:
                                  file or directory (no runtime, no inference)
   pins [--type pinned|seeded|both]
                                  listmodels filtered to kept/served models
-                                 (`ipfs pin ls` analog; this node's observation)
+                                 (`ipfs pin ls` analog; this node's observation).
+                                 Fails if listmodels does not return an array of
+                                 objects; an empty array is a real empty inventory
   pause JOB                      cancelmodeljob (stop a live retrieve; does not spend)
   resume NAME                    getmodel NAME FREE_ONLY (same as pull)
   alias [ID [NAME]]              getmodelaliases / setmodelalias
@@ -205,7 +214,9 @@ verbs:
                                  when NAME fits more than one local model)
   link NAME [PATH|--out PATH] [--stdout] [--force]
                                  exportmodellink: .btx magnet analog
-                                 (canonical uri + copy_text; never weights)
+                                 (canonical uri + copy_text; never weights).
+                                 A file path is caller-anchored; a helper refusal
+                                 is reported
                                  ('-' as PATH writes the card to stdout)
   bounty-draft TITLE|@FILE.json|--file FILE|--list|--get ID|--update ID JSON|--delete ID|--validate ID|@FILE|JSON
                                  createbountydraft (title-only ok; @FILE is a
@@ -219,6 +230,9 @@ verbs:
   cloud add|test|status          setcloudstorage / testcloudstorage /
                                  getcloudstorageinfo. add takes endpoint/bucket/
                                  prefix/region/layout/provider/credential-ref.
+                                 add sends an idempotency key; --idempotency-key
+                                 replays the same key. test exits 0 only when
+                                 probe_ok is true.
                                  --transport fake|https selects transport (default fake).
                                  Use --credential-ref env:NAME or --secret-file
                                  (never a raw secret on argv).

@@ -2,8 +2,8 @@
 
 ## Release and evidence
 
-This tree is **0.34.19**. Use `btxd -version` to check your installed build.
-The shipped release is **v0.34.18**.
+This source is **0.34.19**. Use `btxd -version` to check your installed build.
+Published archives are still **0.34.18**.
 See [Download-and-Go](../btx-download-and-go.md) for release links and archive
 verification. A release-build flag does not establish native qualification.
 
@@ -96,9 +96,22 @@ automatic spending **0**, and runtime execution **off**. Explicit
 `BTX_MODEL_STORAGE` keep storage disabled. An explicit positive budget or
 explicit `auto` retains its configured behavior. GUI consent handling remains
 separate. **Demand-seed** remains the default (`-modelseed=auto`): verified
-complete public models are served inside the budget. Authenticated native
-LAN contacts can introduce a first free model; the helper verifies its bytes
-before registering observer membership. Preserve-rare remains explicit.
+complete public models are served inside the budget. A held-back release is
+not demand-seeded on re-import: importing the same files again while that
+release still holds the plaintext back stores the catalog entry unseeded.
+Authenticated native LAN contacts can introduce a first free model; the
+helper verifies its bytes before registering observer membership.
+Preserve-rare remains explicit.
+
+`btx-model` in this source:
+
+- `cloud test` exits 0 only when `probe_ok` is true.
+- `init` exits unsuccessfully until `identity_ready`.
+- `pins` fails if `listmodels` does not return an array of objects. An empty array is a real empty inventory.
+- `cloud add` sends an idempotency key. `--idempotency-key` replays the same key.
+- `link` sends a caller-anchored export path and reports a helper refusal.
+- `open` previews the token from the selected local card.
+- The SafeTensors generate path loads SafeTensors only and refuses pickle and other weight formats.
 
 ## Finding a first peer
 

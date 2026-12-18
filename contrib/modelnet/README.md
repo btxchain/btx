@@ -1,7 +1,8 @@
 # contrib/modelnet — reference codecs, schemas, helper smokes
 
 A BTX node already has compute. This directory is **not** an inference
-service. Copy-paste host / search / retrieve / generate / bounty:
+service. Published archives are still **0.34.18**. This source is **0.34.19**.
+Copy-paste host / search / retrieve / generate / bounty:
 [doc/modelnet/end-to-end.md](../../doc/modelnet/end-to-end.md). It holds:
 
 | Path | Role |
@@ -45,8 +46,17 @@ non-CPU runtime (`safetensors-cuda` / CUDA backend +
 `LoadTrustedRuntime` CUDA is `LIVE_RUNTIME_NOT_RUN` unless that env is
 set and the payload/checkout is SafeTensors. JIT-RUN-02 still
 fail-closes without it. `generatemodel` matches GGUF+`BTX_LLAMA_CLI` or
-allowlisted SafeTensors+`BTX_MODEL_GENERATE`; pickle and unknown
+allowlisted SafeTensors+`BTX_MODEL_GENERATE`. The SafeTensors load uses
+SafeTensors only and refuses pickle and other weight formats. Unknown
 architectures fail closed. CUDA smoke is not generate.
+A held-back release is not demand-seeded on re-import.
+`btx-model` usage: `cloud test` exits 0 only when `probe_ok` is true;
+`init` exits unsuccessfully until `identity_ready`; `pins` fails if
+`listmodels` does not return an array of objects (an empty array is a real
+empty inventory); `cloud add` sends an idempotency key and
+`--idempotency-key` replays the same key; `link` sends a caller-anchored
+export path and reports a helper refusal; `open` previews the token from
+the selected local card.
 `automatic_spend_atoms=0`.
 
 `run-modeld.sh` sets `LD_LIBRARY_PATH` and `BTX_OPENSSL` when `../lib`

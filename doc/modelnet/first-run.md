@@ -1,7 +1,8 @@
 # First run — host, seed, search, share
 
 See [ModelNet release and evidence](README.md#release-and-evidence) for the
-build version, downloads and scope of the linked evidence.
+build version, downloads and scope of the linked evidence. Published archives
+are still **0.34.18**. This source is **0.34.19**.
 
 This is the **people** walkthrough. You do not need a wallet, coins, mining,
 or a chain sync to host a local model and share its `btx://` URI. Inference
@@ -105,6 +106,10 @@ Standalone helper (no chain):
 contrib/modelnet/btx-model init
 contrib/modelnet/btx-model doctor
 ```
+
+`init` exits unsuccessfully until `identity_ready` is true. A missing
+publisher is created once; a later doctor that is still not
+`identity_ready` is a failed init.
 
 Unix RPC (one JSON line on the helper socket):
 
@@ -229,9 +234,12 @@ contrib/modelnet/btx-model host ./qwen3.btx
 ## 2. Seed (already on)
 
 With `-modelseed=auto` (the default once quota is positive) a successful
-`hostmodel` / `importmodel` / `getmodel` is **already seeded**. `seedmodel` is
-only for `-modelseed=manual`. Preserve-rare (fetch under-replicated models
-into spare space) stays off unless `-modelpreserverare`.
+`hostmodel` / `importmodel` / `getmodel` is **already seeded**. A held-back
+release is not demand-seeded on re-import: importing those files again while
+the release still holds the plaintext back stores the catalog entry unseeded.
+`seedmodel` is only for `-modelseed=manual`. Preserve-rare (fetch
+under-replicated models into spare space) stays off unless
+`-modelpreserverare`.
 
 Torrent-style list:
 
@@ -348,11 +356,15 @@ hit, or pasted `copy_text`.
 
 `exportmodellink` writes or returns a `.btx` JSON magnet analog: canonical
 `uri` plus `copy_text`. Pass a filesystem path to write the file; omit the
-path to get the JSON only.
+path to get the JSON only. `btx-model link` sends that path anchored to the
+caller's working directory (`~` stays literal). A helper refusal is reported.
+The CLI writes a card itself only when the helper has no `exportmodellink`.
 
 `openmodelshare` is preview-only (same contract as `openbtxuri`): it parses
-`copy_text`, a `.btx` file, or a `btx://` token. It does not spend, does not
-auto-download, and does not start inference.
+`copy_text`, a `.btx` file, or a `btx://` token. `btx-model open` previews
+the token from the selected local card, so a same-named card in the helper's
+directory is not the one opened. It does not spend, does not auto-download,
+and does not start inference.
 
 Opening a `btx://` URI **shows** the resource. Retrieve free with `getmodel`
 / `btx-model get` / `btx-model pull` in `FREE_ONLY` (the default).
@@ -416,7 +428,10 @@ contrib/modelnet/btx-model unload NAME        # helper-spawned CUDA loader only
 `generatemodel` is local one-shot text when the replica matches this host
 profile: GGUF + `BTX_LLAMA_CLI`, an allowlisted SafeTensors architecture +
 `BTX_MODEL_GENERATE` (typically `contrib/modelnet/generate_local.py`), or
-EXL3 + `BTX_EXL3_CLI`. Unknown architectures, pickle, and missing adapters fail closed. CUDA smoke
+EXL3 + `BTX_EXL3_CLI`. The SafeTensors load uses SafeTensors only and refuses
+pickle and other weight formats (`.pt`, `.pth`, `.pkl`, `.pickle`, `.bin`,
+`.ckpt`, `.h5`, `.msgpack`, and a PEFT `adapter_config.json`). Unknown
+architectures and missing adapters fail closed. CUDA smoke
 is **not** generate. Full contract: [generate.md](generate.md).
 
 BTX does not expose a network inference server. Optional object-store backing
@@ -446,22 +461,22 @@ Never spends. No remote inference. Scratch helper socket only.
 
 | Verb | RPC |
 |---|---|
-| `init` / `doctor` | `checkmodelsetup` (`one_liner`). Prefer `getsetupstatus` on `btxd`. |
+| `init` / `doctor` | `checkmodelsetup` (`one_liner`). `init` exits unsuccessfully until `identity_ready`. Prefer `getsetupstatus` on `btxd`. |
 | `preview` / `host` | `previewmodelimport` / `hostmodel` (weights **or** `.btx` / copy_text) |
 | `load` / `unload` | `loadmodel` / `unloadmodel` (CUDA hold optional; never a network server) |
-| `generate` / `host-profile` | `generatemodel` / `getmodelhostprofile` (host-profile match) |
+| `generate` / `host-profile` | `generatemodel` / `getmodelhostprofile` (host-profile match). SafeTensors load is SafeTensors only and refuses pickle and other weight formats |
 | `ls [--incomplete]` | `getmodeltransfers` (`--incomplete` keeps downloading / `percent<100`) |
 | `show` | `showmodel` |
 | `search` | `searchmodels` (CLI default `LOCAL`; catalog filters + `--fits` for this node's remaining storage) |
 | `get` / `pull` | `getmodel` `FREE_ONLY` (`pull` is by alias/name) |
-| `share` / `link` | `getmodelsharecard` / `exportmodellink` |
-| `open` | `openmodelshare` (falls back to `openbtxuri`); preview only |
+| `share` / `link` | `getmodelsharecard` / `exportmodellink`. `link` sends a caller-anchored export path and reports a helper refusal |
+| `open` | `openmodelshare` (falls back to `openbtxuri`); previews the token from the selected local card |
 | `transfers` | `getmodeltransfers` |
 | `pause` / `resume` | `cancelmodeljob` / `getmodel` `FREE_ONLY` (pieces stay on pause) |
 | `files` | `getmodelmanifest` (per-file path/role/size/sha384; local model only) |
 | `path` | `exportmodelpath` (verified local store root + source path; `hf --local-dir` analog) |
 | `check` | `qualifymodel` (static structure check of a local path; no runtime) |
-| `pins [--type pinned\|seeded\|both]` | `listmodels` filtered to kept/served rows (`ipfs pin ls` analog) |
+| `pins [--type pinned\|seeded\|both]` | `listmodels` filtered to kept/served rows. Fails if `models` is not an array of objects; an empty array is a real empty inventory |
 | `alias` / `rm-alias` | `setmodelalias` / `getmodelaliases` / `removemodelalias` |
 | `unhost` | `unhostmodel` |
 | `rm` | `removemodel` (deletes the local pieces and the checkout) |
@@ -480,8 +495,8 @@ the agent door (stdout only). People keep stderr hints without `--json`.
 
 | Verb | RPC (0.34.8-dev) |
 |---|---|
-| `cloud add` | `setcloudstorage` (endpoint/bucket/prefix/region/layout/provider/`credential_ref`; `--secret-file` or `env:NAME`, never a raw secret on argv) |
-| `cloud test` / `cloud status` | `testcloudstorage` / `getcloudstorageinfo` |
+| `cloud add` | `setcloudstorage` (endpoint/bucket/prefix/region/layout/provider/`credential_ref`; `--secret-file` or `env:NAME`, never a raw secret on argv). Sends an idempotency key; `--idempotency-key` replays the same key |
+| `cloud test` / `cloud status` | `testcloudstorage` / `getcloudstorageinfo`. `cloud test` exits 0 only when `probe_ok` is true |
 | `follow publisher\|collection` | `watchmodelpublisher` / `watchmodelcollection` (`--action notify\|free-download\|prepare-funding`; default NOTIFY) |
 | `events [--cursor N] [--wait S]` | `getmodelevents`; `waitformodelevent` only after a probe so unknown RPC cannot hang |
 | `mirror --publisher / --keep-latest` | `getmodelmirror` / `setmodelmirror` |
