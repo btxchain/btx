@@ -339,12 +339,21 @@ class EVMDriver:
                     # Claimed in storage, but the claim is older than the recent
                     # window. Without its log the long leg could not be claimed.
                     preimage=self._claim_preimage(self._older_claimed_logs(ref['lock_id'],receipt['blockNumber'],t.hashlock),t.hashlock)
+        elif obs.present and obs.exact_terms and not obs.conflicting:
+            # An adopted lock whose Locked event aged past the adoption scan
+            # window carries no funding receipt. Contract storage still proves
+            # the lock, so keep reading Claimed logs to recover the preimage.
+            preimage=self._claim_preimage(self._claimed_logs(ref['lock_id'],'0x0'),t.hashlock)
+            if preimage is None and obs.claimed:
+                preimage=self._claim_preimage(self._older_claimed_logs_without_funding(ref['lock_id'],t.hashlock),t.hashlock)
         return Report(obs,clock,preimage,blockhash)
     @staticmethod
     def _claim_preimage(logs,hashlock_hex):
         found=None
         for log in logs:
-            raw=bytes.fromhex(log['data'].removeprefix('0x'))
+            if not isinstance(log,dict) or not isinstance(log.get('data'),str):continue
+            try:raw=bytes.fromhex(log['data'].removeprefix('0x'))
+            except ValueError:continue
             if len(raw)==32 and hashlock(raw)==hashlock_hex:found=raw.hex()
         return found
     def _log_tip(self):
@@ -380,6 +389,21 @@ class EVMDriver:
         logs=self._logs_between(lock_id,start,stop)
         found=self._claim_preimage(logs,hashlock_hex) is not None
         self.journal.set_setting(key,{'from':start if found else stop+1})
+        return logs
+    def _older_claimed_logs_without_funding(self,lock_id,hashlock_hex):
+        # Without a funding block, page backward one window per call from just
+        # before the recent window so high-height chains find recent claims fast.
+        tip=self._log_tip()
+        older_top=tip-CLAIM_LOG_RANGE
+        if older_top<0:return []
+        key='evm-claim-scan:'+self.asset.id+':'+lock_id
+        cursor=self.journal.setting(key,{}).get('to')
+        stop=cursor if type(cursor) is int and 0<=cursor<=older_top else older_top
+        start=max(0,stop-CLAIM_LOG_RANGE+1)
+        logs=self._logs_between(lock_id,start,stop)
+        found=self._claim_preimage(logs,hashlock_hex) is not None
+        next_to=stop if found else (start-1 if start>0 else older_top)
+        self.journal.set_setting(key,{'to':next_to})
         return logs
     def _funding_receipt(self,ref):
         receipt=self.rpc('eth_getTransactionReceipt',ref['txid'])
