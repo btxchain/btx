@@ -91,6 +91,28 @@ class SignReleaseBundleTest(unittest.TestCase):
             self.assertEqual((bundle / "SHA256SUMS").read_bytes(), original_checksums)
             self.assertFalse((bundle / "SHA256SUMS.asc").exists())
 
+    def test_refuses_already_signed_bundle(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bundle = self._build_bundle(pathlib.Path(tmpdir))
+            signer = "11" * 20
+            self.module.collector.sign_checksum_file = (
+                lambda checksum, gpg, sign_with, gpg_passphrase_env=None:
+                (bundle / "SHA256SUMS.asc").write_text("signature\n", encoding="utf-8")
+            )
+            self.module.publisher.verify_checksum_signature = lambda *args: {signer.upper()}
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.module.main([
+                    "--bundle-dir", str(bundle),
+                    "--sign-with", "release-key",
+                    "--expected-signing-fingerprint", signer,
+                ]), 0)
+            with self.assertRaises(FileExistsError):
+                self.module.main([
+                    "--bundle-dir", str(bundle),
+                    "--sign-with", "release-key",
+                    "--expected-signing-fingerprint", signer,
+                ])
+
 
 if __name__ == "__main__":
     unittest.main()
