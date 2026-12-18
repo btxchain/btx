@@ -325,6 +325,31 @@ void BoundedPrivateHistoryPage()
     Check(f.Count(Kind::Usage, false) == 3 && f.Count(Kind::Acceptance, false) == 0 && f.Count(Kind::Acceptance, true) == 0,
           "history evidence creates no acceptance or debt");
 }
+void CrossProviderUsageIsolation()
+{
+    Fixture f;
+    auto u1 = f.Usage(1, Id{}, 0, 1000, 1000);
+    f.mailbox->Store(u1, false, f.now);
+    auto spoof = f.Make(Kind::Usage, {{"attempt_id", Hex(f.attempt)}, {"cumulative_active_ms", "1000"},
+        {"cumulative_charge_atoms", "0"}, {"evidence_digest", Hex(f.Named("spoof-ev"))}, {"job_id", Hex(f.job)},
+        {"lease_id", Hex(f.lease)}, {"meter_epoch", Hex(f.epoch)}, {"prev_receipt_id", Hex(Id{})},
+        {"profile_id", "btx-cpu-matmul-v1"}, {"quote_id", Hex(f.quote)}, {"receipt_sequence", "1"},
+        {"window_end_ns", "1000"}, {"window_start_ns", "0"}}, f.stranger, f.local_id, 1);
+    const auto bytes_before = std::filesystem::file_size(f.path);
+    Refuses(ErrorCode::Conflict, [&] { f.mailbox->Store(spoof, false, f.now); });
+    Check(std::filesystem::file_size(f.path) == bytes_before, "cross-provider spoofed usage must not pollute immutable journal");
+    auto page = f.mailbox->ReceiptHistory(f.lease, f.attempt, f.local_id, Id{}, 2);
+    Check(page.records.size() == 1 && page.complete && f.Rid(page.records[0]) == f.Rid(u1),
+          "ReceiptHistory remains intact after cross-provider spoof attempt");
+    auto req = f.HistoryRequest(Id{}, 2, f.mailbox->NextSequence());
+    f.mailbox->Store(req, true, f.now);
+    auto hp = f.HistoryPage(req, {f.Rid(u1)}, true, 2);
+    f.mailbox->Store(hp, false, f.now);
+    f.mailbox.reset(); f.Open();
+    auto after_restart = f.mailbox->ReceiptHistory(f.lease, f.attempt, f.local_id, Id{}, 2);
+    Check(after_restart.records.size() == 1 && f.Rid(after_restart.records[0]) == f.Rid(u1),
+          "ReceiptHistory stays healthy across restart");
+}
 } // namespace
 int main()
 {
@@ -339,7 +364,8 @@ int main()
         {"missing_intermediate_usage_receipt", MissingIntermediateUsage},
         {"history_page_gap_refused", HistoryGapRefused},
         {"history_page_overlap_refused", HistoryOverlapRefused},
-        {"bounded_private_history_page", BoundedPrivateHistoryPage}};
+        {"bounded_private_history_page", BoundedPrivateHistoryPage},
+        {"cross_provider_usage_isolation", CrossProviderUsageIsolation}};
     unsigned failed{0};
     for (const auto& [name, function] : tests) try { function(); std::cout << "PASS " << name << '\n'; }
         catch (const std::exception& error) { ++failed; std::cout << "FAIL " << name << ": " << error.what() << '\n'; }
