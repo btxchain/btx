@@ -96,9 +96,11 @@ def verify_receipt(app,receipt):
     require(verify_evidence('receipt',b['exporter'],receipt['signature'],message(b)),
             'BAD_SIGNATURE','Receipt signature rejected')
     q=Quote.parse(b['quote']['quote'])
+    require(q.network==app.network,'NETWORK','Receipt quote belongs to another chain')
     require(verify_evidence('quote',q.provider,b['quote']['signature'],q.signing_message),
             'BAD_SIGNATURE','Original quote signature rejected')
     agreement=Agreement.parse(b['agreement'])
+    require(agreement.network==app.network,'NETWORK','Receipt agreement belongs to another chain')
     agreement.verify(q,b['signatures'],lambda address,signature,value:
         verify_evidence('agreement_initiator' if address==agreement.initiator else 'agreement_responder',
                         address,signature,value))
