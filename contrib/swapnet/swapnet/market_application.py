@@ -885,6 +885,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             else:
                 policies=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])==(rfq['sell_asset'],rfq['buy_asset'])]
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
+            maker=None
+            signed=None
             try:
                 self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
                 driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
@@ -892,12 +894,14 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
                 market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
                 signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot,requester_identity=sender)
+                self._quote_within_mandate(policy,signed.quote,sender)
+                if slot:self.public.bind_quote(slot,signed.quote,self.now())
             except SwapError:
+                if signed is not None and maker is not None:
+                    maker.release_uncommitted_quote(rid,signed.quote.id)
                 if slot:
                     self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
                 raise
-            if slot:self.public.bind_quote(slot,signed.quote,self.now())
-            self._quote_within_mandate(policy,signed.quote,sender)
             self.emit(sender,'quote',rid,{'request_id':rid,'quote':signed.as_dict()})
         except SwapError as e:
             self.emit(sender,'decline',rid,{'request_id':rid,'code':e.code,'message':e.message})

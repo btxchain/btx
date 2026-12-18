@@ -273,6 +273,8 @@ class Application:
             for policy in self.markets():
                 market=Market(**policy['market'])
                 if (market.sell_asset,market.buy_asset)!=(p['rfq']['sell_asset'],p['rfq']['buy_asset']) or market.expires_at<=self.now():continue
+                maker=None
+                quote=None
                 try:
                     driver=self.coordinator._driver(market.buy_asset)
                     self.coordinator.check_finality(market.sell_asset,market.buy_asset)
@@ -282,6 +284,8 @@ class Application:
                     self.emit(sender,'quote',sid,{'request_id':p['request_id'],'quote':quote.as_dict()})
                     return True
                 except SwapError as e:
+                    if quote is not None and maker is not None:
+                        maker.release_uncommitted_quote(p['request_id'],quote.quote.id)
                     refusal=e
             if refusal is not None:
                 self.emit(sender,'decline',sid,{'request_id':p['request_id'],'code':refusal.code,'message':refusal.message})
