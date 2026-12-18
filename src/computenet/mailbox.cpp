@@ -106,12 +106,12 @@ struct HistoryWalk {
         Id provider{};
         bool have_provider{false};
     };
-    static Index Collect(const Mailbox::State& state, const Id& lease, const Id& attempt, const Id& requester);
+    static Index Collect(const Mailbox::State& state, const Id& lease, const Id& attempt, const Id& requester, std::optional<Id> provider = std::nullopt);
     static void Link(const UsageView* previous, const UsageView& next);
     static void EnsureContiguous(const Index& index);
     static ReceiptHistoryPage Page(const Index& index, const Id& cursor, std::size_t page_limit);
 };
-HistoryWalk::Index HistoryWalk::Collect(const Mailbox::State& state, const Id& lease, const Id& attempt, const Id& requester)
+HistoryWalk::Index HistoryWalk::Collect(const Mailbox::State& state, const Id& lease, const Id& attempt, const Id& requester, std::optional<Id> provider)
 {
     Index index;
     for (const auto& [id, record] : state.records) {
@@ -119,6 +119,7 @@ HistoryWalk::Index HistoryWalk::Collect(const Mailbox::State& state, const Id& l
         const auto& envelope = record.envelope;
         if (envelope.recipient != requester) continue;
         if (IdField(envelope.fields, "lease_id") != lease || IdField(envelope.fields, "attempt_id") != attempt) continue;
+        if (provider && envelope.sender != *provider) continue;
         if (!index.have_provider) { index.provider = envelope.sender; index.have_provider = true; }
         else Require(envelope.sender == index.provider, ErrorCode::Conflict, "history scope mixes providers");
         UsageView view;
@@ -347,6 +348,21 @@ std::uint64_t Mailbox::NextSequence() const
 }
 void Mailbox::ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const
 {
+    if (!outgoing && envelope.kind == Kind::Usage) {
+        const auto lease = IdField(envelope.fields, "lease_id");
+        const auto attempt = IdField(envelope.fields, "attempt_id");
+        for (const auto& [ignored, record] : state.records) {
+            (void)ignored;
+            const auto& prior = record.envelope;
+            if (!prior.fields.contains("lease_id") || !prior.fields.contains("attempt_id")) continue;
+            if (IdField(prior.fields, "lease_id") != lease || IdField(prior.fields, "attempt_id") != attempt) continue;
+            const Id bound_provider = record.outgoing ? prior.recipient : prior.sender;
+            if (!IsZero(bound_provider)) {
+                Require(envelope.sender == bound_provider, ErrorCode::Conflict, "history scope mixes providers");
+            }
+        }
+        return;
+    }
     if (envelope.kind == Kind::HistoryRequest) {
         Require(outgoing, ErrorCode::WrongRole, "history request is requester traffic");
         Require(IdField(envelope.fields, "requester_identity") == envelope.sender && envelope.sender == m_local_identity,
@@ -385,7 +401,7 @@ void Mailbox::ValidateHistory(const State& state, const Envelope& envelope, bool
         if (IdField(prior, "lease_id") != lease || IdField(prior, "attempt_id") != attempt) continue;
         for (const auto& rid : ReceiptChain(prior)) covered.insert(rid);
     }
-    const auto index = HistoryWalk::Collect(state, lease, attempt, m_local_identity);
+    const auto index = HistoryWalk::Collect(state, lease, attempt, m_local_identity, envelope.sender);
     const HistoryWalk::UsageView* previous = nullptr;
     HistoryWalk::UsageView anchor;
     if (!IsZero(cursor)) {
