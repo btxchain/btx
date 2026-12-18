@@ -77,7 +77,7 @@ class NativeIdentity:
         # Read-only receipt review. This method is never the live network or
         # coordinator verifier, and its result cannot authorize a commitment.
         require(self.private_financial_message(message),'EVIDENCE_DOMAIN','Unsupported historical signature domain')
-        require(type(signature) is str and len(signature)<=16384,'SIGNATURE','Invalid evidence signature')
+        require(type(signature) is str and len(signature)<=32768,'SIGNATURE','Invalid evidence signature')
         if signature.startswith('BTXCCPUB1:'):
             try:valid=self.rpc('_swapnet_public_verify',address,signature,message) is True
             except SwapError:valid=False
@@ -197,7 +197,7 @@ class Application:
         require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+600,'MESSAGE_EXPIRED','Expired or future packet')
         require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,
                 'IDENTITY','Malformed routing identity')
-        require(type(packet['signature']) is str and 0<len(packet['signature'])<=16384,'SIGNATURE','Invalid signature length')
+        require(type(packet['signature']) is str and 0<len(packet['signature'])<=32768,'SIGNATURE','Invalid signature length')
         message='BTX/SWAPNET/ENVELOPE/2:'+digest('BTX/SWAPNET/ENVELOPE/2',b)
         require(self.identity.verify(b['sender'],packet['signature'],message) is True,'BAD_SIGNATURE','Packet signature rejected')
         return b

@@ -157,7 +157,7 @@ def _signed_body(envelope, network, now, domain, fields, verify):
     require(body['issued_at'] <= now < body['expires_at'] <= body['issued_at'] + MAX_TTL,
             'DIRECTORY_TTL', 'Directory record is stale or future-dated')
     signature = envelope['signature']
-    require(type(signature) is str and 1 <= len(signature) <= 16384, 'SIGNATURE', 'Invalid signature length')
+    require(type(signature) is str and 1 <= len(signature) <= 32768, 'SIGNATURE', 'Invalid signature length')
     message = domain + ':' + digest(domain, body)
     require(verify(body['identity'], signature, message) is True, 'BAD_SIGNATURE', 'Directory signature rejected')
     return body

@@ -258,7 +258,7 @@ def verify_terms(terms, signatures, *, policy, consumer_root, owner_identity, lo
             "CONSUMER_QUOTE_EXPIRED", "Firm terms have expired")
     exact_fields(signatures, {"initiator", "responder"})
     for role in ("initiator", "responder"):
-        require(type(signatures[role]) is str and 0 < len(signatures[role]) <= 16384,
+        require(type(signatures[role]) is str and 0 < len(signatures[role]) <= 32768,
                 "BAD_SIGNATURE", "Invalid signature encoding")
         require(verify_identity(getattr(a, role), signatures[role], terms.signing_message) is True,
                 "BAD_SIGNATURE", "Consumer terms signature failed")

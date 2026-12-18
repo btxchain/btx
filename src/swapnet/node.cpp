@@ -428,7 +428,9 @@ private:
         const auto pub = unhex(body.substr(0, first));
         const auto sig = unhex(body.substr(first+1, second-first-1));
         const auto wallet_sig = body.substr(second+1);
-        if (wallet_sig.empty() || wallet_sig.size()>512) return false;
+        // BTX signmessage returns BIP-322 PQ witness stacks (~5,024 chars ML-DSA-44,
+        // ~10,564 chars SLH-DSA-128s), not compact 88-char ECDSA signatures.
+        if (wallet_sig.empty() || wallet_sig.size()>16384) return false;
         auto key = provider_->import_public_der(btx::cryptocore::Algorithm::MlDsa44, pub);
         if (!provider_->verify(key, btx::cryptocore::bytes_of(message), sig, btx::cryptocore::bytes_of(std::string_view("BTX/SWAPNET/PUBLIC-SIGNATURE/1")))) return false;
         const auto pin = hex_of(provider_->hash(btx::cryptocore::Digest::Sha384, pub));

@@ -48,7 +48,7 @@ class Quote:
 class SignedQuote:
     def __init__(self, quote, signature):
         self.quote = quote
-        require(type(signature) is str and 1 <= len(signature) <= 16384, "SIGNATURE", "Invalid signature encoding")
+        require(type(signature) is str and 1 <= len(signature) <= 32768, "SIGNATURE", "Invalid signature encoding")
         self.signature = signature
     def verify(self, verify_message, network, requester, now):
         q = self.quote

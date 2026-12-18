@@ -94,7 +94,7 @@ def inspect(uri,network,now,verify,allow_private=False):
     require(type(b['endpoints']) is list and 1<=len(b['endpoints'])<=4,'INVITE_ENDPOINT','Invalid endpoint list')
     endpoints=[endpoint(x,allow_private=allow_private) for x in b['endpoints']]
     require(len({x['endpoint'] for x in endpoints})==len(endpoints),'INVITE_ENDPOINT','Duplicate endpoint')
-    require(type(env['signature']) is str and 0<len(env['signature'])<=16384,'SIGNATURE','Invalid signature')
+    require(type(env['signature']) is str and 0<len(env['signature'])<=32768,'SIGNATURE','Invalid signature')
     require(verify(b['provider'],env['signature'],message(b)) is True,'BAD_SIGNATURE','Invitation signature rejected')
     return {'invitation_id':digest(DOMAIN+'/RECORD',env),'provider':b['provider'],'network':b['network'],
             'expires_at':b['expires_at'],'endpoints':endpoints,'signature_verified':True,

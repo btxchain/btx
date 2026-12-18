@@ -44,7 +44,7 @@ def verify_receipt(app,receipt):
     require(hex32(b['network'])==app.network,'NETWORK','Wrong receipt chain')
     integer(b['issued_at']);hex32(b['swap_id'])
     require(b['issued_at']<=app.now()+60,'RECEIPT_TIME','Receipt is future-dated')
-    require(type(receipt['signature']) is str and len(receipt['signature'])<=16384,
+    require(type(receipt['signature']) is str and len(receipt['signature'])<=32768,
             'SIGNATURE','Invalid receipt signature')
     # Historical signature validity and live execution authorization are
     # different predicates. Receipt inspection must remain possible after a
