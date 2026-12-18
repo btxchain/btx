@@ -77,6 +77,33 @@ class ModelNetGitCloneTest(unittest.TestCase):
         self.assertNotIn("ref:", head.stdout)
         self.assert_checkout("benchmarks", self.clone("--branch", "benchmarks"))
 
+    def test_push_enforces_permitted_namespaces_without_receive_pack(self):
+        helper = str(HELPER_DIR / "git-remote-btx")
+        for prefix in ("", "connect git-upload-pack\n"):
+            with self.subTest(prefix=prefix or "no-connect"):
+                state = self.root / ("ns-" + ("upload" if prefix else "none"))
+                state.mkdir()
+                payload = prefix + "push refs/internal/evil:refs/internal/evil 0 aa -\n\n"
+                proc = subprocess.run(
+                    [helper, "origin", "btx://local/" + str(state)],
+                    input=payload,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("error refs/internal/evil BTX035_CONNECT\n", proc.stdout)
+                self.assertFalse((state / "btx-ref-journal").exists())
+
+    def test_force_push_rewrites_non_fast_forward_branch(self):
+        self.push("refs/heads/main")
+        (self.source / "README").write_text("amended model checkout fixture\n", encoding="utf-8")
+        self.git("-C", str(self.source), "commit", "-q", "--amend", "-a", "-m", "amended")
+        self.git("-C", str(self.source), "push", "--force", self.url, "HEAD:refs/heads/main")
+        cloned = self.clone()
+        checkout = self.root / "clone"
+        self.assertEqual((checkout / "README").read_text(encoding="utf-8"), "amended model checkout fixture\n", cloned.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
