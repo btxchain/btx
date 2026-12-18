@@ -869,6 +869,9 @@ public:
                   bool htlc_presign = false,
                   std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt) const;
 
+    /** Relay vsize floor for a shielded transaction including wallet input sigops. */
+    int64_t GetShieldedRelayVirtualSizeWithSigOps(const CTransaction& tx) const;
+
     /**
      * Submit the transaction to the node's mempool and then relay to peers.
      * Should be called after CreateTransaction unless you want to abort

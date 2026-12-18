@@ -11,6 +11,7 @@
 #include <key.h>
 #include <key_io.h>
 #include <outputtype.h>
+#include <policy/policy.h>
 #include <pqkey.h>
 #include <psbt.h>
 #include <rpc/request.h>
@@ -2383,6 +2384,61 @@ BOOST_AUTO_TEST_CASE(importdescriptors_refuses_pq_seed_when_private_keys_disable
     const UniValue public_result = ProcessDescriptorImport(*wallet, public_data, /*timestamp=*/1);
     BOOST_CHECK(public_result["success"].get_bool());
     BOOST_CHECK_EQUAL(wallet->GetAllScriptPubKeyMans().size(), spkm_count + 1);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_relay_vsize_and_required_fee_include_transparent_sigops)
+{
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet->cs_wallet);
+
+    CPQKey k1, k2;
+    k1.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    k2.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    const std::vector<unsigned char> leaf = BuildP2MRMultisigScript(
+        2, {{PQAlgorithm::SLH_DSA_128S, k1.GetPubKey()}, {PQAlgorithm::SLH_DSA_128S, k2.GetPubKey()}});
+    const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf);
+    const CScript ext_spk = GetScriptForDestination(WitnessV2P2MR{leaf_hash});
+
+    CMutableTransaction fund_mtx;
+    fund_mtx.vout.emplace_back(10 * COIN, ext_spk);
+    const CTransactionRef fund_tx = MakeTransactionRef(fund_mtx);
+    BOOST_REQUIRE(wallet->AddToWallet(fund_tx, TxStateInactive{}));
+
+    auto fixture = test::shielded::BuildV2RebalanceFixture();
+    fixture.tx.vin = {CTxIn{COutPoint{fund_tx->GetHash(), 0}}};
+    fixture.tx.vout = {CTxOut{9 * COIN, GetScriptForDestination(WitnessV2P2MR(uint256::ONE))}};
+
+    FlatSigningProvider provider;
+    provider.pq_keys.emplace(k1.GetPubKey(), k1);
+    provider.pq_keys.emplace(k2.GetPubKey(), k2);
+    P2MRSpendData sd;
+    sd.scripts[leaf].insert({P2MR_LEAF_VERSION});
+    provider.p2mr_spends.emplace(WitnessV2P2MR{leaf_hash}, std::move(sd));
+    {
+        PrecomputedTransactionData txdata;
+        txdata.Init(fixture.tx, {fund_tx->vout.at(0)}, /*force=*/true);
+        MutableTransactionSignatureCreator creator(fixture.tx, 0, fund_tx->vout.at(0).nValue, &txdata, SIGHASH_DEFAULT);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(provider, creator, ext_spk, sigdata));
+        UpdateInput(fixture.tx.vin[0], sigdata);
+    }
+
+    const CTransactionRef tx = MakeTransactionRef(fixture.tx);
+    const int64_t sigops = CountWitnessSigOps(tx->vin[0].scriptSig, ext_spk, &tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    BOOST_REQUIRE_GE(sigops, 5000);
+
+    const int64_t raw_vsize = GetShieldedRelayVirtualSize(*tx);
+    const int64_t wallet_vsize = wallet->GetShieldedRelayVirtualSizeWithSigOps(*tx);
+    const int64_t expected_vsize = std::max<int64_t>(
+        raw_vsize,
+        GetVirtualTransactionSize(GetTransactionWeight(*tx), sigops, wallet->chain().bytesPerSigOp()));
+    BOOST_CHECK_EQUAL(wallet_vsize, expected_vsize);
+    BOOST_CHECK_GT(wallet_vsize, raw_vsize);
+
+    const CFeeRate floor_rate = wallet->chain().relayMinFee();
+    const CAmount sigop_req_fee = floor_rate.GetFee(wallet_vsize) + MIN_SHIELDED_RELAY_FEE_PREMIUM;
+    const CAmount raw_req_fee = floor_rate.GetFee(raw_vsize) + MIN_SHIELDED_RELAY_FEE_PREMIUM;
+    BOOST_CHECK_GT(sigop_req_fee, raw_req_fee);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

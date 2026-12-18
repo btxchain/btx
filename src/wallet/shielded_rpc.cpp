@@ -616,9 +616,9 @@ struct RecoveryExitRpcSpend
     return obj.find_value(std::string{key});
 }
 
-[[nodiscard]] size_t ShieldedRelayVirtualSize(const CTransaction& tx)
+[[nodiscard]] size_t ShieldedRelayVirtualSize(const CWallet& wallet, const CTransaction& tx)
 {
-    return GetShieldedRelayVirtualSize(tx);
+    return wallet.GetShieldedRelayVirtualSizeWithSigOps(tx);
 }
 
 void SetShieldedFeeEstimateMode(const CWallet& wallet,
@@ -7288,7 +7288,7 @@ void CommitBridgeTransactionOrThrow(const std::shared_ptr<CWallet>& pwallet,
 
 [[nodiscard]] CAmount RequiredMempoolFee(const CWallet& wallet, const CTransaction& tx)
 {
-    return RequiredMempoolFee(wallet, ShieldedRelayVirtualSize(tx), tx.HasShieldedBundle());
+    return RequiredMempoolFee(wallet, ShieldedRelayVirtualSize(wallet, tx), tx.HasShieldedBundle());
 }
 
 struct P2MRMultisigLeaf
@@ -8381,7 +8381,7 @@ RPCHelpMan z_sendtoaddress()
                             const CAmount desired_fee = ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle());
                             if (fee >= desired_fee) {
                                 built_tx = std::move(candidate);
@@ -8940,7 +8940,7 @@ RPCHelpMan z_sendmany()
                             const CAmount desired_fee = CanonicalizeShieldingFee(*pwallet, ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle()));
                             if (fee >= desired_fee) {
                                 built_tx = std::move(candidate);
@@ -9123,7 +9123,7 @@ RPCHelpMan z_shieldcoinbase()
                 const CAmount desired_fee = ComputeShieldedAutoFee(
                     *pwallet,
                     coin_control,
-                    ShieldedRelayVirtualSize(*candidate),
+                    ShieldedRelayVirtualSize(*pwallet, *candidate),
                     candidate->HasShieldedBundle());
                 if (fee >= desired_fee) {
                     tx = std::move(candidate);
@@ -10088,7 +10088,7 @@ RPCHelpMan z_recoverstrandednote()
                             const CAmount desired_fee = ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle());
                             const CAmount next_fee = ClampShieldedAutoFeeToWalletLimit(
                                 *pwallet,
@@ -10350,7 +10350,7 @@ RPCHelpMan z_sweeptotransparent()
                                     const CAmount desired_fee = ComputeShieldedAutoFee(
                                         *pwallet,
                                         coin_control,
-                                        ShieldedRelayVirtualSize(*candidate),
+                                        ShieldedRelayVirtualSize(*pwallet, *candidate),
                                         candidate->HasShieldedBundle());
                                     const CAmount next_fee = ClampShieldedAutoFeeToWalletLimit(
                                         *pwallet,

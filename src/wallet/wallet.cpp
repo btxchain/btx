@@ -147,7 +147,7 @@ bool PSBTHasExistingSignatures(const PartiallySignedTransaction& psbtx)
     const CFeeRate mempool_floor = wallet.chain().mempoolMinFee();
     if (mempool_floor > floor_rate) floor_rate = mempool_floor;
 
-    CAmount required = floor_rate.GetFee(GetShieldedRelayVirtualSize(tx));
+    CAmount required = floor_rate.GetFee(wallet.GetShieldedRelayVirtualSizeWithSigOps(tx));
     if (tx.HasShieldedBundle()) {
         if (required >= std::numeric_limits<CAmount>::max() - MIN_SHIELDED_RELAY_FEE_PREMIUM) {
             return std::numeric_limits<CAmount>::max();
@@ -372,6 +372,30 @@ struct PendingBridgeCommitResult
     return result;
 }
 } // namespace
+
+int64_t CWallet::GetShieldedRelayVirtualSizeWithSigOps(const CTransaction& tx) const
+{
+    // max(shielded relay vsize, sigop virtual size of wallet-known transparent inputs).
+    int64_t vsize = GetShieldedRelayVirtualSize(tx);
+    if (tx.vin.empty()) return vsize;
+    int64_t sigop_cost = 0;
+    {
+        LOCK(cs_wallet);
+        for (const CTxIn& txin : tx.vin) {
+            const CWalletTx* wtx = GetWalletTx(txin.prevout.hash);
+            if (!wtx || txin.prevout.n >= wtx->tx->vout.size()) continue;
+            const CScript& spk = wtx->tx->vout[txin.prevout.n].scriptPubKey;
+            sigop_cost += static_cast<int64_t>(txin.scriptSig.GetSigOpCount(false)) * WITNESS_SCALE_FACTOR;
+            if (spk.IsPayToScriptHash()) {
+                sigop_cost += static_cast<int64_t>(spk.GetSigOpCount(txin.scriptSig)) * WITNESS_SCALE_FACTOR;
+            }
+            sigop_cost += static_cast<int64_t>(CountWitnessSigOps(txin.scriptSig, spk, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS));
+        }
+    }
+    const unsigned int bytes_per_sigop = HaveChain() ? chain().bytesPerSigOp() : DEFAULT_BYTES_PER_SIGOP;
+    const int64_t sigop_vsize = GetVirtualTransactionSize(GetTransactionWeight(tx), sigop_cost, bytes_per_sigop);
+    return std::max(vsize, sigop_vsize);
+}
 
 bool BridgePendingOperation::IsValid() const
 {

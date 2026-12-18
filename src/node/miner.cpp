@@ -693,8 +693,9 @@ PackageSelectionCandidate BuildPackageSelectionCandidate(const CTxMemPool& mempo
         candidate.total_fees += entry->GetModifiedFee();
         const bool entry_has_shielded_bundle = entry->GetTx().HasShieldedBundle();
         has_shielded_entry = has_shielded_entry || entry_has_shielded_bundle;
+        // Package feerate size matches relay. total_weight is still consensus weight.
         candidate.total_policy_size += entry_has_shielded_bundle
-            ? static_cast<uint64_t>(GetShieldedRelayVirtualSize(entry->GetTx()))
+            ? static_cast<uint64_t>(std::max<int64_t>(entry->GetTxSize(), GetShieldedRelayVirtualSize(entry->GetTx())))
             : static_cast<uint64_t>(entry->GetTxSize());
         candidate.total_serialized_size += ::GetSerializeSize(TX_WITH_WITNESS(entry->GetTx()));
         candidate.total_weight += entry->GetTxWeight();

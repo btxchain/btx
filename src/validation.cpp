@@ -5604,7 +5604,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // method of ensuring the tx remains bumped. For example, the fee-bumping child could disappear
     // due to a replacement.
     // The only exception is TRUC transactions.
-    const int64_t relay_policy_vsize = tx.HasShieldedBundle() ? GetShieldedRelayVirtualSize(tx) : ws.m_vsize;
+    // Relay fee size only. ws.m_vsize already includes transparent sigops.
+    // Block weight and consensus checks keep using the unscaled weight.
+    const int64_t relay_policy_vsize = tx.HasShieldedBundle()
+        ? std::max<int64_t>(ws.m_vsize, GetShieldedRelayVirtualSize(tx))
+        : ws.m_vsize;
     const CAmount min_relay_fee = m_pool.m_opts.min_relay_feerate.GetFee(relay_policy_vsize);
     if ((ws.m_ptx->version != TRUC_VERSION || m_pool.m_opts.truc_policy != TRUCPolicy::Enforce) && ws.m_modified_fees < min_relay_fee && !args.m_ignore_rejects.count(rejectmsg_lowfee_relay)) {
         // Even though this is a fee-related failure, this result is TX_MEMPOOL_POLICY, not
