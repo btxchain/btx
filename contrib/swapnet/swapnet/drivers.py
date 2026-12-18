@@ -250,7 +250,7 @@ class UTXODriver:
         dec=self.rpc('decoderawtransaction',raw)
         self._check_spend(dec,terms,ref,terms.refund_payout,fee,refund=True)
         return Prepared(dec['txid'],raw,ref,str(fee),{})
-    def prepare_claim_template(self,sid,terms,ref,key,fee_atoms=None,*,replacing=False):
+    def prepare_claim_template(self,sid,terms,ref,key,fee_atoms=None,*,replacing=False,allow_late_claim=False):
         c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_claim_fee_atoms)
         require(fee<=atoms(terms.max_claim_fee_atoms),'FEE_CAP','Claim exceeds signed fee cap')
         require(fee>0,'FEE_CAP','A positive UTXO claim fee is required')
@@ -265,8 +265,14 @@ class UTXODriver:
                     'FUNDING_UNVERIFIED','Claim funding is not sufficiently confirmed')
         if self.family=='btx':
             psbt=self._single_psbt(terms,ref,terms.payout,fee)
-            signed=self.wallet('walletprocesspsbt',psbt,{'htlc_presign':True,'p2mr_leaf':{f"{ref['txid']}:{ref['vout']}":0},
-                                                     'min_confirmations':self.confirmations,'finalize':False})
+            presign_opts={'htlc_presign':True,'p2mr_leaf':{f"{ref['txid']}:{ref['vout']}":0},
+                          'min_confirmations':self.confirmations,'finalize':False}
+            if replacing:
+                presign_opts['allow_mempool_spent_funding']=True
+                presign_opts['allow_late_claim']=True
+            elif allow_late_claim:
+                presign_opts['allow_late_claim']=True
+            signed=self.wallet('walletprocesspsbt',psbt,presign_opts)
             require(not signed.get('complete'),'CLAIM_TEMPLATE','Unexpected finalized claim without secret')
             return {'family':'btx','psbt':signed['psbt'],'fee_atoms':str(fee)}
         priv=self.vault.key(key['handle'],family=self.family,genesis=self.asset.genesis,role='claim')

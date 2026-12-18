@@ -110,6 +110,7 @@ bool ApplyWalletP2MRLeaves(const CWallet& wallet, PartiallySignedTransaction& ps
 
 struct HtlcPresignGuard {
     bool allow_unconfirmed_funding{false};
+    bool allow_mempool_spent_funding{false};
     bool allow_late_claim{false};
     int64_t min_confirmations{1};
     int64_t min_refund_margin{0};
@@ -162,8 +163,15 @@ bool CheckHtlcPresignFunding(const CWallet& wallet, const PartiallySignedTransac
         std::map<COutPoint, Coin> coins;
         coins[prevout];
         wallet.chain().findCoins(coins);
-        const auto it = coins.find(prevout);
-        const bool known = it != coins.end() && !it->second.IsSpent();
+        auto it = coins.find(prevout);
+        bool known = it != coins.end() && !it->second.IsSpent();
+        if (!known && guard.allow_mempool_spent_funding) {
+            // An RBF claim replacement presigns while our own unconfirmed claim already spends
+            // prevout in the mempool. Verify the funding coin directly against the confirmed UTXO tip.
+            wallet.chain().findConfirmedCoins(coins);
+            it = coins.find(prevout);
+            known = it != coins.end() && !it->second.IsSpent();
+        }
         // A witness UTXO is caller-supplied. Its signature would be unusable if
         // it differs from the chain coin, but a later finalizer can still expose
         // the preimage. Do not attest to such a claim by presigning it.
@@ -2077,6 +2085,7 @@ RPCHelpMan walletprocesspsbt()
                                 "As with buildhtlcclaim, the presign is refused while the funding output is unconfirmed or below min_confirmations,\n"
                                 "and once the refund path is already final; see the options below. Signing a refund leaf is not affected."},
                             {"allow_unconfirmed_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign against a funding output that is unconfirmed or not known yet. Unsafe: the funder can replace or never send the funding."},
+                            {"allow_mempool_spent_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: allow presigning an RBF claim replacement against a confirmed funding output that currently has an unconfirmed spend in the mempool. Still requires the output to be unspent in the confirmed UTXO tip and meet min_confirmations."},
                             {"allow_late_claim", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign even though the refund path is already final, or the wallet does not know the refund leaf. Unsafe: the sender can refund after the claim made the preimage public."},
                             {"min_confirmations", RPCArg::Type::NUM, RPCArg::Default{1}, "With htlc_presign: the funding output must have at least this many confirmations. 0 is rejected. Do not combine with allow_unconfirmed_funding."},
                             {"min_refund_margin", RPCArg::Type::NUM, RPCArg::Default{0}, "With htlc_presign: require strictly more than this many blocks (height lock) or MTP seconds (time lock) until the refund locktime. Non-negative. A positive margin cannot be combined with allow_late_claim. This is a signing-time guard; recheck chain state before any later preimage reveal or broadcast."},
@@ -2145,6 +2154,7 @@ RPCHelpMan walletprocesspsbt()
                 {"preferred_pq_algo", UniValueType(UniValue::VSTR)},
                 {"htlc_presign", UniValueType(UniValue::VBOOL)},
                 {"allow_unconfirmed_funding", UniValueType(UniValue::VBOOL)},
+                {"allow_mempool_spent_funding", UniValueType(UniValue::VBOOL)},
                 {"allow_late_claim", UniValueType(UniValue::VBOOL)},
                 {"min_confirmations", UniValueType(UniValue::VNUM)},
                 {"min_refund_margin", UniValueType(UniValue::VNUM)},
@@ -2182,11 +2192,12 @@ RPCHelpMan walletprocesspsbt()
             // preimage redirect the claim or take part of it as fee.
             throw JSONRPCError(RPC_INVALID_PARAMETER, "htlc_presign requires sighashtype DEFAULT or ALL");
         }
-        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
+        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_mempool_spent_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
         if (guard_option && !htlc_presign) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_mempool_spent_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
         }
         presign_guard.allow_unconfirmed_funding = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
+        presign_guard.allow_mempool_spent_funding = options.exists("allow_mempool_spent_funding") && options["allow_mempool_spent_funding"].get_bool();
         presign_guard.allow_late_claim = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
         if (options.exists("min_refund_margin")) {
             presign_guard.min_refund_margin = options["min_refund_margin"].getInt<int64_t>();

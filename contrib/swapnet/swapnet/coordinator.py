@@ -467,7 +467,10 @@ class Coordinator:
         self._require_effect(sid,s)
         _,_,incoming_name,incoming=self._own(s,agr);driver=self._driver(incoming.asset)
         if 'claim_template' not in s:
-            s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
+            if driver.family=='btx' and s.get('secret_exposed'):
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'],allow_late_claim=True)
+            else:
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
             rev=self._save(sid,s,rev)
         secret=(self.vault.secret(sid,incoming.hashlock) if s['role']=='initiator' else
                 self.vault.secret(sid,incoming.hashlock))
