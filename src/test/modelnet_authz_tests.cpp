@@ -796,7 +796,9 @@ BOOST_AUTO_TEST_CASE(executemodelimport_does_not_reseed_a_held_back_release)
     const auto imported = ImportReleaseRemove(cat);
 
     UniValue plan(UniValue::VOBJ);
-    plan.pushKV("plan_id", std::string(96, '9'));
+    // executemodelimport keeps a plan per plan_id for the whole process. Use
+    // an id no other test uses, so a later import does not get this plan back.
+    plan.pushKV("plan_id", std::string(96, 'w'));
     plan.pushKV("idempotency_key", "authz-release-reimport");
     UniValue src(UniValue::VOBJ);
     src.pushKV("kind", "LOCAL");
