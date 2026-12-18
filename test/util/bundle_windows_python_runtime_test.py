@@ -34,6 +34,23 @@ class RuntimeTest(unittest.TestCase):
  def test_unknown_dependency(self):
   self.verify.pe_imports=lambda p:['python312.dll'] if p.name=='btxd.exe' else ['foreign.dll']
   with self.assertRaisesRegex(RuntimeError,'dependency'):m.bundle_windows_python(self.release,self.source)
+ def test_case_insensitive_dll_imports_deduplicate_and_detect_conflicts(self):
+  # Uppercase PE import matching an existing lowercase DLL in bin/ must not emit a duplicate case-colliding DLL.
+  self.verify.pe_imports=lambda p:['python312.dll'] if p.name=='btxd.exe' else ['PYTHON3.DLL'] if p.name=='_rust.pyd' else ['PYTHON312.DLL'] if p.name.lower()=='python3.dll' else []
+  included=m.bundle_windows_python(self.release,self.source)
+  bin_names=sorted(p.name for p in (self.release/'bin').iterdir() if p.is_file())
+  self.assertEqual([n for n in bin_names if n.lower()=='python312.dll'],['python312.dll'])
+  self.assertEqual([n for n in bin_names if n.lower()=='python3.dll'],['python3.dll'])
+  nested=self.release/'bin/Lib/site-packages/cryptography/hazmat/bindings'
+  nested_names=sorted(p.name for p in nested.iterdir() if p.is_file())
+  self.assertEqual([n for n in nested_names if n.lower()=='python3.dll'],['python3.dll'])
+  self.assertEqual([n for n in nested_names if n.lower()=='python312.dll'],['python312.dll'])
+  self.assertNotIn('bin/PYTHON312.DLL',included)
+ def test_case_insensitive_conflicting_nested_dll_refused(self):
+  # A conflicting lowercase sibling DLL in a nested directory must still be caught when imported with uppercase name.
+  (self.source/'Lib/site-packages/cryptography/hazmat/bindings/python312.dll').write_bytes(bytes(self.pe)+b'different')
+  self.verify.pe_imports=lambda p:['python312.dll'] if p.name=='btxd.exe' else ['PYTHON3.DLL'] if p.name=='_rust.pyd' else ['PYTHON312.DLL'] if p.name.lower()=='python3.dll' else []
+  with self.assertRaisesRegex(RuntimeError,'Conflicting runtime dependency'):m.bundle_windows_python(self.release,self.source)
 class SystemDependencyTest(unittest.TestCase):
  def test_windows_crypto_system_dependency_and_unknown_refusal(self):
   v=m.verifier()
