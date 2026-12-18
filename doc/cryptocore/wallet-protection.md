@@ -83,7 +83,11 @@ never overwritten.
 
 Supported records include encrypted legacy keys, descriptor private keys,
 encrypted PQ master seeds, descriptor seeds, descriptor seed maps and shielded
-state. Nonsecret serialized records remain exact. Plaintext secrets inside an
+state. Nonsecret serialized records remain exact. This includes the plaintext
+tree-only shielded state that a locked encrypted wallet writes for each
+connected block: it is retained only when it decodes completely as a supported
+state with no key sets, notes, note classes or witnesses. Any other plaintext
+shielded state is treated as a plaintext secret. Plaintext secrets inside an
 encrypted source, unauthenticated legacy seed records, incompatible multiple
 master keys, unknown encrypted record extensions and already-migrated databases
 fail before a replacement is published. Such sources require their existing
@@ -99,7 +103,9 @@ verified recovery. Do not delete the original backup as part of integration.
 
 `wallet_cryptocore_protection.py` runs the compiled wallet migrator and daemon.
 It checks byte-exact unusual passwords, wrong-password rejection, unchanged
-source bytes, no overwrite, exact native address/script and descriptor identity,
+source bytes, a retained tree-only shielded state written by a block connected
+while the source was locked, rejection of a plaintext shielded state with an
+extra byte, no overwrite, exact native address/script and descriptor identity,
 native PQ message signing, password rotation, corruption rejection and a locked
 state after a seed-authentication failure. It finally reopens the original wallet
 through the ordinary public path. This is a real native database/regtest result;

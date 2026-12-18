@@ -747,6 +747,13 @@ private:
     void RebuildFromActiveChain() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
 };
 
+/**
+ * True only for a complete, supported plaintext shielded state record with no
+ * key sets, notes, note classes or witnesses: the public tree and scan cursor
+ * that PersistState writes while an encrypted wallet is locked.
+ */
+[[nodiscard]] bool IsTreeOnlyShieldedStateRecord(Span<const unsigned char> record);
+
 } // namespace wallet
 
 #endif // BITCOIN_WALLET_SHIELDED_WALLET_H
