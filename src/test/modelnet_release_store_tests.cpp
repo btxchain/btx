@@ -635,4 +635,25 @@ BOOST_AUTO_TEST_CASE(createmodelrelease_above_16_mib_with_the_public_storage_pro
     BOOST_CHECK(res.find_value("unlock_error_code").isNull());
 }
 
+// With the public provider selected a new release is BTXENC3, which adds more
+// bytes than BTXENC2. A release at RELEASE_PLAINTEXT_MAX_BYTES must still be
+// encrypted and unlock.
+BOOST_AUTO_TEST_CASE(createmodelrelease_at_the_bound_with_the_public_storage_provider)
+{
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(ConfigurePq1CryptoRuntime("", err), err);
+    const fs::path root = m_path_root / "release-public-provider-bound";
+    ModelCatalog cat{root, uint64_t{512} << 20};
+    UniValue res;
+    std::string code;
+    WriteSafeTensorsOfSize(root / "at", RELEASE_PLAINTEXT_MAX_BYTES);
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "at"), 'a'), res, code), code);
+    const std::string release_id = res["release_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(CallHelper(cat, "claimmodelrelease", ClaimParams(release_id, 'a'), res, code), code);
+    BOOST_CHECK_MESSAGE(res["plaintext_verified"].get_bool(), res.write());
+    WriteSafeTensorsOfSize(root / "over", RELEASE_PLAINTEXT_MAX_BYTES + 1);
+    BOOST_CHECK(!CallHelper(cat, "createmodelrelease", CreateParams(HostedUri(cat, root / "over"), 'a'), res, code));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
