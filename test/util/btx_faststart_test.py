@@ -293,7 +293,7 @@ class BTXFaststartTest(unittest.TestCase):
                 class Result:
                     if cmd[-2] == "getblockhash":
                         returncode = 0
-                        stdout = "11" * 32 + "\n"
+                        stdout = "ab" * 32 + "\n"
                     else:
                         returncode = 0
                         stdout = "319\n"
@@ -305,7 +305,7 @@ class BTXFaststartTest(unittest.TestCase):
             self.assertTrue(
                 self.module.snapshot_superseded_by_active_chain(
                     ["btx-cli"],
-                    {"height": 299, "blockhash": "11" * 32},
+                    {"height": 299, "blockhash": "AB" * 32},
                 )
             )
         finally:
@@ -874,6 +874,71 @@ class BTXFaststartTest(unittest.TestCase):
             self.module.monitor_chainstates = original_monitor_chainstates
             self.module.rpc_json = original_rpc_json
 
+    def test_main_refuses_a_different_active_anchor_after_native_load_refusal(self):
+        self.check_main_with_different_active_anchor(native_load_succeeds=False)
+
+    def test_main_allows_native_load_of_a_different_active_anchor(self):
+        self.check_main_with_different_active_anchor(native_load_succeeds=True)
+
+    def check_main_with_different_active_anchor(self, *, native_load_succeeds):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snapshot = root / "snapshot.dat"
+            snapshot.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": snapshot.name,
+                "height": 299,
+                "blockhash": "11" * 32,
+                "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+            }), encoding="utf-8")
+            datadir = root / "node"
+            rpc_calls = []
+
+            def cli_run(cmd, **kwargs):
+                if cmd[-2:] == ["getblockhash", "299"]:
+                    return self.module.subprocess.CompletedProcess(cmd, 0, "22" * 32 + "\n")
+                if cmd[-2:] == ["getblockheader", "11" * 32]:
+                    return self.module.subprocess.CompletedProcess(cmd, 0)
+                if cmd[-1] == "getblockcount":
+                    return self.module.subprocess.CompletedProcess(cmd, 0, "319\n")
+                raise AssertionError(cmd)
+
+            def rpc_json(_cmd, method, *args, **kwargs):
+                rpc_calls.append(method)
+                if method == "getblockchaininfo":
+                    return {"headers": 319}
+                if method == "loadtxoutset":
+                    if not native_load_succeeds:
+                        raise RuntimeError("Work does not exceed active chainstate.")
+                    return {"base_height": 299}
+                if method == "getchainstates":
+                    state = {"blocks": 319, "validated": True}
+                    if native_load_succeeds:
+                        state["snapshot_blockhash"] = "11" * 32
+                    return {"chainstates": [state]}
+                raise AssertionError(method)
+
+            stdout = io.StringIO()
+            with mock.patch.object(self.module.subprocess, "run", side_effect=cli_run), \
+                 mock.patch.object(self.module, "rpc_json", side_effect=rpc_json), \
+                 contextlib.redirect_stdout(stdout):
+                args = ["service", "--chain=regtest", "--no-start-daemon",
+                        f"--datadir={datadir}", f"--snapshot-manifest={manifest}"]
+                if native_load_succeeds:
+                    self.assertEqual(self.module.main(args), 0)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Work does not exceed active chainstate"):
+                        self.module.main(args)
+            self.assertEqual(rpc_calls.count("loadtxoutset"), 1, stdout.getvalue())
+            if native_load_succeeds:
+                self.assertIn("loadtxoutset result:", stdout.getvalue())
+            else:
+                self.assertNotIn("getchainstates", rpc_calls)
+                self.assertNotIn("bootstrap complete", stdout.getvalue())
+            self.assertEqual((datadir / "faststart" / snapshot.name).read_bytes(), snapshot.read_bytes())
+
     def test_main_treats_mid_load_snapshot_supersession_as_non_fatal(self):
         original_run = self.module.subprocess.run
         original_snapshot_from_args = self.module.snapshot_from_args
@@ -904,7 +969,7 @@ class BTXFaststartTest(unittest.TestCase):
                     lambda _url, destination, _sha256: destination.write_text("snapshot", encoding="utf-8")
                 )
                 self.module.wait_for_snapshot_header = lambda *args, **kwargs: None
-                self.module.snapshot_superseded_by_active_chain = lambda *args, **kwargs: False
+                self.module.snapshot_superseded_by_active_chain = mock.Mock(side_effect=[False, True])
                 self.module.monitor_chainstates = lambda *args, **kwargs: None
 
                 def fake_rpc_json(_cmd, method, *params):
@@ -928,6 +993,7 @@ class BTXFaststartTest(unittest.TestCase):
                     )
 
                 self.assertEqual(exit_code, 0)
+                self.assertEqual(self.module.snapshot_superseded_by_active_chain.call_count, 2)
                 self.assertIn("during loadtxoutset; continuing", stdout.getvalue())
                 self.assertTrue((datadir / "faststart" / "snapshot.dat").exists())
         finally:
