@@ -2,7 +2,7 @@
 
 ## Start with the recorded source and a separate state directory
 
-Apply the packaged patches only after validating the manifest and exact source base in [MIGRATION.md](MIGRATION.md). The complete BTX source remains the build authority. Native ComputeNet requires the existing CryptoCore dependency stack, including a compatible OpenSSL 3.5-or-later build with the required PQ algorithms; the exact Approved provider and operating environment are separate deployment requirements described under `doc/cryptocore`.
+Build this release-0.34.19 tree. ComputeNet is already in the source. The public CryptoCore provider is the default. Approved CryptoCore is not the default and stays on an explicit manifest. Native ComputeNet requires the existing CryptoCore dependency stack, including a compatible OpenSSL 3.5-or-later build with the required PQ algorithms. The exact Approved provider and operating environment remain separate deployment requirements described under `doc/cryptocore`.
 
 From the source root:
 
@@ -32,7 +32,9 @@ A wallet key, imported legacy identity or unrelated ModelNet signing key is not 
 
 The protected existing CryptoCore manifest gains a `computenet` object with `key_ref`, `identity`, `owner_identity` and optional `transport`. The transport object contains `kem_key_ref` and `enrollments`. Every enrollment contains exactly `identity`, `signing_public_der_hex`, `kem_public_der_hex`, `not_before_ms`, `expires_ms` and `revision`. There are at most 128 peers. Revisions advance monotonically; roster replacement/revocation must retain an independently protected current authority checkpoint through backups. Public gossip never writes this enrollment roster. The current node loads this roster at startup: apply a reviewed manifest/enrollment change through a drained restart unless a separately reviewed live-update path has been added. Private operations independently recheck current local vault retirement, key/context pins and qualification through the boundary guard.
 
-Approved use requires `computenet_sign`, `computenet_verify` and, when selected, `computenet_private_message` in the independently qualified service scope. The manifest and key provenance remain subject to CryptoCore's protected path, role, ownership and release-policy rules. The current node permits PublicTest only on regtest. All development receipts in this package state their selected mode and must not be relabeled Approved.
+Approved use requires `computenet_sign`, `computenet_verify` and, when selected, `computenet_private_message` in the independently qualified service scope. The manifest and key provenance remain subject to CryptoCore's protected path, role, ownership and release-policy rules. The public CryptoCore provider is the default. Approved CryptoCore is not the default. A ComputeNet `PUBLIC_TEST` identity is regtest-only. Development receipts state their selected mode and stay unlabeled as Approved.
+
+Allowlists, operator-name bindings, and the off-chain unit price persist in the datadir book at `commercial/book.txt`. An empty allowlist still admits. Export and import store reputation as evidence and do not change local Observe counters. A non-BTX unit requires that SwapNet operator on the local allowlist. The native meter stays BTX atoms. `automatic_spend_atoms` stays `"0"`.
 
 ## Runtime switches
 
@@ -50,7 +52,9 @@ Approved use requires `computenet_sign`, `computenet_verify` and, when selected,
 
 Existing node RPC authentication still applies. Do not expose an administrative RPC cookie to a compute worker or remote provider. Give application processes their own reviewed principal scope. The SDK's finite method allowlist is a client safeguard, not a server-side replacement for native authentication.
 
-`getcomputenetstatus` and `getcomputenetcapabilities` expose disabled/unavailable states without launching work. A failed ComputeNet startup is recorded as a service error and does not enable a crypto fallback or stop monetary validation. `private_workloads_qualified`, `gpu_qualified`, `settlement_qualified` and `wallet_authority_present` remain false in this runtime.
+`getcomputenetstatus` and `getcomputenetcapabilities` expose disabled/unavailable states and do not launch work. A failed ComputeNet startup is recorded as a service error and does not enable a crypto fallback or stop monetary validation. `private_workloads_qualified`, `gpu_qualified`, `settlement_qualified` and `wallet_authority_present` remain false. `physical_two_host_qualified` is false. Funded settlement is false. `automatic_spend_atoms` stays `"0"`. `paycomputenetobligation` binds one accepted obligation and does not spend.
+
+`btx-computed --meter-window` accepts a decimal millisecond count from 1 through 3600000. The CUDA host hour run printed `active_ms` 3600000, `ACTIVE_LIMIT_REACHED`, and `charge_atoms` 3600000. `ACTIVE_LIMIT` stays a fault. The pinned CUDA isolation profile `linux-exec-sealed-cuda-matmul-v1` does not complete the kernel. The unsandboxed kernel proof is not that profile. `gpu_qualified` stays false.
 
 The packaged native regtest receipts exercise both the disabled and unavailable-manifest paths on the complete daemon. `contrib/computenet/qualify_peer_nodes.py` reproduces a separate two-daemon localhost authentication/discovery check using ephemeral PublicTest vaults and fresh datadirs. Its wallet-disabled variant confirms read-only discovery without wallet RPCs. These are diagnostic gates; they do not provision an Approved production identity, authorize hosting or transfer funds. Use the helper's `--help` for exact binary paths and receipt options, and retain the resulting JSON/log alongside the binary hashes.
 
@@ -59,13 +63,13 @@ The packaged native regtest receipts exercise both the disabled and unavailable-
 1. Build and run the native suite in explicit regtest/PublicTest qualification first. Run `btx-computed --capabilities`, and use `btx-computed --self-test --cryptocore-public-test` only for that diagnostic. Direct `--worker-child` invocation must refuse without its private inherited token/socket.
 2. Install and pin the exact worker binary; provision the protected manifest and peer public keys. Enable the service and the local hosting startup switch on a dedicated test datadir. Keep wallet authority separate.
 3. As the configured owner, submit all seven fields to `setcomputenetpolicy`. Select a small positive slot count, exact atom rate, region and time ceiling. The default policy has hosting disabled and capacity zero.
-4. Publish an offer, independently inspect its signature and exact resource profile, and obtain an immutable quote. For remote discovery, the requester sends a signed `quote_request` through its encrypted outbox; the provider's quote binds that request ID.
-5. Obtain an exact owner mandate and requester reservation. Confirm the durable lease ACK. Preserve record, quote, lease and attempt IDs.
+4. Publish an offer only after the sandbox check and a completed isolated CPU run with nonzero `active_ms`. Advertised slots stay within measured CPU affinity. Independently inspect the offer signature and exact resource profile, and obtain an immutable quote. For remote discovery, the requester sends a signed `quote_request` through its encrypted outbox; the provider's quote binds that request ID.
+5. Obtain an exact owner mandate and requester reservation. Confirm the durable lease ACK. The lease carries the buyer identity as `requester_identity`. Preserve record, quote, lease and attempt IDs.
 6. Submit a signed public fixed-engine job. Check the actual READY receipt and its artifact/profile/policy/meter bindings. The requester signs an exact `start` referencing that READY; preparing a job by itself does not authorize the clock.
 7. Inspect cumulative usage and result evidence. Sign `acceptance` only for the exact verified receipt and authorized cumulative amount. Inspect obligations separately from any later settlement integration.
 8. Confirm the worker's physical stop and final signed meter. A state label such as DRAINING or a receipt without local reaping evidence does not free capacity.
 
-The example consumer in `contrib/computenet/examples/consumer.py` inspects status, catalogs, scoped leases/receipts and settlement, and can submit an already approved canonical record. It never acquires a mandate or starts a job on its own.
+The buyer coordinator is `contrib/computenet/examples/buyer.py`. It journals one pinned `btx-cpu-matmul-v1` purchase and does not spend. The example consumer in `contrib/computenet/examples/consumer.py` inspects status, catalogs, scoped leases/receipts and settlement, and can submit an already approved canonical record. It never acquires a mandate or starts a job on its own. Driving that buyer across two full daemon TCP endpoints, including loss and restart, is still open.
 
 ## Owner drain and ordinary stop
 
@@ -79,6 +83,6 @@ The node stores ComputeNet state below its network-specific datadir, under `comp
 
 Before a clean backup, drain, prove physical stop, stop the service and snapshot the entire state set with owner-only permissions. Record file hashes, genesis, provider/owner identities, policy revision, owner revocation epoch and last receipt/high-water IDs. Preserve an independently retained current enrollment/revocation checkpoint so restoring a stale backup cannot silently restore revoked authority.
 
-After a crash, start with hosting disabled and inspect `RECOVERY_REQUIRED`, all unclosed leases, worker journal and actual child/process state. Never delete journals, reset epochs, restore only the charged total, or invent a final stop. The narrow implementation intentionally fences ambiguous admitted work; an audited recovery tool must correlate exact lease/attempt, confirm physical teardown and preserve owed liabilities before the local trusted-stop observation can close it. No general force-close RPC is supplied.
+After a crash, start with hosting disabled and inspect `RECOVERY_REQUIRED`, all unclosed leases, worker journal and actual child/process state. Never delete journals, reset epochs, restore only the charged total, or invent a final stop. Signed pause and resume keep one hold. Paused wall time is not a charge. An owner epoch applies to an interrupted attempt that never started and was never billed, and that attempt can take a new attempt id on the same unpaid hold. A started hold stays fenced until it is reaped. Wall time does not free that hold. An audited recovery tool must correlate exact lease and attempt, confirm physical teardown, and preserve owed liabilities before the local trusted-stop observation can close a started attempt. No general force-close RPC is supplied. `paycomputenetobligation` does not spend.
 
 Malformed/truncated journal, file ownership mismatch, symlink, rollback or uncertain fsync is a refusal, not a signal to recreate an empty ledger. Preserve the failing files and raw errors for investigation. Stopping or rolling back code does not erase an accepted obligation. See [MIGRATION.md](MIGRATION.md) for executable rollback and state preservation.

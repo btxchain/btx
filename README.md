@@ -133,6 +133,12 @@ process map, the public contract, and the in-process records are in
 Notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
 Earlier releases: [doc/release-history.md](doc/release-history.md).
 
+## What 0.34.19 adds
+
+Published archives remain **v0.34.18**. This source is unpublished **0.34.19**. `automatic_spend_atoms` stays `"0"`.
+
+The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until set. Wallet, ModelNet, SwapNet, launcher, and meter limits are in [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md). `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
+
 ## Get a node
 
 1. **Install** the [v0.34.18 release](https://github.com/btxchain/btx/releases/tag/v0.34.18).

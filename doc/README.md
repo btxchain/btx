@@ -61,6 +61,7 @@ service-profile, or release-publication workflow:
 - [BTX Download-and-Go Guide](btx-download-and-go.md)
 - [Linux Release Build Variants](linux-release-builds.md)
 - [Assumeutxo Usage](assumeutxo.md)
+- [0.34.19 notes](release-notes-0.34.19.md) — this unpublished source. Published archives remain v0.34.18. `automatic_spend_atoms` stays `"0"`.
 - [0.34.5 release notes — automatic convergence / self-heal](release-notes/release-notes-0.34.5.md)
 - [0.34.7 release notes — Native Model Network](release-notes/release-notes-0.34.7.md)
 - [0.34.8 release notes — first-run / HCP](release-notes/release-notes-0.34.8.md)

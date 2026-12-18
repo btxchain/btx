@@ -8,7 +8,7 @@ Successful results have `protocol_version: 1`. Monetary values are decimal atom 
 
 | Method | Exact request fields | Authority and result |
 |---|---|---|
-| `getcomputenetstatus` | None | Authenticated local RPC; separate service, crypto, hosting, meter/recovery, transport and settlement health |
+| `getcomputenetstatus` | None | Authenticated local RPC; separate service, crypto, hosting, meter/recovery, transport and settlement health. Does not launch work |
 | `getcomputenetcapabilities` | None | Authenticated local RPC; supported profiles, binary digest, protocol and size limits |
 | `getcomputenetpolicy` | None | Configured local owner; current policy and digest |
 | `setcomputenetpolicy` | `hosting_enabled`, `draining`, `capacity_slots`, `per_requester_slots`, `max_active_ms`, `price_atoms_per_hour`, `region` | Configured local owner; replaces policy subject to occupied-lease restrictions |
@@ -30,7 +30,17 @@ Successful results have `protocol_version: 1`. Monetary values are decimal atom 
 | `pausecomputenetlease` | `note_hex` | Owner or the signed sender; pause one hold. Wall time while paused is not a charge |
 | `resumecomputenetlease` | `note_hex` | Owner or the signed sender; resume the same hold. The pause gap is not billed |
 | `checkpointcomputenetledger` | None | Configured local owner; drop superseded record bodies and keep liabilities, the owner epoch, and replay bounds |
-| `paycomputenetobligation` | `note_hex` | Configured local owner; bind one accepted obligation. Status stays `PAYMENT_UNQUALIFIED`. No transaction is created |
+| `paycomputenetobligation` | `note_hex` | Configured local owner; bind one accepted obligation. Status stays `PAYMENT_UNQUALIFIED`. Does not spend. No transaction is created |
+
+`src/rpc/commercial.cpp` registers these additional local owner methods. Their request objects stay in that file. This index does not restate them. `automatic_spend_atoms` stays `"0"`. None of them spend.
+
+- `setcomputenetallowlist` — replace the ComputeNet allowlist. An empty list still admits.
+- `setmodelnetallowlist` — replace the ModelNet allowlist. An empty list still admits.
+- `setswapnetallowlist` — replace the SwapNet allowlist. A non-BTX unit requires that operator on this list.
+- `bindswapnetoperator` — bind an operator name to an identity.
+- `setcommercialprice` — store the off-chain unit price. The native meter stays BTX atoms.
+- `exportcommercialbook` — export allowlists, bindings, price, and reputation evidence.
+- `importcommercialbook` — adopt an exported book. Imported reputation is evidence and does not change local Observe counters.
 
 Page limits are 1 through 64, default 32. Omit an initial cursor; a present cursor must be an exact nonempty record ID. The returned `next_cursor` is the last included record when another page remains. A missing next cursor describes only this node's current observation. `complete: false` is not a network failure and must not be rewritten to “all providers.”
 
@@ -42,7 +52,7 @@ Current hosting policy is bounded to 32 capacity slots, at least one per-request
 
 An envelope view contains `record_id`, `envelope_hex`, `kind`, `signer_role`, `genesis`, `sender`, `recipient`, `sequence`, `created_ms`, `expires_ms` and `fields`. It is a convenience view of signed bytes. Consumers must check `envelope_hex`, not trust edits to the view.
 
-A lease view reports its lease/quote/mandate/job/attempt IDs, exact provider/requester, state, active and accepted active milliseconds, charged/accepted/maximum atoms, maximum duration, physical-stop and recovery flags, last receipt ID and result ID. `charged_atoms` is the provider's validated meter amount; `accepted_atoms` is the requester-accepted amount. Neither is a wallet balance.
+A lease view reports its lease/quote/mandate/job/attempt IDs, the provider identity, and the buyer identity as `requester_identity`, plus state, active and accepted active milliseconds, charged/accepted/maximum atoms, maximum duration, physical-stop and recovery flags, last receipt ID and result ID. `charged_atoms` is the provider's validated meter amount; `accepted_atoms` is the requester-accepted amount. Neither is a wallet balance.
 
 `verifycomputenetreceipt` reports `signature_valid`, `currently_expired`, `payment_confirmed: false` and whether this service has accepted the exact record into its terms/evidence state. A historical signature can remain verifiable after expiration; it cannot authorize fresh work. A received mailbox record is evidence, not automatic consent to its terms.
 

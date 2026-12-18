@@ -98,6 +98,8 @@ is locally ExactReplay-verified — un-park that majority fork with no
 operator action. See
 [release-notes-0.34.5.md](release-notes/release-notes-0.34.5.md).
 
+**0.34.19** is this unpublished source. Published archives remain **v0.34.18**. `automatic_spend_atoms` stays `"0"`. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
+
 **0.34.7** adds the isolated Native Model Network model plane
 (`btx-modeld`); it is **not** a monetary seal and does not change ExactReplay
 consensus when the helper is absent. See

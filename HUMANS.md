@@ -2,6 +2,14 @@
 
 **Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.18**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
+## CryptoCore and ComputeNet
+
+The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. Method 0 wallets still unlock. Method 2 needs a selected manifest.
+
+ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until they are set. It is service 3. Identities are ML-DSA-87. Usage stays `ACCRUED_UNSETTLED`. `paycomputenetobligation` records a request and does not create a transaction. `automatic_spend_atoms` stays `"0"`. `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
+
+Operator notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
+
 This file is for **people**: researchers, communities, enterprises, independent
 labs, creators, hosts, and anyone who wants to use BTX without becoming a
 protocol engineer.
@@ -294,7 +302,7 @@ disagreement about evaluation does not change the monetary base.
 | Default | Meaning |
 |---|---|
 | Free-first retrieve | Public models come from willing peers at zero price when supply exists. |
-| Local generate | After acquire, `generatemodel` runs on this host when GGUF+llama.cpp, allowlisted SafeTensors+`BTX_MODEL_GENERATE`, or EXL3+`BTX_EXL3_CLI` match. CUDA smoke is not generate. BTX does not sell prompts. |
+| Local generate | The local generator loads SafeTensors only and refuses pickle and other weight formats. CUDA smoke is not generate. BTX does not sell prompts. |
 | Zero default spend | Automatic BTX spend is zero. Paid actions need a fresh, explicit confirmation. |
 | No central account | No BTX-operated login, email gate, or compulsory identity to retrieve public models. |
 | Fresh storage | Fresh headless `auto` storage receives a bounded 1 GiB payload budget; explicit `auto` retains its configured adaptive quota. Explicit `-modelstorage=0`, saved disable, and zero or malformed `BTX_MODEL_STORAGE` keep payload storage off. FREE catalogs from authenticated native LAN peers and configured contacts can fill spare quota (`-modelfollowpeers=0` disables following). Incoming hints grant no trust, payment, inference, or training authority. |

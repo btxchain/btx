@@ -17,3 +17,51 @@ The FastStart agent token is sent only to GitHub hosts. A nested `mr()` backup d
 An inbound peer that refused transaction relay is not used as a stem relay. Default mempool limits can hold one max-standard transaction and a child. The Send tab refuses a payee the node's standardness rules already reject, and a `btx:` amount cannot expand without a bound. An empty transaction input list is not shown as sent from this wallet. Wallet selection understands a `commit()` leaf the script rules already allow. The AVX2 self-test runs only when the CPU has AVX2. A snapshot fetch rejects a manifest path equal to the snapshot path and prefers an outbound peer.
 
 ModelNet refuses an unknown hosted command, fails closed on a record whose JSON types are wrong, keeps replies inside the reader's buffer, counts a truncated search before hiding rows, serves a suffix range from the end of the object, keeps only verified bounty records, and removes an evicted model's checkout. Overlapping qualification redeems succeed once.
+
+## Later operator behavior
+
+After the v2 handshake, the ML-KEM key pair is released. The secure allocator wipes the secret before that memory returns to the pool. The key is single-use. Consensus is unchanged.
+
+A held-back ModelNet release is stored unseeded in the same catalog rename. Importing those files again, while the release still holds the plaintext back, leaves the catalog entry unseeded. Abandoned import staging is swept at helper start, after import-journal recovery, and not in the catalog constructor. The sweep leaves a completed artifact in place and does not rewrite the catalog. The store quota is read under its lock.
+
+A cadence hold is not disarmed by a stale tip. Idle time past two target spacings adds bounded credit from the last connected tip. The hold stays off during initial block download, below height 61000, and during snapshot catch-up. A recovery escape skips arming a new hold. An anchor that is already armed still paces until it folds. The hold is local policy.
+
+`btx-model link` sends a caller-anchored export path and reports a helper refusal. `btx-model open` previews the token from the selected local card. `automatic_spend_atoms` stays `"0"`.
+
+Atlas asks the operator to choose a verified, complete local model before a question is sent to that model. The choice is local. It does not spend, and it is not remote inference.
+
+A launcher cold start that fails its health check restores the previous installation and stops the failed candidate. With restart disabled, the updater leaves the serving daemon running, keeps that serving release, and reports that a restart is still required.
+
+The local generator loads SafeTensors only and refuses pickle and other weight formats.
+
+SwapNet stays off block-relay-only, feeler, and addr-fetch links. Those connections carry no SwapNet frames.
+
+A bounty refund after an award keeps the same `mr(...)` lock. The refund height must be above the award height. An equal or lower height is refused.
+
+`secret_ref` is a server path. A wallet-restricted caller is refused before the node reads it, so the error does not show whether the file exists. Preimage bytes stay off the wire.
+
+A BCP/1 field of the wrong JSON type fails as a type error. A number that is not a 64-bit integer fails as an invalid parameter.
+
+`createpsbt` refuses `p2mr_leaf`. It has no descriptor from which to store the leaf. `utxoupdatepsbt`, `descriptorprocesspsbt`, and `walletprocesspsbt` still apply a leaf. `walletcreatefundedpsbt` still resolves an index against the wallet descriptor.
+
+`bumpfee` and `psbtbumpfee` count external P2MR witness sigops, so the replacement fee covers that sigop size.
+
+Shielded relay size includes transparent-input sigops. The fee follows that size. Block weight is unchanged.
+
+A locked wallet's tree-only shielded state can migrate. A row with keys, notes, or witnesses cannot. That row needs native recovery first. The shielded pool stays closed.
+
+A SwapNet responder can refund its own mature local leg when the counterparty chain client is refused, times out, or has no RPC cookie. The secret stays unexposed. A generic RPC failure does not broadcast that refund.
+
+A mandate rejection releases the quote. An expired, revoked, or over-budget mandate releases the uncommitted maker quote, the requester quota, and the public slot.
+
+An interrupted S3 body read is retried. A real zero-length read still ends the body.
+
+The Node binding uses tar 8.1.9, which refuses a symlink that resolves outside the extraction directory.
+
+A leftover `swapnet.catalog.new` does not stick publishing off. A regular leftover is removed before the next publish. A symlink stays an error. The committed catalog changes only by rename.
+
+A control socket that does not fit `sun_path` moves under the private runtime directory. A path that still does not fit is an error. The node does not skip the control plane in that case.
+
+Inside the existing ML-DSA mempool window, a default wallet send signs the SLH-DSA leaf. Outside that window, ML-DSA remains the default. No shipped network sets a disable height. SwapNet locks stay ML-DSA-44.
+
+An offer is capacity only after a measured isolated CPU run. The one-hour meter on the CUDA host reached `active_ms` 3600000 with `ACTIVE_LIMIT_REACHED` and a charge equal to that active time. That limit stays a fault. `gpu_qualified` stays false. The unsandboxed CUDA kernel matched the CPU digest. The isolation profile did not complete the kernel. `physical_two_host_qualified` stays false. Two nodes were simulated on one CUDA host. Funded payment stays false. `automatic_spend_atoms` stays `"0"`.
