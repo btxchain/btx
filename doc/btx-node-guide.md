@@ -324,6 +324,18 @@ btx-cli -rpcwallet=mywallet z_gettotalbalance
 btx-cli -rpcwallet=mywallet z_sendmany '[{"address":"btxs1...","amount":1.0}]'
 ```
 
+### 0.34.19 send, fee, and PSBT
+
+Inside the existing ML-DSA mempool window (disable height minus 960 blocks), a
+default send signs the SLH-DSA leaf. Outside the window the default stays
+ML-DSA. No shipped network sets a disable height. An explicit preferred
+algorithm is kept.
+
+`bumpfee` counts sigops on an external input. Shielded relay fee size includes
+transparent-input sigops. Block validity is unchanged.
+
+`createpsbt` refuses `p2mr_leaf`. Wallet and descriptor RPCs still apply one.
+
 ### Backup
 
 ```bash
