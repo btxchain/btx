@@ -510,6 +510,7 @@ BASE_SCRIPTS = [
     'wallet_htlc_presign.py --descriptors',
     'wallet_htlc_review.py --descriptors',
     'feature_htlc_preimage32_activation.py --descriptors',
+    'feature_htlc_mixed_version.py --descriptors',
     'wallet_otc_offer.py --descriptors',
     'p2p_leak.py',
     'wallet_encryption.py --descriptors',
