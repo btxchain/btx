@@ -228,7 +228,15 @@ public:
         if(old!=next.end()) {
             if(record.sequence<old->second.sequence)return false;
             if(record.sequence==old->second.sequence)return record.payload==old->second.payload;
-        } else if(next.size()>=2048)return false;
+        } else if(next.size()>=2048) {
+            if(service!=Service::ComputeNet)return false;
+            auto oldest=next.end();
+            for(auto i=next.begin();i!=next.end();++i) {
+                if(i->second.expires<=now_epoch&&(oldest==next.end()||i->second.expires<oldest->second.expires))oldest=i;
+            }
+            if(oldest==next.end())return false;
+            next.erase(oldest);
+        }
         next[record.key]=std::move(record);try{SaveLocked(service,next);}catch(...){if(service==Service::ComputeNet)compute_storage_failed_=true;else storage_failed_=true;throw;}records_[service]=std::move(next);return true;
     }
     std::vector<Record> Page(Service service,const std::string& after,std::size_t limit,std::int64_t now_epoch)const {
@@ -240,7 +248,14 @@ public:
         std::lock_guard<std::mutex> l(mutex_);
         if(!running_||!KnownService(service)||(service==Service::ComputeNet&&!compute_enabled_)||identity.empty()||identity.size()>512||hop.empty()||hop.size()>300||expires<=now_epoch||expires>now_epoch+3600)return false;
         auto& table=routes_[service];
-        if(!table.count(identity)&&table.size()>=8192)return false;
+        if(!table.count(identity)&&table.size()>=8192) {
+            for(auto i=table.begin();i!=table.end();) {
+                auto& entry_hops=i->second;
+                entry_hops.erase(std::remove_if(entry_hops.begin(),entry_hops.end(),[&](const Route& r){return r.expires<=now_epoch;}),entry_hops.end());
+                if(entry_hops.empty())i=table.erase(i);else ++i;
+            }
+            if(table.size()>=8192)return false;
+        }
         auto& hops=table[identity];hops.erase(std::remove_if(hops.begin(),hops.end(),[&](const Route& r){return r.expires<=now_epoch;}),hops.end());
         for(auto& r:hops)if(r.hop==hop){r.expires=std::max(r.expires,expires);return true;}
         if(hops.size()>=4)return false;hops.push_back({hop,expires});return true;
