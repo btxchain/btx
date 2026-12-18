@@ -3526,7 +3526,8 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
     for (ScriptPubKeyMan* spk_man : spk_mans) {
         int n_signed_this_spkm = 0;
         LOCK(cs_wallet);
-        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, preferred_pq_signing_algo)};
+        const std::optional<PQAlgorithm> leaf_algo{sign ? PQSigningAlgoForNextBlock(preferred_pq_signing_algo) : preferred_pq_signing_algo};
+        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, leaf_algo)};
         if (error) {
             return error;
         }

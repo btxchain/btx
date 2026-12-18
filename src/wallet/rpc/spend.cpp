@@ -1865,6 +1865,7 @@ RPCHelpMan sendall()
             if (options.exists("preferred_pq_algo")) {
                 coin_control.m_preferred_pq_signing_algo = ParsePreferredPQSigningAlgo(options["preferred_pq_algo"]);
             }
+            coin_control.m_preferred_pq_signing_algo = pwallet->PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo);
 
             if (options.exists("minconf")) {
                 if (options["minconf"].getInt<int>() < 0)
