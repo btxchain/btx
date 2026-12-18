@@ -512,19 +512,22 @@ public:
         std::unique_lock lock(mutex);
         for(;;){
             const auto now=MonotonicNs();bool active=false;
+            const auto elapsed=[](std::uint64_t current,std::uint64_t since){return current>since?current-since:0ULL;};
             for(auto& [id,e]:entries){(void)id;if(e->pid<=0)continue;active=true;
                 try{
                     if(!e->journal_failed)Receive(*e);
+                    const auto check_now=MonotonicNs();
                     if(!e->journal_failed&&e->cancel_ns==0&&!e->exit_notice){
                         if(shutdown)RequestStop(*e,"CANCELLED");
                         else if(e->channel_eof)RequestStop(*e,"WORKER_IPC_LOST");
                         else if(!Allowed(e->request))RequestStop(*e,"RESOURCE_GOVERNOR_REVOKED");
-                        else if(!e->snapshot.sandbox_ready&&now-e->launch_ns>static_cast<std::uint64_t>(options.ready_timeout_ms)*1'000'000ULL)
+                        else if(!e->snapshot.sandbox_ready&&elapsed(check_now,e->launch_ns)>static_cast<std::uint64_t>(options.ready_timeout_ms)*1'000'000ULL)
                             RequestStop(*e,"SANDBOX_UNAVAILABLE");
-                        else if(e->snapshot.sandbox_ready&&!e->go_sent&&now-e->ready_ns>5'000'000'000ULL)RequestStop(*e,"START_AUTHORIZATION_EXPIRED");
-                        else if(e->go_sent&&now-e->go_ns>e->request.max_wall_ms*1'000'000ULL)RequestStop(*e,"WALL_LIMIT_REACHED");
+                        else if(e->snapshot.sandbox_ready&&!e->go_sent&&elapsed(check_now,e->ready_ns)>5'000'000'000ULL)RequestStop(*e,"START_AUTHORIZATION_EXPIRED");
+                        else if(e->go_sent&&elapsed(check_now,e->go_ns)>e->request.max_wall_ms*1'000'000ULL)RequestStop(*e,"WALL_LIMIT_REACHED");
                     }
-                    if(e->journal_failed||(e->cancel_ns!=0&&now-e->cancel_ns>100'000'000ULL))Kill(e->pid);
+                    const auto kill_now=MonotonicNs();
+                    if(e->journal_failed||(e->cancel_ns!=0&&elapsed(kill_now,e->cancel_ns)>100'000'000ULL))Kill(e->pid);
                     Reap(*e);
                 }catch(const WorkerError& error){Fence(*e,error.Code(),error.what());}
                 catch(...){Fence(*e,"RECOVERY_REQUIRED");}

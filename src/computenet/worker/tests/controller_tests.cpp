@@ -259,6 +259,7 @@ int main(int argc,char** argv){
             auto q=Job(p,o,"governor");q.workload.iterations=1'000'000;q.binding.input_digest=InputDigest(p,q.workload);
             c.Prepare(q);c.AuthorizeStart(q.binding.job_id);std::this_thread::sleep_for(40ms);allow=false;
             const auto s=Wait(c,q.binding.job_id);Require(s.physical_stop_confirmed&&s.fault_code=="RESOURCE_GOVERNOR_REVOKED","governor authority is continuously enforced");
+            Require(s.child_exit_code==0,"monitor graceful drain must not underflow into immediate SIGKILL");
         });
         Test("authorization_duration_is_hard_meter_ceiling",[&]{
             const auto o=Policy(p,executable,Temporary());WorkerController c(p,o,[](const JobRequest&){return true;});auto q=Job(p,o,"duration");
