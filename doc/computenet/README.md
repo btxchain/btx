@@ -36,9 +36,9 @@ In this tree:
 
 - The public CryptoCore provider is the default. Approved CryptoCore is not the default.
 - An offer is capacity only after a measured isolated CPU run. Advertised slots stay within measured CPU affinity.
-- Commercial allowlists, operator-name bindings, and an off-chain unit price persist in the datadir book (`commercial/book.txt`). An empty allowlist still admits. Export and import store reputation as evidence and do not change local Observe counters. A non-BTX unit requires that SwapNet operator on the local allowlist. The native meter stays BTX atoms.
+- Commercial allowlists, operator-name bindings, and an off-chain unit price persist in the datadir book (`commercial/book.txt`). An empty allowlist still admits. Export and import store reputation as evidence and do not change local Observe counters. A non-BTX unit requires that SwapNet operator on the local allowlist. That operator stays on the SwapNet allowlist while the price is active. A ComputeNet offer from outside the ComputeNet allowlist is not stored. The native meter stays BTX atoms.
 - The buyer coordinator is `contrib/computenet/examples/buyer.py`. The lease carries the buyer identity as `requester_identity`.
-- Pause and resume are signed. Paused wall time is not a charge. An owner epoch applies to an interrupted attempt that never started and was never billed. A started hold stays fenced until it is reaped.
+- Pause and resume are signed. Pause suspends the worker, and paused wall time is not a charge. Usage or a wall fault that overlaps that pause does not fence the service. An owner epoch applies to an interrupted attempt that never started and was never billed. A started hold stays fenced until it is reaped.
 - History pages cover one lease, one attempt, and one requester. A page does not accept usage or create debt. `checkpointcomputenetledger` drops superseded record bodies and keeps liabilities, the owner epoch, and replay bounds.
 - `btx-computed --meter-window` accepts 1 through 3600000 milliseconds. The CUDA host hour run printed `active_ms` 3600000, `ACTIVE_LIMIT_REACHED`, and `charge_atoms` 3600000. `ACTIVE_LIMIT` stays a fault.
 - `automatic_spend_atoms` stays `"0"`. `paycomputenetobligation` binds one accepted obligation and does not spend.

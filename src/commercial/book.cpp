@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The BTX developers. MIT software license.
 #include <commercial/book.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <filesystem>
@@ -511,6 +512,11 @@ void Book::SetAllowlist(btx::p2p::Service service, std::vector<Id> identities)
     }
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = Mutable();
+    if (service == btx::p2p::Service::SwapNet && state.price.set && state.price.unit_code != "BTX") {
+        if (std::find(identities.begin(), identities.end(), state.price.swapnet_operator) == identities.end()) {
+            throw std::invalid_argument("cannot remove allowlisted SwapNet operator used by active non-BTX price");
+        }
+    }
     const auto previous = state.allowlists;
     if (identities.empty()) state.allowlists.erase(service);
     else state.allowlists.insert_or_assign(service, std::move(identities));
@@ -585,6 +591,10 @@ bool Book::AdmitsName(btx::p2p::Service service, const std::string& name) const
 void Book::SetPrice(const Price& price)
 {
     if (const char* problem = PriceShapeProblem(price)) throw std::invalid_argument(problem);
+    // Publish commits the offer before the commercial-terms record. Reject a
+    // zero account here so that offer is never stored. A native BTX unit with
+    // a nonzero account id still passes PriceShapeProblem without a SwapNet operator.
+    if (Zero(price.unit_account)) throw std::invalid_argument("unit_account_id must be nonzero");
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = Mutable();
     if (price.unit_code != "BTX" && !Listed(state.allowlists, btx::p2p::Service::SwapNet, price.swapnet_operator)) {

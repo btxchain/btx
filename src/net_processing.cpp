@@ -18214,7 +18214,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 {
 #ifdef BTX_WITH_COMPUTENET
     if (computenet::KnownCommand(msg_type)) {
-        if (pfrom.fSuccessfullyConnected && vRecv.size() <= 65536) {
+        // Block-relay-only, feeler, and addr-fetch links drop the frame with no
+        // misbehavior penalty. Do not PeerReady or drain ComputeNet on them.
+        if (pfrom.fSuccessfullyConnected && SwapNetAllowed(pfrom) && vRecv.size() <= 65536) {
             computenet::PeerReady(pfrom.GetId(), pfrom.addr.ToStringAddr());
             const auto* data = reinterpret_cast<const std::uint8_t*>(vRecv.data());
             computenet::Receive(pfrom.GetId(), msg_type, std::vector<std::uint8_t>(data, data + vRecv.size()));
@@ -24423,7 +24425,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
     }
 
 #ifdef BTX_WITH_COMPUTENET
-    if (pto->fSuccessfullyConnected) {
+    if (pto->fSuccessfullyConnected && SwapNetAllowed(*pto)) {
         computenet::PeerReady(pto->GetId(), pto->addr.ToStringAddr());
         for (auto& frame : computenet::Drain(pto->GetId())) {
             CSerializedNetMsg message;

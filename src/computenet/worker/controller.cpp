@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -166,6 +167,22 @@ Fd PinBinary(const Provider& provider,const Options& options) {
 }
 bool SameBinding(const Binding& a,const Binding& b){Writer x,y;x.BindingFields(a);y.BindingFields(b);return x.bytes==y.bytes;}
 void Kill(pid_t pid) noexcept {if(pid>0){kill(-pid,SIGKILL);kill(pid,SIGKILL);}}
+bool TaskStopped(pid_t pid) noexcept {
+    if(pid<=1)return false;
+    char path[64];
+    const int wrote=std::snprintf(path,sizeof(path),"/proc/%d/stat",static_cast<int>(pid));
+    if(wrote<=0||static_cast<std::size_t>(wrote)>=sizeof(path))return false;
+    const int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if(fd<0)return false;
+    char buf[512];
+    const ssize_t got=read(fd,buf,sizeof(buf)-1);
+    close(fd);
+    if(got<=0)return false;
+    buf[got]='\0';
+    const char* paren=std::strrchr(buf,')');
+    if(!paren||paren[1]!=' '||paren[2]=='\0')return false;
+    return paren[2]=='T'||paren[2]=='t';
+}
 #endif
 } // namespace
 
@@ -192,6 +209,7 @@ public:
         JobRequest request;Bytes encoded_request;Snapshot snapshot;std::vector<Index> records;
         std::string previous;Fd journal,channel;pid_t pid{-1};
         std::uint64_t launch_ns{0},ready_ns{0},go_ns{0},started_ns{0},cancel_ns{0},child_sequence{0},child_active_ns{0};
+        std::uint64_t stopped_since_ns{0},stopped_credit_ns{0};
         bool go_sent{false},started{false},exit_notice{false},channel_eof{false},journal_failed{false};
         std::string end_fault;
     };
@@ -512,19 +530,35 @@ public:
         std::unique_lock lock(mutex);
         for(;;){
             const auto now=MonotonicNs();bool active=false;
+            const auto elapsed=[](std::uint64_t current,std::uint64_t since){return current>since?current-since:0ULL;};
             for(auto& [id,e]:entries){(void)id;if(e->pid<=0)continue;active=true;
                 try{
                     if(!e->journal_failed)Receive(*e);
+                    const auto check_now=MonotonicNs();
+                    std::uint64_t stopped_credit=e->stopped_credit_ns;
+                    if(TaskStopped(e->pid)){
+                        if(e->stopped_since_ns==0)e->stopped_since_ns=check_now;
+                        stopped_credit+=elapsed(check_now,e->stopped_since_ns);
+                    }else if(e->stopped_since_ns!=0){
+                        e->stopped_credit_ns+=elapsed(check_now,e->stopped_since_ns);
+                        e->stopped_since_ns=0;
+                        stopped_credit=e->stopped_credit_ns;
+                    }
                     if(!e->journal_failed&&e->cancel_ns==0&&!e->exit_notice){
                         if(shutdown)RequestStop(*e,"CANCELLED");
                         else if(e->channel_eof)RequestStop(*e,"WORKER_IPC_LOST");
                         else if(!Allowed(e->request))RequestStop(*e,"RESOURCE_GOVERNOR_REVOKED");
-                        else if(!e->snapshot.sandbox_ready&&now-e->launch_ns>static_cast<std::uint64_t>(options.ready_timeout_ms)*1'000'000ULL)
+                        else if(!e->snapshot.sandbox_ready&&elapsed(check_now,e->launch_ns)>static_cast<std::uint64_t>(options.ready_timeout_ms)*1'000'000ULL)
                             RequestStop(*e,"SANDBOX_UNAVAILABLE");
-                        else if(e->snapshot.sandbox_ready&&!e->go_sent&&now-e->ready_ns>5'000'000'000ULL)RequestStop(*e,"START_AUTHORIZATION_EXPIRED");
-                        else if(e->go_sent&&now-e->go_ns>e->request.max_wall_ms*1'000'000ULL)RequestStop(*e,"WALL_LIMIT_REACHED");
+                        else if(e->snapshot.sandbox_ready&&!e->go_sent&&elapsed(check_now,e->ready_ns)>5'000'000'000ULL)RequestStop(*e,"START_AUTHORIZATION_EXPIRED");
+                        else if(e->go_sent){
+                            const auto ran=elapsed(check_now,e->go_ns);
+                            const auto credited=ran>stopped_credit?ran-stopped_credit:0ULL;
+                            if(credited>e->request.max_wall_ms*1'000'000ULL)RequestStop(*e,"WALL_LIMIT_REACHED");
+                        }
                     }
-                    if(e->journal_failed||(e->cancel_ns!=0&&now-e->cancel_ns>100'000'000ULL))Kill(e->pid);
+                    const auto kill_now=MonotonicNs();
+                    if(e->journal_failed||(e->cancel_ns!=0&&elapsed(kill_now,e->cancel_ns)>100'000'000ULL))Kill(e->pid);
                     Reap(*e);
                 }catch(const WorkerError& error){Fence(*e,error.Code(),error.what());}
                 catch(...){Fence(*e,"RECOVERY_REQUIRED");}

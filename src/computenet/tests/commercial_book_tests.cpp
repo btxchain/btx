@@ -232,6 +232,50 @@ void Persistence()
     Check(subject_after.completed == 1 && subject_after.faulted == 0 && subject_after.cancelled == 0, "import leaves the observed counter unchanged");
     const auto still = book.Get(btx::p2p::Service::SwapNet, op);
     Check(still.completed == 0 && still.faulted == 0 && still.cancelled == 0, "reputation stays 0 across reload");
+
+    // Removing the SwapNet operator required by an active non-BTX price must be
+    // refused before mutating state or writing an unloadable commercial/book.txt.
+    bool cleared_while_priced = false;
+    try { book.SetAllowlist(btx::p2p::Service::SwapNet, {}); }
+    catch (const std::invalid_argument&) { cleared_while_priced = true; }
+    Check(cleared_while_priced, "clearing SwapNet allowlist while non-BTX price is active must be refused");
+
+    bool replaced_without_op = false;
+    try { book.SetAllowlist(btx::p2p::Service::SwapNet, {IdFrom(19)}); }
+    catch (const std::invalid_argument&) { replaced_without_op = true; }
+    Check(replaced_without_op, "removing active non-BTX SwapNet operator from allowlist must be refused");
+
+    const auto kept = book.Allowlist(btx::p2p::Service::SwapNet);
+    Check(std::find(kept.begin(), kept.end(), op) != kept.end(), "refused allowlist change preserves active SwapNet operator");
+    // Persisted file must remain loadable on restart and keep configured allowlists closed.
+    book.SetStorage(file);
+    Check(!book.Admits(btx::p2p::Service::ModelNet, IdFrom(99)) && !book.Admits(btx::p2p::Service::SwapNet, IdFrom(99)),
+          "reloaded book keeps allowlist enforcement closed");
+
+    btx::commercial::Price zero_account = price;
+    zero_account.unit_account = {};
+    bool rejected_zero = false;
+    try { book.SetPrice(zero_account); }
+    catch (const std::invalid_argument&) { rejected_zero = true; }
+    Check(rejected_zero, "all-zero unit_account_id is rejected");
+    btx::commercial::Price zero_btx;
+    zero_btx.unit_code = "BTX";
+    zero_btx.unit_account = {};
+    zero_btx.operator_name = "LOCAL";
+    zero_btx.price_per_hour = 250000;
+    zero_btx.native_price_atoms_per_hour = 250000;
+    bool rejected_btx_zero = false;
+    try { book.SetPrice(zero_btx); }
+    catch (const std::invalid_argument&) { rejected_btx_zero = true; }
+    Check(rejected_btx_zero, "all-zero unit account is rejected for a native BTX unit");
+    const auto unchanged = book.GetPrice();
+    Check(unchanged.unit_code == "USD" && unchanged.unit_account == account, "rejected zero account does not replace the stored price");
+    btx::commercial::Price btx_price = zero_btx;
+    btx_price.unit_account = IdFrom(11);
+    book.SetPrice(btx_price);
+    const auto native = book.GetPrice();
+    Check(native.set && native.unit_code == "BTX" && native.unit_account == IdFrom(11) && native.price_per_hour == 250000,
+          "nonzero BTX unit account is accepted");
 }
 } // namespace
 int main()

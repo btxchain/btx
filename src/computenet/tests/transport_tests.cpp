@@ -1,6 +1,7 @@
 // Copyright (c) 2026 The BTX developers. MIT software license.
 // Native threads, CryptoCore, and journal tests; delivery is in-process.
 #include <computenet/transport.h>
+#include <commercial/book.h>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -213,6 +214,22 @@ int main()
             return intended || misdirected;
         }, "exact private quote response was not emitted");
         Check(intended && !misdirected, "public offer relay cannot replace authenticated private route");
+        {
+            // Enforce ComputeNet allowlist before persisting cnoffer into shared_p2p catalog.
+            const auto unlisted_key = std::make_shared<cc::Key>(crypto->GenerateIdentity());
+            const auto unlisted_id = crypto->Identity(provider->export_public_der(*unlisted_key));
+            const auto unlisted_offer = Record(crypto, *unlisted_key, cn::Kind::Offer, genesis, {}, remote_offer.fields, cn::EpochMs(), 1);
+            btx::commercial::Book::Instance().SetAllowlist(p2p::Service::ComputeNet, {remote_id});
+            const auto rejected_unlisted_before = transport.Status()["rejected"].getInt<std::uint64_t>();
+            Check(transport.Receive(2, "cnoffer", cn::EncodeEnvelope(unlisted_offer)), "unlisted cnoffer queued");
+            WaitFor([&] { return transport.Status()["rejected"].getInt<std::uint64_t>() > rejected_unlisted_before; },
+                    "unlisted cnoffer was not rejected by ComputeNet allowlist");
+            const auto persisted = core.Page(p2p::Service::ComputeNet, "", 64, cn::EpochMs() / 1000);
+            const bool leaked = std::any_of(persisted.begin(), persisted.end(),
+                [&](const p2p::Record& rec) { return rec.key == cn::Hex(unlisted_id); });
+            btx::commercial::Book::Instance().SetAllowlist(p2p::Service::ComputeNet, {});
+            Check(!leaked, "un-allowlisted cnoffer must not persist in shared_p2p catalog");
+        }
         transport.PeerClosed(1); transport.PeerClosed(2);
         Check(transport.Status()["observed_peers"].getInt<std::uint64_t>() == 0, "closed peers removed");
         transport.Stop(); service->Stop(); Check(!core.ComputeNetAvailable() && core.Running(), "transport shutdown preserves shared core");
