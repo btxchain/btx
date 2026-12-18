@@ -42,6 +42,14 @@ void RequireAdmittedCounterparty(const Id& sender, const Id& provider, Kind kind
     Require(btx::commercial::Book::Instance().Admits(btx::p2p::Service::ComputeNet, sender),
             ErrorCode::SpendNotAuthorized, "counterparty is outside the ComputeNet allowlist");
 }
+void CancelActiveWorkers(const Ledger& ledger, worker::WorkerController* worker) noexcept {
+    if (!worker) return;
+    for (const auto& lease : ledger.GetLeases()) {
+        if (!IsZero(lease.job_id) && lease.state != LeaseState::Closed) {
+            try { worker->Cancel(Hex(lease.job_id)); } catch (...) {}
+        }
+    }
+}
 }
 std::uint64_t EpochMs() {
     const auto value = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -278,8 +286,9 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
         const auto lease = m_ledger.GetLease(applied.lease_id);
         if (lease && !IsZero(lease->job_id) && lease->state != LeaseState::Closed) m_worker->Cancel(Hex(lease->job_id));
     } else if (envelope.kind == Kind::Revoke && m_worker) {
-        // Revocation fences new commitments in the ledger and physically drains
+        // Revocation fences new commitments in the ledger and physically stops
         // any current work under the revoked owner epoch.
+        CancelActiveWorkers(m_ledger, m_worker.get());
         m_worker->Drain();
     }
     if (applied.duplicate && !IsZero(applied.lease_id)) ReplayEvidenceLocked(applied.lease_id);
@@ -431,6 +440,7 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
                     Sign(Kind::Fault, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 }
             }
+            CancelActiveWorkers(m_ledger, m_worker.get());
             if (m_worker) m_worker->Drain();
         } else {
             if (m_worker) { m_worker->Shutdown(); m_worker.reset(); }
@@ -585,7 +595,7 @@ void Service::HarvestLocked() {
                 fields["profile_id"] = lease.profile; fields["quote_id"] = Hex(lease.quote_id); fields["receipt_sequence"] = std::to_string(lease.receipt_sequence + 1);
                 fields["window_start_ns"] = std::to_string(std::max(lease.last_window_end_ns, event.monotonic_start_ns)); fields["window_end_ns"] = std::to_string(event.monotonic_end_ns);
                 Sign(Kind::Usage, lease.requester, std::move(fields), MAX_ACTIVE_MS);
-            } else if (event.kind == worker::EventKind::RESULT && IsZero(lease.result_id)) {
+            } else if (event.kind == worker::EventKind::RESULT && lease.state == LeaseState::Running && !lease.recovery_required && IsZero(lease.result_id)) {
                 auto fields = LeaseFields(lease); fields["evidence_digest"] = event.event_id; fields["output_digest"] = event.output_digest; fields["output_hex"] = event.output_hex;
                 fields["output_size_bytes"] = std::to_string(event.output_hex.size() / 2); fields["result_class"] = "BATCH_CPU";
                 Sign(Kind::Result, lease.requester, std::move(fields), MAX_ACTIVE_MS);
@@ -620,8 +630,8 @@ void Service::Monitor() noexcept {
             }
             HarvestLocked();
         }
-        catch (const Error& error) { m_failure = ErrorName(error.code()); try { if (m_worker) m_worker->Drain(); } catch (...) {} }
-        catch (...) { m_failure = "WORKER_RECONCILIATION_REQUIRED"; try { if (m_worker) m_worker->Drain(); } catch (...) {} }
+        catch (const Error& error) { m_failure = ErrorName(error.code()); CancelActiveWorkers(m_ledger, m_worker.get()); try { if (m_worker) m_worker->Drain(); } catch (...) {} }
+        catch (...) { m_failure = "WORKER_RECONCILIATION_REQUIRED"; CancelActiveWorkers(m_ledger, m_worker.get()); try { if (m_worker) m_worker->Drain(); } catch (...) {} }
         m_condition.wait_for(lock, std::chrono::milliseconds(50), [this] { return m_stopping; });
     }
 }

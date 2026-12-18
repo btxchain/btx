@@ -188,12 +188,52 @@ struct Suite {
         RecoverDurablePrefix(lid);if(keep){std::ofstream out(directory/"native_service_evidence.json");out<<evidence.write(2)<<'\n';}
         std::cout<<"{\"suite\":\"computenet_service_native\",\"status\":\"PASS\",\"active_ms\":"<<active<<",\"usage_receipts\":"<<sequence<<",\"lost_ack_retry_verified\":true,\"physical_stop_confirmed\":true,\"restart_verified\":true,\"recovery_prefix_model_verified\":true,\"obligations\":1,\"funded_payment\":false,\"cryptocore_mode\":\"public_test\"}\n";
     }
+    void VerifyCancelOnDrainOrRevoke(bool use_revoke){
+        auto policy=Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",10000},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
+        const auto installed=Call("setcomputenetpolicy",policy,owner_caller);
+        auto published=Call("publishcomputenetoffer",Object({}),owner_caller);auto offer=FromJson(published);
+        worker::CpuWorkload workload;workload.dimension=64;workload.iterations=250000;workload.seed=use_revoke?91:92;
+        const auto input=worker::InputDigest(*provider,workload);
+        auto quote_json=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",10000},{"slots",1},{"max_atoms","10000"},{"artifact_digest",config.worker_sha256},{"input_digest",input}}));
+        auto quote=FromJson(quote_json);const auto qid=crypto->RecordId(quote);
+        const auto lid=Named(use_revoke?"revoke-active-lease":"drain-active-lease");
+        const auto attempt=Named(use_revoke?"revoke-active-attempt":"drain-active-attempt");
+        const auto job=Named(use_revoke?"revoke-active-job":"drain-active-job");
+        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms","10000"},{"max_atoms","10000"},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
+        auto reservation=Sign(Kind::Reservation,{{"attempt_id",Hex(attempt)},{"idempotency_key",Hex(lid)},{"lease_id",Hex(lid)},{"mandate_id",Hex(crypto->RecordId(mandate))},{"quote_id",Hex(qid)}},buyer);
+        Call("reservecomputenetlease",Object({{"mandate_hex",Hex(EncodeEnvelope(mandate))},{"reservation_hex",Hex(EncodeEnvelope(reservation))}}));
+        auto fields=Fields{{"artifact_digest",config.worker_sha256},{"attempt_id",Hex(attempt)},{"data_class","PUBLIC"},{"input_digest",input},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"max_output_bytes","4096"},{"policy_digest",installed["policy_digest"].get_str()},{"quote_id",Hex(qid)},{"runtime_profile",worker::CPU_ENGINE},{"workload_dimension","64"},{"workload_iterations","250000"},{"workload_seed",use_revoke?"91":"92"}};
+        Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(Sign(Kind::Job,fields,buyer)))}}));
+        Envelope ready;bool found=false;for(const auto& e:Receipts(lid))if(e.kind==Kind::Ready){ready=e;found=true;}Check(found,"readiness receipt exists");
+        auto start=Sign(Kind::Start,{{"attempt_id",Hex(attempt)},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"meter_epoch",Field(ready.fields,"meter_epoch")},{"ready_id",Hex(crypto->RecordId(ready))}},buyer);
+        Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(start))}}));
+        if(use_revoke){
+            auto revoke=Sign(Kind::Revoke,{{"mandate_id",Hex(crypto->RecordId(mandate))},{"revocation_epoch","1"}},owner);
+            Call("importcomputenetrecord",Object({{"envelope_hex",Hex(EncodeEnvelope(revoke))}}),owner_caller);
+        }else{
+            auto draining=Object({{"hosting_enabled",true},{"draining",true},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",10000},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
+            Call("setcomputenetpolicy",draining,owner_caller);
+        }
+        UniValue lease;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["physical_stop_confirmed"].get_bool())break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<deadline);
+        Check(lease["physical_stop_confirmed"].get_bool(),use_revoke?"Kind::Revoke must physically cancel running worker":"OWNER_DRAIN must physically cancel running worker");
+        bool emitted_result=false;
+        for(const auto& e:Receipts(lid))if(e.kind==Kind::Result)emitted_result=true;
+        Check(!emitted_result,use_revoke?"cancelled worker after Kind::Revoke must not emit RESULT":"cancelled worker after OWNER_DRAIN must not emit RESULT");
+        service->Stop();
+    }
 };
 } // namespace
 int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_service_tests /absolute/btx-computed [fresh-evidence-directory]\n";return 2;}
 #ifndef __linux__
     std::cout<<"NOT_RUN native worker service qualification requires Linux\n";return 77;
 #else
-    try{Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();return 0;}catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
+    try{
+        Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
+        Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
+        Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
+        return 0;
+    }catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
 #endif
 }
