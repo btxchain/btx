@@ -1,6 +1,10 @@
 #ifndef _WIN32
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
+#include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <mutex>
 #include <filesystem>
@@ -42,11 +46,80 @@ inline std::mutex& RuntimeMutex(){static std::mutex m;return m;}
 inline std::unique_ptr<Broker>& RuntimeBroker(){static std::unique_ptr<Broker> b;return b;}
 inline std::string& RuntimeEndpoint(){static std::string s;return s;}
 inline std::string Endpoint(){std::lock_guard<std::mutex> l(RuntimeMutex());return RuntimeEndpoint();}
+
+#ifndef _WIN32
+// Same placement as modelnet::UnixRpcListenPath: XDG_RUNTIME_DIR, else
+// /run/user/<uid> (or /run for root) when only that user can write there,
+// else the per-user temporary directory on macOS. No /tmp socket.
+inline bool ControlRuntimeOwnerOnly(const std::filesystem::path& dir, uid_t owner) {
+    struct stat st{};
+    return ::lstat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == owner &&
+           (st.st_mode & (S_IWGRP | S_IWOTH)) == 0;
+}
+inline std::filesystem::path SharedControlRuntimeDir() {
+    if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && xdg[0] == '/')
+        return std::filesystem::path(xdg) / "btx-shared";
+#ifdef __APPLE__
+    char tmp[1024];
+    const size_t n = ::confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp));
+    if (n > 1 && n <= sizeof(tmp) && tmp[0] == '/') return std::filesystem::path(tmp) / "btx-shared";
+#else
+    const uid_t uid = ::getuid();
+    const auto user_run = std::filesystem::path("/run/user") / std::to_string(static_cast<unsigned>(uid));
+    if (ControlRuntimeOwnerOnly(user_run, uid)) return user_run / "btx-shared";
+    if (uid == 0 && ControlRuntimeOwnerOnly("/run", 0)) return std::filesystem::path("/run/btx-shared");
+#endif
+    return {};
+}
+inline std::string ControlSocketDigest(const std::string& text) {
+    // 16 hex chars, stable across restarts so one datadir reclaims one socket.
+    // Same length as the modelnet sun_path remap. Not a catalog or signature hash.
+    std::uint64_t hash = 14695981039346656037ull;
+    for (unsigned char c : text) { hash ^= c; hash *= 1099511628211ull; }
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string out(16, '0');
+    for (int i = 15; i >= 0; --i) { out[static_cast<std::size_t>(i)] = hex[hash & 0xf]; hash >>= 4; }
+    return out;
+}
+inline void PreparePrivateSocketDir(const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir);
+    if (::chmod(dir.c_str(), 0700)) throw std::runtime_error("shared control socket directory is not private");
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid() || (st.st_mode & 0077))
+        throw std::runtime_error("shared control socket directory is not private");
+}
+#endif
+
+// <datadir>/shared-p2p/model-control.sock when it fits in sun_path. Otherwise a
+// hashed name under the private runtime directory. A path that still does not
+// fit throws; callers must not treat that as "skip the control plane".
+inline std::string ModelControlSocket(const std::filesystem::path& directory) {
+    const std::string preferred = (directory / "model-control.sock").string();
+#ifndef _WIN32
+    auto too_long = [](const std::string& path) {
+        return "shared control socket " + path + " is " + std::to_string(path.size()) +
+               " bytes and does not fit in sun_path (" +
+               std::to_string(sizeof(sockaddr_un::sun_path) - 1) +
+               " bytes); set XDG_RUNTIME_DIR to a private directory or use a shorter datadir";
+    };
+    if (preferred.size() < sizeof(sockaddr_un::sun_path)) return preferred;
+    const std::filesystem::path runtime = SharedControlRuntimeDir();
+    if (runtime.empty()) throw std::runtime_error(too_long(preferred));
+    const std::string sock = (runtime / (ControlSocketDigest(preferred) + ".sock")).string();
+    if (sock.size() >= sizeof(sockaddr_un::sun_path)) throw std::runtime_error(too_long(sock));
+    return sock;
+#else
+    return preferred;
+#endif
+}
+
 inline void StartRuntimeUnleased(const std::string& network,const std::filesystem::path& directory,const std::string& random_token) {
     std::lock_guard<std::mutex> l(RuntimeMutex());if(RuntimeBroker())return;
     AuthoritativeCore().Start(network,directory);
 #ifndef _WIN32
-    const auto endpoint=(directory/"model-control.sock").string();
+    const auto endpoint=ModelControlSocket(directory);
+    if (std::filesystem::path(endpoint).parent_path() != directory)
+        PreparePrivateSocketDir(std::filesystem::path(endpoint).parent_path());
     const auto token_path=endpoint+".token";
     // Parent directory is owner-private. Never follow a pre-existing key link.
     if(std::filesystem::is_symlink(token_path))throw std::runtime_error("unsafe broker token path");
@@ -59,7 +132,7 @@ inline void StartRuntimeUnleased(const std::string& network,const std::filesyste
     if(::lstat(endpoint.c_str(),&st)==0) {
         if(!S_ISSOCK(st.st_mode)||st.st_uid!=::getuid())throw std::runtime_error("unsafe stale broker socket");
         int probe=::socket(AF_UNIX,SOCK_STREAM,0);sockaddr_un address{};address.sun_family=AF_UNIX;
-        if(endpoint.size()>=sizeof(address.sun_path)){if(probe>=0)::close(probe);throw std::runtime_error("broker socket path too long");}
+        if(endpoint.size()>=sizeof(address.sun_path)){if(probe>=0)::close(probe);throw std::runtime_error("shared control socket does not fit in sun_path");}
         std::memcpy(address.sun_path,endpoint.c_str(),endpoint.size()+1);
         int rc = probe < 0 ? -1 : ::connect(probe,reinterpret_cast<sockaddr*>(&address),sizeof(address));int err=errno;if(probe>=0)::close(probe);
         if(rc==0||err!=ECONNREFUSED)throw std::runtime_error("broker socket is not safely reclaimable");

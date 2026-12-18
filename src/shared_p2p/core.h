@@ -2,6 +2,7 @@
 #ifndef BTX_SHARED_P2P_CORE_H
 #define BTX_SHARED_P2P_CORE_H
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -87,16 +88,30 @@ class Core {
     static std::string GetString(std::istream& s,std::size_t max) {
         auto n=Get32(s);if(n>max)throw std::runtime_error("cache field limit");std::string r(n,'\0');s.read(r.data(),n);if(!s)throw std::runtime_error("truncated cache");return r;
     }
+    // A crash between create and rename leaves <service>.catalog.new. O_EXCL
+    // would then fail on every later publish, and that failure latches the
+    // catalog off. Drop only a regular leftover. A symlink stays an error.
+    // The committed catalog is replaced only by the rename below.
+    bool DropStaleCatalogTemp(const std::filesystem::path& temporary) {
+        std::error_code ec;
+        if(std::filesystem::symlink_status(temporary,ec).type()!=std::filesystem::file_type::regular)return true;
+#ifndef _WIN32
+        return ::unlink(temporary.c_str())==0||errno==ENOENT;
+#else
+        std::filesystem::remove(temporary,ec);return !ec;
+#endif
+    }
     void SaveLocked(Service service,const std::map<std::string,Record>& records) {
         if(directory_.empty())return;
         const auto final=directory_/(std::string(Name(service))+".catalog");
         const auto temporary=directory_/(std::string(Name(service))+".catalog.new");
         if(std::filesystem::is_symlink(final)||std::filesystem::is_symlink(temporary))throw std::runtime_error("unsafe catalog path");
-#ifndef _WIN32
-        int fd=::open(temporary.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
-        if(fd<0)throw std::runtime_error("catalog temporary path unavailable");::close(fd);
-#endif
+        if(!DropStaleCatalogTemp(temporary))throw std::runtime_error("catalog temporary path unavailable");
         try {
+#ifndef _WIN32
+            int fd=::open(temporary.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+            if(fd<0)throw std::runtime_error("catalog temporary path unavailable");::close(fd);
+#endif
             std::ofstream file(temporary,std::ios::binary|std::ios::trunc);
             if(!file)throw std::runtime_error("catalog open failed");
             PutString(file,"BTX-SHARED-CATALOG-1");PutString(file,network_);Put32(file,static_cast<unsigned>(service));Put32(file,records.size());
@@ -115,6 +130,10 @@ class Core {
     }
     void LoadLocked(Service service) {
         const auto path=directory_/(std::string(Name(service))+".catalog");
+        // Best effort. SaveLocked repeats the same removal and is what
+        // unlatches publishing. A leftover here must not hide the last
+        // committed catalog.
+        (void)DropStaleCatalogTemp(directory_/(std::string(Name(service))+".catalog.new"));
         if(!std::filesystem::exists(path))return;
         if(std::filesystem::is_symlink(path)||std::filesystem::file_size(path)>64*1024*1024)throw std::runtime_error("unsafe catalog file");
         std::ifstream file(path,std::ios::binary);
