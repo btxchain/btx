@@ -6,8 +6,9 @@ Rust/Tauri host owns node authentication, exact financial operations, native
 confirmation, file access and the bounded local-model session. `btxd` remains the
 monetary, ModelNet and swarm authority.
 
-Atlas is integrated in `btxchain/btx` on `release-0.34.18` (PR #990). The
-original overlay was based on PR #245 / `btx-035/swarm`, commit
+Atlas in this source tree is on unpublished branch `release-0.34.19`.
+v0.34.18 remains the shipped release. The original overlay was based on
+PR #245 / `btx-035/swarm`, commit
 `18ea826ee3d82edf65a274c00316bd118ed731d2`; that is historical provenance,
 not the current integration target. Build and qualify the exact branch commit
 being reviewed.
@@ -52,6 +53,8 @@ was checked; that is not proof that the implementation refines that model.
   configuration editing with conflict detection and explicit login-start control.
 * A local-model bridge using the real `generatemodel` contract, limited sessions,
   bounded redacted observations, no wallet/shell/write tools, and no cloud fallback.
+  The next question is sent only when the picker matches the authorized local
+  session, and the reply shows the generating model name.
 * Read-only validated generated surface documents, local revision history,
   workflow draft DAGs, evidence comparison and model-activation capture inspection.
   The optional manual SafeTensors capture script records real local Linear outputs;
