@@ -163,6 +163,18 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     std::optional<PQAlgorithm> preferred_algo = std::nullopt,
     int64_t* sigop_cost = nullptr);
 
+/** Return the input weight and witness sigop cost of an explicitly selected
+ *  P2MR leaf (by leaf index or leaf script). When allow_watch_only is false,
+ *  the provider must hold the private PQ key(s) needed to spend the leaf. */
+std::optional<int64_t> CalculateSpecificP2MRLeafInputWeight(
+    const CScript& script_pubkey,
+    const SigningProvider& provider,
+    std::optional<uint32_t> leaf_index,
+    Span<const unsigned char> leaf_script,
+    std::optional<PQAlgorithm> preferred_algo = std::nullopt,
+    bool allow_watch_only = false,
+    int64_t* sigop_cost = nullptr);
+
 /** Return whether validated provider metadata commits at least one canonical
  *  key-signature path that a generic wallet transaction can satisfy. Message,
  *  preimage, and fixed-template paths are deliberately excluded. */

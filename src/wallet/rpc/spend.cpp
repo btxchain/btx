@@ -2350,6 +2350,16 @@ RPCHelpMan walletcreatefundedpsbt()
     // Automatically select coins, unless at least one is manually selected. Can
     // be overridden by options.add_inputs.
     coin_control.m_allow_other_inputs = rawTx.vin.size() == 0;
+    const std::vector<P2MRLeafSelection> leaf_selections = ParseInputsP2MRLeaves(request.params[0]);
+    for (const P2MRLeafSelection& sel : leaf_selections) {
+        const COutPoint outpoint{Txid::FromUint256(sel.txid), sel.vout};
+        const size_t matches = std::count_if(rawTx.vin.begin(), rawTx.vin.end(), [&](const CTxIn& txin) {
+            return txin.prevout == outpoint;
+        });
+        if (matches != 1 || !coin_control.SetP2MRLeaf(outpoint, sel.index, sel.script)) {
+            throw JSONRPCError(RPC_TRANSACTION_ERROR, "p2mr_leaf matches more than one input");
+        }
+    }
     SetOptionsInputWeights(request.params[0], options);
     // Clear tx.vout since it is not meant to be used now that we are passing outputs directly.
     // This sets us up for a future PR to completely remove tx from the function signature in favor of passing inputs directly
@@ -2368,7 +2378,6 @@ RPCHelpMan walletcreatefundedpsbt()
     // Fill transaction with out data but don't sign
     bool bip32derivs = request.params[4].isNull() ? true : request.params[4].get_bool();
     bool complete = true;
-    const std::vector<P2MRLeafSelection> leaf_selections = ParseInputsP2MRLeaves(request.params[0]);
     bilingual_str error_detail;
     const auto err{wallet.FillPSBT(psbtx, complete, 1, /*sign=*/false, /*bip32derivs=*/bip32derivs, /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, &error_detail, /*timelock_adjustment=*/nullptr,
         [&](PartiallySignedTransaction& prepared, bilingual_str& leaf_error) {

@@ -135,6 +135,7 @@ BASE_SCRIPTS = [
     'mempool_persist.py --descriptors',
     # vv Tests less than 60s vv
     'rpc_psbt.py --descriptors',
+    'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
     # BTX disables creation of new legacy wallets. Generic current-wallet tests
     # therefore run only against the supported descriptor/P2MR wallet; the
     # createwallet rejection contract is covered by
@@ -697,6 +698,7 @@ BTX_BASE_SCRIPTS = [
     'feature_shielded_prune_reorg.py',
     'wallet_shielded_anchor_window.py',
     'wallet_bcp1_prepare_package.py --descriptors',
+    'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
     'wallet_shielded_ring_size_policy.py',
     'wallet_bcp1_depositpool_rescan.py --descriptors',
     'wallet_bcp1_recovery.py --descriptors',
