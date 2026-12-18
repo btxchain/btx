@@ -2,6 +2,7 @@
 #ifndef BTX_SHARED_P2P_CORE_H
 #define BTX_SHARED_P2P_CORE_H
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -71,11 +72,31 @@ class Core {
     static std::string GetString(std::istream& s,std::size_t max) {
         auto n=Get32(s);if(n>max)throw std::runtime_error("cache field limit");std::string r(n,'\0');s.read(r.data(),n);if(!s)throw std::runtime_error("truncated cache");return r;
     }
+    static void RemoveStaleTemporaryLocked(const std::filesystem::path& temporary) {
+#ifndef _WIN32
+        struct stat st{};
+        if(::lstat(temporary.c_str(),&st)==0) {
+            if(!S_ISREG(st.st_mode)||st.st_uid!=::getuid()||st.st_nlink>1)throw std::runtime_error("unsafe catalog path");
+            if(::unlink(temporary.c_str())!=0&&errno!=ENOENT)throw std::runtime_error("catalog temporary path unavailable");
+        } else if(errno!=ENOENT) {
+            throw std::runtime_error("catalog temporary path unavailable");
+        }
+#else
+        std::error_code ec;
+        const auto st=std::filesystem::symlink_status(temporary,ec);
+        if(ec&&ec!=std::errc::no_such_file_or_directory)throw std::runtime_error("catalog temporary path unavailable");
+        if(std::filesystem::exists(st)) {
+            if(!std::filesystem::is_regular_file(st)||std::filesystem::is_symlink(st))throw std::runtime_error("unsafe catalog path");
+            std::filesystem::remove(temporary);
+        }
+#endif
+    }
     void SaveLocked(Service service,const std::map<std::string,Record>& records) {
         if(directory_.empty())return;
         const auto final=directory_/(std::string(Name(service))+".catalog");
         const auto temporary=directory_/(std::string(Name(service))+".catalog.new");
         if(std::filesystem::is_symlink(final)||std::filesystem::is_symlink(temporary))throw std::runtime_error("unsafe catalog path");
+        RemoveStaleTemporaryLocked(temporary);
 #ifndef _WIN32
         int fd=::open(temporary.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
         if(fd<0)throw std::runtime_error("catalog temporary path unavailable");::close(fd);
@@ -98,6 +119,7 @@ class Core {
         } catch(...) {std::error_code ec;std::filesystem::remove(temporary,ec);throw;}
     }
     void LoadLocked(Service service) {
+        RemoveStaleTemporaryLocked(directory_/(std::string(Name(service))+".catalog.new"));
         const auto path=directory_/(std::string(Name(service))+".catalog");
         if(!std::filesystem::exists(path))return;
         if(std::filesystem::is_symlink(path)||std::filesystem::file_size(path)>64*1024*1024)throw std::runtime_error("unsafe catalog file");
