@@ -402,7 +402,19 @@ ApplyResult Service::ImportPublic(const Envelope& envelope) {
             Require(m_crypto->RecordId(prior->second) == id, ErrorCode::Conflict, "public identity equivocation");
             return {id, {}, true};
         }
-    } else Require(m_public_catalog.size() < 2047, ErrorCode::ResourceExhausted, "bounded public catalog full");
+    } else {
+        // As in the shared catalogue: at capacity, the earliest expired entry
+        // gives way to a new identity. Live entries are kept.
+        if (m_public_catalog.size() >= 2047) {
+            const auto now = EpochMs();
+            auto oldest = m_public_catalog.end();
+            for (auto it = m_public_catalog.begin(); it != m_public_catalog.end(); ++it) {
+                if (it->second.expires_ms <= now && (oldest == m_public_catalog.end() || it->second.expires_ms < oldest->second.expires_ms)) oldest = it;
+            }
+            if (oldest != m_public_catalog.end()) m_public_catalog.erase(oldest);
+        }
+        Require(m_public_catalog.size() < 2047, ErrorCode::ResourceExhausted, "bounded public catalog full");
+    }
     m_public_catalog[envelope.sender] = envelope;
     return {id, {}, false};
 }

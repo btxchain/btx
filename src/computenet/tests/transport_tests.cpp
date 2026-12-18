@@ -230,6 +230,39 @@ int main()
             btx::commercial::Book::Instance().SetAllowlist(p2p::Service::ComputeNet, {});
             Check(!leaked, "un-allowlisted cnoffer must not persist in shared_p2p catalog");
         }
+        {
+            // The public catalog keeps at most 2047 identities. Expired entries
+            // must not hold that space once the catalog is full.
+            std::vector<cc::Key> keys;
+            for (int i = 0; i < 2049; ++i) keys.push_back(crypto->GenerateIdentity());
+            const auto sign_start = std::chrono::steady_clock::now();
+            for (int i = 0; i < 16; ++i) (void)Record(crypto, keys[i], cn::Kind::Offer, genesis, {}, remote_offer.fields, cn::EpochMs(), 1);
+            const auto per_offer_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sign_start).count() / 16 + 1;
+            const auto ttl_ms = static_cast<std::uint64_t>(per_offer_ms) * 2 * 2049 + 3000;
+            auto short_offer = [&](const cc::Key& key) {
+                cn::Envelope offer; offer.kind = cn::Kind::Offer; offer.genesis = genesis; offer.sequence = 1;
+                offer.created_ms = cn::EpochMs(); offer.expires_ms = offer.created_ms + ttl_ms; offer.fields = remote_offer.fields;
+                crypto->Sign(offer, key); return offer;
+            };
+            auto refused_as_full = [&](const cn::Envelope& offer) {
+                try { service->ImportPublic(offer); } catch (const cn::Error& error) { return error.code() == cn::ErrorCode::ResourceExhausted; }
+                return false;
+            };
+            std::size_t used = 0; bool full = false;
+            std::uint64_t last_expiry = 0;
+            while (used + 1 < keys.size()) {
+                const auto offer = short_offer(keys[used++]); last_expiry = offer.expires_ms;
+                if (refused_as_full(offer)) { full = true; break; }
+            }
+            Check(full, "public catalog reaches its identity bound");
+            Check(refused_as_full(short_offer(keys[used++])), "a full catalog of live offers still refuses a new identity");
+            while (cn::EpochMs() <= last_expiry) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto fresh = Record(crypto, keys[used], cn::Kind::Offer, genesis, {}, remote_offer.fields, cn::EpochMs(), 1);
+            Check(!service->ImportPublic(fresh).duplicate, "an expired entry gives way to a new identity once the catalog is full");
+            const auto listed = service->Offers(64).records;
+            Check(std::any_of(listed.begin(), listed.end(), [&](const cn::Envelope& offer) { return offer.sender == fresh.sender; }),
+                  "the new identity's offer is listed");
+        }
         transport.PeerClosed(1); transport.PeerClosed(2);
         Check(transport.Status()["observed_peers"].getInt<std::uint64_t>() == 0, "closed peers removed");
         transport.Stop(); service->Stop(); Check(!core.ComputeNetAvailable() && core.Running(), "transport shutdown preserves shared core");
