@@ -22,6 +22,7 @@ const READ_METHODS: &[&str] = &[
     "getmemoryinfo",
     "getrpcinfo",
     "getblockhash",
+    "getblockheader",
     "getblock",
     "getrawmempool",
     "getrawtransaction",
@@ -701,6 +702,11 @@ mod tests {
         assert!(!read_allowed("getnewaddress", &json!([])));
         assert!(!read_allowed("getmodel", &json!([])));
         assert!(!read_allowed("getdangerous", &json!([])));
+    }
+    #[test]
+    fn block_header_read_is_local_to_atlas() {
+        assert!(read_allowed("getblockheader", &json!(["block-hash"])));
+        assert!(!agent_read_allowed("getblockheader"));
     }
     #[test]
     fn network_queries() {
