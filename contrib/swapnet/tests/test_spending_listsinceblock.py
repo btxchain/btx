@@ -23,7 +23,7 @@ class SpendingHistoryTests(unittest.TestCase):
             calls.append(method)
             if method=='gettxspendingprevout':return []
             if method=='getblockhash':
-                self.assertEqual(args,(100,))
+                self.assertEqual(args,(99,))
                 return BLOCK
             if method=='decoderawtransaction':return spend
             if method=='getrawtransaction':return spend

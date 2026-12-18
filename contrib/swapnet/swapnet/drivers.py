@@ -376,7 +376,9 @@ class UTXODriver:
         # sendrawtransaction has its own fee-rate sanity check. Never bypass it.
         return self.rpc('sendrawtransaction',raw)
     def _wallet_spend(self,ref,funding_height):
-        try:since=self.rpc('getblockhash',funding_height)
+        # listsinceblock returns transactions strictly after the anchor block;
+        # use the parent block so spends mined in funding_height are included.
+        try:since=self.rpc('getblockhash',max(0,funding_height-1))
         except SwapError:return None
         for caller in (getattr(self,'watch',None),self.wallet):
             if not caller:continue
@@ -433,10 +435,37 @@ class UTXODriver:
         start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
         if start>tip:return None
         blockhash=self.rpc('getblockhash',start)
-        # Verbose JSON can exceed the 4 MiB RPC cap. That is not an empty block:
-        # verbosity 1 has no inputs. Leave the error raised so this height is
-        # not stored as empty and a required observation retries.
-        listed=self.rpc('getblock',blockhash,2)
+        tx_index=cached.get('tx_index') if (cursor==start and walked==blockhash and type(cached.get('tx_index')) is int and cached.get('tx_index')>=0) else None
+        if tx_index is None:
+            try:
+                listed=self.rpc('getblock',blockhash,2)
+            except SwapError as err:
+                if err.code!='RPC_RESPONSE_LIMIT':raise
+                tx_index=0
+                listed=None
+        else:
+            listed=None
+        if listed is None:
+            # Verbose block JSON exceeded the 4 MiB RPC cap. Fall back to verbosity 1
+            # (txid list only) and scan a bounded slice per tick so oversized blocks
+            # make forward progress without starving the worker or skipping the height.
+            summary=self.rpc('getblock',blockhash,1)
+            txids=summary.get('tx') if isinstance(summary,dict) else None
+            require(isinstance(txids,list),'CHAIN_RESPONSE','Block txid list is unavailable')
+            end_index=min(len(txids),tx_index+64)
+            for txid in txids[tx_index:end_index]:
+                require(isinstance(txid,str),'CHAIN_RESPONSE','Invalid block txid entry')
+                tx=self.rpc('getrawtransaction',txid,True)
+                vins=tx.get('vin') if isinstance(tx,dict) else None
+                if not isinstance(vins,list):continue
+                if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
+                    found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
+                    self.journal.set_setting(key,{'txid':txid,'height':start});return found
+            if end_index<len(txids):
+                self.journal.set_setting(key,{'height':start,'hash':blockhash,'tx_index':end_index})
+            else:
+                self.journal.set_setting(key,{'height':start+1,'hash':blockhash})
+            return None
         txs=listed.get('tx') if isinstance(listed,dict) else None
         require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
         for tx in txs:

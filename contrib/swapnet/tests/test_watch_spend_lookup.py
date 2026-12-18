@@ -48,7 +48,7 @@ class WatchSpendLookupTests(unittest.TestCase):
         driver._read_tx=lambda txid:self.fail('no wallet row to read')
         def rpc(method,*args):
             if method=='gettxspendingprevout':raise SwapError('CHAIN_RPC','spender index unavailable')
-            if method=='getblockhash' and args==(10,):return 'aa'*32
+            if method=='getblockhash' and args in ((9,),(10,)):return 'aa'*32
             if method=='getblockcount':return 10
             if method=='getblock':return {'tx':[]}
             raise AssertionError(method)
