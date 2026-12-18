@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The BTX developers. MIT software license.
 #include <computenet/transport.h>
+#include <commercial/book.h>
 #include <algorithm>
 
 namespace computenet {
@@ -133,6 +134,9 @@ void Transport::Process(std::int64_t peer, const WireFrame& frame) {
         if (envelope.kind != Kind::Offer && envelope.kind != Kind::Capability) throw Error(ErrorCode::WrongRole, "public channel forbids private records");
         m_service->Crypto()->Verify(envelope, m_service->Genesis(), EpochMs());
         if (envelope.expires_ms - envelope.created_ms > 3600000) throw Error(ErrorCode::Expired, "public catalog TTL limit");
+        if (envelope.kind == Kind::Offer && envelope.sender != m_service->Identity() &&
+            !btx::commercial::Book::Instance().Admits(btx::p2p::Service::ComputeNet, envelope.sender))
+            throw Error(ErrorCode::SpendNotAuthorized, "counterparty is outside the ComputeNet allowlist");
         const std::string bytes(frame.payload.begin(), frame.payload.end());
         if (!m_core.PublishVerified(btx::p2p::Service::ComputeNet,
                 {Hex(envelope.sender), bytes, envelope.sequence, static_cast<std::int64_t>(envelope.expires_ms / 1000)}, EpochMs() / 1000))
