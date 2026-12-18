@@ -9,11 +9,50 @@ from .canonical import atoms
 from .errors import require
 from .terms import Agreement
 
+def _bump_withdraw(coordinator, swap_id, rev, s, agr, new_fee_atoms):
+    require(s['stage'] == 'withdrawing', 'WITHDRAW_SCOPE', 'Swap has no active withdrawal to replace')
+    own_name, own, in_name, incoming = coordinator._own(s, agr)
+    action = s.get('last_action')
+    require(action in {'complete', 'refunded'}, 'WITHDRAW_SCOPE', 'No settled local payout')
+    is_refund = action == 'refunded'
+    leg = own if is_refund else incoming
+    name = own_name if is_refund else in_name
+    driver = coordinator._driver(leg.asset)
+    require(driver.family == 'evm', 'WITHDRAW_SCOPE', 'Only native EVM withdrawals can be replaced')
+    ops = [op for op in coordinator.journal.operations(swap_id, private=True)
+           if op['asset'] == leg.asset and op['kind'] == 'withdraw']
+    require(ops, 'OPERATION_MISSING', 'No previously prepared withdrawal operation')
+    old = ops[-1]
+    new = atoms(new_fee_atoms, positive=True)
+    cap = atoms(leg.max_refund_fee_atoms if is_refund else leg.max_claim_fee_atoms) // 2
+    old_fee = atoms(old['metadata']['fee_atoms'])
+    retry_prepared = old['state'] == 'prepared' and 'replacement_of' in old['metadata'] and new == old_fee
+    require((retry_prepared and new <= cap) or old_fee < new <= cap,
+            'FEE_CAP', 'Withdrawal replacement must increase fee within the withdrawal gas reserve')
+    if retry_prepared:
+        coordinator.journal.broadcast(old['id'], driver)
+        return {'swap_id': swap_id, 'kind': 'withdraw', 'txid': old['txid'],
+                'replacement_of': old['metadata']['replacement_of'],
+                'fee_atoms': old['metadata']['fee_atoms'], 'beneficiary_changed': False}
+    prepared = driver.replace(old, new_fee_atoms)
+    require(prepared.txid != old['txid'], 'REPLACEMENT_IDENTICAL', 'Replacement did not change transaction')
+    metadata = {**prepared.metadata, 'reference': s['refs'].get(name, {}),
+                'fee_atoms': prepared.fee_atoms, 'replacement_of': old['txid']}
+    new_id = coordinator.journal.prepare(swap_id, leg.asset, 'withdraw', prepared.txid, prepared.raw, metadata)
+    s['updated_at'] = coordinator.now()
+    coordinator.journal.save(swap_id, s, rev)
+    coordinator.journal.checkpoint()
+    coordinator.journal.broadcast(new_id, driver)
+    return {'swap_id': swap_id, 'kind': 'withdraw', 'txid': prepared.txid, 'replacement_of': old['txid'],
+            'fee_atoms': prepared.fee_atoms, 'beneficiary_changed': False}
+
 def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
-    require(kind in {'claim','refund'},'REPLACEMENT_KIND','Only claim/refund replacements are supported')
+    require(kind in {'claim','refund','withdraw'},'REPLACEMENT_KIND','Only claim/refund/withdraw replacements are supported')
     rev,s=coordinator._owned(ctx,swap_id)
     coordinator._require_effect(swap_id,s)
     agr=Agreement.parse(s['agreement'])
+    if kind=='withdraw':
+        return _bump_withdraw(coordinator,swap_id,rev,s,agr,new_fee_atoms)
     own_name,own,in_name,incoming=coordinator._own(s,agr)
     leg=own if kind=='refund' else incoming;name=own_name if kind=='refund' else in_name
     key=s['keys']['refund' if kind=='refund' else 'claim'];driver=coordinator._driver(leg.asset)

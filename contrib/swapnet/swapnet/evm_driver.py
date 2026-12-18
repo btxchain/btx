@@ -167,10 +167,11 @@ class EVMDriver:
                 if 'retry_of' in op['metadata']:
                     # A prepared retry can survive a crash before sending. Recheck
                     # its authorization on the current chain before replaying it.
-                    require(len(ops)==2 and ops[0]['txid']==op['metadata']['retry_of'],
+                    orig=next((o for o in ops if o['txid']==op['metadata']['retry_of']),None)
+                    require(orig is not None,
                             'WITHDRAW_SCOPE','Original withdrawal record is unavailable')
                     remaining,nonce,finalized,latest=self._withdrawal_retry_budget(
-                        sid,t,op['metadata']['retry_reference'],beneficiary,ops[0],
+                        sid,t,op['metadata']['retry_reference'],beneficiary,orig,
                         refund=refund)
                     require(op['metadata']['nonce']==nonce and atoms(op['metadata']['fee_atoms'])<=remaining,
                             'WITHDRAW_SCOPE','Prepared withdrawal retry no longer fits')
@@ -270,11 +271,13 @@ class EVMDriver:
         require(key['public']==beneficiary==self._account()[2],'SIGNER_SCOPE','Wrong withdrawal beneficiary')
         ops=[op for op in self.journal.operations(sid,private=True)
              if op['asset']==self.asset.id and op['kind']=='withdraw']
-        require(ops and ops[0]['txid']==failed_txid,'WITHDRAW_SCOPE','Name the original recorded withdrawal')
-        if len(ops)==2 and ops[1]['metadata'].get('retry_of')==failed_txid:
-            return ops[1]['txid']
-        require(allow_new and len(ops)==1,'WITHDRAW_SCOPE','No new retry is authorized for this withdrawal')
-        remaining,nonce,finalized,latest=self._withdrawal_retry_budget(sid,t,ref,beneficiary,ops[0],
+        orig=next((o for o in ops if o['txid']==failed_txid and 'retry_of' not in o['metadata']),None)
+        require(orig is not None,'WITHDRAW_SCOPE','Name the original recorded withdrawal')
+        retries=[o for o in ops if o['metadata'].get('retry_of')==failed_txid]
+        if retries:
+            return retries[-1]['txid']
+        require(allow_new and not any('retry_of' in o['metadata'] for o in ops),'WITHDRAW_SCOPE','No new retry is authorized for this withdrawal')
+        remaining,nonce,finalized,latest=self._withdrawal_retry_budget(sid,t,ref,beneficiary,orig,
                                                                        refund=refund)
         data=calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),
                       address_bytes(beneficiary),atoms(t.amount_atoms))
@@ -285,8 +288,9 @@ class EVMDriver:
         with self.journal.store.transaction() as db:
             latest_ops=[op for op in self.journal.operations(sid,private=True)
                         if op['asset']==self.asset.id and op['kind']=='withdraw']
-            if len(latest_ops)==2 and latest_ops[1]['metadata'].get('retry_of')==failed_txid:
-                return latest_ops[1]['txid']
+            latest_retries=[o for o in latest_ops if o['metadata'].get('retry_of')==failed_txid]
+            if latest_retries:
+                return latest_retries[-1]['txid']
             require(latest_ops==ops,'WITHDRAW_SCOPE','Withdrawal journal changed during preparation')
             require(self.journal.reserve_nonce(self.asset.id,beneficiary,operation,nonce,db=db)==nonce,
                     'NONCE_HELD','Recorded withdrawal retry nonce differs')
