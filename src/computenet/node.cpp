@@ -100,6 +100,18 @@ bool LocalOwner(const std::string& user) {
     std::lock_guard lock(g_mutex);
     return g_owners.contains(user);
 }
+void VerifyEnvelope(const Envelope& envelope) {
+    std::shared_ptr<Service> service;
+    { std::lock_guard lock(g_mutex); service = g_service; }
+    if (service) {
+        service->Crypto()->Verify(envelope, service->Genesis(), EpochMs());
+        return;
+    }
+    const auto genesis = ParseId(Params().GenesisBlock().GetHash().GetHex());
+    auto provider = std::make_shared<btx::cryptocore::Provider>(btx::cryptocore::Config::public_test());
+    CryptoContext verifier(std::move(provider), /*allow_public_test=*/true);
+    verifier.Verify(envelope, genesis, EpochMs());
+}
 UniValue ExecuteRPC(const JSONRPCRequest& request, const std::string& method, const UniValue& parameters) {
     std::shared_ptr<Service> service; std::shared_ptr<Transport> transport; Caller caller; std::string error; bool requested;
     { std::lock_guard lock(g_mutex); service = g_service; transport = g_transport; error = g_error; requested = g_requested;

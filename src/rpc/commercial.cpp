@@ -172,6 +172,7 @@ UniValue ImportEnvelope(const UniValue& request, computenet::Kind kind, const ch
     try {
         const auto envelope = DecodeRequest(request);
         if (envelope.kind != kind) throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(required_kind) + " envelope required");
+        computenet::VerifyEnvelope(envelope);
         if (kind == computenet::Kind::CommercialTerms) RequireNonBtxOperator(envelope);
         if (kind == computenet::Kind::ReputationStatement) {
             btx::commercial::Statement statement;
@@ -188,6 +189,8 @@ UniValue ImportEnvelope(const UniValue& request, computenet::Kind kind, const ch
     } catch (const computenet::Error& error) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(computenet::ErrorName(error.code())) + ": " + error.what());
     } catch (const std::invalid_argument& error) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
+    } catch (const std::runtime_error& error) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, error.what());
     }
 }
@@ -373,7 +376,10 @@ UniValue Execute(const std::string& name, const UniValue& request, const std::st
         return result;
     }
     if (name == "importcommercialterms") return ImportCommercialTerms(request);
-    if (name == "importreputationstatement") return ImportReputationStatement(request);
+    if (name == "importreputationstatement") {
+        RequireCommercialOwner(name, auth_user);
+        return ImportReputationStatement(request);
+    }
     throw JSONRPCError(RPC_METHOD_NOT_FOUND, "Method not found");
 }
 
