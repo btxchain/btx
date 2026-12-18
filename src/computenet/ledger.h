@@ -158,7 +158,7 @@ private:
     Id m_journal_hash{};
     bool m_fenced{false};
     void OpenAndReplay();
-    void Append(std::uint8_t type, std::span<const std::uint8_t> payload);
+    void Append(std::uint8_t type, std::span<const std::uint8_t> payload, bool safety = false);
     ApplyResult ApplyTo(State& state, const Envelope& envelope, std::uint64_t now_ms, bool replay);
     void Check() const;
     ApplyResult ApplyControlTo(State& state, const ControlNote& note, std::uint64_t now_ms, bool replay);
