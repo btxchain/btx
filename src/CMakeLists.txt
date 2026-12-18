@@ -632,6 +632,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   common/signmessage.cpp
   common/system.cpp
   common/url.cpp
+  commercial/book.cpp
   compressor.cpp
   core_read.cpp
   core_write.cpp
@@ -2131,8 +2132,6 @@ if(WITH_COMPUTENET)
   target_sources(bitcoin_node PRIVATE computenet/node.cpp rpc/computenet.cpp)
   target_link_libraries(bitcoin_node PRIVATE btx_computenet)
   target_compile_definitions(bitcoin_node PUBLIC BTX_WITH_COMPUTENET=1)
-else()
-  target_sources(bitcoin_node PRIVATE commercial/book.cpp)
 endif()
 target_sources(bitcoin_node PRIVATE rpc/commercial.cpp)
 
