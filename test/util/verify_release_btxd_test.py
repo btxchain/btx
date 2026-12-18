@@ -1135,5 +1135,64 @@ class WalletDerivationCheckTest(unittest.TestCase):
         self.assertIn("--run-wallet-check runs btxd; drop --no-launch", err.getvalue())
 
 
+class ReleaseVersionGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.mod = load_module()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+
+    def _write_bin(self, rel: str, payload: bytes) -> pathlib.Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        return path
+
+    def test_final_archive_rejects_hyphenated_rc_and_patch_suffix_builds(self) -> None:
+        rc_bin = self._write_bin("btx-0.34.18/libexec/btx-cli.real", b"\x00v0.34.18-rc1\x00")
+        patch_bin = self._write_bin("btx-0.34.18/libexec/btx-tx.real", b"\x00v0.34.18.1\x00")
+        ok_bin = self._write_bin("btx-0.34.18/libexec/btxd.real", b"\x00v0.34.18\x00")
+        problems = self.mod.release_version_problems(self.root, [rc_bin, patch_bin, ok_bin])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("btx-cli.real" in p and "v0.34.18-rc1" in p for p in problems), problems)
+        self.assertTrue(any("btx-tx.real" in p and "v0.34.18.1" in p for p in problems), problems)
+
+    def test_macos_app_bundle_binary_is_checked(self) -> None:
+        qt = self._write_bin("btx-0.34.18/btx-qt.app/Contents/MacOS/btx-qt", b"\x00v0.34.17\x00")
+        fw = self._write_bin("btx-0.34.18/btx-qt.app/Contents/Frameworks/QtCore", b"\x00v6.8.1\x00")
+        problems = self.mod.release_version_problems(self.root, [qt, fw])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("btx-qt.app/Contents/MacOS/btx-qt", problems[0])
+        self.assertIn("v0.34.17", problems[0])
+
+    def test_four_part_patch_and_hyphenated_rc_archive_dirs_are_enforced(self) -> None:
+        stale_patch = self._write_bin("btx-0.33.4.2/bin/btx-cli", b"\x00v0.33.4.1\x00")
+        ok_patch = self._write_bin("btx-0.33.4.2/bin/btxd", b"\x00v0.33.4.2\x00")
+        problems = self.mod.release_version_problems(self.root, [stale_patch, ok_patch])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("v0.33.4.1", problems[0])
+
+        rc_root = self.root / "rc_case"
+        rc_root.mkdir()
+        stale_rc = rc_root / "btx-0.35.0-rc1/bin/btx-cli"
+        stale_rc.parent.mkdir(parents=True)
+        stale_rc.write_bytes(b"\x00v0.34.18\x00")
+        ok_rc_unhyphenated = rc_root / "btx-0.35.0-rc1/bin/btxd"
+        ok_rc_unhyphenated.write_bytes(b"\x00v0.35.0rc1\x00")
+        ok_rc_tagged = rc_root / "btx-0.35.0-rc1/bin/btx-util"
+        ok_rc_tagged.write_bytes(b"\x00v0.35.0-rc1\x00")
+        rc_problems = self.mod.release_version_problems(rc_root, [stale_rc, ok_rc_unhyphenated, ok_rc_tagged])
+        self.assertEqual(len(rc_problems), 1, rc_problems)
+        self.assertIn("btx-cli", rc_problems[0])
+
+    def test_third_party_prefixed_or_url_versions_do_not_false_fail_helpers(self) -> None:
+        atlas = self._write_bin(
+            "btx-0.34.18/libexec/btx-atlas.real",
+            b"tauri-cli-v2.12.4\x00https://github.com/org/repo/releases/tag/v1.9.0\x00pkg/v3.0.1/mod\x00",
+        )
+        btxd = self._write_bin("btx-0.34.18/libexec/btxd.real", b"\x00v0.34.18-g1234abcd\x00")
+        self.assertEqual(self.mod.release_version_problems(self.root, [atlas, btxd]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
