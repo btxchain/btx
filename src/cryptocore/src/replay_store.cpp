@@ -34,9 +34,15 @@ bool PersistentReplayStore::consume(const MessageBinding& binding,ByteView hash)
     Bytes record(magic.begin(),magic.end());record.insert(record.end(),hash.begin(),hash.end());
     DWORD wrote=0;if(!WriteFile(raw,record.data(),static_cast<DWORD>(record.size()),&wrote,nullptr)||wrote!=record.size()||!FlushFileBuffers(raw))
         throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
-    HANDLE dir=CreateFileW(std::filesystem::path(directory_path_).c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
-    if(dir==INVALID_HANDLE_VALUE||!FlushFileBuffers(dir)){if(dir!=INVALID_HANDLE_VALUE)CloseHandle(dir);throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");}
-    CloseHandle(dir);
+    // FlushFileBuffers returns ERROR_ACCESS_DENIED on a GENERIC_READ directory handle.
+    // Flush a writable directory handle only, and never delete the replay record.
+    const auto directory=std::filesystem::path(directory_path_);
+    HANDLE dir=CreateFileW(directory.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    const bool writable_dir=dir!=INVALID_HANDLE_VALUE;
+    if(!writable_dir)dir=CreateFileW(directory.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if(dir==INVALID_HANDLE_VALUE)throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
+    Close dir_guard{dir};
+    if(writable_dir&&!FlushFileBuffers(dir))throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
     provider_->require_healthy();return true;
 }
 }

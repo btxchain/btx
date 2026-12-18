@@ -38,6 +38,7 @@ inline int ConnectPolicySocket(const std::string& path, std::uint64_t policy_uid
     sockaddr_un addr{};addr.sun_family=AF_UNIX;require(narrow.size()+1<sizeof(addr.sun_path),"policy socket path too long");
     std::copy(narrow.begin(),narrow.end(),addr.sun_path);
     const SOCKET connected=socket(AF_UNIX,SOCK_STREAM,0);require(connected!=INVALID_SOCKET,"policy socket creation");
+    struct SocketGuard{SOCKET n;~SocketGuard(){if(n!=INVALID_SOCKET)closesocket(n);}int release(){const SOCKET out=n;n=INVALID_SOCKET;return static_cast<int>(out);}} guard{connected};
     const DWORD milliseconds=static_cast<DWORD>(std::min<unsigned int>(timeout_seconds,4000000u))*1000u;
     const bool opted=setsockopt(connected,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&milliseconds),sizeof(milliseconds))==0&&
                      setsockopt(connected,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&milliseconds),sizeof(milliseconds))==0;
@@ -47,7 +48,7 @@ inline int ConnectPolicySocket(const std::string& path, std::uint64_t policy_uid
     require(linked,"policy unavailable");
     require(wintrust::owner_rid_is(socket_path,policy_uid),"policy socket changed while connecting");
     require(connected<=static_cast<SOCKET>(INT_MAX),"socket handle");
-    return static_cast<int>(connected);
+    return guard.release();
 #endif
 #else
     require(policy_uid<=std::numeric_limits<uid_t>::max()&&policy_gid<=std::numeric_limits<gid_t>::max(),"policy UID/GID range");
