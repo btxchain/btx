@@ -45,6 +45,9 @@
   "dependencies": {
     "node-addon-api": "^5.0.0"
   },
+  "overrides": {
+    "tar": "8.1.9"
+  },
   "files": [
     "dist",
     "README.md",
