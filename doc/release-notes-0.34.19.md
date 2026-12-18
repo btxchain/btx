@@ -44,6 +44,8 @@ A BCP/1 field of the wrong JSON type fails as a type error. A number that is not
 
 `createpsbt` refuses `p2mr_leaf`. It has no descriptor from which to store the leaf. `utxoupdatepsbt`, `descriptorprocesspsbt`, and `walletprocesspsbt` still apply a leaf. `walletcreatefundedpsbt` still resolves an index against the wallet descriptor.
 
+`walletcreatefundedpsbt` sizes each P2MR input for the `p2mr_leaf` on that input, and `signrawtransactionwithwallet` signs the `preferred_pq_algo` leaf that fee was sized for.
+
 `bumpfee` and `psbtbumpfee` count external P2MR witness sigops, so the replacement fee covers that sigop size.
 
 Shielded relay size includes transparent-input sigops. The fee follows that size. Block weight is unchanged.

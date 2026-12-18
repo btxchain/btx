@@ -130,6 +130,11 @@ public:
     //! Preferred PQ algorithm for selecting P2MR spend leaves (if multiple are available)
     std::optional<PQAlgorithm> m_preferred_pq_signing_algo{std::nullopt};
 
+    struct SelectedP2MRLeaf {
+        std::optional<uint32_t> index;
+        std::vector<unsigned char> script;
+    };
+
     CCoinControl();
 
     /**
@@ -185,6 +190,10 @@ public:
     std::optional<uint32_t> GetSequence(const COutPoint& outpoint) const;
     /** Retrieves the scriptSig and scriptWitness for an input. */
     std::pair<std::optional<CScript>, std::optional<CScriptWitness>> GetScripts(const COutPoint& outpoint) const;
+    /** Record an explicitly selected P2MR leaf for an input. Returns false if already set for this outpoint. */
+    bool SetP2MRLeaf(const COutPoint& outpoint, std::optional<uint32_t> index, std::vector<unsigned char> script);
+    /** Return the explicitly selected P2MR leaf for an input, if any. */
+    std::optional<SelectedP2MRLeaf> GetP2MRLeaf(const COutPoint& outpoint) const;
 
     bool HasSelectedOrder() const
     {
@@ -204,6 +213,7 @@ private:
     //! Selected inputs (inputs that will be used, regardless of whether they're optimal or not)
     std::map<COutPoint, PreselectedInput> m_selected;
     unsigned int m_selection_pos{0};
+    std::map<COutPoint, SelectedP2MRLeaf> m_p2mr_leaves;
 };
 } // namespace wallet
 

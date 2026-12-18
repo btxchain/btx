@@ -98,6 +98,17 @@ std::pair<std::optional<CScript>, std::optional<CScriptWitness>> CCoinControl::G
     return it != m_selected.end() ? m_selected.at(outpoint).GetScripts() : std::make_pair(std::nullopt, std::nullopt);
 }
 
+bool CCoinControl::SetP2MRLeaf(const COutPoint& outpoint, std::optional<uint32_t> index, std::vector<unsigned char> script)
+{
+    return m_p2mr_leaves.emplace(outpoint, SelectedP2MRLeaf{index, std::move(script)}).second;
+}
+
+std::optional<CCoinControl::SelectedP2MRLeaf> CCoinControl::GetP2MRLeaf(const COutPoint& outpoint) const
+{
+    const auto it = m_p2mr_leaves.find(outpoint);
+    return it != m_p2mr_leaves.end() ? std::optional<SelectedP2MRLeaf>{it->second} : std::nullopt;
+}
+
 void PreselectedInput::SetTxOut(const CTxOut& txout)
 {
     m_txout = txout;

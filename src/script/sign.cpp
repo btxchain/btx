@@ -1081,6 +1081,51 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
     return maximum;
 }
 
+static int64_t FinalizeP2MRWeightAndSigOps(
+    const CScript& script_pubkey,
+    P2MRWitness witness,
+    const std::vector<unsigned char>& script,
+    const std::vector<unsigned char>& control,
+    int64_t* sigop_cost)
+{
+    witness.push_back(script);
+    witness.push_back(control);
+    if (sigop_cost) {
+        // Count the leaf the way validation does. A PQ checksig costs far more
+        // sigops than its witness weight, so the sigop term can set the vsize.
+        CScriptWitness script_witness;
+        script_witness.stack = witness;
+        *sigop_cost = static_cast<int64_t>(CountWitnessSigOps(
+            CScript{}, script_pubkey, &script_witness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS));
+    }
+    return P2MRWitnessInputWeight(std::move(witness));
+}
+
+static bool HasExplicitLeafSigningKeys(const P2MRLeafInfo& info, const SigningProvider& provider)
+{
+    switch (info.type) {
+    case P2MRLeafType::CTV_ONLY:
+        return true;
+    case P2MRLeafType::HTLC_SHA256:
+        return IsUsableP2MRKey(provider, info.htlc_pubkey, info.htlc_algo);
+    case P2MRLeafType::CTV_CHECKSIG:
+        return IsUsableP2MRKey(provider, info.pubkey, info.algo);
+    case P2MRLeafType::CSFS_VERIFY_CHECKSIG:
+        return IsUsableP2MRKey(provider, info.pubkey, info.algo) &&
+               IsUsableP2MRKey(provider, info.csfs_pubkey, info.csfs_algo);
+    case P2MRLeafType::CTV_MULTISIG: {
+        if (info.multisig_pubkeys.size() > MAX_PQ_PUBKEYS_PER_MULTISIG) return false;
+        size_t available{0};
+        for (const auto& [algo, pubkey] : info.multisig_pubkeys) {
+            if (IsUsableP2MRKey(provider, pubkey, algo)) ++available;
+        }
+        return available >= info.multisig_threshold;
+    }
+    default:
+        return false;
+    }
+}
+
 std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     const CScript& script_pubkey,
     const SigningProvider& provider,
@@ -1105,15 +1150,8 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
         int priority{0};
         auto witness{SelectedP2MRLeafWitness(info, provider, preferred, priority)};
         if (!witness) continue;
-        witness->push_back(script);
-        witness->push_back(*control);
-        // Count the leaf the way validation does. A PQ checksig costs far more
-        // sigops than its witness weight, so the sigop term can set the vsize.
-        CScriptWitness script_witness;
-        script_witness.stack = *witness;
-        const int64_t sigops{static_cast<int64_t>(CountWitnessSigOps(
-            CScript{}, script_pubkey, &script_witness, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS))};
-        const int64_t weight{P2MRWitnessInputWeight(std::move(*witness))};
+        int64_t sigops{0};
+        const int64_t weight{FinalizeP2MRWeightAndSigOps(script_pubkey, std::move(*witness), script, *control, &sigops)};
 
         // SignP2MR immediately accepts a fully preferred checksig/multisig leaf
         // in provider map order; otherwise it retains the lowest priority.
@@ -1131,6 +1169,48 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     if (!have_best) return std::nullopt;
     if (sigop_cost) *sigop_cost = best_sigops;
     return best_weight;
+}
+
+std::optional<int64_t> CalculateSpecificP2MRLeafInputWeight(
+    const CScript& script_pubkey,
+    const SigningProvider& provider,
+    std::optional<uint32_t> leaf_index,
+    Span<const unsigned char> leaf_script,
+    std::optional<PQAlgorithm> preferred_algo,
+    bool allow_watch_only,
+    int64_t* sigop_cost)
+{
+    if (leaf_index.has_value() == !leaf_script.empty()) return std::nullopt;
+
+    std::vector<unsigned char> program;
+    P2MRSpendData spenddata;
+    if (!GetP2MRMetadata(script_pubkey, provider, program, spenddata)) return std::nullopt;
+    if (!ValidateP2MRSpendData(program, spenddata)) return std::nullopt;
+
+    std::vector<unsigned char> target_script;
+    if (leaf_index.has_value()) {
+        if (spenddata.ordered_leaf_scripts.empty() || *leaf_index >= spenddata.ordered_leaf_scripts.size()) {
+            return std::nullopt;
+        }
+        target_script = spenddata.ordered_leaf_scripts[*leaf_index];
+    } else {
+        target_script.assign(leaf_script.begin(), leaf_script.end());
+    }
+
+    const auto selected = spenddata.scripts.find(target_script);
+    if (selected == spenddata.scripts.end() || selected->second.empty()) return std::nullopt;
+
+    P2MRLeafInfo info;
+    if (!ExtractP2MRLeafInfo(target_script, info)) return std::nullopt;
+
+    int priority{0};
+    auto witness{SelectedP2MRLeafWitness(info, provider, preferred_algo.value_or(PQAlgorithm::ML_DSA_44), priority)};
+    if (!witness && (allow_watch_only || HasExplicitLeafSigningKeys(info, provider))) {
+        witness = MaximumP2MRLeafWitness(info);
+    }
+    if (!witness) return std::nullopt;
+
+    return FinalizeP2MRWeightAndSigOps(script_pubkey, std::move(*witness), target_script, *selected->second.begin(), sigop_cost);
 }
 
 bool HasGenericP2MRSigningPath(
