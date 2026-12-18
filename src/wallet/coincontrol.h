@@ -32,6 +32,8 @@ private:
     std::optional<CTxOut> m_txout;
     //! The input weight for spending this input
     std::optional<int64_t> m_weight;
+    //! The sigop cost for spending this input
+    std::optional<int64_t> m_sigop_cost;
     //! The sequence number for this input
     std::optional<uint32_t> m_sequence;
     //! The scriptSig for this input
@@ -56,6 +58,11 @@ public:
     void SetInputWeight(int64_t weight);
     /** Retrieve the input weight for this input. */
     std::optional<int64_t> GetInputWeight() const;
+
+    /** Set the sigop cost for this input. */
+    void SetInputSigOps(int64_t sigop_cost);
+    /** Retrieve the sigop cost for this input. */
+    std::optional<int64_t> GetInputSigOps() const;
 
     /** Set the sequence for this input. */
     void SetSequence(uint32_t sequence);
@@ -166,6 +173,14 @@ public:
      * Returns the input weight.
      */
     std::optional<int64_t> GetInputWeight(const COutPoint& outpoint) const;
+    /**
+     * Set an input's sigop cost.
+     */
+    void SetInputSigOps(const COutPoint& outpoint, int64_t sigop_cost);
+    /**
+     * Returns the input sigop cost.
+     */
+    std::optional<int64_t> GetInputSigOps(const COutPoint& outpoint) const;
     /** Retrieve the sequence for an input */
     std::optional<uint32_t> GetSequence(const COutPoint& outpoint) const;
     /** Retrieves the scriptSig and scriptWitness for an input. */
