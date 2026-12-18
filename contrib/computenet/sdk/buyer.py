@@ -532,10 +532,11 @@ class Buyer:
         if len(results) != 1:
             raise NotObserved("result") if not results else TermsRejected("one result record is required")
         usages = self._matching("usage", lambda view: _fields(view, USAGE_FIELDS).get("lease_id") == lease_id)
+        for view in usages:
+            self._check_common(view, "usage", "provider")
+            if view.get("recipient") != self.terms["requester_identity"]:
+                raise TermsRejected("usage recipient is the requester")
         head = _usage_head(usages, self._operation_ids(), self._ready_fields(), self._quote_fields())
-        self._check_common(head, "usage", "provider")
-        if head.get("recipient") != self.terms["requester_identity"]:
-            raise TermsRejected("usage recipient is the requester")
         _require_live(head, self._now())
         result = results[0]
         output = self._checked_output(result)
@@ -1299,7 +1300,11 @@ def _require_unpaid(settlement: Mapping[str, Any], amount: str) -> None:
     if settlement.get("withdrawable") is not False or settlement.get("automatic_spend_atoms") != "0":
         raise TermsRejected("acceptance does not create a withdrawable balance")
     obligations = settlement.get("obligations")
-    if not isinstance(obligations, list) or len(obligations) != 1:
+    if not isinstance(obligations, list):
+        raise NotObserved("accepted obligation")
+    if amount == "0" and len(obligations) == 0:
+        return
+    if len(obligations) != 1:
         raise NotObserved("accepted obligation")
     obligation = obligations[0]
     if not isinstance(obligation, dict) or obligation.get("amount_atoms") != amount or obligation.get("status") not in (None, "ACCRUED_UNSETTLED"):
@@ -1311,6 +1316,9 @@ def _fields_of_request(record: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(request, dict) or not isinstance(request.get("fields"), dict):
         raise TermsRejected("original signing request is required")
     return dict(request["fields"])
+
+
+_UINT64_MAX = (1 << 64) - 1
 
 
 def _usage_head(records: list[dict[str, Any]], identifiers: Mapping[str, str], ready: Mapping[str, str], quote: Mapping[str, str]) -> dict[str, Any]:
@@ -1328,11 +1336,25 @@ def _usage_head(records: list[dict[str, Any]], identifiers: Mapping[str, str], r
     if sequences != list(range(1, sequences[-1] + 1)):
         raise TermsRejected("usage chain must be contiguous from the first receipt")
     previous_id = ZERO_ID
+    prev_active = 0
+    prev_charge = 0
+    prev_window_end = 0
     for sequence in sequences:
         view = ordered[sequence]
         fields = _fields(view, USAGE_FIELDS)
         if _hex_id(fields["prev_receipt_id"], "prev_receipt_id", allow_zero=True) != previous_id:
             raise TermsRejected("usage chain must link the previous receipt")
+        active = _decimal(fields["cumulative_active_ms"], "cumulative_active_ms", 0, 3_600_000)
+        charge = _decimal(fields["cumulative_charge_atoms"], "cumulative_charge_atoms")
+        window_start = _decimal(fields["window_start_ns"], "window_start_ns", 0, _UINT64_MAX)
+        window_end = _decimal(fields["window_end_ns"], "window_end_ns", 0, _UINT64_MAX)
+        if sequence > 1 and (active < prev_active or charge < prev_charge):
+            raise TermsRejected("usage cumulative counters must be monotonic")
+        if sequence > 1 and window_start < prev_window_end:
+            raise TermsRejected("usage windows must not overlap or move backward")
+        prev_active = active
+        prev_charge = charge
+        prev_window_end = window_end
         previous_id = str(view["record_id"])
     return ordered[sequences[-1]]
 
@@ -1354,7 +1376,7 @@ def _check_usage_binding(view: Mapping[str, Any], identifiers: Mapping[str, str]
     cap = _decimal(quote["max_atoms"], "max_atoms")
     if active > duration or charge > cap or charge != cumulative_atoms(price, active):
         raise TermsRejected("usage charge must be the exact cumulative price inside the quote")
-    if _decimal(fields["window_end_ns"], "window_end_ns") < _decimal(fields["window_start_ns"], "window_start_ns"):
+    if _decimal(fields["window_end_ns"], "window_end_ns", 0, _UINT64_MAX) < _decimal(fields["window_start_ns"], "window_start_ns", 0, _UINT64_MAX):
         raise TermsRejected("usage window must move forward")
     _hex_id(fields["evidence_digest"], "evidence_digest")
     return fields

@@ -637,6 +637,100 @@ class BuyerFlowTests(unittest.TestCase):
             module.main(["--help"])
         self.assertEqual(caught.exception.code, 0)
 
+    def test_usage_accepts_monotonic_timestamps_beyond_24_days_uptime(self):
+        # 30 days uptime in nanoseconds exceeds MAX_ATOMS (2.1e15 ns ~= 24.3 days)
+        self.world.node.usage_view["fields"]["window_start_ns"] = "2592000000000000"
+        self.world.node.usage_view["fields"]["window_end_ns"] = "2592001000000000"
+        summary = self._purchase_until_result()
+        self.assertEqual(summary["cumulative_active_ms"], "1000")
+
+    def test_usage_chain_rejects_rollback_overlap_and_foreign_intermediate_receipt(self):
+        u1_id = hid(0x91)
+        u1_hex = "91" * 16
+        cases = [
+            (
+                "foreign_intermediate_signer",
+                envelope("usage", "provider", hid(0x99), REQUESTER, u1_id, u1_hex, {
+                    "attempt_id": ATTEMPT, "cumulative_active_ms": "500", "cumulative_charge_atoms": "500",
+                    "evidence_digest": EVIDENCE, "job_id": JOB, "lease_id": LEASE, "meter_epoch": METER,
+                    "prev_receipt_id": ZERO_ID, "profile_id": PUBLIC_PROFILE, "quote_id": QUOTE_ID,
+                    "receipt_sequence": "1", "window_end_ns": "500", "window_start_ns": "0",
+                }),
+                {"receipt_sequence": "2", "prev_receipt_id": u1_id, "cumulative_active_ms": "1000",
+                 "cumulative_charge_atoms": "1000", "window_start_ns": "500", "window_end_ns": "1000"},
+            ),
+            (
+                "active_ms_rollback",
+                envelope("usage", "provider", PROVIDER, REQUESTER, u1_id, u1_hex, {
+                    "attempt_id": ATTEMPT, "cumulative_active_ms": "800", "cumulative_charge_atoms": "800",
+                    "evidence_digest": EVIDENCE, "job_id": JOB, "lease_id": LEASE, "meter_epoch": METER,
+                    "prev_receipt_id": ZERO_ID, "profile_id": PUBLIC_PROFILE, "quote_id": QUOTE_ID,
+                    "receipt_sequence": "1", "window_end_ns": "500", "window_start_ns": "0",
+                }),
+                {"receipt_sequence": "2", "prev_receipt_id": u1_id, "cumulative_active_ms": "400",
+                 "cumulative_charge_atoms": "400", "window_start_ns": "500", "window_end_ns": "1000"},
+            ),
+            (
+                "overlapping_window",
+                envelope("usage", "provider", PROVIDER, REQUESTER, u1_id, u1_hex, {
+                    "attempt_id": ATTEMPT, "cumulative_active_ms": "500", "cumulative_charge_atoms": "500",
+                    "evidence_digest": EVIDENCE, "job_id": JOB, "lease_id": LEASE, "meter_epoch": METER,
+                    "prev_receipt_id": ZERO_ID, "profile_id": PUBLIC_PROFILE, "quote_id": QUOTE_ID,
+                    "receipt_sequence": "1", "window_end_ns": "600", "window_start_ns": "0",
+                }),
+                {"receipt_sequence": "2", "prev_receipt_id": u1_id, "cumulative_active_ms": "1000",
+                 "cumulative_charge_atoms": "1000", "window_start_ns": "500", "window_end_ns": "1000"},
+            ),
+        ]
+        for label, u1_view, u2_updates in cases:
+            with self.subTest(case=label):
+                world = World("local")
+                self.addCleanup(world.close)
+                world.node.known[u1_hex] = u1_view
+                world.node.usage_view["fields"].update(u2_updates)
+                orig_list = world.node.list_receipts
+                def list_with_u1(req, _orig=orig_list, _u1=u1_view):
+                    res = _orig(req)
+                    res["records"].insert(0, copy.deepcopy(_u1))
+                    return res
+                world.node.list_receipts = list_with_u1
+                world.buyer.request_quote(world.terms)
+                world.buyer.reserve(MANDATE_HEX)
+                world.buyer.submit_job()
+                world.buyer.observe_ready()
+                world.buyer.sign_start()
+                with self.assertRaises(TermsRejected):
+                    world.buyer.read_result()
+
+    def test_zero_atom_local_acceptance_succeeds_without_obligation(self):
+        world = World("local")
+        self.addCleanup(world.close)
+        world.node.offer_view["fields"]["price_atoms_per_hour"] = "0"
+        world.node.quote_view["fields"]["price_atoms_per_hour"] = "0"
+        world.node.quote_view["fields"]["max_atoms"] = "0"
+        world.node.mandate_view["fields"]["max_atoms"] = "0"
+        world.node.usage_view["fields"]["cumulative_charge_atoms"] = "0"
+        world.terms = PurchaseTerms(
+            "local", GENESIS, PROVIDER, REQUESTER, OFFER, ARTIFACT, world.node.input_digest,
+            42, 64, 600, 1000, 0, None, True,
+        )
+        orig_settlement = world.node.settlement
+        def zero_settlement(req):
+            res = orig_settlement(req)
+            res["obligations"] = []
+            return res
+        world.node.settlement = zero_settlement
+        world.buyer.request_quote(world.terms)
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.buyer.observe_ready()
+        world.buyer.sign_start()
+        world.buyer.read_result()
+        accepted = world.buyer.accept(OUTPUT)
+        self.assertEqual(accepted["accepted_charge_atoms"], "0")
+        self.assertEqual(accepted["accepted_active_ms"], "1000")
+        self.assertFalse(accepted["payment_confirmed"])
+
     def _purchase_until_result(self):
         self.world.buyer.request_quote(self.world.terms)
         self.world.buyer.reserve(MANDATE_HEX)
