@@ -6826,7 +6826,7 @@ bool TryHydrateFromCloud(ModelCatalog& cat, CatalogEntry& e, UniValue& result, s
                 GlobalOriginStampede().NoteError("cloud-origin", ConnNowMs());
                 return false;
             }
-            origin_gets += hyd.Progress().origin_get_ops;
+            origin_gets += hyd.Progress().origin_get_ops + hyd.Progress().origin_range_ops;
         }
         }
         if (!hyd.IsAdvertisable()) {

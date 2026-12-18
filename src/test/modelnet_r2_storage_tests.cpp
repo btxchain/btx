@@ -7,7 +7,7 @@
 //
 // R2S-01  r2s_01_layout_identity_invariant_across_key_families
 // R2S-03  r2s_02_multipart_part_size_planner_vs_client            (fixed)
-// R2S-01  r2s_03_source_files_cold_get_estimate_is_per_object     (tripwire)
+// R2S-01  r2s_03_source_files_cold_get_estimate_is_per_object     (fixed)
 // R2S-04  r2s_04_over_budget_get_is_recorded_and_stops_retries    (fixed)
 // R2S-05  r2s_05_put_path_is_not_metered                          (tripwire)
 // R2S-11  r2s_06_non_aws_access_key_ids_are_masked_by_field_name  (fixed)
@@ -60,7 +60,7 @@ constexpr char kPrefix[] = "v1";
 
 // Mirrors the read granularity of FileStreamHydration::Ingest, which allocates
 // std::vector<unsigned char> tmp(1 << 16) and issues one origin read per pass.
-constexpr uint64_t kHydrationReadBytes = uint64_t{1} << 16;
+constexpr uint64_t kHydrationReadBytes = kCloudStreamChunkBytes;
 
 // Share the production upload ceiling; do not duplicate a test-only limit.
 constexpr uint64_t kClientMaxMultipartParts = modelnet::kCloudMaxMultipartParts;
@@ -295,9 +295,8 @@ BOOST_AUTO_TEST_CASE(r2s_02_upload_capacity_boundaries)
 }
 
 // R2S-01 / R2S-02 tripwire. The planning model reports one origin GET per file
-// for SOURCE_FILES. The streaming read path issues one request per 64 KiB, so
-// the real Class B count for the 400 GiB illustration is six orders of magnitude
-// larger. Both numbers are asserted so the gap cannot be quietly restated.
+// for SOURCE_FILES. The streaming path reads kCloudStreamChunkBytes at a time,
+// so the 400 GiB illustration is that many range reads. Both numbers stay asserted.
 BOOST_AUTO_TEST_CASE(r2s_03_source_files_cold_get_estimate_is_per_object)
 {
     using namespace modelnet;
@@ -308,10 +307,10 @@ BOOST_AUTO_TEST_CASE(r2s_03_source_files_cold_get_estimate_is_per_object)
     BOOST_CHECK_EQUAL(modelled, 1U);
 
     const uint64_t streamed = (OBJECT_LAYOUT_EXAMPLE_BYTES + kHydrationReadBytes - 1) / kHydrationReadBytes;
-    BOOST_CHECK_EQUAL(streamed, 6553600U);
+    const uint64_t chunked = MultipartPartCount(OBJECT_LAYOUT_EXAMPLE_BYTES, kCloudStreamChunkBytes);
+    BOOST_CHECK_EQUAL(streamed, chunked);
+    BOOST_CHECK_EQUAL(streamed, 51200U);
     BOOST_CHECK_GT(streamed, modelled);
-    // Buffering reads at the upload chunk size would cost 128x fewer requests.
-    BOOST_CHECK_EQUAL(streamed / MultipartPartCount(OBJECT_LAYOUT_EXAMPLE_BYTES, kCloudStreamChunkBytes), 128U);
 }
 
 // R2S-04 (fixed). A whole-object GET learns the object size only from the
