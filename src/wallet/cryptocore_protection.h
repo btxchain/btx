@@ -13,6 +13,10 @@ class WalletDatabase;
 bool WalletCryptoCoreEnabled();
 // True only when -walletcryptocoremanifest is set. A live public provider does not select method 2.
 bool WalletCryptoCoreManifestSelected();
+// True when approved_material (method 2 or a BTXAUTH2 payload) is presented and that manifest is omitted.
+// The public provider is not a substitute. Ordinary method 0 passes approved_material false.
+bool WalletApprovedMaterialMissingManifest(bool approved_material);
+void RefuseApprovedWalletWithoutManifest(bool approved_material);
 bool WalletLegacyMigrationAllowed();
 std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::string& service="wallet_protection");
 bool IsCryptoCoreSecret(std::span<const unsigned char> payload);

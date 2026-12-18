@@ -97,10 +97,12 @@ bool CCrypter::SetKeyFromPassphrase(const SecureString& key_data, const std::spa
     m_cryptocore_master = false;
 #ifdef BTX_WALLET_CRYPTOCORE
     // Method 0 stays BytesToKeySHA512AES even when the public provider is live.
-    // Method 2 uses the provider below. Any other method still needs the legacy
-    // migration latch while CryptoCore is enabled.
+    // Method 2 is Approved/BTXAUTH2 and needs -walletcryptocoremanifest. The
+    // public provider must not unlock it. Any other method still needs the
+    // legacy migration latch while CryptoCore is enabled.
     if (derivation_method != 0 && derivation_method != 2 && WalletCryptoCoreEnabled() && !WalletLegacyMigrationAllowed()) return false;
     if (derivation_method == 2) {
+        RefuseApprovedWalletWithoutManifest(true);
         try {
             auto provider = WalletCryptoCoreProvider();
             if (!provider || salt.size() != 32) return false;
@@ -151,7 +153,10 @@ bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned
     if (!fKeySet)
         return false;
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (m_cryptocore_master) return EncryptCryptoCoreSecret(vchKey, vchPlaintext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", vchCiphertext);
+    if (m_cryptocore_master) {
+        RefuseApprovedWalletWithoutManifest(true);
+        return EncryptCryptoCoreSecret(vchKey, vchPlaintext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", vchCiphertext);
+    }
 #endif
 
     // max ciphertext len for a n bytes of plaintext is
@@ -173,7 +178,10 @@ bool CCrypter::Decrypt(const std::span<const unsigned char> ciphertext, CKeyingM
     if (!fKeySet)
         return false;
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (m_cryptocore_master) return DecryptCryptoCoreSecret(vchKey, ciphertext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", plaintext);
+    if (m_cryptocore_master) {
+        RefuseApprovedWalletWithoutManifest(true);
+        return DecryptCryptoCoreSecret(vchKey, ciphertext, uint256{}, "wallet-master-key:PBKDF2-HMAC-SHA512-v2", plaintext);
+    }
 #endif
 
     // plaintext will always be equal to or lesser than length of ciphertext
@@ -191,6 +199,9 @@ bool CCrypter::Decrypt(const std::span<const unsigned char> ciphertext, CKeyingM
 bool EncryptSecret(const CKeyingMaterial& vMasterKey, const CKeyingMaterial &vchPlaintext, const uint256& nIV, std::vector<unsigned char> &vchCiphertext)
 {
 #ifdef BTX_WALLET_CRYPTOCORE
+    // Do not replace a BTXAUTH2 record with legacy ciphertext when the manifest is omitted.
+    // Method 0 passes an empty buffer and stays on the legacy writer below.
+    RefuseApprovedWalletWithoutManifest(IsCryptoCoreSecret(vchCiphertext));
     if (WalletCryptoCoreManifestSelected()) return EncryptCryptoCoreSecret(vMasterKey, vchPlaintext, nIV, "native-private-key", vchCiphertext);
 #endif
     CCrypter cKeyCrypter;
@@ -205,7 +216,10 @@ bool DecryptSecret(const CKeyingMaterial& master_key, const std::span<const unsi
 {
     plaintext.clear();
 #ifdef BTX_WALLET_CRYPTOCORE
-    if (IsCryptoCoreSecret(ciphertext)) return DecryptCryptoCoreSecret(master_key, ciphertext, iv, "native-private-key", plaintext);
+    if (IsCryptoCoreSecret(ciphertext)) {
+        RefuseApprovedWalletWithoutManifest(true);
+        return DecryptCryptoCoreSecret(master_key, ciphertext, iv, "native-private-key", plaintext);
+    }
     if (WalletCryptoCoreManifestSelected() && !WalletLegacyMigrationAllowed()) return false;
 #else
     if (ciphertext.size() >= 8 && std::memcmp(ciphertext.data(), "BTXAUTH2", 8) == 0) return false;
@@ -226,6 +240,7 @@ bool EncryptAuthenticatedSecret(const CKeyingMaterial& master_key,
                                 const std::string_view purpose)
 {
 #ifdef BTX_WALLET_CRYPTOCORE
+    RefuseApprovedWalletWithoutManifest(IsCryptoCoreSecret(ciphertext));
     if (WalletCryptoCoreManifestSelected()) return EncryptCryptoCoreSecret(master_key, plaintext, iv, purpose, ciphertext);
 #endif
     if (master_key.size() != WALLET_CRYPTO_KEY_SIZE) return false;
@@ -268,6 +283,7 @@ bool DecryptAuthenticatedSecret(const CKeyingMaterial& master_key,
     if (master_key.size() != WALLET_CRYPTO_KEY_SIZE) return false;
 #ifdef BTX_WALLET_CRYPTOCORE
     if (IsCryptoCoreSecret(ciphertext)) {
+        RefuseApprovedWalletWithoutManifest(true);
         CKeyingMaterial decoded;
         if (!DecryptCryptoCoreSecret(master_key, ciphertext, iv, purpose, decoded)) return false;
         plaintext.assign(decoded.begin(), decoded.end());

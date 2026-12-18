@@ -103,6 +103,7 @@ std::vector<Row> records(DatabaseBatch& batch){
 }
 void only_end(const DataStream& stream){must(stream.eof(),"noncanonical wallet migration record");}
 // Config's in-class default is Approved. The in-process provider is PublicTest and stays unqualified.
+// Approved/BTXAUTH2 callers refuse this default when -walletcryptocoremanifest is omitted.
 btx::cryptocore::Config public_wallet_provider_config(){
     auto config=btx::cryptocore::Config::public_test();
     must(config.mode==btx::cryptocore::Mode::PublicTest,"public wallet provider must stay unqualified");
@@ -119,6 +120,8 @@ void flush_directory(const fs::path& path,const char* why){
 #endif
 }
 bool WalletCryptoCoreManifestSelected(){return !gArgs.GetArg("-walletcryptocoremanifest","").empty();}
+bool WalletApprovedMaterialMissingManifest(bool approved_material){return approved_material&&!WalletCryptoCoreManifestSelected();}
+void RefuseApprovedWalletWithoutManifest(bool approved_material){if(WalletApprovedMaterialMissingManifest(approved_material))throw std::runtime_error("missing -walletcryptocoremanifest");}
 bool WalletCryptoCoreEnabled(){
     if(WalletCryptoCoreManifestSelected())return true;
     try{return static_cast<bool>(WalletCryptoCoreProvider());}catch(const std::exception&){return false;}
@@ -149,6 +152,7 @@ std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::s
 }
 bool IsCryptoCoreSecret(std::span<const unsigned char> payload){return payload.size()>=MAGIC.size()&&std::equal(MAGIC.begin(),MAGIC.end(),payload.begin());}
 bool EncryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const unsigned char> plaintext,const uint256& id,std::string_view purpose,std::vector<unsigned char>& ciphertext){
+    RefuseApprovedWalletWithoutManifest(true);
     try{auto p=WalletCryptoCoreProvider();if(!p||key.size()!=32)return false;auto aad=associated(id,purpose);auto box=p->seal(key,plaintext,aad);
         ciphertext.assign(MAGIC.begin(),MAGIC.end());ciphertext.insert(ciphertext.end(),box.nonce.begin(),box.nonce.end());
         ciphertext.insert(ciphertext.end(),box.tag.begin(),box.tag.end());ciphertext.insert(ciphertext.end(),box.ciphertext.begin(),box.ciphertext.end());return true;
@@ -156,6 +160,8 @@ bool EncryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const 
 }
 bool DecryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const unsigned char> ciphertext,const uint256& id,std::string_view purpose,CKeyingMaterial& plaintext){
     plaintext.clear();
+    // A BTXAUTH2 header is Approved material even when truncated. Do not open it with the public provider.
+    if(IsCryptoCoreSecret(ciphertext))RefuseApprovedWalletWithoutManifest(true);
     try{auto p=WalletCryptoCoreProvider();if(!p||key.size()!=32||!IsCryptoCoreSecret(ciphertext)||ciphertext.size()<36)return false;
         btx::cryptocore::AeadBox box;std::copy_n(ciphertext.begin()+8,12,box.nonce.begin());std::copy_n(ciphertext.begin()+20,16,box.tag.begin());
         box.ciphertext.assign(ciphertext.begin()+36,ciphertext.end());auto decoded=p->open(key,box,associated(id,purpose));
