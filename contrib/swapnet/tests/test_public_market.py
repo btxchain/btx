@@ -177,5 +177,24 @@ class MarketTest(unittest.TestCase):
         created=node_invites.create(self.identity,NETWORK,['93.184.216.34:29447'],NOW,ttl=60)
         with self.assertRaisesRegex(SwapError,'INVITE_EXPIRED'):node_invites.inspect(created['uri'],NETWORK,NOW+60,self.identity.verify)
         with self.assertRaises(SwapError):node_invites.inspect(created['uri']+'=',NETWORK,NOW,self.identity.verify)
+    def test_invitation_rejects_noncanonical_ipv4_literals(self):
+        for ep in [
+            '127.1:8332',
+            '0177.0.0.1:8332',
+            '0x7f.0.0.1:8332',
+            '0x7f.0x00.0x00.0x01:8332',
+            '169.254.43518:80',
+            '0.0:1',
+            '192.168.258:8333',
+            '10.1:8333',
+            '224.1:8333',
+            'node.123:8333',
+        ]:
+            for allow_private in (False, True):
+                with self.subTest(endpoint=ep, allow_private=allow_private):
+                    with self.assertRaisesRegex(SwapError, 'INVITE_ENDPOINT'):
+                        node_invites.endpoint(ep, allow_private=allow_private)
+        # Valid DNS hostnames with alphabetic TLDs remain accepted.
+        self.assertEqual(node_invites.endpoint('swap.example.org:29447')['kind'], 'dns')
 
 if __name__=='__main__':unittest.main()

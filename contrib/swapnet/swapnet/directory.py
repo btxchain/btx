@@ -8,6 +8,7 @@ and it does not spend.
 """
 import hashlib
 import ipaddress
+import socket
 from .assets import Asset
 from .canonical import atoms, digest, exact_fields, integer
 from .errors import require, SwapError
@@ -44,8 +45,14 @@ def _host_ok(host):
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            pass
+        else:
+            raise SwapError('DIRECTORY_CONTACT', 'Invalid contact host')
         labels = host.split('.')
-        require(len(labels) >= 2 and not all(label.isdigit() for label in labels),
+        require(len(labels) >= 2 and not labels[-1].isdigit() and not all(label.isdigit() for label in labels),
                 'DIRECTORY_CONTACT', 'Invalid contact host')
         require(all(label and len(label) <= 63 and label.replace('-', '').isalnum()
                     and not label.startswith('-') and not label.endswith('-') for label in labels),

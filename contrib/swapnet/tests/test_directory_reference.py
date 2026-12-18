@@ -224,5 +224,28 @@ class DirectoryPolicyTest(unittest.TestCase):
             wide.charge('g-extra', NOW)
         wide.charge('later', NOW + 60)
 
+    def test_directory_rejects_hex_and_numeric_tld_hosts(self):
+        for ep in [
+            '0x7f.0.0.1:8333',
+            '0x7f.0x00.0x00.0x01:8333',
+            '127.1:8333',
+            '0177.0.0.1:8333',
+            '169.254.43518:80',
+            'node.123:8333',
+        ]:
+            with self.subTest(endpoint=ep):
+                with self.assertRaises(SwapError):
+                    dial_endpoint(ep)
+        for url in [
+            'https://0x7f.0.0.1/contact',
+            'https://0x7f.0x00.0x00.0x01/contact',
+            'https://node.123/contact',
+        ]:
+            with self.subTest(url=url):
+                with self.assertRaises(SwapError):
+                    https_contact(url)
+        self.assertEqual(dial_endpoint('swap.example.org:29447'), 'swap.example.org:29447')
+        self.assertEqual(https_contact('https://swap.example.org/contact'), 'https://swap.example.org/contact')
+
 if __name__ == '__main__':
     unittest.main()
