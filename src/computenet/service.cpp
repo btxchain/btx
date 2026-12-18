@@ -410,7 +410,13 @@ ApplyResult Service::ImportPrivate(const Envelope& envelope) {
     std::lock_guard lock(m_mutex);
     Require(!m_stopping, ErrorCode::InvalidState, "service is stopping");
     Require(envelope.kind != Kind::ChannelHello, ErrorCode::WrongRole, "connection proofs are handled only by the challenged transport");
-    if (envelope.role == Role::Provider) return m_mailbox.Store(envelope, false, EpochMs());
+    if (envelope.role == Role::Provider) {
+        // Remote provider records answer this identity's own outbox. Without that
+        // anchor one enrolled peer could fill the shared mailbox record quota.
+        Require(m_mailbox.AnswersOutgoing(envelope), ErrorCode::WrongRecipient,
+                "incoming provider record does not answer a local outgoing record");
+        return m_mailbox.Store(envelope, false, EpochMs());
+    }
     Require(m_failure.empty(), ErrorCode::RecoveryRequired, "provider service is fenced");
     return ApplyLocked(envelope);
 }
