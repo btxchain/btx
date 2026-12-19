@@ -467,7 +467,13 @@ class Coordinator:
         self._require_effect(sid,s)
         _,_,incoming_name,incoming=self._own(s,agr);driver=self._driver(incoming.asset)
         if 'claim_template' not in s:
-            s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
+            # Rebuild after exposure may skip the refund-final check only when a
+            # claim transaction was already prepared. A first reveal still refuses
+            # once the refund path is final.
+            if driver.family=='btx' and s.get('secret_exposed') and s.get('claim_op'):
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'],allow_late_claim=True)
+            else:
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
             rev=self._save(sid,s,rev)
         secret=(self.vault.secret(sid,incoming.hashlock) if s['role']=='initiator' else
                 self.vault.secret(sid,incoming.hashlock))
@@ -616,19 +622,42 @@ class Coordinator:
             self.journal.broadcast(s['refund_op'],self._driver(own.asset))
             s['stage']='refund_broadcast';self._save(sid,s,rev)
         elif action in {'complete','refunded'}:
-            _,own,_,incoming=self._own(s,agr)
-            received=own if action=='refunded' else incoming
-            receiver=self._driver(received.asset)
-            if receiver.family=='evm':
-                localkey=s['keys']['refund' if action=='refunded' else 'claim']
-                if not receiver.ensure_withdrawal(sid,received,localkey,refund=action=='refunded'):
-                    s['stage']='withdrawing';self._save(sid,s,rev);return
+            _,own,in_name,incoming=self._own(s,agr)
+            in_report=ra if in_name=='a' else rb
+            incoming_evm_claimed=(self._driver(incoming.asset).family=='evm'
+                                  and in_report.observation.claimed
+                                  and in_report.observation.settled(in_report.clock.family,self.policy,self.now()))
+            withdrawals=[]
+            if action=='refunded':
+                if self._driver(own.asset).family=='evm':
+                    withdrawals.append((own,s['keys']['refund'],True))
+                if incoming_evm_claimed:
+                    withdrawals.append((incoming,s['keys']['claim'],False))
+            else:
+                if self._driver(incoming.asset).family=='evm':
+                    withdrawals.append((incoming,s['keys']['claim'],False))
+            for leg,localkey,is_refund in withdrawals:
+                if not self._driver(leg.asset).ensure_withdrawal(sid,leg,localkey,refund=is_refund):
+                    s['stage']='withdrawing';s['withdrawing_refund']=is_refund;self._save(sid,s,rev);return
+            s.pop('withdrawing_refund',None)
             s['stage']=action;self._save(sid,s,rev);self.authority.terminal(s['grant_id'])
+        elif action=='wait_for_chain':
+            _,_,in_name,incoming=self._own(s,agr)
+            in_report=ra if in_name=='a' else rb
+            if (self._driver(incoming.asset).family=='evm'
+                    and in_report.observation.claimed
+                    and in_report.observation.settled(in_report.clock.family,self.policy,self.now())):
+                self._driver(incoming.asset).ensure_withdrawal(sid,incoming,s['keys']['claim'],refund=False)
         elif action=='freeze_and_reconcile':
             s['stage']='reconciling';self._save(sid,s,rev)
         elif action=='reconcile_existing_funding':
-            own_name,own,_,_=self._own(s,agr)
+            own_name,own,in_name,incoming=self._own(s,agr)
             report=ra if own_name=='a' else rb
+            in_report=ra if in_name=='a' else rb
+            if (self._driver(incoming.asset).family=='evm'
+                    and in_report.observation.claimed
+                    and in_report.observation.settled(in_report.clock.family,self.policy,self.now())):
+                self._driver(incoming.asset).ensure_withdrawal(sid,incoming,s['keys']['claim'],refund=False)
             if not report.observation.present and s.get('fund_op'):self.journal.broadcast(s['fund_op'],self._driver(own.asset))
             # Repeat a lost receipt after restart/reconnection; recipients deduplicate.
             if s['refs'].get(own_name) and self.now()-s.get('last_receipt',0)>=30:
@@ -828,7 +857,9 @@ class Coordinator:
         own_name,own,in_name,incoming=self._own(s,agr)
         action=s['last_action'] if s['stage']=='withdrawing' else s['stage']
         require(action in {'complete','refunded'},'WITHDRAW_SCOPE','No settled local payout')
-        refund=action=='refunded'
+        refund=s['withdrawing_refund'] if 'withdrawing_refund' in s else (action=='refunded')
+        if refund and self._driver(own.asset).family!='evm' and self._driver(incoming.asset).family=='evm':
+            refund=False
         name,leg,role=(own_name,own,'refund') if refund else (in_name,incoming,'claim')
         driver=self._driver(leg.asset)
         require(driver.family=='evm','WITHDRAW_SCOPE','Only native ETH withdrawals can be retried')

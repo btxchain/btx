@@ -127,7 +127,7 @@ bool SwapNetAllowlistAdmits(const std::string& identity_hex) {
 }
 const std::set<std::string> NATIVE_METHODS={
  "getblockchaininfo","getblockhash","getblockcount","getbestblockhash","getblockheader","getblock",
- "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress",
+ "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress","listsinceblock",
  "decodescript","decodepsbt","decoderawtransaction","createpsbt","finalizepsbt","sendrawtransaction","testmempoolaccept",
  "listwallets","getwalletinfo","getnewaddress","getaddressinfo","listunspent","listlockunspent","lockunspent","gettransaction","listtransactions",
  "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_swapnet_note_candidate","_swapnet_peer_group","_shared_p2p"};

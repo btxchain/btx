@@ -3526,7 +3526,8 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
     for (ScriptPubKeyMan* spk_man : spk_mans) {
         int n_signed_this_spkm = 0;
         LOCK(cs_wallet);
-        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, preferred_pq_signing_algo)};
+        const std::optional<PQAlgorithm> leaf_algo{sign ? PQSigningAlgoForNextBlock(preferred_pq_signing_algo) : preferred_pq_signing_algo};
+        const auto error{spk_man->FillPSBT(psbtx, txdata, sighash_type, sign, bip32derivs, &n_signed_this_spkm, finalize, slhdsa_fips205, error_detail, htlc_presign, leaf_algo)};
         if (error) {
             return error;
         }
@@ -5621,10 +5622,17 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
                 return false;
             }
         }
+        std::vector<DescriptorScriptPubKeyMan*> unlocked_pq;
         for (const auto& spk_man_pair : m_spk_managers) {
             auto* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man_pair.second.get());
-            if (desc_spkm != nullptr && !desc_spkm->UnlockPQSeeds(vMasterKeyIn)) {
-                return false;
+            if (desc_spkm != nullptr) {
+                if (!desc_spkm->UnlockPQSeeds(vMasterKeyIn)) {
+                    if (vMasterKey.empty()) {
+                        for (auto* prior : unlocked_pq) prior->LockPQSeeds();
+                    }
+                    return false;
+                }
+                unlocked_pq.push_back(desc_spkm);
             }
         }
         vMasterKey = vMasterKeyIn;

@@ -138,7 +138,7 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        for name in ("funder", "alice", "carol", "bob", "dave", "erin"):
+        for name in ("funder", "alice", "carol", "bob", "dave", "erin", "frank", "grace"):
             node.createwallet(wallet_name=name)
         funder = node.get_wallet_rpc("funder")
         alice = node.get_wallet_rpc("alice")
@@ -147,6 +147,8 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
         # One coin each, for a send that is still unconfirmed when the window opens.
         dave = node.get_wallet_rpc("dave")
         erin = node.get_wallet_rpc("erin")
+        frank = node.get_wallet_rpc("frank")
+        grace = node.get_wallet_rpc("grace")
 
         # Blocks after setup go to an address no wallet owns.
         burn_desc = f"mr({os.urandom(1312).hex()},pk_slh({os.urandom(32).hex()}))"
@@ -169,7 +171,7 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
         outputs = [{alice.getnewaddress(): 1} for _ in range(4)]
         outputs += [{carol.getnewaddress(): 1} for _ in range(2)]
         outputs += [{ml_multi.getnewaddress(): 1} for _ in range(2)]
-        outputs += [{dave.getnewaddress(): 1}, {erin.getnewaddress(): 1}]
+        outputs += [{dave.getnewaddress(): 1}, {erin.getnewaddress(): 1}, {frank.getnewaddress(): 1}, {grace.getnewaddress(): 1}]
         funder.send(outputs=outputs, options={"fee_rate": 5})
         self.mine()
 
@@ -279,8 +281,28 @@ class WalletMLDSADisableWindowTest(BitcoinTestFramework):
         assert_equal(multi["complete"], True)
         self.assert_refused(multi["hex"])
 
+        self.log.info("A default send signs the SLH-DSA leaf and pays its fee rate")
+        send_txid = alice.send(outputs=[{bob.getnewaddress(): Decimal("0.1")}], options={"fee_rate": FEE_RATE})["txid"]
+        self.assert_in_mempool(alice, send_txid, "default send inside the window")
+        assert_equal(set(self.leaf_algos(alice.gettransaction(send_txid)["hex"])), {"slh_dsa_128s"})
+        self.check_rate(send_txid, FEE_RATE)
+
+        self.log.info("A default sendall signs the SLH-DSA leaf and pays its fee rate")
+        sendall_txid = frank.sendall(recipients=[bob.getnewaddress()], options={"fee_rate": FEE_RATE})["txid"]
+        self.assert_in_mempool(frank, sendall_txid, "default sendall inside the window")
+        assert_equal(self.leaf_algos(frank.gettransaction(sendall_txid)["hex"]), ["slh_dsa_128s"])
+        self.check_rate(sendall_txid, FEE_RATE)
+
+        self.log.info("walletprocesspsbt signs the SLH-DSA leaf of a createpsbt transaction")
+        coin = grace.listunspent()[0]
+        psbt = grace.createpsbt([{"txid": coin["txid"], "vout": coin["vout"]}], [{bob.getnewaddress(): coin["amount"] - Decimal("0.002")}])
+        processed = grace.walletprocesspsbt(psbt)
+        assert_equal(processed["complete"], True)
+        assert_equal(self.leaf_algos(processed["hex"]), ["slh_dsa_128s"])
+        self.assert_allowed(processed["hex"])
+
         self.mine()
-        for wallet, spend in ((alice, bumped), (alice, raw_txid), (carol, sweep), (dave, bumped_stale), (erin, resent)):
+        for wallet, spend in ((alice, bumped), (alice, send_txid), (alice, raw_txid), (carol, sweep), (dave, bumped_stale), (erin, resent), (frank, sendall_txid)):
             assert_equal(wallet.gettransaction(spend)["confirmations"], 1)
         # The replaced ML-DSA send no longer holds its input.
         assert_equal(dave.gettransaction(stale_bump)["confirmations"], -1)

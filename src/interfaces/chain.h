@@ -218,6 +218,10 @@ public:
     //! populates the values.
     virtual void findCoins(std::map<COutPoint, Coin>& coins) = 0;
 
+    //! Look up unspent output information in the confirmed chain UTXO set only
+    //! (ignoring unconfirmed mempool spends). Defaults to findCoins for mocks.
+    virtual void findConfirmedCoins(std::map<COutPoint, Coin>& coins) { findCoins(coins); }
+
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.
     virtual double guessVerificationProgress(const uint256& block_hash) = 0;

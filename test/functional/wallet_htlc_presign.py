@@ -349,11 +349,31 @@ class WalletHtlcPresignTest(BitcoinTestFramework):
         assert_equal(final["complete"], True)
         assert_equal(node.testmempoolaccept([final["hex"]])[0]["allowed"], True)
         claim_txid = node.sendrawtransaction(final["hex"])
+
+        self.log.info("RBF claim presign while original claim is unconfirmed requires allow_mempool_spent_funding")
+        bump_amount = value - Decimal(FEE_SAT * 2) / Decimal(100_000_000)
+        bump_psbt = node.createpsbt([{"txid": txid, "vout": vout, "sequence": 0xfffffffd}], [{dest: bump_amount}], 0, True)
+        assert_raises_rpc_error(None, "is not in the UTXO set",
+                                claimer.walletprocesspsbt, bump_psbt, {"htlc_presign": True, "p2mr_leaf": claim_leaf})
+        bump_presigned = claimer.walletprocesspsbt(
+            bump_psbt,
+            {"htlc_presign": True, "p2mr_leaf": claim_leaf, "allow_mempool_spent_funding": True, "min_confirmations": 1},
+        )
+        assert_equal(bump_presigned["complete"], False)
+        bump_final = node.finalizepsbt(bump_presigned["psbt"], True, [secret.hex()])
+        assert_equal(bump_final["complete"], True)
+        assert_equal(node.testmempoolaccept([bump_final["hex"]])[0]["allowed"], True)
+        claim_txid = node.sendrawtransaction(bump_final["hex"])
+
         mine_block(self, node, self.mine_addr)
         assert_equal(claimer.gettransaction(claim_txid)["confirmations"], 1)
-        witness = tx_from_hex(final["hex"]).wit.vtxinwit[0].scriptWitness.stack
+        # Once the claim is confirmed in a block, allow_mempool_spent_funding must still reject.
+        assert_raises_rpc_error(None, "is not in the UTXO set",
+                                claimer.walletprocesspsbt, bump_psbt,
+                                {"htlc_presign": True, "p2mr_leaf": claim_leaf, "allow_mempool_spent_funding": True})
+        witness = tx_from_hex(bump_final["hex"]).wit.vtxinwit[0].scriptWitness.stack
         assert secret in witness
-        assert_equal(claimer.getreceivedbyaddress(dest), amount)
+        assert_equal(claimer.getreceivedbyaddress(dest), bump_amount)
 
 
 if __name__ == "__main__":

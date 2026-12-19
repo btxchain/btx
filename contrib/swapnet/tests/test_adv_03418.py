@@ -111,7 +111,9 @@ def test_spend_lookup_reads_one_block_without_a_per_tx_rpc():
     assert driver._spending(REF, None, 100) is None
     assert driver._spending(REF, None, 100) is None
     assert blocks == [('bb' * 32, 2), ('bb' * 32, 2)]
-    assert heights == [100, 100, 100, 101]
+    # listsinceblock is anchored on the parent of the funding block, so each
+    # lookup asks for height 99 before the walk itself reads 100 and then 101.
+    assert heights == [99, 100, 99, 101]
     assert 100 + 63 not in heights
 
 
