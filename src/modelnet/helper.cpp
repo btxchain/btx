@@ -602,10 +602,10 @@ bool MaybeRunInferCmd(const fs::path& checkout, UniValue& result, std::string& e
 }
 
 bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::string& prompt,
-                        int max_new_tokens, UniValue& out, std::string& err)
+                        int max_new_tokens, bool use_configured_timeout, UniValue& out, std::string& err)
 {
 #ifdef _WIN32
-    (void)exe; (void)dir; (void)prompt; (void)max_new_tokens; (void)out;
+    (void)exe; (void)dir; (void)prompt; (void)max_new_tokens; (void)use_configured_timeout; (void)out;
     err = "generate adapter process is not supported on this platform";
     return false;
 #else
@@ -613,6 +613,17 @@ bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::str
         err = "BTX_MODEL_GENERATE is not a regular file";
         return false;
     }
+    constexpr unsigned int kMaxTimeoutSeconds = 600;
+    unsigned int timeout_seconds = kMaxTimeoutSeconds;
+    if (const char* setting = std::getenv("BTX_GENERATE_TIMEOUT_S"); use_configured_timeout && setting) {
+        const auto seconds = ToIntegral<unsigned int>(setting);
+        if (!seconds || *seconds == 0) {
+            err = "BTX_GENERATE_TIMEOUT_S must be a positive integer";
+            return false;
+        }
+        timeout_seconds = std::min(*seconds, kMaxTimeoutSeconds);
+    }
+    const int timeout_ms = static_cast<int>(timeout_seconds * 1000);
     int inpipe[2] = {-1, -1};
     int outpipe[2] = {-1, -1};
     if (pipe(inpipe) != 0) {
@@ -669,16 +680,14 @@ bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::str
     close(outpipe[1]);
     outpipe[1] = -1;
 
-    // Same bound as the documented BTX_GENERATE_TIMEOUT_S default. The 1 MiB
-    // stdout cap still stops a child that streams without a newline.
-    constexpr int kTimeoutMs = 600 * 1000;
+    // The 1 MiB stdout cap still stops an adapter that streams without a newline.
     constexpr size_t kStdoutCap = 1024 * 1024;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     auto remaining_ms = [&]() -> int {
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) return 0;
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        if (ms > kTimeoutMs) ms = kTimeoutMs;
+        if (ms > timeout_ms) ms = timeout_ms;
         return static_cast<int>(ms);
     };
     auto set_nonblock = [](int fd) {
@@ -10928,7 +10937,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         UniValue gen;
         const std::string adapter = PickGenerateAdapter(art, host);
         if (!adapter.empty()) {
-            if (!RunGenerateAdapter(fs::PathFromString(adapter), checkout, prompt, max_new, gen, err)) {
+            if (!RunGenerateAdapter(fs::PathFromString(adapter), checkout, prompt, max_new,
+                                    art.format == GenerateFormat::SafeTensors, gen, err)) {
                 err_code = "NOT_RUN";
                 return false;
             }

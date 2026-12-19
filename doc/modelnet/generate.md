@@ -58,7 +58,7 @@ adapter runs (never production `btxd`).
 | `BTX_EXL3_CLI` | EXL3 only. Helper `exec`s the executable with `--dir <checkout> --max-new-tokens N` and writes the prompt JSON on stdin. No shell and no `trust_remote_code`. |
 | `BTX_MODEL_CUDA_LOADER` | Optional resident smoke on `loadmodel`. Not used as a generate backend. |
 | `BTX_LLAMA_NGL` | Optional offload layers for `generate_local.py` GGUF path (default `99`). |
-| `BTX_GENERATE_TIMEOUT_S` | Optional adapter timeout for `generate_local.py` (default `600`). |
+| `BTX_GENERATE_TIMEOUT_S` | Optional timeout in seconds (default `600`). For SafeTensors, set a positive integer in the helper's environment. The helper caps it at 600 seconds. For GGUF, `generate_local.py` uses the setting for its llama.cpp subprocess. |
 
 Do not pip into `/tmp` (tmpfs). Do not enable `trust_remote_code`. Missing
 torch/transformers/llama-cli must return `ok=false` / `NOT_RUN`, not a fake

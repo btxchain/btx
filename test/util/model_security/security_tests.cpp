@@ -261,7 +261,30 @@ int main(int argc,char** argv) {
     h.Test("revoked-evaluator-negative-result-does-not-block-admission",[&]{Fixture f({},false,true,true);auto ch=f.Challenge(f.composition,"adversarial");f.Import(f.Evaluation(ch,f.carol,"host-c","FAIL"));
         Reject([&]{AdmitCapsule(f.db,f.policy,f.capsule,NowMs());},"SEC_NEGATIVE_EVIDENCE");f.Revoke(KeyId(f.carol.public_key));(void)AdmitCapsule(f.db,Policy::Load(f.db,NowMs()),f.capsule,NowMs());
         Fixture g({},false,true,true);auto cosigned=g.Evaluation(g.Challenge(g.composition,"adversarial"),g.carol,"host-c","FAIL");AddSignature(cosigned,g.bob);g.Import(cosigned);g.Revoke(KeyId(g.carol.public_key));
-        Reject([&]{AdmitCapsule(g.db,Policy::Load(g.db,NowMs()),g.capsule,NowMs());},"SEC_NEGATIVE_EVIDENCE");});
+        Reject([&]{AdmitCapsule(g.db,Policy::Load(g.db,NowMs()),g.capsule,NowMs());},"SEC_NEGATIVE_EVIDENCE");
+        // An unenrolled throwaway co-signer attached to a FAIL report must not keep
+        // blocking once the compromised evaluator key is revoked.
+        Fixture u({},false,true,true);auto stray=GenerateKey();auto poisoned=u.Evaluation(u.Challenge(u.composition,"adversarial"),u.carol,"host-c","FAIL");AddSignature(poisoned,stray);u.Import(poisoned);u.Revoke(KeyId(u.carol.public_key));
+        (void)AdmitCapsule(u.db,Policy::Load(u.db,NowMs()),u.capsule,NowMs());
+        // Revoking the FAIL evaluation record itself also clears negative evidence.
+        Fixture r({},false,true,true);auto fail_id=r.Import(r.Evaluation(r.Challenge(r.composition,"adversarial"),r.carol,"host-c","FAIL"));
+        Reject([&]{AdmitCapsule(r.db,r.policy,r.capsule,NowMs());},"SEC_NEGATIVE_EVIDENCE");r.Revoke(fail_id);
+        (void)AdmitCapsule(r.db,Policy::Load(r.db,NowMs()),r.capsule,NowMs());
+        // A historically enrolled evaluator removed in a newer policy epoch (without
+        // being revoked) must continue to block admission.
+        Fixture h2({},false,true,true);
+        auto comp2_body=h2.db.Get(h2.composition)["body"];comp2_body.pushKV("policy_epoch",2);
+        auto comp2_env=Signed("composition",comp2_body,h2.publisher);const auto comp2_id=RecordId(comp2_env);
+        h2.Import(h2.Evaluation(h2.Challenge(comp2_id,"adversarial"),h2.carol,"host-c","FAIL"));
+        auto pb=h2.policy_record["body"];Json kept(UniValue::VARR);const auto carol_hex=Hex(h2.carol.public_key);
+        for(const auto& item:pb["principals"].getValues())if(item["public_key"].get_str()!=carol_hex)kept.push_back(item);
+        const auto now=NowMs();pb.pushKV("epoch",2);pb.pushKV("issued_ms",now);pb.pushKV("expires_ms",now+3600000);pb.pushKV("principals",kept);
+        InstallPolicy(h2.db,Signed("policy",pb,h2.owner),now);
+        const auto p2=Policy::Load(h2.db,now);
+        ImportRecord(h2.db,p2,comp2_env,now);
+        auto cb=Common(h2.realm,2,now);cb.pushKV("composition",comp2_id);cb.pushKV("evaluations",Strings(h2.evaluations));cb.pushKV("profile","restricted-tools");
+        auto cap2_env=Signed("capsule",cb,h2.owner,&h2.second);ImportRecord(h2.db,p2,cap2_env,now);
+        Reject([&]{AdmitCapsule(h2.db,p2,RecordId(cap2_env),NowMs());},"SEC_NEGATIVE_EVIDENCE");});
     h.Test("dangling-execution-receipt-cannot-pass",[&]{Fixture f;auto e=f.db.Get(f.evaluations[0]);auto body=e["body"];body.pushKV("execution_receipt",Hash("absent receipt"));auto replacement=f.Import(Signed("evaluation",body,f.alice));auto refs=f.evaluations;refs[0]=replacement;auto cap=f.Capsule(f.composition,refs);Reject([&]{AdmitCapsule(f.db,f.policy,cap,f.now);},"SEC_OBJECT_ABSENT");});
     h.Test("modified-evaluation-signature-refused",[&]{Fixture f;auto e=f.db.Get(f.evaluations[0]);auto b=e["body"];b.pushKV("cases",999);e.pushKV("body",b);Reject([&]{f.Import(e);},"SEC_SIGNATURE");});
     h.Test("wrong-release-threshold-refused",[&]{Fixture f;auto e=f.db.Get(f.capsule);auto one=Envelope("capsule",e["body"]);AddSignature(one,f.owner);auto b=one["body"];b.pushKV("expires_ms",f.now+59000);one=Signed("capsule",b,f.owner);Reject([&]{f.Import(one);},"SEC_SIGNATURE_THRESHOLD");});
