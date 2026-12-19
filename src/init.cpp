@@ -3260,6 +3260,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                                                : fs::PathFromString(modeldir_arg_early);
         fs::create_directories(permit_dir);
         const fs::path permit = permit_dir / "governor-permit.json";
+        // Take the first sample now. Work that asks for a permit during the
+        // rest of startup, such as ComputeNet worker qualification, would
+        // otherwise see no sample and be denied.
+        gov.Observe(node::SampleHostSignals(), TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
         scheduler.scheduleEvery([permit] {
             auto& g = node::GlobalResourceGovernor();
             g.Observe(node::SampleHostSignals(),
