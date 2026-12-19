@@ -317,9 +317,13 @@ bool InstallGpuSeccomp() noexcept {
     const long blocked[] = {
         SYS_execve, SYS_execveat, SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept, SYS_accept4,
         SYS_sendto, SYS_recvfrom, SYS_sendmsg, SYS_recvmsg, SYS_shutdown, SYS_socketpair, SYS_getsockopt, SYS_setsockopt,
-        SYS_mknod, SYS_mknodat, SYS_mount, SYS_umount2, SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
+        SYS_mknodat, SYS_mount, SYS_umount2, SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
         SYS_unshare, SYS_setns, SYS_kill, SYS_tkill, SYS_bpf, SYS_perf_event_open, SYS_init_module, SYS_delete_module,
         SYS_kexec_load, SYS_open_by_handle_at, SYS_memfd_create, SYS_io_uring_setup, SYS_io_uring_enter
+#ifdef SYS_mknod
+        // aarch64 has mknodat only.
+        , SYS_mknod
+#endif
 #ifdef SYS_sendmmsg
         , SYS_sendmmsg
 #endif
