@@ -204,7 +204,14 @@ struct ShieldedViewGrantDecryption
     bool metadata_authenticated{false};
 };
 
-/** Shielded wallet state manager layered over CWallet. */
+/** Shielded wallet state manager layered over CWallet.
+ *
+ *  Lock order is CWallet::cs_wallet before cs_shielded. Callers that already
+ *  hold cs_shielded must not take cs_wallet. Methods that read wallet
+ *  transactions, keys, or the encryption state require cs_wallet already held.
+ *  Mempool nullifier reservations are recorded from the wallet mempool
+ *  callbacks, which take cs_wallet first, and are then read under cs_shielded.
+ */
 class CShieldedWallet
 {
 public:
@@ -491,7 +498,8 @@ public:
     /** Lookup local note record by shielded tree commitment. */
     [[nodiscard]] std::optional<ShieldedCoin> GetCoinByCommitment(const uint256& commitment) const
         EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
-    /** Resolve the exact note set spent by an in-mempool shielded wallet transaction. */
+    /** Resolve the exact note set spent by an in-mempool shielded wallet transaction.
+     *  Reads mapWallet, so cs_wallet must already be held (cs_wallet before cs_shielded). */
     [[nodiscard]] std::optional<std::vector<ShieldedCoin>> GetConflictSpendSelection(
         const uint256& txid,
         std::string* error = nullptr) const
@@ -610,6 +618,10 @@ private:
      *  for that transaction.  Used by TransactionRemovedFromMempool to erase
      *  the correct output-derived nullifiers (not input spend nullifiers). */
     std::map<uint256, std::set<Nullifier>> m_mempool_note_index GUARDED_BY(cs_shielded);
+    /** txid -> nullifiers reserved by that in-mempool shielded wallet transaction.
+     *  Filled from TransactionAddedToMempool while the wallet already holds
+     *  cs_wallet then cs_shielded, so reservation checks do not take cs_wallet. */
+    std::map<uint256, std::set<Nullifier>> m_mempool_spend_index GUARDED_BY(cs_shielded);
     /** Bounded view cache: evict oldest entries when exceeding TX_VIEW_CACHE_MAX. */
     static constexpr size_t TX_VIEW_CACHE_MAX{10000};
     std::map<uint256, ShieldedTxView> m_tx_view_cache GUARDED_BY(cs_shielded);
@@ -643,6 +655,8 @@ private:
      *  state version 5. */
     bool m_empty_gap_search_done GUARDED_BY(cs_shielded){false};
 
+    /** Reads the parent wallet seed. Caller must already hold cs_wallet
+     *  (cs_wallet before cs_shielded). Does not take cs_wallet. */
     [[nodiscard]] std::vector<unsigned char> GetMasterSeed() const;
     [[nodiscard]] int GetChainTipHeight() const;
     [[nodiscard]] const ShieldedKeySet* FindLoadedSpendingKeysetForRecipient(
@@ -726,6 +740,9 @@ private:
                                                         CAmount fee,
                                                         bool prefer_minimal_inputs = false) const
         EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
+    /** True if another in-mempool wallet transaction still spends @p nf.
+     *  Reads the reservation index recorded under cs_shielded. Does not take
+     *  cs_wallet. */
     [[nodiscard]] bool NullifierReservedByAnotherMempoolTx(const Nullifier& nf,
                                                            const uint256& excluding_txid = uint256()) const
         EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);

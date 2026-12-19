@@ -2170,6 +2170,9 @@ void CWallet::transactionAddedToMempool(const CTransactionRef& tx) {
     SyncTransaction(tx, TxStateInMempool{});
 
     if (m_shielded_wallet && tx->HasShieldedBundle()) {
+        // cs_wallet before cs_shielded. Shielded mempool tracking records
+        // spend reservations here so later selection does not take cs_wallet
+        // while cs_shielded is already held.
         LOCK(m_shielded_wallet->cs_shielded);
         m_shielded_wallet->TransactionAddedToMempool(*tx);
     }
@@ -2201,6 +2204,7 @@ void CWallet::transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRe
         RefreshMempoolStatus(it->second, chain());
     }
     // Clean up shielded wallet mempool tracking for evicted transactions.
+    // cs_wallet before cs_shielded.
     if (m_shielded_wallet && tx->HasShieldedBundle()) {
         LOCK(m_shielded_wallet->cs_shielded);
         m_shielded_wallet->TransactionRemovedFromMempool(*tx);
@@ -2362,6 +2366,7 @@ bool CWallet::RehydrateShieldedStateAfterUnlock()
     // decrypts the full persisted state and catches up with the chain.
     bool rehydrated{false};
     if (m_shielded_wallet) {
+        // cs_wallet is already held; take cs_shielded second.
         LOCK(m_shielded_wallet->cs_shielded);
         rehydrated = m_shielded_wallet->MaybeRehydrateSpendingKeys();
     }
