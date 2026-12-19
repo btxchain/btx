@@ -114,6 +114,7 @@ BASE_SCRIPTS = [
     "feature_swapnet_market.py --descriptors",
     "rpc_swapnet_principal.py --descriptors",
     "p2p_swapnet_frames.py",
+    "p2p_swapnet_connection_types.py",
     "wallet_swapnet_relock.py --descriptors",
     # Scripts that are run by default.
     # Longest test should go first, to favor running tests in parallel
@@ -135,6 +136,7 @@ BASE_SCRIPTS = [
     'mempool_persist.py --descriptors',
     # vv Tests less than 60s vv
     'rpc_psbt.py --descriptors',
+    'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
     # BTX disables creation of new legacy wallets. Generic current-wallet tests
     # therefore run only against the supported descriptor/P2MR wallet; the
     # createwallet rejection contract is covered by
@@ -190,6 +192,7 @@ BASE_SCRIPTS = [
     'mempool_mldsa_relay_window.py --descriptors',
     'feature_pq_multisig.py --descriptors',
     'feature_whitelist_noban_guardrails.py',
+    'rpc_combinerawtransaction_p2mr.py --descriptors',
     'rpc_pq_wallet.py',
     'rpc_pq_signing.py --descriptors',
     'wallet_shielded_encrypted_persistence.py',
@@ -365,6 +368,7 @@ BASE_SCRIPTS = [
     'feature_proxy.py',
     'feature_torcontrol.py',
     'wallet_signrawtransactionwithwallet.py --descriptors',
+    'wallet_signraw_pq_preference.py --descriptors',
     'rpc_signrawtransactionwithkey.py',
     'rpc_rawtransaction.py --descriptors',
     'wallet_transactiontime_rescan.py --descriptors',
@@ -508,6 +512,7 @@ BASE_SCRIPTS = [
     'wallet_htlc_presign.py --descriptors',
     'wallet_htlc_review.py --descriptors',
     'feature_htlc_preimage32_activation.py --descriptors',
+    'feature_htlc_mixed_version.py --descriptors',
     'wallet_otc_offer.py --descriptors',
     'p2p_leak.py',
     'wallet_encryption.py --descriptors',
@@ -677,6 +682,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_custody_recovery.py --descriptors',
     'feature_p2mr_end_to_end.py',
     'p2mr_end_to_end.py',
+    'rpc_combinerawtransaction_p2mr.py --descriptors',
     'rpc_pq_wallet.py',
     'rpc_pq_signing.py --descriptors',
     'wallet_bcp1_plan_inputs.py --descriptors',
@@ -697,6 +703,7 @@ BTX_BASE_SCRIPTS = [
     'feature_shielded_prune_reorg.py',
     'wallet_shielded_anchor_window.py',
     'wallet_bcp1_prepare_package.py --descriptors',
+    'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
     'wallet_shielded_ring_size_policy.py',
     'wallet_bcp1_depositpool_rescan.py --descriptors',
     'wallet_bcp1_recovery.py --descriptors',
@@ -727,6 +734,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_shielded_exact_exit_search_limit.py',
     'wallet_c002_slh_mempool_boundary.py',
     'wallet_bcp1_slh_height.py --descriptors',
+    'wallet_mldsa_disable_window.py',
     'wallet_shielded_velocity_cap.py',
     'mining_shielded_exit_velocity_template.py',
     'wallet_shielded_rpc_surface.py',
@@ -747,6 +755,7 @@ BTX_BASE_SCRIPTS = [
     'wallet_sendall.py --descriptors',
     'wallet_bcp1_pool_slot_unique.py --descriptors',
     'wallet_pq_sigop_fee.py',
+    'wallet_pq_psbt_leaf_preference.py',
     'wallet_p2mr_locked_key_lookup.py --descriptors',
     'wallet_locked_funding.py --descriptors',
     'wallet_locked_funding_more.py --descriptors',
@@ -771,6 +780,7 @@ BTX_BASE_SCRIPTS = [
     'feature_matmul_drlt_activation.py',
     'feature_matmul_drlt_sealaspow.py',
     'feature_matmul_v47_epoch_a_activation.py',
+    'wallet_signraw_pq_preference.py --descriptors',
     'rpc_matmul_attestation_aliases.py',
     'rpc_matmul_attestation_blocklist.py',
     'feature_matmul_trusted_mirrors.py',

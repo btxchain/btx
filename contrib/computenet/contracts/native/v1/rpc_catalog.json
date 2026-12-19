@@ -1,0 +1,216 @@
+{
+  "protocol_version": 1,
+  "status": "IMPLEMENTED_NATIVE_RPC_REGISTRY",
+  "native_registration": "src/rpc/computenet.cpp",
+  "native_registration_sha256": "be98a7817222de24a153fdb7a5ed208f78ce8a1f0de381599a8ecda28cfdc894",
+  "native_implementation": "src/computenet/service.cpp",
+  "methods": [
+    {
+      "method": "getcomputenetstatus",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetstatus.request.schema.json",
+      "authority": "authenticated_local_rpc",
+      "result_kind": "status",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetcapabilities",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetcapabilities.request.schema.json",
+      "authority": "authenticated_local_rpc",
+      "result_kind": "capabilities",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetpolicy",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetpolicy.request.schema.json",
+      "authority": "configured_local_owner",
+      "result_kind": "policy",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "setcomputenetpolicy",
+      "params": "exactly one object request",
+      "request_schema": "rpc/setcomputenetpolicy.request.schema.json",
+      "authority": "configured_local_owner",
+      "result_kind": "policy",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "publishcomputenetoffer",
+      "params": "exactly one object request",
+      "request_schema": "rpc/publishcomputenetoffer.request.schema.json",
+      "authority": "configured_local_owner",
+      "result_kind": "signed_envelope",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "listcomputenetoffers",
+      "params": "exactly one object request",
+      "request_schema": "rpc/listcomputenetoffers.request.schema.json",
+      "authority": "authenticated_local_rpc",
+      "result_kind": "record_page",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetoffer",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetoffer.request.schema.json",
+      "authority": "authenticated_local_rpc",
+      "result_kind": "signed_envelope",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "quotecomputenetlease",
+      "params": "exactly one object request",
+      "request_schema": "rpc/quotecomputenetlease.request.schema.json",
+      "authority": "owner_or_configured_requester_provider_side",
+      "result_kind": "signed_envelope",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "reservecomputenetlease",
+      "params": "exactly one object request",
+      "request_schema": "rpc/reservecomputenetlease.request.schema.json",
+      "authority": "owner_or_configured_requester_and_verified_signatures",
+      "result_kind": "lease",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "startcomputenetjob",
+      "params": "exactly one object request",
+      "request_schema": "rpc/startcomputenetjob.request.schema.json",
+      "authority": "owner_or_configured_requester_and_verified_job_or_start",
+      "result_kind": "apply_result",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "cancelcomputenetjob",
+      "params": "exactly one object request",
+      "request_schema": "rpc/cancelcomputenetjob.request.schema.json",
+      "authority": "owner_or_configured_requester_and_verified_cancel",
+      "result_kind": "apply_result",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "importcomputenetrecord",
+      "params": "exactly one object request",
+      "request_schema": "rpc/importcomputenetrecord.request.schema.json",
+      "authority": "owner_or_configured_principal_and_verified_nonprovider_record",
+      "result_kind": "apply_result",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetlease",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetlease.request.schema.json",
+      "authority": "owner_or_configured_lease_requester",
+      "result_kind": "lease",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetjob",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetjob.request.schema.json",
+      "authority": "owner_or_configured_lease_requester",
+      "result_kind": "lease",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "listcomputenetreceipts",
+      "params": "exactly one object request",
+      "request_schema": "rpc/listcomputenetreceipts.request.schema.json",
+      "authority": "owner_or_configured_lease_requester",
+      "result_kind": "record_page",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "verifycomputenetreceipt",
+      "params": "exactly one object request",
+      "request_schema": "rpc/verifycomputenetreceipt.request.schema.json",
+      "authority": "authenticated_local_rpc",
+      "result_kind": "verified_envelope",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "getcomputenetsettlementstatus",
+      "params": "exactly one object request",
+      "request_schema": "rpc/getcomputenetsettlementstatus.request.schema.json",
+      "authority": "owner_or_configured_lease_requester",
+      "result_kind": "unsettled_obligations",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "sendcomputenetrecord",
+      "params": "exactly one object request",
+      "request_schema": "rpc/sendcomputenetrecord.request.schema.json",
+      "authority": "owner_or_configured_local_identity_and_local_signature",
+      "result_kind": "queued_delivery",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "listcomputenetmessages",
+      "params": "exactly one object request",
+      "request_schema": "rpc/listcomputenetmessages.request.schema.json",
+      "authority": "owner_or_configured_local_identity",
+      "result_kind": "evidence_only_record_page",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "pausecomputenetlease",
+      "params": "exactly one object request",
+      "request_schema": "rpc/pausecomputenetlease.request.schema.json",
+      "authority": "owner_or_matching_signed_sender",
+      "result_kind": "lease",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "resumecomputenetlease",
+      "params": "exactly one object request",
+      "request_schema": "rpc/resumecomputenetlease.request.schema.json",
+      "authority": "owner_or_matching_signed_sender",
+      "result_kind": "lease",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "checkpointcomputenetledger",
+      "params": "exactly one object request",
+      "request_schema": "rpc/checkpointcomputenetledger.request.schema.json",
+      "authority": "configured_local_owner",
+      "result_kind": "checkpoint",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    },
+    {
+      "method": "paycomputenetobligation",
+      "params": "exactly one object request",
+      "request_schema": "rpc/paycomputenetobligation.request.schema.json",
+      "authority": "configured_local_owner",
+      "result_kind": "payment_unqualified",
+      "automatic_retry": false,
+      "remote_wallet_delegation": false
+    }
+  ]
+}

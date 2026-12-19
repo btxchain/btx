@@ -61,6 +61,7 @@ service-profile, or release-publication workflow:
 - [BTX Download-and-Go Guide](btx-download-and-go.md)
 - [Linux Release Build Variants](linux-release-builds.md)
 - [Assumeutxo Usage](assumeutxo.md)
+- [0.34.19 notes](release-notes-0.34.19.md) — this unpublished source. Published archives remain v0.34.18. `automatic_spend_atoms` stays `"0"`.
 - [0.34.5 release notes — automatic convergence / self-heal](release-notes/release-notes-0.34.5.md)
 - [0.34.7 release notes — Native Model Network](release-notes/release-notes-0.34.7.md)
 - [0.34.8 release notes — first-run / HCP](release-notes/release-notes-0.34.8.md)
@@ -75,8 +76,8 @@ service-profile, or release-publication workflow:
 - [Mining Operator Helpers](../contrib/mining/README.md)
 - [Fast-Start Validating Node Helpers](../contrib/faststart/README.md)
 
-This tree is **0.34.18**. The last final shipping tag is **v0.34.16**.
-`v0.34.18` is a prerelease. `v0.34.17` is the previous prerelease.
+This tree is **0.34.19**. The shipped release is **v0.34.18**.
+`v0.34.17` was a prerelease. `btxd -version` prints `v0.34.19`.
 The process map is [modelnet/swarm/00_THIS_TREE.md](modelnet/swarm/00_THIS_TREE.md).
 Epoch A is live on mainnet at height 185000
 (Profile 1 ExactReplay authority, optional shadow proofs). EncDr stall recovery

@@ -232,8 +232,9 @@ private:
     /** Enforce schedule-valid MatMul nBits transitions and advance synthetic index state. */
     bool ValidateAndAdvanceMatMulDifficulty(const CBlockHeader& header, int64_t next_height, bool redownload_phase);
 
-    /** Append a synthetic index entry, keeping a bounded window for retarget simulation. */
-    void AdvanceSyntheticIndexWindow(
+    /** Append a synthetic index entry, keeping a bounded window for retarget simulation.
+     *  Returns false when the retained window is already at its cap. */
+    bool AdvanceSyntheticIndexWindow(
         const CBlockHeader& header,
         int64_t next_height,
         CBlockIndex*& last_index,

@@ -311,7 +311,8 @@ def mirror_stock(directory: Path, item: PushLine) -> bool:
         made = git_bytes(["init", "--bare", "-q", str(bare)])
         if made.returncode != 0:
             return False
-    fetched = git_bytes(["fetch", "--update-head-ok", git_dir, f"{item.src}:{item.dst}"], str(bare))
+    prefix = "+" if item.force else ""
+    fetched = git_bytes(["fetch", "--update-head-ok", git_dir, f"{prefix}{item.src}:{item.dst}"], str(bare))
     return fetched.returncode == 0
 
 
@@ -386,7 +387,10 @@ def list_refs(directory: Path) -> None:
         return
     shas = load_shas(directory)
     lines = []
-    head_ref = "refs/heads/main" if "refs/heads/main" in shas else ("refs/heads/master" if "refs/heads/master" in shas else "")
+    branches = [ref for ref in tips if ref.startswith("refs/heads/") and shas.get(ref)]
+    head_ref = next((ref for ref in ("refs/heads/main", "refs/heads/master") if ref in branches), None)
+    if head_ref is None and len(branches) == 1:
+        head_ref = branches[0]
     if head_ref:
         lines.append(f"@{head_ref} HEAD")
     for ref, (sequence, record_id) in sorted(tips.items()):
@@ -423,13 +427,14 @@ def set_option(line: str) -> None:
 
 
 class PushLine:
-    def __init__(self, dst: str | None, sequence: int, record_id: str, previous: str, src: str = "", git_sha: str = "") -> None:
+    def __init__(self, dst: str | None, sequence: int, record_id: str, previous: str, src: str = "", git_sha: str = "", force: bool = False) -> None:
         self.dst = dst
         self.sequence = sequence
         self.record_id = record_id
         self.previous = previous
         self.src = src
         self.git_sha = git_sha
+        self.force = force
 
 
 def parse_push_line(line: str) -> tuple[PushLine | None, str | None]:
@@ -442,7 +447,8 @@ def parse_push_line(line: str) -> tuple[PushLine | None, str | None]:
         return None, "BTX035_PUSH_EMPTY"
     if len(parts) == 2:
         refspec = parts[1]
-        if refspec.startswith("+"):
+        force = refspec.startswith("+")
+        if force:
             refspec = refspec[1:]
         if refspec.count(":") != 1:
             return None, "BTX035_PUSH_FORMAT"
@@ -451,7 +457,7 @@ def parse_push_line(line: str) -> tuple[PushLine | None, str | None]:
             return None, "BTX035_PUSH_EMPTY"
         if not valid_ref(src) or not valid_ref(dst):
             return None, "BTX035_PUSH_FORMAT"
-        return PushLine(dst, -1, "", "", src=src), None
+        return PushLine(dst, -1, "", "", src=src, force=force), None
     if len(parts) != 5:
         return None, "BTX035_PUSH_FORMAT"
     refspec, sequence_text, record_text, previous_text = parts[1], parts[2], parts[3], parts[4]
@@ -563,7 +569,8 @@ def _apply_admitted(directory: Path, parsed: list[tuple[str, PushLine | None, st
         if failed:
             outcomes.append((item.dst, "BTX035_REJECTED"))
             continue
-        if AUTH.service == "git-receive-pack" and not any(item.dst.startswith(ns) for ns in AUTH.namespaces):
+        allowed_namespaces = AUTH.namespaces or PERMITTED_NAMESPACES
+        if not any(item.dst.startswith(ns) for ns in allowed_namespaces):
             failed = True
             outcomes.append((item.dst, "BTX035_CONNECT"))
             continue

@@ -96,6 +96,15 @@ bool ParseInclusiveRange(const std::string& path, const std::string& headers,
     if (spec.rfind("bytes=", 0) == 0) spec = spec.substr(6);
     const auto dash = spec.find('-');
     if (dash == std::string::npos) return false;
+    if (dash == 0) {
+        // Suffix form bytes=-N: the last N bytes (RFC 9110 14.1.2), not bytes
+        // 0..N. bytes=- and bytes=-0 select nothing.
+        const auto n = ToIntegral<uint64_t>(spec.substr(1));
+        if (!n || *n == 0) return false;
+        first = *n >= size ? 0 : size - *n;
+        last = size - 1;
+        return true;
+    }
     const uint64_t a = spec.substr(0, dash).empty() ? 0 : std::strtoull(spec.c_str(), nullptr, 10);
     const uint64_t b = spec.substr(dash + 1).empty() ? size - 1 : std::strtoull(spec.c_str() + dash + 1, nullptr, 10);
     if (a > last || a > b) return false;

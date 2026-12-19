@@ -6,7 +6,12 @@
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 #include <wallet/crypter.h>
+#ifdef BTX_WALLET_CRYPTOCORE
+#include <wallet/cryptocore_protection.h>
+#endif
 
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -196,6 +201,73 @@ BOOST_AUTO_TEST_CASE(authenticated_secret_accepts_legacy_ciphertext_for_migratio
     BOOST_CHECK_EQUAL_COLLECTIONS(
         decrypted.begin(), decrypted.end(), plaintext.begin(), plaintext.end());
 }
+
+#ifdef BTX_WALLET_CRYPTOCORE
+BOOST_AUTO_TEST_CASE(approved_material_missing_manifest_is_refused)
+{
+    const auto names_missing_manifest = [](const std::runtime_error& e) {
+        return std::string(e.what()).find("-walletcryptocoremanifest") != std::string::npos;
+    };
+    // Ordinary method 0 is not Approved material. Method 2 and a BTXAUTH2 payload are.
+    BOOST_CHECK(!WalletApprovedMaterialMissingManifest(false));
+    BOOST_CHECK(WalletApprovedMaterialMissingManifest(true));
+
+    CCrypter crypt;
+    const std::vector<unsigned char> method2_salt(32, 0x11);
+    BOOST_CHECK_EXCEPTION(
+        crypt.SetKeyFromPassphrase("passphrase-value", method2_salt, 310000, 2),
+        std::runtime_error,
+        names_missing_manifest);
+    const std::vector<unsigned char> short_salt(WALLET_CRYPTO_SALT_SIZE, 0x22);
+    BOOST_CHECK_EXCEPTION(
+        crypt.SetKeyFromPassphrase("passphrase", short_salt, 25000, 2),
+        std::runtime_error,
+        names_missing_manifest);
+
+    constexpr std::array<uint8_t, WALLET_CRYPTO_SALT_SIZE> legacy_salt{"0000deadbeef0000"_hex_u8};
+    BOOST_CHECK(crypt.SetKeyFromPassphrase("passphrase", legacy_salt, 25000, 0));
+
+    const auto master_key_bytes =
+        "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4"_hex_u8;
+    const CKeyingMaterial master_key(master_key_bytes.begin(), master_key_bytes.end());
+    const auto plaintext =
+        "ae2d8a571e03ac9c9eb76fac45af8e516bc1bee22e409f96e93d7e117393172a"_hex_u8;
+    const CKeyingMaterial plaintext_secure(plaintext.begin(), plaintext.end());
+    const uint256 iv =
+        uint256::FromHex("000102030405060708090a0b0c0d0e0f00000000000000000000000000000000").value();
+
+    std::vector<unsigned char> legacy_ciphertext;
+    BOOST_REQUIRE(EncryptSecret(master_key, plaintext_secure, iv, legacy_ciphertext));
+    BOOST_CHECK(legacy_ciphertext.size() < 8 ||
+                std::string(legacy_ciphertext.begin(), legacy_ciphertext.begin() + 8) != "BTXAUTH2");
+
+    std::vector<unsigned char> approved{'B', 'T', 'X', 'A', 'U', 'T', 'H', '2'};
+    approved.resize(36, 0x33);
+    BOOST_CHECK_EXCEPTION(
+        EncryptSecret(master_key, plaintext_secure, iv, approved),
+        std::runtime_error,
+        names_missing_manifest);
+    BOOST_CHECK_EQUAL(std::string(approved.begin(), approved.begin() + 8), "BTXAUTH2");
+    BOOST_CHECK_EXCEPTION(
+        EncryptAuthenticatedSecret(master_key, plaintext, iv, approved, "shieldedstate"),
+        std::runtime_error,
+        names_missing_manifest);
+    BOOST_CHECK_EQUAL(std::string(approved.begin(), approved.begin() + 8), "BTXAUTH2");
+
+    CKeyingMaterial decoded;
+    BOOST_CHECK_EXCEPTION(
+        DecryptSecret(master_key, approved, iv, decoded),
+        std::runtime_error,
+        names_missing_manifest);
+    BOOST_CHECK(decoded.empty());
+    std::vector<unsigned char> decoded_auth;
+    BOOST_CHECK_EXCEPTION(
+        DecryptAuthenticatedSecret(master_key, approved, iv, decoded_auth, "shieldedstate"),
+        std::runtime_error,
+        names_missing_manifest);
+    BOOST_CHECK(decoded_auth.empty());
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 } // namespace wallet

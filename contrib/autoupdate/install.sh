@@ -2091,12 +2091,6 @@ main() {
   local running_release=""
   if [[ -n "$detected_pid" ]]; then
     running_release="$(running_managed_release "$detected_pid" "$release_root" || true)"
-    # When current still names the live tree, the normal upgrade already
-    # uses that tree as its rollback target. A staged tree is different.
-    if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
-        paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
-      running_release=""
-    fi
   fi
   if [[ -n "$running_release" &&
         "$(json_file_field "$running_release/manifest.json" "git_commit" "")" == "$resolved_commit" ]]; then
@@ -2107,6 +2101,12 @@ main() {
     status_event "restart" "pending"
     note "Requested version is installed; the running node still needs a restart"
     return 0
+  fi
+  # Once restart policy has been handled, the normal upgrade can use
+  # current as its rollback target when it still names the live tree.
+  if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
+      paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
+    running_release=""
   fi
   if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" && -z "$running_release" ]]; then
     activate_release_tree "$release_dir" "$BTX_INSTALL_ROOT" "$BTX_LINK_DIR"
@@ -2170,6 +2170,16 @@ main() {
       stage "health-probe"
       if ! health_probe "$BTX_LINK_DIR/btx-cli" "$datadir" "$conf_path" "$chain_flag" ${BTX_PROBE_RPC_ARGS[@]+"${BTX_PROBE_RPC_ARGS[@]}"}; then
         if [[ -z "$detected_pid" ]]; then
+          if [[ -n "$previous_current" && "$previous_current" != "$release_dir" ]] &&
+             check_binaries "$previous_current/bin" >/dev/null; then
+            stop_failed_restart
+            # Dispatch already points through current. Restore it without
+            # starting a daemon the operator had left stopped.
+            if ! swap_symlink "$previous_current" "$BTX_INSTALL_ROOT/current"; then
+              die "newly started node failed its RPC health probe and could not restore the previous release"
+            fi
+            die "newly started node failed its RPC health probe; previous release restored without starting it; inspect $BTX_INSTALL_ROOT/logs/restart.log"
+          fi
           die "newly started node failed its RPC health probe; inspect $BTX_INSTALL_ROOT/logs/restart.log"
         fi
         rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}

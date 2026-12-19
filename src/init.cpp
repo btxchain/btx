@@ -151,7 +151,11 @@
 #endif
 
 #include <boost/signals2/signal.hpp>
+#include <commercial/book.h>
 #include <swapnet/node.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 #include <swapnet/wallet_bridge.h>
 
 #ifdef ENABLE_ZMQ
@@ -364,6 +368,9 @@ void Interrupt(NodeContext& node)
 
 void Shutdown(NodeContext& node)
 {
+#ifdef BTX_WITH_COMPUTENET
+    computenet::StopNode();
+#endif
     // SWAPNET-STOP-BEFORE-WALLET
     swapnet::StopNode();
 
@@ -618,6 +625,9 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 {
     // SWAPNET-ARGUMENTS
     swapnet::SetupArgs(argsman);
+#ifdef BTX_WITH_COMPUTENET
+    computenet::SetupArgs(argsman);
+#endif
 
     SetupHelpOptions(argsman);
     argsman.AddArg("-help-debug", "Print help message with debugging options and exit", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // server-only for now
@@ -659,7 +669,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-modeld=<path>", "Path to packaged btx-modeld. Alias of -modelhelper. Default: next to the running btxd / libexec/btx-modeld. A missing explicit path does not spawn a substitute.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelhelper=<path>", "Path to packaged btx-modeld. Default: next to the running btxd / libexec/btx-modeld.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modeldir=<dir>", "Isolated model store (default: <datadir>/modelnet). Never wallet/chainstate.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet PQ1 and versioned AES-GCM storage. Empty preserves public PQ1.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet. Empty uses the in-process public provider for new release artifacts and keeps public PQ1 transport.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelbind=<ip:port>", "PQ1 peer listen address passed to the owned helper (default: 0.0.0.0:29447, or off with -listen=0). Empty/0/off = unix RPC only. This is not an unauthenticated model upload or inference API. The helper maps it with PCP/NAT-PMP only when -natpmp is on. Does not advertise NODE_MODEL_HOST.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorage=<size>", "Model payload budget: auto (packaged default), 0, or 80GiB. AUTO sizes against the model-store filesystem.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorageautocap=<size>", "AUTO hard cap (default: 512GiB).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -4666,12 +4676,23 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 #ifdef SWAPNET_WITH_WALLET
     swapnet::InstallWalletBridge();
 #endif
+    try {
+        btx::commercial::Book::Instance().SetStorage(node.args->GetDataDirNet() / "commercial" / "book.txt");
+    } catch (const std::exception& error) {
+        LogPrintf("Commercial book is unavailable (%s); monetary startup continues\n", error.what());
+    } catch (...) {
+        LogPrintf("Commercial book is unavailable; monetary startup continues\n");
+    }
     // SwapNet starts unless -swapnet=0. A start that fails stops the node with
     // an init error that names the reason and -swapnet=0. Startup authorizes no spend.
     if (std::string swapnet_error; !swapnet::StartNode(node, swapnet_error)) {
         return InitError(Untranslated(strprintf("SwapNet could not start (%s). No funds were authorized by startup. "
             "See debug.log, or start with -swapnet=0 to run the node without SwapNet (existing swaps then have no recovery worker).", swapnet_error)));
     }
+#ifdef BTX_WITH_COMPUTENET
+    // Optional ComputeNet failure fences only ComputeNet, never monetary startup.
+    computenet::StartNode(node);
+#endif
     SetRPCWarmupFinished();
 
     // Notify only once RPC is out of warmup and no startup step can still fail.

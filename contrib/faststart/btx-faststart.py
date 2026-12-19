@@ -535,7 +535,12 @@ def snapshot_from_args(args: argparse.Namespace) -> tuple[str, str | None, str, 
     # no sibling snapshot. The caller names the release asset base instead.
     asset_base = getattr(args, "snapshot_asset_base", None)
     if not snapshot_url and snapshot_filename and asset_base:
-        snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        if is_url(asset_base):
+            snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        else:
+            local_snapshot = Path(asset_base).expanduser().resolve() / snapshot_filename
+            if local_snapshot.exists():
+                snapshot_url = local_snapshot.as_uri()
 
     if not snapshot_url:
         raise KeyError(
@@ -703,8 +708,7 @@ def snapshot_superseded_by_active_chain(
             capture_output=True,
             text=True,
         )
-        if proc.returncode == 0 and proc.stdout.strip() == str(expected_blockhash):
-            return True
+        return proc.returncode == 0 and proc.stdout.strip().lower() == str(expected_blockhash).lower()
 
     proc = subprocess.run(
         [*cli_cmd, "getblockcount"],
@@ -929,7 +933,10 @@ def main(argv: list[str]) -> int:
         try:
             load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
         except RuntimeError as exc:
-            if "Work does not exceed active chainstate" in str(exc):
+            if "Work does not exceed active chainstate" in str(exc) and (
+                snapshot_entry.get("blockhash") is None
+                or snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry)
+            ):
                 print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
             else:
                 raise

@@ -23,5 +23,6 @@ public:
 private:
     std::shared_ptr<Provider> provider_;
     int directory_fd_{-1};
+    std::string directory_path_;
 };
 }

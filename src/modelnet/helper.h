@@ -47,7 +47,12 @@ inline bool IsWalletObservationRead(std::string_view method)
 // list disjoint from IsWalletObservationRead.
 inline bool IsServerPathMethod(std::string_view method)
 {
-    return method == "importmodel" ||
+    return method == "decoderesource" ||
+           method == "decoderesourceuri" ||
+           method == "openbtxuri" ||
+           method == "openmodelshare" ||
+           method == "getmodel" ||
+           method == "importmodel" ||
            method == "hostmodel" ||
            method == "previewmodelimport" ||
            method == "exportmodellink" ||
@@ -126,7 +131,7 @@ struct HelperConfig {
     fs::path rpc_socket;
     fs::path tls_cert;
     fs::path tls_key;
-    /** Explicit, authenticated CryptoCore manifest; empty preserves public PQ1. */
+    /** Explicit enrolled CryptoCore manifest. Empty selects the in-process public provider. */
     std::string crypto_manifest;
     bool relay{false};
     /** Operator wants hosting when proven (explicit 1/true or auto). */
@@ -154,6 +159,13 @@ bool ParseHttpRequest(const std::string& raw, NativeRequest& req, std::string& e
 /** Write records.json if a record was added to the record cache since it was last written. */
 void FlushRecords(const ModelCatalog& cat);
 std::string FormatHttpResponse(const NativeResponse& resp);
+/** Most bytes a PQ1 client reads of the reply to `req`, status line and
+ *  headers included. A JSON reply may have a body of NATIVE_JSON_BODY_MAX. */
+size_t NativeReplyReadCap(const NativeRequest& req);
+inline constexpr size_t NATIVE_JSON_BODY_MAX{256 * 1024};
+/** The ext/search offset the search-record pager asks a peer for next, after
+ *  a page of 16 rows from `offset` returned `returned` records. */
+int NextGossipSearchOffset(int offset, size_t returned, bool truncated);
 
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp);
 
@@ -164,11 +176,21 @@ std::vector<std::string> AdvertisedNativeHttpPaths();
 
 bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& result, std::string& err_code, std::string& err, std::atomic<bool>* stop = nullptr, bool include_wallet_observation = true);
 
+/** False when a local release holds this entry's plaintext back. ImportPath
+ *  stores that decision in the same catalog.json rename that publishes the
+ *  entry. Callers do not demand-seed and then unseed. */
+bool ImportMayDemandSeed(ModelCatalog& cat, const CatalogEntry& entry);
+
 /** The participation tick saves the search records it pulls at most this often. */
 inline constexpr int64_t SEARCH_GOSSIP_SAVE_INTERVAL_MS{60 * 1000};
 /** Store the records of a peer's ext/search reply as the participation tick
  *  does. Returns whether search-index.json was saved. */
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms);
+/** What a peer's ext/search reply adds to a network bounty search
+ *  (searchbounties or getmodelbounties with a scope other than LOCAL): its
+ *  signed BOUNTY records that verify at now_ms, as SearchRecordToJson renders
+ *  them. Unsigned result cards and malformed records are dropped. */
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms);
 /** Save what the tick stored and has not saved yet, once the interval is over
  *  or at once with `force` (at shutdown). Returns whether it saved. */
 bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force);

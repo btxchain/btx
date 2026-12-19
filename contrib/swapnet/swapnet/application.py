@@ -32,9 +32,9 @@ PACKET_COMMANDS={'rfq':'swrfq','quote':'swquote','decline':'swquote','proposal':
                  'funded':'swreceipt','cancel':'swterms','ack':'swreceipt'}
 
 class NativeIdentity:
-    def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False):
+    def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False,cryptocore_active=False):
         self.network,self.journal,self.rpc,self.wallet=network,journal,rpc,wallet
-        self.private,self.offline_recovery=private,offline_recovery
+        self.private,self.offline_recovery,self.cryptocore_active=private,offline_recovery,cryptocore_active is True
     @staticmethod
     def private_financial_message(message):
         return type(message) is str and message.partition(':')[0] in {
@@ -54,6 +54,11 @@ class NativeIdentity:
             require(type(signature) is str and signature.startswith('BTXCCSIG1:'),
                     'PRIVATE_SIGNATURE','Qualified private signer returned an invalid profile')
             return signature
+        if self.cryptocore_active:
+            signature=self.wallet('_swapnet_public_sign',self.address(),message)
+            require(type(signature) is str and signature.startswith('BTXCCPUB1:'),
+                    'PUBLIC_SIGNATURE','Public CryptoCore signer returned an invalid profile')
+            return signature
         return self.wallet('signmessage',self.address(),message)
     def verify(self,address,signature,message):
         try:
@@ -63,6 +68,8 @@ class NativeIdentity:
                 # Only explicit offline recovery can read legacy financial
                 # evidence. Its runtime blocks new trades and financial I/O.
                 if not self.offline_recovery:return False
+            elif type(signature) is str and signature.startswith('BTXCCPUB1:'):
+                return self.rpc('_swapnet_public_verify',address,signature,message) is True
             return self.rpc('verifymessage',address,signature,message) is True
         except SwapError:return False
 
@@ -70,7 +77,15 @@ class NativeIdentity:
         # Read-only receipt review. This method is never the live network or
         # coordinator verifier, and its result cannot authorize a commitment.
         require(self.private_financial_message(message),'EVIDENCE_DOMAIN','Unsupported historical signature domain')
-        require(type(signature) is str and len(signature)<=16384,'SIGNATURE','Invalid evidence signature')
+        require(type(signature) is str and len(signature)<=32768,'SIGNATURE','Invalid evidence signature')
+        if signature.startswith('BTXCCPUB1:'):
+            try:valid=self.rpc('_swapnet_public_verify',address,signature,message) is True
+            except SwapError:valid=False
+            return {'verified':valid,'authorization':False,'historical_only':True,
+                    'signature_profile':'BTXCCPUB1','trusted_signing_time':False,
+                    'credential_current':False,'approved_verification_service':False,
+                    'original_signing_service_qualified':False,
+                    'assurance':'public CryptoCore signature integrity; no approved-service or organizational-authority claim'}
         if signature.startswith('BTXCCSIG1:'):
             try:
                 report=self.rpc('_swapnet_private_verify_evidence',address,signature,message)
@@ -91,7 +106,8 @@ class NativeIdentity:
 
 class Application:
     def __init__(self,store,network,identity,vault,drivers,send,*,clock=None,policy=None,configure_asset=None,
-                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None,private_transport=None):
+                 wallet_info=None,export_recovery=None,client_version=None,clear_startup_error=None,private_transport=None,
+                 cryptocore_active=False,cryptocore_mode=None,cryptocore_network_sha384=None):
         self.store,self.network,self.identity,self.vault,self.drivers,self.send=store,hex32(network),identity,vault,drivers,send
         self.private_transport = PrivateRoutingPolicy(self.network, private_transport) if private_transport is not None else None
         if self.private_transport:
@@ -104,6 +120,9 @@ class Application:
         # The host build, e.g. "v0.34.17". VERSION names the SwapNet protocol source, not the release.
         # It is only reported, so an unusable value is dropped instead of stopping the runtime.
         self.client_version=client_version if type(client_version) is str and 0<len(client_version)<=128 else None
+        self.cryptocore_active=cryptocore_active is True
+        self.cryptocore_mode=cryptocore_mode if type(cryptocore_mode) is str and cryptocore_mode in {'PUBLIC_TEST','APPROVED'} else None
+        self.cryptocore_network_sha384=cryptocore_network_sha384 if type(cryptocore_network_sha384) is str and len(cryptocore_network_sha384)==96 and all(c in '0123456789abcdef' for c in cryptocore_network_sha384) else None
         self.service=Service(store,network,identity.verify,clock=self.now,enqueue=lambda *args:None)
         self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy,
                                      route_guard=self.private_transport.require_settlement if self.private_transport else None)
@@ -178,7 +197,7 @@ class Application:
         require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+600,'MESSAGE_EXPIRED','Expired or future packet')
         require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,
                 'IDENTITY','Malformed routing identity')
-        require(type(packet['signature']) is str and 0<len(packet['signature'])<=16384,'SIGNATURE','Invalid signature length')
+        require(type(packet['signature']) is str and 0<len(packet['signature'])<=32768,'SIGNATURE','Invalid signature length')
         message='BTX/SWAPNET/ENVELOPE/2:'+digest('BTX/SWAPNET/ENVELOPE/2',b)
         require(self.identity.verify(b['sender'],packet['signature'],message) is True,'BAD_SIGNATURE','Packet signature rejected')
         return b
@@ -254,6 +273,8 @@ class Application:
             for policy in self.markets():
                 market=Market(**policy['market'])
                 if (market.sell_asset,market.buy_asset)!=(p['rfq']['sell_asset'],p['rfq']['buy_asset']) or market.expires_at<=self.now():continue
+                maker=None
+                quote=None
                 try:
                     driver=self.coordinator._driver(market.buy_asset)
                     self.coordinator.check_finality(market.sell_asset,market.buy_asset)
@@ -263,6 +284,8 @@ class Application:
                     self.emit(sender,'quote',sid,{'request_id':p['request_id'],'quote':quote.as_dict()})
                     return True
                 except SwapError as e:
+                    if quote is not None and maker is not None:
+                        maker.release_uncommitted_quote(p['request_id'],quote.quote.id)
                     refusal=e
             if refusal is not None:
                 self.emit(sender,'decline',sid,{'request_id':p['request_id'],'code':refusal.code,'message':refusal.message})
@@ -333,8 +356,11 @@ class Application:
         return {'version':VERSION,'protocol':2,'network':self.network,'discovery_default':True,'peers':len(self.peers),
                 'providers':n,'routes':len(self.routes),'automatic_spend_atoms':'0','in_process':True,
                 'execution':'durable_htlc_coordinator','last_tick_error':self.last_tick_error,'packet_errors':self.packet_errors,
-                'recent_packet_errors':self.recent_packet_errors,'wallet_loaded':wallet.get('wallet_loaded'),
-                'wallet_warning':wallet.get('wallet_warning')}
+                'recent_packet_errors':self.recent_packet_errors,                'wallet_loaded':wallet.get('wallet_loaded'),
+                'wallet_warning':wallet.get('wallet_warning'),
+                'cryptocore_active':self.cryptocore_active,
+                'cryptocore_mode':self.cryptocore_mode,
+                'cryptocore_network_sha384':self.cryptocore_network_sha384}
     def rpc_getswapcapabilities(self,ctx):
         return {'methods':[{'name':k,'scope':v} for k,v in METHODS.items()],
                 'assets':list(self.drivers),'settlement':['sha256-htlc-v1'],'partial_fills':False,'multihop_settlement':False}

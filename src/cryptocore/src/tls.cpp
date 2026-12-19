@@ -7,8 +7,16 @@
 #include <cerrno>
 #include <climits>
 #include <ctime>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
+#endif
 
 namespace btx::cryptocore {
 namespace {
@@ -139,7 +147,11 @@ bool TlsContext::negotiated_profile(SSL* ssl,Profile p) {
 }
 TlsChannel::TlsChannel(std::shared_ptr<TlsContext> c,std::shared_ptr<TrustStore> t,Enrollment e,std::string n,int fd,bool server,std::chrono::milliseconds timeout):context_(std::move(c)),trust_(std::move(t)),expected_(std::move(e)),network_(std::move(n)),fd_(fd),server_(server),timeout_(timeout) {
     validate(expected_);if(!context_||!trust_||fd_<0||network_.size()!=64||!std::all_of(network_.begin(),network_.end(),[](char v){return (v>='0'&&v<='9')||(v>='a'&&v<='f');})||timeout_.count()<1||timeout_>std::chrono::minutes(5))throw CryptoError(ErrorCode::InvalidArgument,"invalid channel configuration");
+#if defined(_WIN32)
+    u_long nonblock=1;if(ioctlsocket(static_cast<SOCKET>(fd_),FIONBIO,&nonblock)!=0)throw CryptoError(ErrorCode::CryptoFailure,"nonblocking socket required");
+#else
     int flags=fcntl(fd_,F_GETFL,0);if(flags<0||fcntl(fd_,F_SETFL,flags|O_NONBLOCK)<0)throw CryptoError(ErrorCode::CryptoFailure,"nonblocking socket required");
+#endif
     ssl_=SSL_new(context_->native_handle());if(!ssl_||SSL_set_fd(ssl_,fd_)!=1){SSL_free(ssl_);throw CryptoError(ErrorCode::CryptoFailure,"SSL socket setup");}
     if(server_)SSL_set_accept_state(ssl_);else SSL_set_connect_state(ssl_);
 }
@@ -148,9 +160,15 @@ void TlsChannel::wait_io(int result,std::chrono::steady_clock::time_point deadli
     int err=SSL_get_error(ssl_,result);if(err!=SSL_ERROR_WANT_READ&&err!=SSL_ERROR_WANT_WRITE)reject("TLS I/O rejected");
     while(true) {
         auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-std::chrono::steady_clock::now()).count();if(remaining<=0)reject("TLS deadline");
+#if defined(_WIN32)
+        WSAPOLLFD p{static_cast<SOCKET>(fd_),static_cast<short>(err==SSL_ERROR_WANT_READ?POLLIN:POLLOUT),0};
+        int rc=WSAPoll(&p,1,static_cast<int>(std::min<std::int64_t>(remaining,INT_MAX)));
+        if(rc<0&&WSAGetLastError()==WSAEINTR)continue;
+#else
         pollfd p{fd_,static_cast<short>(err==SSL_ERROR_WANT_READ?POLLIN:POLLOUT),0};
         int rc=poll(&p,1,static_cast<int>(std::min<std::int64_t>(remaining,INT_MAX)));
         if(rc<0&&errno==EINTR)continue;
+#endif
         if(rc<=0||(p.revents&(POLLERR|POLLNVAL)))reject("TLS socket unavailable");
         return;
     }

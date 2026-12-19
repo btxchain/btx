@@ -66,3 +66,15 @@ With the node running, export encrypted recovery using a long independent passph
 Receipts contain signed terms, relevant public chain references and the exporting node's signed observations. Verification re-reads the configured independent chains. A signed local assertion is not a consensus inclusion proof. For EVM pull payments, observing claimed HTLC credits is not sufficient to attribute every pooled-credit withdrawal to one swap; wallet reconciliation remains explicit.
 
 A signed refusal proves that the signer issued that refusal. A timeout is only a local observation. Identity counts do not measure independently owned businesses. Public offer data is optional; private trade records are not automatically published.
+
+## Quote, renewal, and refund behavior
+
+A saved public quote request keeps its request id when the native queue throws. Quotes still uses that id. You still see the error if the request was never saved.
+
+A standing indicative renewal writes the successor and its standing-row link in one transaction. A failed link does not leave a live unlinked offer.
+
+If a mandate rejects a quote after the row is written, the firm slot, maker inventory, and requester quota are released. No transaction is created.
+
+A responder can refund its own leg when the counterparty client is refused, times out, or has no RPC cookie. The broadcast is that local refund. An ordinary RPC failure does not broadcast that refund.
+
+Public CryptoCore signatures are `BTXCCPUB1`. Private financial messages stay separate. `automatic_spend_atoms` stays `0`. New BTX locks stay ML-DSA-44 inside `mr(htlc_sha256(...), refund(...))`.

@@ -69,7 +69,7 @@ class MarketCLICompletionTest(unittest.TestCase):
         for port in ("1", "18477", "65535"):
             with self.subTest(port=port):
                 argv = [str(WRAPPER), "--cli", "test-cli", "--regtest", "--rpcport", port, "status"]
-                result = subprocess.CompletedProcess([], 0, '{"wallet_loaded":false}\n', "")
+                result = subprocess.CompletedProcess([], 0, b'{"wallet_loaded":false}\n', b"")
                 out, err = StringIO(), StringIO()
                 with patch.object(sys, "argv", argv), patch.object(subprocess, "run", return_value=result) as call:
                     with redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as exit_status:
@@ -80,7 +80,7 @@ class MarketCLICompletionTest(unittest.TestCase):
                 self.assertIn("-regtest=1", command)
                 self.assertIn("-rpcport=" + port, command)
                 self.assertEqual(command[-2:], ["-stdin", "getswapreadiness"])
-                self.assertEqual(call.call_args.kwargs["input"], "{}\n")
+                self.assertEqual(call.call_args.kwargs["input"], b"{}\n")
 
     def test_invalid_rpc_port_is_refused_before_any_cli_launch(self):
         for port in ("0", "-1", "65536", "not-a-port"):

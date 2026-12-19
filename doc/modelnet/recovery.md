@@ -10,10 +10,25 @@ HTLC RPCs.
 
 `btxd` and `btx-modeld` are separate processes. If the helper dies:
 
-1. Monetary RPC, mempool, and ExactReplay keep running.
-2. Model RPCs on `btxd` fail closed until the helper unix socket is back.
-3. Restart **only** `btx-modeld` with the same `-modeldir`. Do not replace a
-   live production `btxd.real`.
+Monetary RPC, mempool, and ExactReplay keep running. Model operations on `btxd`
+fail closed until the helper socket is back. Keep the running monetary node
+and its executable (`btxd.real` in packaged installs) in place while
+recovering the helper.
+
+- **Default node-managed helper.** If `btxd` launched `btx-modeld`, let that
+  node restart its helper. If the helper stays unavailable, check the node log
+  for the startup error and verify that the configured helper executable is
+  available before retrying.
+- **Separate helper.** If `btxd` connects to an explicit `modelrpcsocket`,
+  restart the existing helper service or process with the same `-modeldir`
+  and `-modelrpcsocket` as before. For a standalone helper with no node, use
+  its existing launch method and model directory.
+
+On the node, run `btx-cli getmodelnetworkinfo` and check that `helper_ready`
+is `true` before retrying ModelNet commands. For a standalone scratch helper,
+run `btx-model --socket <path> doctor` with its configured socket. See
+[ModelNet service setup](../init.md#native-model-network-helper-separate-process)
+for the two ownership modes.
 
 Catalog pieces that were committed under `modeldir/store/` survive. Leftover
 `tmp/` files are ignored (STORE-07).

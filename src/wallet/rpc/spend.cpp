@@ -110,6 +110,7 @@ bool ApplyWalletP2MRLeaves(const CWallet& wallet, PartiallySignedTransaction& ps
 
 struct HtlcPresignGuard {
     bool allow_unconfirmed_funding{false};
+    bool allow_mempool_spent_funding{false};
     bool allow_late_claim{false};
     int64_t min_confirmations{1};
     int64_t min_refund_margin{0};
@@ -162,8 +163,15 @@ bool CheckHtlcPresignFunding(const CWallet& wallet, const PartiallySignedTransac
         std::map<COutPoint, Coin> coins;
         coins[prevout];
         wallet.chain().findCoins(coins);
-        const auto it = coins.find(prevout);
-        const bool known = it != coins.end() && !it->second.IsSpent();
+        auto it = coins.find(prevout);
+        bool known = it != coins.end() && !it->second.IsSpent();
+        if (!known && guard.allow_mempool_spent_funding) {
+            // An RBF claim replacement presigns while our own unconfirmed claim already spends
+            // prevout in the mempool. Verify the funding coin directly against the confirmed UTXO tip.
+            wallet.chain().findConfirmedCoins(coins);
+            it = coins.find(prevout);
+            known = it != coins.end() && !it->second.IsSpent();
+        }
         // A witness UTXO is caller-supplied. Its signature would be unusable if
         // it differs from the chain coin, but a later finalizer can still expose
         // the preimage. Do not attest to such a claim by presigning it.
@@ -289,7 +297,7 @@ static const UniValue& GetSubtractFeeFromOutputsOption(const UniValue& options)
         options["subtractFeeFromOutputs"];
 }
 
-static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const UniValue& options, CMutableTransaction& rawTx)
+static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const UniValue& options, CMutableTransaction& rawTx, std::optional<PQAlgorithm> preferred_pq_signing_algo)
 {
     // send / sendall attempt in-process signing below (FillPSBT with
     // sign=true) unless this is a watch-only wallet. Leftover private keys in a
@@ -318,7 +326,10 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
     // so external signers are not asked to sign more than once.
     bool complete;
     pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/false, /*bip32derivs=*/true);
-    const auto err{pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/allow_inprocess_sign, /*bip32derivs=*/false)};
+    // Sign the P2MR leaf the fee was sized for (preferred_pq_algo).
+    const auto err{pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/allow_inprocess_sign, /*bip32derivs=*/false,
+                                     /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, /*error_detail=*/nullptr,
+                                     /*timelock_adjustment=*/nullptr, /*prepare=*/{}, /*htlc_presign=*/false, preferred_pq_signing_algo)};
     if (err) {
         throw JSONRPCPSBTError(*err);
     }
@@ -1274,6 +1285,8 @@ RPCHelpMan signrawtransactionwithwallet()
             "       \"NONE|ANYONECANPAY\"\n"
             "       \"SINGLE|ANYONECANPAY\""},
                     {"adjust_timelocks", RPCArg::Type::BOOL, RPCArg::Default{false}, "When true, raise nSequence, nLockTime, and version so a selected csv, cltv, or refund leaf can be signed, and return timelock_adjustment with the previous and new txid, nLockTime, version, and nSequence. When false, refuse instead of rewriting those fields. The error names the required value."},
+                    {"preferred_pq_algo", RPCArg::Type::STR, RPCArg::DefaultHint{"wallet default"}, "Preferred post-quantum algorithm for selecting spend leaves in P2MR scripts. Valid values: \"ml_dsa_44\", \"slh_dsa_128s\".\n"
+                        "Pass the value given to fundrawtransaction, which sized the fee for that leaf."},
                 },
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -1338,13 +1351,14 @@ RPCHelpMan signrawtransactionwithwallet()
 
     int nHashType = ParseSighashString(request.params[2]);
     const bool adjust_timelocks = request.params[3].isNull() ? false : request.params[3].get_bool();
+    const std::optional<PQAlgorithm> preferred_pq_signing_algo = request.params[4].isNull() ? std::nullopt : ParsePreferredPQSigningAlgo(request.params[4]);
 
     // Script verification errors
     std::map<int, bilingual_str> input_errors;
     std::optional<CAmount> inputs_amount_sum;
     P2MRTimelockAdjustment timelock_adjustment;
 
-    bool complete = pwallet->SignTransaction(mtx, coins, nHashType, input_errors, &inputs_amount_sum, /*preferred_pq_signing_algo=*/std::nullopt, adjust_timelocks, &timelock_adjustment);
+    bool complete = pwallet->SignTransaction(mtx, coins, nHashType, input_errors, &inputs_amount_sum, preferred_pq_signing_algo, adjust_timelocks, &timelock_adjustment);
     UniValue result(UniValue::VOBJ);
     SignTransactionResultToJSON(mtx, complete, coins, input_errors, result, inputs_amount_sum);
     AppendTimelockAdjustment(result, timelock_adjustment);
@@ -1719,7 +1733,7 @@ RPCHelpMan send()
             auto txr = FundTransaction(*pwallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/false);
 
             CMutableTransaction tx = CMutableTransaction(*txr.tx);
-            return FinishTransaction(pwallet, options, tx);
+            return FinishTransaction(pwallet, options, tx, coin_control.m_preferred_pq_signing_algo);
         }
     };
 }
@@ -1859,6 +1873,7 @@ RPCHelpMan sendall()
             if (options.exists("preferred_pq_algo")) {
                 coin_control.m_preferred_pq_signing_algo = ParsePreferredPQSigningAlgo(options["preferred_pq_algo"]);
             }
+            coin_control.m_preferred_pq_signing_algo = pwallet->PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo);
 
             if (options.exists("minconf")) {
                 if (options["minconf"].getInt<int>() < 0)
@@ -1939,10 +1954,11 @@ RPCHelpMan sendall()
                 outpoints_spent.push_back(tx_in.prevout);
             }
 
-            // Use watch-only sizing when requested. Keep the default algorithm
-            // for sizing because FinishTransaction signs through FillPSBT.
+            // Use watch-only sizing when requested. Size for the P2MR leaf
+            // FinishTransaction signs: the preferred_pq_algo one.
             CCoinControl sizing_control;
             sizing_control.fAllowWatchOnly = coin_control.fAllowWatchOnly;
+            sizing_control.m_preferred_pq_signing_algo = coin_control.m_preferred_pq_signing_algo;
             const TxSize tx_size{CalculateMaximumSignedTxSize(CTransaction(rawTx), pwallet.get(), &sizing_control)};
             if (tx_size.vsize == -1) {
                 // An own P2MR input given in "inputs" cannot be sized while the wallet is locked.
@@ -2027,7 +2043,7 @@ RPCHelpMan sendall()
                 }
             }
 
-            return FinishTransaction(pwallet, options, rawTx);
+            return FinishTransaction(pwallet, options, rawTx, coin_control.m_preferred_pq_signing_algo);
         }
     };
 }
@@ -2060,6 +2076,8 @@ RPCHelpMan walletprocesspsbt()
                                     {"txid:vout", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Leaf index or leaf script hex", RPCArgOptions{.skip_type_check = true}},
                                 },
                             },
+                            {"preferred_pq_algo", RPCArg::Type::STR, RPCArg::DefaultHint{"wallet default"}, "Preferred post-quantum algorithm for selecting spend leaves in P2MR scripts. Valid values: \"ml_dsa_44\", \"slh_dsa_128s\".\n"
+                                "Pass the value given to walletcreatefundedpsbt, which sized the fee for that leaf. An input whose leaf is already selected keeps it."},
                             {"htlc_presign", RPCArg::Type::BOOL, RPCArg::Default{false}, "Sign a selected htlc_sha256 claim leaf before its preimage is known (for example for a watchtower).\n"
                                 "Select the claim leaf with p2mr_leaf. The leaf signature does not commit to the preimage: the PSBT stays incomplete,\n"
                                 "and whoever later adds the matching 32-byte preimage as PSBT_IN_SHA256 can finalize and broadcast this exact transaction.\n"
@@ -2068,6 +2086,7 @@ RPCHelpMan walletprocesspsbt()
                                 "As with buildhtlcclaim, the presign is refused while the funding output is unconfirmed or below min_confirmations,\n"
                                 "and once the refund path is already final; see the options below. Signing a refund leaf is not affected."},
                             {"allow_unconfirmed_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign against a funding output that is unconfirmed or not known yet. Unsafe: the funder can replace or never send the funding."},
+                            {"allow_mempool_spent_funding", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: allow presigning an RBF claim replacement against a confirmed funding output that currently has an unconfirmed spend in the mempool. Still requires the output to be unspent in the confirmed UTXO tip and meet min_confirmations."},
                             {"allow_late_claim", RPCArg::Type::BOOL, RPCArg::Default{false}, "With htlc_presign: presign even though the refund path is already final, or the wallet does not know the refund leaf. Unsafe: the sender can refund after the claim made the preimage public."},
                             {"min_confirmations", RPCArg::Type::NUM, RPCArg::Default{1}, "With htlc_presign: the funding output must have at least this many confirmations. 0 is rejected. Do not combine with allow_unconfirmed_funding."},
                             {"min_refund_margin", RPCArg::Type::NUM, RPCArg::Default{0}, "With htlc_presign: require strictly more than this many blocks (height lock) or MTP seconds (time lock) until the refund locktime. Non-negative. A positive margin cannot be combined with allow_late_claim. This is a signing-time guard; recheck chain state before any later preimage reveal or broadcast."},
@@ -2114,6 +2133,7 @@ RPCHelpMan walletprocesspsbt()
     bool htlc_presign = false;
     HtlcPresignGuard presign_guard;
     std::vector<P2MRLeafSelection> leaf_selections;
+    std::optional<PQAlgorithm> preferred_pq_signing_algo;
     int nHashType = ParseSighashString(NullUniValue); // Use ParseSighashString default
     if (request.params[1].isBool() || request.params[1].isNull()) {
         // Old style positional parameters
@@ -2132,8 +2152,10 @@ RPCHelpMan walletprocesspsbt()
                 {"sighashtype", UniValueType(UniValue::VSTR)},
                 {"adjust_timelocks", UniValueType(UniValue::VBOOL)},
                 {"p2mr_leaf", UniValueType(UniValue::VOBJ)},
+                {"preferred_pq_algo", UniValueType(UniValue::VSTR)},
                 {"htlc_presign", UniValueType(UniValue::VBOOL)},
                 {"allow_unconfirmed_funding", UniValueType(UniValue::VBOOL)},
+                {"allow_mempool_spent_funding", UniValueType(UniValue::VBOOL)},
                 {"allow_late_claim", UniValueType(UniValue::VBOOL)},
                 {"min_confirmations", UniValueType(UniValue::VNUM)},
                 {"min_refund_margin", UniValueType(UniValue::VNUM)},
@@ -2160,6 +2182,9 @@ RPCHelpMan walletprocesspsbt()
         if (options.exists("p2mr_leaf")) {
             leaf_selections = ParseP2MRLeafMap(options["p2mr_leaf"]);
         }
+        if (options.exists("preferred_pq_algo")) {
+            preferred_pq_signing_algo = ParsePreferredPQSigningAlgo(options["preferred_pq_algo"]);
+        }
         if (htlc_presign && !sign) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "htlc_presign requires sign=true");
         }
@@ -2168,11 +2193,12 @@ RPCHelpMan walletprocesspsbt()
             // preimage redirect the claim or take part of it as fee.
             throw JSONRPCError(RPC_INVALID_PARAMETER, "htlc_presign requires sighashtype DEFAULT or ALL");
         }
-        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
+        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_mempool_spent_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
         if (guard_option && !htlc_presign) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_mempool_spent_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
         }
         presign_guard.allow_unconfirmed_funding = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
+        presign_guard.allow_mempool_spent_funding = options.exists("allow_mempool_spent_funding") && options["allow_mempool_spent_funding"].get_bool();
         presign_guard.allow_late_claim = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
         if (options.exists("min_refund_margin")) {
             presign_guard.min_refund_margin = options["min_refund_margin"].getInt<int64_t>();
@@ -2223,7 +2249,7 @@ RPCHelpMan walletprocesspsbt()
             }
             // After the leaf selection, before anything is signed.
             return !htlc_presign || CheckHtlcPresignFunding(wallet, prepared, presign_guard, leaf_error);
-        }, htlc_presign)};
+        }, htlc_presign, preferred_pq_signing_algo)};
     if (err) {
         ThrowPSBTError(*err, error_detail);
     }
@@ -2350,6 +2376,16 @@ RPCHelpMan walletcreatefundedpsbt()
     // Automatically select coins, unless at least one is manually selected. Can
     // be overridden by options.add_inputs.
     coin_control.m_allow_other_inputs = rawTx.vin.size() == 0;
+    const std::vector<P2MRLeafSelection> leaf_selections = ParseInputsP2MRLeaves(request.params[0]);
+    for (const P2MRLeafSelection& sel : leaf_selections) {
+        const COutPoint outpoint{Txid::FromUint256(sel.txid), sel.vout};
+        const size_t matches = std::count_if(rawTx.vin.begin(), rawTx.vin.end(), [&](const CTxIn& txin) {
+            return txin.prevout == outpoint;
+        });
+        if (matches != 1 || !coin_control.SetP2MRLeaf(outpoint, sel.index, sel.script)) {
+            throw JSONRPCError(RPC_TRANSACTION_ERROR, "p2mr_leaf matches more than one input");
+        }
+    }
     SetOptionsInputWeights(request.params[0], options);
     // Clear tx.vout since it is not meant to be used now that we are passing outputs directly.
     // This sets us up for a future PR to completely remove tx from the function signature in favor of passing inputs directly
@@ -2368,7 +2404,6 @@ RPCHelpMan walletcreatefundedpsbt()
     // Fill transaction with out data but don't sign
     bool bip32derivs = request.params[4].isNull() ? true : request.params[4].get_bool();
     bool complete = true;
-    const std::vector<P2MRLeafSelection> leaf_selections = ParseInputsP2MRLeaves(request.params[0]);
     bilingual_str error_detail;
     const auto err{wallet.FillPSBT(psbtx, complete, 1, /*sign=*/false, /*bip32derivs=*/bip32derivs, /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, &error_detail, /*timelock_adjustment=*/nullptr,
         [&](PartiallySignedTransaction& prepared, bilingual_str& leaf_error) {

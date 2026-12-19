@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:rpc:sendcomputenetrecord",
+  "title": "sendcomputenetrecord request",
+  "type": "object",
+  "properties": {
+    "envelope_hex": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{2})+$",
+      "maxLength": 65536
+    },
+    "peer_id": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        }
+      ],
+      "description": "Native exact integer bounds 0..9223372036854775807 apply to either representation."
+    }
+  },
+  "required": [
+    "envelope_hex",
+    "peer_id"
+  ],
+  "additionalProperties": false
+}

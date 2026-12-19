@@ -9,8 +9,7 @@ set -euo pipefail
 export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BIN="$ROOT/build-gcc13/bin"
-MODELD="$BIN/btx-modeld"
+MODELD="${MODELD:-$ROOT/build-gcc13/bin/btx-modeld}"
 WORKDIR="$ROOT/e2e-scratch/local-helper"
 HELPER_PID=""
 

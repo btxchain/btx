@@ -129,6 +129,9 @@ _FORBIDDEN_SOCKET_MARKERS = (
 USAGE = """\
 usage: btx-model [--socket PATH] [--json] [SOCKET] <verb> [args...]
 
+This source is 0.34.19. Published archives are still 0.34.18.
+A held-back release is not demand-seeded on re-import.
+
 Socket (fail closed; never a live packaged helper):
   1. --socket PATH
   2. env MODELD_SOCK or BTX_MODELD_SOCKET
@@ -157,14 +160,17 @@ Money stays on btx-cli (legacy alias: bitcoin-cli). This CLI never spends.
 
 verbs:
   init                           checkmodelsetup (one_liner on stderr if present);
-                                 create the local research publisher only if missing
+                                 create the local research publisher only if missing.
+                                 Exits unsuccessfully until identity_ready
   doctor                         checkmodelsetup
   host PATH [OPTIONS_JSON]       hostmodel (pin+publish+seed; alias of importmodel)
   host SHARE.btx | 'btx://…'     share link, not weights: getmodel FREE_ONLY
   load URI|ID                    loadmodel (resident CUDA if BTX_MODEL_CUDA_LOADER)
   unload URI|ID                  unloadmodel (helper-spawned loader only)
   generate URI|ID PROMPT [--max-new-tokens N]
-                                 generatemodel (local one-shot; host-profile match)
+                                 generatemodel (local one-shot; host-profile match).
+                                 SafeTensors load uses SafeTensors only and refuses
+                                 pickle and other weight formats
   host-profile                   getmodelhostprofile (GGUF/llama or ST adapter)
   preview PATH                   previewmodelimport (size vs quota; no hash)
   search [TEXT] [--scope LOCAL|PEERS|NETWORK|ALL]
@@ -183,7 +189,8 @@ verbs:
   ls [--incomplete]              getmodeltransfers (name, aliases, bytes, rates);
                                  --incomplete keeps downloading / percent<100 rows
                                  (huggingface-cli resume analog; never fetches)
-  open SHARE|FILE|-              openmodelshare preview (never fetches weights)
+  open SHARE|FILE|-              openmodelshare preview of the token from the
+                                 selected local card (never fetches weights)
   share ID                       getmodelsharecard
   transfers                      getmodeltransfers
   files NAME                     getmodelmanifest: per-file path/role/size/sha384
@@ -194,7 +201,9 @@ verbs:
                                  file or directory (no runtime, no inference)
   pins [--type pinned|seeded|both]
                                  listmodels filtered to kept/served models
-                                 (`ipfs pin ls` analog; this node's observation)
+                                 (`ipfs pin ls` analog; this node's observation).
+                                 Fails if listmodels does not return an array of
+                                 objects; an empty array is a real empty inventory
   pause JOB                      cancelmodeljob (stop a live retrieve; does not spend)
   resume NAME                    getmodel NAME FREE_ONLY (same as pull)
   alias [ID [NAME]]              getmodelaliases / setmodelalias
@@ -205,7 +214,9 @@ verbs:
                                  when NAME fits more than one local model)
   link NAME [PATH|--out PATH] [--stdout] [--force]
                                  exportmodellink: .btx magnet analog
-                                 (canonical uri + copy_text; never weights)
+                                 (canonical uri + copy_text; never weights).
+                                 A file path is caller-anchored; a helper refusal
+                                 is reported
                                  ('-' as PATH writes the card to stdout)
   bounty-draft TITLE|@FILE.json|--file FILE|--list|--get ID|--update ID JSON|--delete ID|--validate ID|@FILE|JSON
                                  createbountydraft (title-only ok; @FILE is a
@@ -219,6 +230,9 @@ verbs:
   cloud add|test|status          setcloudstorage / testcloudstorage /
                                  getcloudstorageinfo. add takes endpoint/bucket/
                                  prefix/region/layout/provider/credential-ref.
+                                 add sends an idempotency key; --idempotency-key
+                                 replays the same key. test exits 0 only when
+                                 probe_ok is true.
                                  --transport fake|https selects transport (default fake).
                                  Use --credential-ref env:NAME or --secret-file
                                  (never a raw secret on argv).
@@ -794,7 +808,8 @@ def _share_preview(sock: str, source: str, where: str) -> dict[str, Any]:
     Preview only: no fetch, no inference, no wallet, no spend.
     """
     token = _share_token(source, where)
-    result, err = _rpc_any(sock, "openmodelshare", [[source], [token]])
+    # A helper may resolve a file argument in a different working directory.
+    result, err = _try_rpc(sock, "openmodelshare", [token])
     degraded = ""
     if result is None:
         if not _missing_method(err):
@@ -906,6 +921,8 @@ def cmd_init(sock: str, args: list[str]) -> None:
         },
         "init",
     )
+    if not initialized:
+        raise SystemExit(1)
 
 
 def cmd_doctor(sock: str, args: list[str]) -> None:
@@ -949,7 +966,7 @@ def cmd_host(sock: str, args: list[str]) -> None:
         params.append(opts)
     else:
         params.append({"pin": True, "publish": True})
-    _print(rpc(sock, "hostmodel", params), "hostmodel")
+    _print(rpc(sock, "hostmodel", params, timeout=GET_TIMEOUT_S), "hostmodel")
 
 
 def cmd_load(sock: str, args: list[str]) -> None:
@@ -1441,7 +1458,7 @@ def cmd_path(sock: str, args: list[str]) -> None:
         _die("path requires exactly one local model name, alias, id, or btx:// URI", 2)
     ref = args[0]
     resolved = _resolve_user(sock, ref)
-    result, err = _rpc_any(sock, "exportmodelpath", [[ref], [_target(resolved)]])
+    result, err = _rpc_any(sock, "exportmodelpath", [[ref], [_target(resolved)]], timeout=GET_TIMEOUT_S)
     if result is None:
         if _missing_method(err):
             _die("path: this helper has no exportmodelpath; local paths are helper-side state")
@@ -1523,7 +1540,10 @@ def cmd_pins(sock: str, args: list[str]) -> None:
         i += 1
     if kind not in ("pinned", "seeded", "both"):
         _die("pins --type must be pinned, seeded, or both", 2)
-    rows = _local_rows(sock)
+    result = rpc(sock, "listmodels", [])
+    rows = result.get("models") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        _die("pins: listmodels did not return a models array of objects")
 
     def keep(row: dict[str, Any]) -> bool:
         pinned = bool(row.get("pinned"))
@@ -1611,24 +1631,44 @@ def cmd_unhost(sock: str, args: list[str]) -> None:
     if len(args) != 1:
         _die("unhost requires exactly one model name, alias, id, or btx:// URI", 2)
     ref = args[0]
-    resolved = _resolve_user(sock, ref)
-    if resolved["how"] == "unresolved":
-        _die(f"unhost {ref!r}: no local alias, model name, id, or btx:// URI; run 'btx-model ls'")
-    result, err = _rpc_any(sock, "unhostmodel", [[ref], [_target(resolved)]])
-    if result is not None:
+    uri = _first_btx_token(ref)
+    model_id = ref if _looks_like_model_id(ref) else ""
+    if not uri and not model_id:
+        local = rpc(sock, "listmodels", [])
+        if not isinstance(local, dict) or not isinstance(local.get("models"), list):
+            _die("unhost: local catalog did not return a model list")
+        # Choose from the local catalog. Search can rank or omit valid matches.
+        needle = ref.strip().lower()
+        matches = set()
+        for row in local["models"]:
+            if not isinstance(row, dict) or not isinstance(row.get("model_id"), str):
+                continue
+            aliases = row.get("aliases")
+            names = [row.get("label"), row.get("name")]
+            if isinstance(aliases, list):
+                names.extend(aliases)
+            if any(isinstance(name, str) and name.strip().lower() == needle for name in names):
+                matches.add(row["model_id"])
+        if len(matches) > 1:
+            _die(f"unhost {ref!r}: {len(matches)} local models match; pass one model id: {', '.join(sorted(matches))}")
+        if not matches:
+            _die(f"unhost {ref!r}: no local model has this alias, name, or label; run 'btx-model ls' and use the model id")
+        model_id = next(iter(matches))
+    idarg = model_id or uri
+    result, err = _try_rpc(sock, "unhostmodel", [idarg])
+    if err is None:
         _print(result, "unhostmodel")
         return
     if not _missing_method(err):
         _die(f"unhostmodel: {_err_text(err)}")
     # Older helper: unpinmodel + unseedmodel are the two halves of unhost.
-    idarg = str(resolved.get("model_id") or _target(resolved))
     unpin = rpc(sock, "unpinmodel", [idarg])
     unseed = rpc(sock, "unseedmodel", [idarg])
-    row = _row_for(resolved, _local_rows(sock))
+    row = _row_for({"model_id": model_id, "uri": uri}, _local_rows(sock))
     _print(
         {
             "schema_version": 2,
-            "uri": str(resolved.get("uri") or (row or {}).get("uri") or ""),
+            "uri": str(uri or (row or {}).get("uri") or ""),
             "model_id": idarg,
             "pinned": (row or {}).get("pinned"),
             "seeded": (row or {}).get("seeded"),
@@ -1715,9 +1755,10 @@ def cmd_link(sock: str, args: list[str]) -> None:
     to_stdout = to_stdout or out_path == "-"
     variants: list[list[Any]] = []
     if out_path and not to_stdout:
-        # `exportmodellink ID PATH`: the path is a plain string parameter.
-        variants.append([ref, out_path])
-    variants.append([ref])
+        # The helper writes PATH from its own working directory.
+        variants.append([ref, _caller_path(out_path)])
+    else:
+        variants.append([ref])
     result, err = _rpc_any(sock, "exportmodellink", variants)
     if result is not None:
         # The helper returns the card under `link`; hoist it so every caller sees
@@ -1901,7 +1942,7 @@ def cmd_watch_scan(sock: str, args: list[str]) -> None:
     params: list[Any] = []
     if args:
         params = [_caller_path(args[0])]
-    _print(rpc(sock, "scanmodelwatch", params), "scanmodelwatch")
+    _print(rpc(sock, "scanmodelwatch", params, timeout=GET_TIMEOUT_S), "scanmodelwatch")
 
 
 # --- 0.34.8-dev: cloud / follow / events / mirror / profile -----------------
@@ -2077,7 +2118,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             "            [--read-strategy AUTO|STREAM_FILE|PIECE_GET]\n"
             "            [--credential-ref env:NAME] [--secret-file PATH]\n"
             "            [--transport fake|https] (default fake; https performs live requests)\n"
-            "            [--allow-request-heavy-cloud-layout]\n"
+            "            [--allow-request-heavy-cloud-layout] [--idempotency-key KEY]\n"
             "  cloud test\n"
             "  cloud status",
             2,
@@ -2119,12 +2160,14 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             _die("cloud test takes no arguments", 2)
         result = _rpc_dev(sock, "testcloudstorage", [[], [{}]])
         src = result if isinstance(result, dict) else {}
+        probe_ok = src.get("probe_ok") is True
         _emit_dev(
             "cloud_storage",
             "testcloudstorage",
             result,
             {
                 "command": "test",
+                "ok": probe_ok,
                 "provider": _pick(src, "provider", "cloud_provider"),
                 "endpoint": _pick(src, "endpoint"),
                 "bucket": _pick(src, "bucket"),
@@ -2143,6 +2186,8 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
             ),
             next_actions=["cloud status"],
         )
+        if not probe_ok:
+            raise SystemExit(1)
         return
     if sub != "add":
         _die(f"cloud: unknown subcommand {sub!r} (add|test|status)", 2)
@@ -2157,6 +2202,7 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         "--credential-ref",
         "--secret-file",
         "--transport",
+        "--idempotency-key",
     }
     opts, pos = _take_opts(rest, valued, {"--allow-request-heavy-cloud-layout"})
     if pos:
@@ -2215,7 +2261,11 @@ def cmd_cloud(sock: str, args: list[str]) -> None:
         _die("cloud add: --transport must be fake or https", 2)
     prefix = str(opts.get("--prefix") or "").strip() or None
     region = str(opts.get("--region") or "").strip() or None
+    key = opts.get("--idempotency-key")
+    if key is not None and not key.strip():
+        _die("cloud add: --idempotency-key must be nonempty", 2)
     cfg: dict[str, Any] = {
+        "idempotency_key": key if key is not None else secrets.token_hex(16),
         "endpoint": endpoint,
         "bucket": bucket,
         "prefix": prefix,

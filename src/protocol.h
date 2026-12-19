@@ -58,6 +58,11 @@ public:
  * to update ALL_NET_MESSAGE_TYPES below.
  */
 namespace NetMsgType {
+// ComputeNet is an independent optional application service (no service-bit/consensus changes).
+inline constexpr const char* CNHELLO{"cnhello"};
+inline constexpr const char* CNGET{"cnget"};
+inline constexpr const char* CNOFFER{"cnoffer"};
+inline constexpr const char* CNPRIVATE{"cnprivate"};
 // SWAPNET-MESSAGE-NAMES
 inline constexpr const char* SWHELLO{"swhello"};
 inline constexpr const char* SWGET{"swget"};
@@ -429,6 +434,10 @@ inline constexpr const char* MDPEERS{"mdpeers"};
 
 /** All known message types (see above). Keep this in the same order as the list of messages above. */
 inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
+    NetMsgType::CNHELLO,
+    NetMsgType::CNGET,
+    NetMsgType::CNOFFER,
+    NetMsgType::CNPRIVATE,
     // SWAPNET-MESSAGE-LIST
     NetMsgType::SWHELLO,
     NetMsgType::SWGET,

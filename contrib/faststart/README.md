@@ -232,6 +232,18 @@ That flow:
 5. extracts `btxd` / `btx-cli` plus the bundled helper scripts/docs,
 6. runs `btx-faststart.py` with the chosen preset.
 
+## Operator notes (0.34.19)
+
+FastStart refuses a Unix archive whose `btxd` or `btx-cli` launcher is not
+executable, before replacing the install.
+
+With `BTX_AUTO_RESTART=0`, an upgrade does not stop a node that is already
+serving the release current points at. A failed cold start restores the
+previous launcher and does not start a node the operator had left stopped.
+
+The published download is v0.34.18. This source tree is 0.34.19 and has no
+published archive.
+
 Machine-readable install summary
 
 `btx-agent-setup.py --json` now keeps bootstrap chatter on stderr and prints a

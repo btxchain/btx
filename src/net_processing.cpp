@@ -96,6 +96,9 @@
 #include <typeinfo>
 #include <utility>
 #include <swapnet/node.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 
 using namespace util::hex_literals;
 
@@ -8348,6 +8351,9 @@ void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     // SWAPNET-DISCONNECT
     swapnet::PeerClosed(node.GetId());
+#ifdef BTX_WITH_COMPUTENET
+    computenet::PeerClosed(node.GetId());
+#endif
 
     if (const auto chunk_hash{DropInboundBlockChunks(node.GetId())}) {
         LogDebug(BCLog::NET,
@@ -10478,15 +10484,24 @@ void PeerManagerImpl::SendPings()
 
 std::vector<NodeId> PeerManagerImpl::GetAttestedUTXOSnapshotPeers() const
 {
-    LOCK(m_peer_mutex);
-    std::vector<NodeId> out;
-    for (const auto& [id, peer] : m_peer_map) {
-        if ((peer->m_their_services.load() & NODE_ATTESTED_UTXO_SNAPSHOT) ==
-            NODE_ATTESTED_UTXO_SNAPSHOT) {
-            out.push_back(id);
+    std::vector<NodeId> outbound;
+    std::vector<NodeId> inbound;
+    {
+        LOCK(m_peer_mutex);
+        for (const auto& [id, peer] : m_peer_map) {
+            if ((peer->m_their_services.load() & NODE_ATTESTED_UTXO_SNAPSHOT) ==
+                NODE_ATTESTED_UTXO_SNAPSHOT) {
+                (peer->m_is_inbound ? inbound : outbound).push_back(id);
+            }
         }
     }
-    return out;
+    // The service bit is self-declared. Prefer peers we connected to, and
+    // shuffle each group so a retry is not pinned to the lowest NodeId.
+    FastRandomContext rng;
+    std::shuffle(outbound.begin(), outbound.end(), rng);
+    std::shuffle(inbound.begin(), inbound.end(), rng);
+    outbound.insert(outbound.end(), inbound.begin(), inbound.end());
+    return outbound;
 }
 
 bool PeerManagerImpl::RequestAttestedUTXOManifest(NodeId peer_id,
@@ -18184,13 +18199,37 @@ static bool ShouldLogIgnoredNonAuthorityMsg(const std::string& msg_type)
     return false;
 }
 
+//! SwapNet frames are relay traffic. Keep them off block-relay-only links,
+//! for the same reason tx and addr relay skip those links: traffic beyond
+//! blocks would make the link easier to infer. Feeler and addr-fetch links
+//! are short-lived and only test reachability or fetch addresses.
+static bool SwapNetAllowed(const CNode& node)
+{
+    return !node.IsBlockOnlyConn() && !node.IsFeelerConn() && !node.IsAddrFetchConn();
+}
+
 void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv,
                                      const std::chrono::microseconds time_received,
                                      const std::atomic<bool>& interruptMsgProc)
 {
+#ifdef BTX_WITH_COMPUTENET
+    if (computenet::KnownCommand(msg_type)) {
+        // Block-relay-only, feeler, and addr-fetch links drop the frame with no
+        // misbehavior penalty. Do not PeerReady or drain ComputeNet on them.
+        if (pfrom.fSuccessfullyConnected && SwapNetAllowed(pfrom) && vRecv.size() <= 65536) {
+            computenet::PeerReady(pfrom.GetId(), pfrom.addr.ToStringAddr());
+            const auto* data = reinterpret_cast<const std::uint8_t*>(vRecv.data());
+            computenet::Receive(pfrom.GetId(), msg_type, std::vector<std::uint8_t>(data, data + vRecv.size()));
+        }
+        return;
+    }
+#endif
     // SWAPNET-RECEIVE
+    // Frames from a connection that does not run SwapNet are dropped
+    // without penalty, like oversized frames.
     if (swapnet::Transport::KnownCommand(msg_type)) {
-        if (pfrom.fSuccessfullyConnected && vRecv.size() <= swapnet::Transport::MAX_FRAME) {
+        if (pfrom.fSuccessfullyConnected && SwapNetAllowed(pfrom) &&
+            vRecv.size() <= swapnet::Transport::MAX_FRAME) {
             swapnet::PeerReady(pfrom.GetId());
             swapnet::Receive(pfrom.GetId(), msg_type,
                 std::string(reinterpret_cast<const char*>(vRecv.data()), vRecv.size()));
@@ -22445,6 +22484,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                                 }
                                 peer->m_unknown_attested_header_requests.erase(requested);
                             }
+                            // Headers presync expects a continuous reply to its
+                            // own locator. A tip getheaders here, especially
+                            // with the send window bypassed, makes the peer
+                            // answer from our chain start; non-continuous
+                            // headers then abort that presync. Leave the
+                            // unknown-hash request window untouched so a later
+                            // attestation can still fetch after presync ends.
+                            {
+                                LOCK(peer->m_headers_sync_mutex);
+                                if (peer->m_headers_sync) {
+                                    LogDebug(
+                                        BCLog::NET,
+                                        "mmattest for unknown block=%s height=%d "
+                                        "from trusted signer; peer in headers "
+                                        "presync, not requesting headers peer=%d\n",
+                                        hash.ToString(),
+                                        attestation.statement.block_height,
+                                        pfrom.GetId());
+                                    continue;
+                                }
+                            }
                             CBlockLocator locator;
                             {
                                 LOCK(cs_main);
@@ -22793,6 +22853,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                             node::matmul_trusted::IsAuthorityPqSigner(
                                 attestation.signer)};
                         if (authority_signer) {
+                            {
+                                LOCK(peer->m_headers_sync_mutex);
+                                if (peer->m_headers_sync) {
+                                    continue;
+                                }
+                            }
                             CBlockLocator locator;
                             {
                                 LOCK(cs_main);
@@ -24375,7 +24441,7 @@ bool PeerManagerImpl::SetupAddressRelay(const CNode& node, Peer& peer)
 bool PeerManagerImpl::SendMessages(CNode* pto)
 {
     // SWAPNET-SEND
-    if (pto->fSuccessfullyConnected) {
+    if (pto->fSuccessfullyConnected && SwapNetAllowed(*pto)) {
         swapnet::PeerReady(pto->GetId());
         for (auto& frame : swapnet::Drain(pto->GetId())) {
             CSerializedNetMsg msg;
@@ -24384,6 +24450,18 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             m_connman.PushMessage(pto, std::move(msg));
         }
     }
+
+#ifdef BTX_WITH_COMPUTENET
+    if (pto->fSuccessfullyConnected && SwapNetAllowed(*pto)) {
+        computenet::PeerReady(pto->GetId(), pto->addr.ToStringAddr());
+        for (auto& frame : computenet::Drain(pto->GetId())) {
+            CSerializedNetMsg message;
+            message.m_type = frame.command;
+            message.data.assign(frame.payload.begin(), frame.payload.end());
+            m_connman.PushMessage(pto, std::move(message));
+        }
+    }
+#endif
 
     // Note: MaybeRotateEpoch() is called from the scheduler every MONITOR_INTERVAL;
     // no need to call it here on every SendMessages() invocation.

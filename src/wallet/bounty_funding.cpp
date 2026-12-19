@@ -215,6 +215,14 @@ bool BuildBountyEscrowDescriptor(BountyEscrowPlan& plan, std::string& err)
         err = "height range; timestamps >=500000000 rejected";
         return false;
     }
+    // The refund leaf must open after the council award leaf. With
+    // refund_height <= award_height the funder can take the principal back
+    // as soon as, or before, the council can award it. Descriptor syntax is
+    // unchanged: a plan with refund after award still builds the same mr().
+    if (plan.refund_height <= plan.award_height) {
+        err = "refund_height must exceed award_height";
+        return false;
+    }
     if (plan.council_keys.size() < 2 || plan.council_keys.size() > 8) {
         err = "council size/threshold";
         return false;

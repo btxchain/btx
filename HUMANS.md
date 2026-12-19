@@ -1,6 +1,14 @@
 # HUMANS.md
 
-**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the latest stable tag is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.18**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+
+## CryptoCore and ComputeNet
+
+The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. Method 0 wallets still unlock. Method 2 needs a selected manifest.
+
+ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until they are set. It is service 3. Identities are ML-DSA-87. Usage stays `ACCRUED_UNSETTLED`. `paycomputenetobligation` records a request and does not create a transaction. `automatic_spend_atoms` stays `"0"`. `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
+
+Operator notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
 
 This file is for **people**: researchers, communities, enterprises, independent
 labs, creators, hosts, and anyone who wants to use BTX without becoming a
@@ -113,13 +121,13 @@ path. Machine sequences belong in [AGENTS.md](AGENTS.md).
 
 ### 1. Run the current line
 
-This tree reports **v0.34.18**. Choose the
-[v0.34.16 stable archive](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-or the [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18)
-for testing. [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease. For a fresh mainnet chainstate, the fast-start snapshot is
+This tree reports **v0.34.19**. Install the
+[v0.34.18 release](https://github.com/btxchain/btx/releases/tag/v0.34.18).
+This source is not published. For a fresh mainnet chainstate, the fast-start snapshot is
 **assumeutxo-228000**. [Install and first-run guide](doc/btx-download-and-go.md).
 
-Release notes: [0.34.18](doc/release-notes-0.34.18.md). Historical notes:
+Release notes: [0.34.19](doc/release-notes-0.34.19.md). The shipped release notes are
+[0.34.18](doc/release-notes-0.34.18.md). Historical notes:
 [0.34.17](doc/release-notes-0.34.17.md),
 [0.35.0rc1](doc/release-notes/release-notes-0.35.0.md),
 [0.35 lab tree](doc/modelnet/swarm/00_THIS_TREE.md), and
@@ -190,7 +198,7 @@ hosted plane**, not a fifth product, not a new coin, and not remote inference.
 The original **34** HCP operations stay as they are. A venue’s catalogue does
 not imply reserve, committee, or programme support — those require an explicit
 `GET /extensions/cognitive-reserve` profile. Automatic spend remains **0**.
-This tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`) and does
+This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`) and does
 not replace the production GPU attestor. Operator notes:
 [doc/hosted/HCP_OPERATOR_NOTES.md](doc/hosted/HCP_OPERATOR_NOTES.md). Spec:
 [doc/modelnet/crf/](doc/modelnet/crf/).
@@ -294,7 +302,7 @@ disagreement about evaluation does not change the monetary base.
 | Default | Meaning |
 |---|---|
 | Free-first retrieve | Public models come from willing peers at zero price when supply exists. |
-| Local generate | After acquire, `generatemodel` runs on this host when GGUF+llama.cpp, allowlisted SafeTensors+`BTX_MODEL_GENERATE`, or EXL3+`BTX_EXL3_CLI` match. CUDA smoke is not generate. BTX does not sell prompts. |
+| Local generate | The local generator loads SafeTensors only and refuses pickle and other weight formats. CUDA smoke is not generate. BTX does not sell prompts. |
 | Zero default spend | Automatic BTX spend is zero. Paid actions need a fresh, explicit confirmation. |
 | No central account | No BTX-operated login, email gate, or compulsory identity to retrieve public models. |
 | Fresh storage | Fresh headless `auto` storage receives a bounded 1 GiB payload budget; explicit `auto` retains its configured adaptive quota. Explicit `-modelstorage=0`, saved disable, and zero or malformed `BTX_MODEL_STORAGE` keep payload storage off. FREE catalogs from authenticated native LAN peers and configured contacts can fill spare quota (`-modelfollowpeers=0` disables following). Incoming hints grant no trust, payment, inference, or training authority. |
@@ -324,7 +332,7 @@ search when you do not want the query to leave this node.
 
 ## Current line
 
-- **Candidate:** **0.34.18**; latest stable tag **v0.34.16**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
+- **Candidate:** **0.34.19**; shipped release **v0.34.18**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
   Model Network first-run, HCP, JIT capability, search, release campaigns,
   and creation bounties remain.
 - Host / seed / search / share / watch / doctor / load / generate / bounty:

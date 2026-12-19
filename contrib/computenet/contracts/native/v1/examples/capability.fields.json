@@ -1,0 +1,7 @@
+{
+  "isolation_profile": "linux-exec-sealed-seccomp-cpu-v1",
+  "max_control_frame_bytes": "32768",
+  "private_workloads": "false",
+  "profile_id": "btx-cpu-matmul-v1",
+  "runtime_profile": "btx-cpu-matmul-v1"
+}

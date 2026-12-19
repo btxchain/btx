@@ -36,6 +36,17 @@ def load_module():
 class BTXAgentSetupTest(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
+        # Foreign archives use shell fixtures here. Exercise the real signer
+        # in the dedicated Mac cases, where signing is explicitly requested.
+        self.codesign = self.module.adhoc_codesign_macos_binaries
+
+        def sign_required(install_dir, *, required=()):
+            if required:
+                self.codesign(install_dir, required=required)
+
+        signing = mock.patch.object(self.module, "adhoc_codesign_macos_binaries", side_effect=sign_required)
+        signing.start()
+        self.addCleanup(signing.stop)
 
     def test_detect_platform_id_maps_linux_x86_64(self):
         original_platform = self.module.sys.platform
@@ -86,7 +97,7 @@ class BTXAgentSetupTest(unittest.TestCase):
                 with mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
                      mock.patch.object(self.module.subprocess, "run", side_effect=fake_run):
                     self.module.sys.platform = "darwin"
-                    self.module.adhoc_codesign_macos_binaries(install_dir)
+                    self.codesign(install_dir)
             finally:
                 self.module.sys.platform = original_platform
 
@@ -98,8 +109,10 @@ class BTXAgentSetupTest(unittest.TestCase):
         package_root = root / "package"
         bin_dir = package_root / "btx-29.2" / "bin"
         bin_dir.mkdir(parents=True)
-        (bin_dir / "btxd").write_text("#!/bin/sh\n", encoding="utf-8")
-        (bin_dir / "btx-cli").write_text("#!/bin/sh\n", encoding="utf-8")
+        for name in ("btxd", "btx-cli"):
+            launcher = bin_dir / name
+            launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+            launcher.chmod(0o755)
         for relpath, text in (extra_files or {}).items():
             path = package_root / "btx-29.2" / relpath
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,6 +232,7 @@ class BTXAgentSetupTest(unittest.TestCase):
             with mock.patch.object(self.module.sys, "platform", "darwin"), \
                  mock.patch.object(self.module.shutil, "which", return_value="/usr/bin/codesign"), \
                  mock.patch.object(self.module.subprocess, "run", side_effect=run_signer), \
+                 mock.patch.object(self.module, "adhoc_codesign_macos_binaries", side_effect=self.codesign), \
                  contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
                 try:
                     self.assertEqual(self.module.main([
@@ -353,6 +367,83 @@ class BTXAgentSetupTest(unittest.TestCase):
                 pathlib.Path(summary["snapshot_manifest"]).read_text(encoding="utf-8"),
                 snapshot_manifest.read_text(encoding="utf-8"),
             )
+
+    def test_main_preserves_overlapping_data_on_forced_install(self):
+        layouts = ["nested", "equal", "case-alias"]
+        if os.name != "nt":
+            layouts.extend(["alias", "outward-link"])
+        for layout in layouts:
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                manifest = self._write_manifest(root, self._build_fake_archive(root))
+                install = root / "install"
+                datadir = install / "node-data"
+                if layout == "equal":
+                    datadir = install
+                if layout == "outward-link":
+                    datadir = root / "node-data"
+                install.mkdir(parents=True)
+                datadir.mkdir(exist_ok=True)
+                marker_file = datadir / "state.txt"
+                marker_file.write_text("persistent fixture state", encoding="utf-8")
+                old = install / "previous.txt"
+                old.write_text("old binaries", encoding="utf-8")
+                if layout in ("alias", "outward-link"):
+                    link = (install if layout == "outward-link" else root) / "data-link"
+                    link.symlink_to(datadir, target_is_directory=True)
+                    datadir = link
+                if layout == "case-alias":
+                    alternate = root / "INSTALL"
+                    if not alternate.is_dir():
+                        continue
+                    datadir = alternate / "node-data"
+                cache = root / "cache"
+                stderr = io.StringIO()
+                with mock.patch.object(self.module, "run_logged_subprocess") as boot, \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                    try:
+                        self.module.main([
+                            "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                            "--install-dir", str(install), "--datadir", str(datadir),
+                            "--cache-dir", str(cache), "--force", "--preset", "service",
+                            "--no-start-daemon",
+                        ])
+                    except SystemExit as error:
+                        self.assertEqual(error.code, 2)
+                    else:
+                        self.fail(f"overlap was accepted: old install={old.exists()}, data={marker_file.exists()}, selected path={datadir.exists()}")
+                self.assertIn("--datadir must be outside --install-dir", stderr.getvalue())
+                self.assertEqual(marker_file.read_text(encoding="utf-8"), "persistent fixture state")
+                self.assertEqual(old.read_text(encoding="utf-8"), "old binaries")
+                self.assertTrue(datadir.is_dir())
+                self.assertFalse(cache.exists())
+                boot.assert_not_called()
+
+    def test_main_forced_install_with_separate_data(self):
+        for install_inside_data in (False, True):
+            with self.subTest(install_inside_data=install_inside_data), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                archive = self._build_fake_archive(root)
+                manifest = self._write_manifest(root, archive)
+                datadir = root / "node-data"
+                install = (datadir if install_inside_data else root) / "install"
+                install.mkdir(parents=True)
+                old = install / "previous.txt"
+                old.write_text("old binaries", encoding="utf-8")
+                datadir.mkdir(exist_ok=True)
+                marker_file = datadir / "state.txt"
+                marker_file.write_text("persistent fixture state", encoding="utf-8")
+                with mock.patch.object(self.module, "run_logged_subprocess") as boot, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.module.main([
+                        "--release-manifest", str(manifest), "--platform", "linux-x86_64",
+                        "--install-dir", str(install), "--datadir", str(datadir),
+                        "--force", "--preset", "service", "--no-start-daemon",
+                    ]), 0)
+                self.assertFalse(old.exists())
+                self.assertTrue((install / "btx-29.2/bin/btxd").is_file())
+                self.assertEqual(marker_file.read_text(encoding="utf-8"), "persistent fixture state")
+                boot.assert_called_once()
 
     def test_cache_dir_help_mentions_sibling_default(self):
         parser = self.module.build_parser()
@@ -1304,6 +1395,81 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertEqual(recorded_requests[0][0], release_url)
             self.assertTrue(all(url.startswith(api_prefix) for url, _ in recorded_requests))
 
+    def test_github_token_is_not_sent_to_a_mirror(self):
+        # --repo/--release-tag make the script list the GitHub release with the
+        # token. A name the listing does not have falls back to the
+        # --release-manifest host. That host gets the files, not the token.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(root)
+            manifest_path = self._write_manifest(root, archive_path)
+            checksum_path = root / "SHA256SUMS"
+            snapshot_manifest_path = root / "snapshot.manifest.json"
+            release_url = "https://api.github.com/repos/example/btx/releases/tags/v29.2"
+            mirror = "https://mirror.example.net/btx/v29.2"
+            payloads = {
+                release_url: json.dumps({"assets": []}).encode("utf-8"),
+                f"{mirror}/{manifest_path.name}": manifest_path.read_bytes(),
+                f"{mirror}/{checksum_path.name}": checksum_path.read_bytes(),
+                f"{mirror}/{archive_path.name}": archive_path.read_bytes(),
+                f"{mirror}/{snapshot_manifest_path.name}": snapshot_manifest_path.read_bytes(),
+            }
+            recorded_requests: list[tuple[str, dict[str, str]]] = []
+            original_urlopen = self.module.urllib.request.urlopen
+
+            try:
+                self.module.urllib.request.urlopen = self._fake_urlopen(payloads, recorded_requests)
+                with mock.patch.dict(self.module.os.environ, {"GH_TOKEN": "test-token"}, clear=False):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        exit_code = self.module.main(
+                            [
+                                "--repo",
+                                "example/btx",
+                                "--release-tag",
+                                "v29.2",
+                                "--release-manifest",
+                                f"{mirror}/{manifest_path.name}",
+                                "--platform",
+                                "linux-x86_64",
+                                "--install-dir",
+                                str(root / "install"),
+                                "--allow-unsigned-release",
+                                "--json",
+                            ]
+                        )
+            finally:
+                self.module.urllib.request.urlopen = original_urlopen
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(recorded_requests[0][0], release_url)
+            self.assertEqual(recorded_requests[0][1].get("authorization"), "Bearer test-token")
+            mirror_requests = [entry for entry in recorded_requests if entry[0].startswith(mirror + "/")]
+            self.assertEqual(len(mirror_requests), 5)  # manifest read, then manifest, SHA256SUMS, archive, snapshot
+            for url, headers in mirror_requests:
+                self.assertNotIn("authorization", headers, url)
+
+    def test_headers_for_source_keeps_the_token_on_github_hosts(self):
+        headers = self.module.github_download_headers("secret-token")
+        for url in (
+            "https://api.github.com/repos/example/btx/releases/assets/1",
+            "https://github.com/example/btx/releases/download/v1/SHA256SUMS",
+            "https://github.com:443/example/btx/releases/download/v1/SHA256SUMS",
+        ):
+            self.assertEqual(self.module.headers_for_source(url, headers), headers, url)
+        for url in (
+            "http://api.github.com/repos/example/btx/releases/assets/1",
+            "https://mirror.example.net/btx/SHA256SUMS",
+            "https://github.com.example.net/btx/SHA256SUMS",
+            "https://github.com@example.net/btx/SHA256SUMS",
+            "https://github.com:8443/example/btx/SHA256SUMS",
+            "https://github.com:bad/example/btx/SHA256SUMS",
+            "file:///tmp/SHA256SUMS",
+            "/tmp/SHA256SUMS",
+        ):
+            self.assertIsNone(self.module.headers_for_source(url, headers), url)
+        self.assertIsNone(self.module.headers_for_source("https://github.com/x", None))
+
     def test_github_download_headers_include_binary_asset_headers(self):
         headers = self.module.github_download_headers("secret-token")
         self.assertEqual(headers["Authorization"], "Bearer secret-token")
@@ -1583,6 +1749,48 @@ class BTXAgentSetupTest(unittest.TestCase):
                 self.assertTrue((install_dir / "btx-29.2/bin/btxd").is_file())
                 self.assertEqual(list(root.glob("install.*")), [])
 
+
+    @unittest.skipUnless(os.name == "posix", "Unix executable permissions")
+    def test_non_executable_launcher_preserves_existing_install(self):
+        for name in ("btxd", "btx-cli"):
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                archive = self._build_fake_archive(root)
+                install_dir = root / "install"
+                daemon, cli = self.module.install_archive(archive, install_dir, force=False)
+                for launcher in (daemon, cli):
+                    launcher.write_text("#!/bin/sh\necho previous-launcher\n", encoding="utf-8")
+                package = root / "package" / "btx-29.2"
+                (package / "bin" / name).chmod(0o644)
+                with tarfile.open(archive, "w:gz") as output:
+                    output.add(package, arcname=package.name)
+
+                error = None
+                try:
+                    self.module.install_archive(archive, install_dir, force=True)
+                except PermissionError as exc:
+                    error = str(exc)
+                executable = {p.name: os.access(p, os.X_OK) for p in (daemon, cli)}
+                self.assertIsNotNone(error, f"replacement accepted with launcher modes: {executable}")
+                self.assertIn(name, error)
+                for launcher in (daemon, cli):
+                    result = subprocess.run([str(launcher)], text=True, capture_output=True, check=True)
+                    self.assertEqual(result.stdout.strip(), "previous-launcher")
+                self.assertEqual(list(root.glob("install.*")), [])
+
+    def test_windows_zip_launchers_do_not_need_unix_mode_bits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive = root / "btx-windows.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                for name in ("btxd.exe", "btx-cli.exe"):
+                    member = zipfile.ZipInfo(f"bin/{name}")
+                    member.create_system = 3
+                    member.external_attr = 0o100644 << 16
+                    output.writestr(member, name)
+            daemon, cli = self.module.install_archive(archive, root / "install", force=False)
+            for launcher in (daemon, cli):
+                self.assertEqual(launcher.read_text(encoding="utf-8"), launcher.name)
 
     def test_missing_required_launcher_preserves_existing_install(self):
         for missing in ("btxd", "btx-cli"):

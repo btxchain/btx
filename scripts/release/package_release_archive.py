@@ -217,7 +217,7 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 
   need_ssl=$(btx_max_ver_sym "$REAL" OPENSSL)
-  ssl_so=$(ldd "$REAL" 2>/dev/null | awk '/libssl\\.so/ {print $3; exit}')
+  ssl_so=$(ldd "$REAL" 2>/dev/null | awk '/libssl\.so/ {print $3; exit}')
   have_ssl=""
   if [ -n "$ssl_so" ] && [ -e "$ssl_so" ]; then
     have_ssl=$(btx_max_ver_sym "$ssl_so" OPENSSL)

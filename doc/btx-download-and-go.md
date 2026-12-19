@@ -50,6 +50,9 @@ paths, see [BTX Mining Node Snapshot Runbook](btx-mining-node-snapshot-runbook.m
 
 ### Download and verify the archive
 
+The published download is v0.34.18. This source tree is 0.34.19 and has no
+published archive.
+
 The stable page offers Linux x86-64 CPU and CUDA 13 archives. The v0.34.18
 prerelease offers the Linux x86-64 CPU archive, and a CUDA 13 archive when
 that asset is on the page. The uploads omit Qt, macOS and Windows binaries.

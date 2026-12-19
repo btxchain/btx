@@ -134,6 +134,6 @@ std::string Engine::Rpc(const std::string& principal,bool owner,const std::strin
     return std::string(data,size);
 }
 void Engine::Peer(std::int64_t id,bool connected){PyRef r(PyObject_CallMethod(m->host,"on_peer","LO",static_cast<long long>(id),connected?Py_True:Py_False));if(!r.p)throw PythonError("peer lifecycle");}
-void Engine::Message(std::int64_t id,const std::string& command,const std::string& payload){PyRef r(PyObject_CallMethod(m->host,"on_message","Lss",static_cast<long long>(id),command.c_str(),payload.c_str()));if(!r.p)throw PythonError("peer message");}
+void Engine::Message(std::int64_t id,const std::string& command,const std::string& payload){PyRef r(PyObject_CallMethod(m->host,"on_message","Ls#s#",static_cast<long long>(id),command.data(),static_cast<Py_ssize_t>(command.size()),payload.data(),static_cast<Py_ssize_t>(payload.size())));if(!r.p)throw PythonError("peer message");}
 void Engine::Tick(){PyRef r(PyObject_CallMethod(m->host,"tick",nullptr));if(!r.p)throw PythonError("tick");}
 }

@@ -67,7 +67,7 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
     std::lock_guard<std::mutex> lock(m_mutex);
     auto fail=[this](){++m_rejected;return false;};
     auto it=m_peers.find(id);
-    if (!m_enabled||it==m_peers.end()||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME)return fail();
+    if (!m_enabled||it==m_peers.end()||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME||payload.find('\0')!=std::string::npos)return fail();
     if (m_private_required && !PublicDiscoveryCommand(command)) return fail();
     auto& p=it->second;
     // Clock rollback earns no credit. Charge before parsing or allocating a queue slot.
@@ -95,7 +95,7 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
 }
 bool Transport::Send(PeerId id,const std::string& command,const std::string& payload) {
     std::lock_guard<std::mutex> lock(m_mutex);auto it=m_peers.find(id);
-    if (!m_enabled||it==m_peers.end()||!it->second.admitted||command=="swhello"||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME||m_out.size()>=MAX_QUEUE)return false;
+    if (!m_enabled||it==m_peers.end()||!it->second.admitted||command=="swhello"||!KnownCommand(command)||payload.empty()||payload.size()>MAX_FRAME||payload.find('\0')!=std::string::npos||m_out.size()>=MAX_QUEUE)return false;
     if (m_private_required && !PublicDiscoveryCommand(command)) return false;
     // The application relays only end-to-end authenticated bounded envelopes.
     if(std::count_if(m_out.begin(),m_out.end(),[id](const Frame& f){return f.peer==id;})>=32)return false;

@@ -13,6 +13,9 @@
 #include <crypto/sha256.h>
 #include <modelnet/community.h>
 #include <modelnet/crypto.h>
+#ifdef BTX_WITH_CRYPTOCORE
+#include <modelnet/pq1_approved.h>
+#endif
 #include <modelnet/free_grant.h>
 #include <modelnet/funding.h>
 #include <modelnet/identity.h>
@@ -270,7 +273,13 @@ bool UnixConnectedPeerIsSelf(int fd, std::string& err)
 namespace {
 
 constexpr size_t MAX_HTTP_HEADERS = PQ1_HTTP_HEADER_CAP;
-constexpr size_t MAX_RPC_BODY = 256 * 1024;
+constexpr size_t MAX_RPC_BODY = NATIVE_JSON_BODY_MAX;
+/** A manifest lists every file of a model core: up to 1024 files with paths of
+ *  up to 240 characters, about 499 KiB of JSON. */
+constexpr size_t MAX_MANIFEST_BODY = 1 << 20;
+/** btxd and the supervisor read helper replies on the local socket. listmodels
+ *  and getmodeltransfers list every catalog model with its piece ranges. */
+constexpr size_t MAX_UNIX_RPC_REPLY = 32 << 20;
 /** Ordinary unix RPC replies: 120s. Long methods keep 24h. */
 constexpr int UNIX_RPC_REPLY_MS = 120 * 1000;
 constexpr int UNIX_RPC_LONG_REPLY_MS = 24 * 60 * 60 * 1000;
@@ -593,10 +602,10 @@ bool MaybeRunInferCmd(const fs::path& checkout, UniValue& result, std::string& e
 }
 
 bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::string& prompt,
-                        int max_new_tokens, UniValue& out, std::string& err)
+                        int max_new_tokens, bool use_configured_timeout, UniValue& out, std::string& err)
 {
 #ifdef _WIN32
-    (void)exe; (void)dir; (void)prompt; (void)max_new_tokens; (void)out;
+    (void)exe; (void)dir; (void)prompt; (void)max_new_tokens; (void)use_configured_timeout; (void)out;
     err = "generate adapter process is not supported on this platform";
     return false;
 #else
@@ -604,6 +613,17 @@ bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::str
         err = "BTX_MODEL_GENERATE is not a regular file";
         return false;
     }
+    constexpr unsigned int kMaxTimeoutSeconds = 600;
+    unsigned int timeout_seconds = kMaxTimeoutSeconds;
+    if (const char* setting = std::getenv("BTX_GENERATE_TIMEOUT_S"); use_configured_timeout && setting) {
+        const auto seconds = ToIntegral<unsigned int>(setting);
+        if (!seconds || *seconds == 0) {
+            err = "BTX_GENERATE_TIMEOUT_S must be a positive integer";
+            return false;
+        }
+        timeout_seconds = std::min(*seconds, kMaxTimeoutSeconds);
+    }
+    const int timeout_ms = static_cast<int>(timeout_seconds * 1000);
     int inpipe[2] = {-1, -1};
     int outpipe[2] = {-1, -1};
     if (pipe(inpipe) != 0) {
@@ -660,16 +680,14 @@ bool RunGenerateAdapter(const fs::path& exe, const fs::path& dir, const std::str
     close(outpipe[1]);
     outpipe[1] = -1;
 
-    // Same bound as the documented BTX_GENERATE_TIMEOUT_S default. The 1 MiB
-    // stdout cap still stops a child that streams without a newline.
-    constexpr int kTimeoutMs = 600 * 1000;
+    // The 1 MiB stdout cap still stops an adapter that streams without a newline.
     constexpr size_t kStdoutCap = 1024 * 1024;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     auto remaining_ms = [&]() -> int {
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) return 0;
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        if (ms > kTimeoutMs) ms = kTimeoutMs;
+        if (ms > timeout_ms) ms = timeout_ms;
         return static_cast<int>(ms);
     };
     auto set_nonblock = [](int fd) {
@@ -1811,9 +1829,11 @@ std::string RecvUntil(int fd, size_t cap, std::atomic<bool>* stop, int timeout_m
             if (n < 0 && errno == EAGAIN) continue;
             break;
         }
+        // Look at the new bytes only, so a long reply is read in linear time.
+        const size_t had = out.size();
         out.append(buf, static_cast<size_t>(n));
-        if (out.find('\n') != std::string::npos) break;
-        if (out.find("\r\n\r\n") != std::string::npos) break;
+        if (out.find('\n', had) != std::string::npos) break;
+        if (out.find("\r\n\r\n", had >= 3 ? had - 3 : 0) != std::string::npos) break;
     }
     return out;
 }
@@ -2169,8 +2189,7 @@ struct Pq1Session {
             Close();
             return false;
         }
-        const size_t cap = piece_http ? MAX_PIECE_HTTP
-                         : (file_stream_get ? FULL_FILE_STREAM_HTTP_READ_CAP : MAX_RPC_BODY + 8192);
+        const size_t cap = NativeReplyReadCap(req);
         std::string rerr;
         const std::string raw = SslReadHttp(ssl, fd, cap, wto, stop, &rerr);
         if (file_stream_get) {
@@ -2431,6 +2450,30 @@ bool ParseHttpRequest(const std::string& raw, NativeRequest& req, std::string& e
         if (req.body.size() > v) req.body.resize(v);
     }
     return true;
+}
+
+int NextGossipSearchOffset(int offset, size_t returned, bool truncated)
+{
+    // A full page of records this node already stored is still a full page.
+    // Advance, or the rest of that peer's index is never requested.
+    if (!truncated) return 0;
+    // A peer cuts a page that would pass MAX_RPC_BODY: continue after the last
+    // record it sent. It also drops rows a peer may not see after paging, so
+    // this can ask for some rows twice but skips none. A page with no record
+    // was not cut (one record always fits), so all 16 rows were dropped.
+    constexpr int page{16};
+    const int step = returned == 0 ? page : static_cast<int>(std::min<size_t>(returned, page));
+    return offset > 10000 - step ? 0 : offset + step;
+}
+
+size_t NativeReplyReadCap(const NativeRequest& req)
+{
+    if (req.path.find("/pieces/") != std::string::npos) return MAX_PIECE_HTTP;
+    if (IsFullFileStreamGet(req.method, req.path)) return FULL_FILE_STREAM_HTTP_READ_CAP;
+    if (req.method == "GET" && req.path.rfind(std::string(MODEL_HTTP_ROOT) + "manifests/", 0) == 0) {
+        return MAX_HTTP_HEADERS + MAX_MANIFEST_BODY;
+    }
+    return MAX_RPC_BODY + 8192;
 }
 
 std::string FormatHttpResponse(const NativeResponse& resp)
@@ -3181,6 +3224,14 @@ bool PlaintextServeAllowed(ModelCatalog& cat, const CatalogEntry& entry)
     return ServedPrefixIsCiphertext(cat, entry);
 }
 
+bool ImportMayDemandSeed(ModelCatalog& cat, const CatalogEntry& entry)
+{
+    // Same plaintext rule as piece and file serving. A distinct ciphertext
+    // object may still demand-seed. The catalog write uses this result; this
+    // function does not change the catalog.
+    return PlaintextServeAllowed(cat, entry);
+}
+
 bool DemandSeedIfDownloadable(ModelCatalog& cat, const Digest48& id, std::string& err)
 {
     CatalogEntry e;
@@ -3273,6 +3324,36 @@ bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req
     }
     return true;
 }
+
+//! CheckFreeGrantEntitlement records the grant use before the bytes are read.
+//! A request that then fails (a missing piece, a 429 throttle, a bad subpiece)
+//! must not spend the grant: unless the response is a 200, take the use back.
+class FreeGrantUseGuard
+{
+    const ModelCatalog& m_cat;
+    const NativeResponse& m_resp;
+    std::string m_nonce;
+    std::string m_use_key;
+    uint64_t m_charge{0};
+
+public:
+    FreeGrantUseGuard(const ModelCatalog& cat, const UniValue& gbody, const CatalogEntry& entry, uint32_t file_index,
+                      uint32_t piece_index, bool whole_file, const NativeResponse& resp)
+        : m_cat{cat}, m_resp{resp}
+    {
+        if (!gbody.isObject() || !gbody.exists("grant_nonce") || !gbody["grant_nonce"].isStr()) return;
+        m_nonce = gbody["grant_nonce"].get_str();
+        m_use_key = whole_file ? ("f" + std::to_string(file_index) + ":all")
+                               : ("f" + std::to_string(file_index) + ":p" + std::to_string(piece_index));
+        m_charge = FreeGrantChargeBytes(entry, file_index, piece_index, whole_file);
+    }
+    ~FreeGrantUseGuard()
+    {
+        if (m_nonce.empty() || m_resp.status == 200) return;
+        std::string err;
+        (void)ReleaseHostedFreeGrantUse(HelperDir(m_cat), m_nonce, m_use_key, m_charge, err);
+    }
+};
 
 void UnseedSafetyTarget(ModelCatalog& cat, const std::string& hex)
 {
@@ -3548,6 +3629,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp)) {
             return true;
         }
+        const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, piece_index, /*whole_file=*/false, resp};
         std::vector<unsigned char> bytes;
         std::vector<Digest48> proof;
         uint64_t file_size = 0;
@@ -3695,6 +3777,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp)) {
             return true;
         }
+        const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, 0, /*whole_file=*/true, resp};
         if (file_size == 0) {
             resp.status = 200;
             resp.binary = true;
@@ -3754,6 +3837,9 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         pub.pushKV("schema_version", 2);
         pub.pushKV("coverage", "incomplete");
         UniValue models(UniValue::VARR);
+        // A peer reads a body of at most MAX_RPC_BODY. List the models that fit.
+        size_t used = o.write().size() + pub.write().size() + 256;
+        bool truncated = false;
         if (listed.exists("models")) {
             for (const auto& m : listed["models"].getValues()) {
                 if (!PeerMayListModel(cat, m)) continue;
@@ -3781,11 +3867,18 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                 if (!complete) {
                     one.pushKV("partial", true);
                 }
+                const size_t bytes = one.write().size() + 1;
+                if (used + bytes > MAX_RPC_BODY) {
+                    truncated = true;
+                    break;
+                }
+                used += bytes;
                 models.push_back(one);
             }
         }
         pub.pushKV("models", models);
         pub.pushKV("local_count", static_cast<int>(models.size()));
+        if (truncated) pub.pushKV("truncated", true);
         o.pushKV("local", pub);
         resp.body = o.write();
         return true;
@@ -3918,7 +4011,6 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         resp.splice_host = host;
         resp.splice_port = port;
         resp.splice_reservation_id = rr.reservation_id;
-        resp.splice_byte_ceiling = rsvp.byte_ceiling > rsvp.bytes_used ? rsvp.byte_ceiling - rsvp.bytes_used : 0;
         return true;
     }
     if (req.path == root + "ext/autonat/probe" && req.method == "POST") {
@@ -4140,6 +4232,10 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         q.scope = SearchScope::LOCAL;
         auto hits = g_search_idx.Search(q, ConnNowMs());
+        // Search() applied offset and limit to every row. Whether more follow is
+        // decided before rows are hidden below: the peer's next offset counts the
+        // unfiltered rows, and a short page would stop its pager on this page.
+        bool truncated = static_cast<int>(hits.size()) >= q.limit;
         // IngestCatalogIntoSearch adds every local catalog row to the index
         // with no peer filter. A peer may only see the rows PeerMayListModel
         // allows, as the availability and ext/resolve routes already enforce.
@@ -4166,8 +4262,22 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                            }),
                        hits.end());
         }
-        UniValue o = SearchResponseJson(qid.empty() ? NewSearchQueryId() : qid, "local", hits,
-                                         static_cast<int>(hits.size()) >= q.limit);
+        const std::string reply_id = qid.empty() ? NewSearchQueryId() : qid;
+        // A peer reads a body of at most MAX_RPC_BODY. Send the hits that fit;
+        // the rest is the next page.
+        size_t used = SearchResponseJson(reply_id, "local", {}, true).write().size() + 256;
+        size_t keep = 0;
+        for (const auto& h : hits) {
+            const size_t one = SearchResultCard(h).write().size() + SearchRecordToJson(h.rec).write().size() + 2;
+            if (used + one > MAX_RPC_BODY) break;
+            used += one;
+            ++keep;
+        }
+        if (keep < hits.size()) {
+            hits.resize(keep);
+            truncated = true;
+        }
+        UniValue o = SearchResponseJson(reply_id, "local", hits, truncated);
         o.pushKV("ttl_remaining", std::max(0, ttl - 1));
         o.pushKV("forward", ShouldForwardSearch(ttl - 1, 1));
         o.pushKV("authoritative", false);
@@ -4262,14 +4372,26 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         std::vector<ModelEconomyEntry> entries;
         UniValue recs(UniValue::VARR);
+        FeedCoverage cov;
+        // A peer reads a body of at most MAX_RPC_BODY. Send the items that fit
+        // and continue after the last one sent.
+        size_t used = FeedPageJson({}, {}, fq, cov, g_feed.Sequence(), next).write().size() + 512;
         for (const auto& ev : items) {
             SearchHit h;
             h.rec = ev.rec;
             if (h.rec.model_id.IsNull()) h.rec.model_id = ev.model_id;
-            entries.push_back(EconomyForHit(h, nullptr, /*include_wallet_observation=*/false));
-            recs.push_back(SearchRecordToJson(h.rec));
+            ModelEconomyEntry entry = EconomyForHit(h, nullptr, /*include_wallet_observation=*/false);
+            UniValue rec = SearchRecordToJson(h.rec);
+            const size_t one = FeedStore{}.EventToJson(ev, &entry).write().size() + rec.write().size() + 2;
+            if (used + one > MAX_RPC_BODY) break;
+            used += one;
+            entries.push_back(std::move(entry));
+            recs.push_back(std::move(rec));
         }
-        FeedCoverage cov;
+        if (entries.size() < items.size()) {
+            items.resize(entries.size());
+            next = items.empty() ? std::string{} : items.back().event_id;
+        }
         UniValue o = FeedPageJson(items, entries, fq, cov, g_feed.Sequence(), next);
         DropLocalFundingFields(o);
         o.pushKV("records", recs);
@@ -5691,7 +5813,11 @@ bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, st
 bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool publish, UniValue& result, std::string& err_code, std::string& err)
 {
     CatalogEntry e;
-    if (!cat.ImportPath(path, pin, e, err)) {
+    // The held-back decision is inside ImportPath's catalog.json rename.
+    // Do not seed here and unseed after the call returns.
+    if (!cat.ImportPath(path, pin, e, err, [&cat](const CatalogEntry& entry) {
+            return ImportMayDemandSeed(cat, entry);
+        })) {
         err_code = "IMPORT_FAILED";
         if (cat.QuotaBytes() == 0) {
             err = err.empty() ? "payload storage is 0 until -modelstorage allocates a quota" : err;
@@ -5709,7 +5835,11 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     result.pushKV("qualification", "structure only; not usefulness, safety, or alignment");
     result.pushKV("seeded", e.seeded);
     result.pushKV("pinned", e.pinned);
-    result.pushKV("propagation", ShouldDemandSeed(cat.Policy(), e.admission) || e.seeded ? "demand" : "local_only");
+    // A pinned import still satisfies ShouldDemandSeed. Held-back plaintext
+    // stays local_only, matching the unseeded bit already stored.
+    const bool withheld = !ImportMayDemandSeed(cat, e);
+    const bool demand = !withheld && (ShouldDemandSeed(cat.Policy(), e.admission) || e.seeded);
+    result.pushKV("propagation", demand ? "demand" : "local_only");
     {
         std::string admission_code;
         if (!LivePathAllowed(e.model_id.Hex(), false, admission_code)) {
@@ -6705,7 +6835,7 @@ bool TryHydrateFromCloud(ModelCatalog& cat, CatalogEntry& e, UniValue& result, s
                 GlobalOriginStampede().NoteError("cloud-origin", ConnNowMs());
                 return false;
             }
-            origin_gets += hyd.Progress().origin_get_ops;
+            origin_gets += hyd.Progress().origin_get_ops + hyd.Progress().origin_range_ops;
         }
         }
         if (!hyd.IsAdvertisable()) {
@@ -7448,18 +7578,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
                         ++responses;
                         if (is_index) ++index_queried;
-                        auto take = [&](const UniValue& arr) {
-                            if (!arr.isArray()) return;
-                            for (const auto& card : arr.getValues()) {
-                                if (!card.isObject()) continue;
-                                const std::string kind =
-                                    card.exists("object_kind") ? card["object_kind"].get_str() : std::string{};
-                                if (!kind.empty() && kind != "BOUNTY") continue;
-                                extra.push_back(card);
-                            }
-                        };
-                        if (reply.exists("results")) take(reply["results"]);
-                        if (reply.exists("records")) take(reply["records"]);
+                        for (const auto& card : PeerBountySearchCards(reply, ConnNowMs()).getValues()) {
+                            extra.push_back(card);
+                        }
                     } else if (to) {
                         ++timed;
                     }
@@ -7549,7 +7670,11 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("cryptographic_profile", pq.CryptoProfile());
         result.pushKV("organization_enrollment_required", pq.EnrolledRuntime());
         result.pushKV("approved_provider_selected", pq.ApprovedProvider());
-        result.pushKV("new_release_encryption", pq.EnrolledRuntime() ? "BTXENC3_AES_256_GCM" : "BTXENC2_XCHACHA20_POLY1305");
+        result.pushKV("new_release_encryption",
+#ifdef BTX_WITH_CRYPTOCORE
+                      SelectedModelStorageProvider() ? "BTXENC3_AES_256_GCM" :
+#endif
+                      "BTXENC2_XCHACHA20_POLY1305");
         result.pushKV("legacy_release_conversion_required", pq.EnrolledRuntime());
         result.pushKV("quic", false);
         result.pushKV("evaluated_transport", [] {
@@ -8179,7 +8304,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         std::error_code ec;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(artifact.Hex());
+        const fs::path checkout = cat.CheckoutDir(artifact);
         const uintmax_t removed = fs::remove_all(checkout, ec);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", id.Hex());
@@ -10528,7 +10653,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10596,7 +10721,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err = "incomplete replica cannot be loaded";
             return false;
         }
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10782,7 +10907,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (max_new < 1) max_new = 1;
         if (max_new > 512) max_new = 512;
-        const fs::path checkout = HelperDir(cat) / "checkout" / fs::PathFromString(e.artifact_id.Hex());
+        const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
             return false;
@@ -10812,7 +10937,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         UniValue gen;
         const std::string adapter = PickGenerateAdapter(art, host);
         if (!adapter.empty()) {
-            if (!RunGenerateAdapter(fs::PathFromString(adapter), checkout, prompt, max_new, gen, err)) {
+            if (!RunGenerateAdapter(fs::PathFromString(adapter), checkout, prompt, max_new,
+                                    art.format == GenerateFormat::SafeTensors, gen, err)) {
                 err_code = "NOT_RUN";
                 return false;
             }
@@ -13158,7 +13284,7 @@ bool CallUnixRpc(const fs::path& socket_path, const std::string& method, const U
     }
     ::shutdown(fd, SHUT_WR);
     const int timeout_ms = reply_timeout_ms > 0 ? reply_timeout_ms : UnixRpcReplyTimeoutMs(method);
-    const std::string raw = RecvUntil(fd, MAX_RPC_BODY, stop, timeout_ms);
+    const std::string raw = RecvUntil(fd, MAX_UNIX_RPC_REPLY, stop, timeout_ms);
     close(fd);
     UniValue reply;
     if (!reply.read(raw) || !reply.isObject()) {
@@ -13448,13 +13574,10 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                 }
                 freeaddrinfo(res);
             }
-            const uint64_t cap = nresp.splice_byte_ceiling > 0 ? nresp.splice_byte_ceiling : RELAY_DEFAULT_BYTE_CEILING;
             if (dfd >= 0) {
                 SetPq1SocketOpts(dfd, true);
-                uint64_t moved = 0;
                 const auto splice_start = std::chrono::steady_clock::now();
                 while (!stop || !stop->load()) {
-                    if (moved >= cap) break;
                     if (std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - splice_start)
                             .count() >= PQ1_RELAY_SPLICE_MS) {
@@ -13468,28 +13591,49 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                     const int pr = poll(pf, 2, 1000);
                     if (pr <= 0) break;
                     unsigned char buf[16384];
-                    if (pf[0].revents & POLLIN) {
-                        const int n = SSL_read(ssl, buf, sizeof(buf));
-                        if (n <= 0) break;
-                        if (::send(dfd, buf, n, 0) != n) break;
-                        moved += static_cast<uint64_t>(n);
-                    }
-                    if (pf[1].revents & POLLIN) {
-                        const int n = ::recv(dfd, buf, sizeof(buf), 0);
-                        if (n <= 0) break;
-                        if (SSL_write(ssl, buf, n) != n) break;
-                        moved += static_cast<uint64_t>(n);
-                    }
+                    // Claim before each read: all connections and both directions share the budget.
+                    auto forward = [&](bool from_client) {
+                        uint64_t granted;
+                        bool pending = false;
+                        {
+                            std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+                            const int64_t now = ConnNowMs();
+                            granted = g_swarm.relays.ReserveForwardBytes(
+                                nresp.splice_reservation_id, sizeof(buf), now);
+                            RelayReservation current;
+                            pending = granted == 0 &&
+                                g_swarm.relays.Get(nresp.splice_reservation_id, current) &&
+                                current.expiry_ms > now && current.bytes_pending > 0 &&
+                                current.bytes_used < current.byte_ceiling;
+                        }
+                        if (granted == 0) {
+                            if (!pending) return false;
+                            // Another read can return unused allowance. Keep this connection alive
+                            // within the existing splice deadline, without spinning on a ready fd.
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            return true;
+                        }
+                        const int n = from_client ? SSL_read(ssl, buf, static_cast<int>(granted))
+                                                  : ::recv(dfd, buf, static_cast<size_t>(granted), 0);
+                        const int sent = n <= 0 ? 0 : (from_client ? ::send(dfd, buf, n, 0)
+                                                                 : SSL_write(ssl, buf, n));
+                        {
+                            std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+                            (void)g_swarm.relays.FinishForwardBytes(
+                                nresp.splice_reservation_id, granted,
+                                sent > 0 ? static_cast<uint64_t>(sent) : 0, ConnNowMs());
+                        }
+                        return n > 0 && sent == n;
+                    };
+                    if ((pf[0].revents & POLLIN) && !forward(true)) break;
+                    if ((pf[1].revents & POLLIN) && !forward(false)) break;
                 }
                 close(dfd);
-                if (moved > 0 && !nresp.splice_reservation_id.empty()) {
-                    std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
-                    g_swarm.relays.AddForwardedBytes(nresp.splice_reservation_id, moved, ConnNowMs());
-                }
             }
             if (!nresp.splice_reservation_id.empty()) {
                 std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
                 g_swarm.relays.CloseConn(nresp.splice_reservation_id);
+                g_swarm.relays.Expire(ConnNowMs());
             }
             break;
         }
@@ -13711,6 +13855,31 @@ bool FlushGossipSearchIndex(ModelCatalog& cat, int64_t now_ms, bool force)
     return SaveGossipSearchIndexLocked(cat, now_ms, force);
 }
 
+UniValue PeerBountySearchCards(const UniValue& reply, int64_t now_ms)
+{
+    // A peer's reply carries each hit twice: as an unsigned result card and as
+    // its signed record. Take only records that parse, verify and are BOUNTY
+    // records, as searchmodels does with a peer's records. The raw cards used
+    // to be passed on as they came, and a card whose object_kind was not a
+    // string threw and failed the whole search. The signature does not cover
+    // bounty_id; publishbounty signs the record with model_id set from it, so a
+    // bounty_id that is not the signed model_id is not the publisher's.
+    UniValue cards(UniValue::VARR);
+    if (!reply.isObject() || !reply.exists("records") || !reply["records"].isArray()) return cards;
+    for (const auto& recj : reply["records"].getValues()) {
+        if (!recj.isObject()) continue;
+        ModelSearchRecord rec;
+        std::string err;
+        if (!SearchRecordFromJson(recj, rec, err) || rec.object_kind != "BOUNTY" ||
+            rec.bounty_id != rec.model_id.Hex() || !VerifySearchRecord(rec, now_ms, err)) {
+            continue;
+        }
+        rec.signed_ok = true;
+        cards.push_back(SearchRecordToJson(rec));
+    }
+    return cards;
+}
+
 bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std::string& endpoint, int64_t now_ms)
 {
     EnsureEconomy(cat);
@@ -13768,10 +13937,7 @@ static void GossipSearchOnSession(Pq1Session& sess, ModelCatalog& cat, const std
     (void)StoreGossipSearchReply(cat, reply, endpoint, ConnNowMs());
     const bool more = reply.exists("truncated") && reply["truncated"].isBool() && reply["truncated"].get_bool();
     std::lock_guard<std::mutex> lock(offset_mu);
-    // A full page of records this node already stored is still a full page.
-    // Advance, or the rest of that peer's index is never requested.
-    if (!more) offsets[endpoint] = 0;
-    else offsets[endpoint] = offset > 10000 - 16 ? 0 : offset + 16;
+    offsets[endpoint] = NextGossipSearchOffset(offset, reply["records"].size(), more);
 }
 
 static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::path& pinfile, std::atomic<bool>* stop)
@@ -14019,6 +14185,11 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     ModelCatalog cat(cfg.modeldir, cfg.quota_bytes);
     // This process owns catalogue mutations. capabilityd does not replay the journal.
     cat.RecoverImportJournal();
+    // Nor does it sweep staging. The catalog constructor does not either:
+    // capabilityd builds a ModelCatalog and must leave staging in place.
+    if (const size_t removed{cat.RemoveLeftoverImportStaging()}) {
+        LogPrintf("btx-modeld: removed the staging of %u import(s) that did not finish\n", static_cast<unsigned>(removed));
+    }
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
     LoadRetrieveJobs(cat);

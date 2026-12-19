@@ -628,6 +628,22 @@ BackgroundPermit ResourceGovernor::Permit(GovernorJob job) const
         out.max_concurrency = 1;
         out.reason = out.allowed ? PauseReason::NONE : PauseReason::POWER_POLICY;
         return out;
+    case GovernorJob::HOSTED_COMPUTE:
+        // Provider consent is independent of mining consent. Optional hosted CPU
+        // jobs yield to validation, mining, foreground AI and owner power policy.
+        // A missing or unavailable signal source cannot grant hosted resources.
+        out.max_concurrency = 1;
+        if (m_unavailable || !m_have_sample) out.reason = PauseReason::GOVERNOR_UNAVAILABLE;
+        else if (m_validation || m_sig.validation_active) out.reason = PauseReason::VALIDATION_PRIORITY;
+        else if (m_foreground_ai || m_sig.foreground_ai || m_mining_active) out.reason = PauseReason::FOREGROUND_GPU_LOAD;
+        else if (m_user_pause) out.reason = PauseReason::USER_DISABLED;
+        else if (!m_sig.on_ac && !m_policy.battery_background_allowed) out.reason = PauseReason::BATTERY_POLICY;
+        else if (m_sig.gpu.thermal == ThermalState::HOT || m_sig.gpu.thermal == ThermalState::CRITICAL) out.reason = PauseReason::THERMAL_PRESSURE;
+        else if (m_sig.cpu_pressure == PressureState::HIGH || m_sig.cpu_pressure == PressureState::CRITICAL ||
+                 m_sig.memory_pressure == PressureState::HIGH || m_sig.memory_pressure == PressureState::CRITICAL || m_sig.swap_pressure)
+            out.reason = PauseReason::LATENCY_PRESSURE;
+        else { out.allowed = true; out.max_intensity = 25; out.reason = PauseReason::NONE; }
+        return out;
     }
     return out;
 }

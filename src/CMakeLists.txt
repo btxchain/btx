@@ -554,7 +554,11 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
-option(BTX_WITH_CRYPTOCORE "Build optional CryptoCore services (approved deployment is separately qualified)" OFF)
+option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ON)
+option(WITH_COMPUTENET "Build CryptoCore-backed ComputeNet (runtime discovery and hosting remain opt-in)" ON)
+if(WITH_COMPUTENET AND NOT BTX_WITH_CRYPTOCORE)
+  message(FATAL_ERROR "WITH_COMPUTENET requires BTX_WITH_CRYPTOCORE=ON; set both OFF for a legacy optional-services build")
+endif()
 if(BTX_WITH_CRYPTOCORE)
   add_subdirectory(cryptocore)
 endif()
@@ -1880,6 +1884,18 @@ function(target_link_btx_linux_archive_group target)
   endif()
 endfunction()
 
+# One archive for commercial/book.cpp. bitcoin_node, bitcoin_modelnet, and
+# btx_computenet all call Book. Do not compile that file into a second
+# archive: btxd's --start-group would extract both book.o copies.
+# Listed in the group so modelnet tools and btxd resolve Book inside it.
+add_library(btx_commercial STATIC EXCLUDE_FROM_ALL
+  commercial/book.cpp
+)
+target_link_libraries(btx_commercial
+  PRIVATE
+    core_interface
+)
+
 set(BTX_BASE_ARCHIVES
   bitcoin_common
   bitcoin_shielded
@@ -1894,6 +1910,7 @@ set(BTX_BASE_ARCHIVES
   bitcoin_crypto
   leveldb
   crc32c
+  btx_commercial
 )
 # D2: HIP device archive participates in the static cycle group when enabled
 # (btx_hip_device ↔ bitcoin_common via btx_matmul_backend).
@@ -2095,8 +2112,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   $<$<TARGET_EXISTS:bitcoin_wallet>:wallet/init.cpp>
   $<$<NOT:$<TARGET_EXISTS:bitcoin_wallet>>:dummywallet.cpp>
 )
-if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WALLET_CRYPTOCORE=1)
+  target_link_libraries(bitcoin_node PRIVATE btx_cryptocore)
 endif()
 target_link_libraries(bitcoin_node
   PUBLIC
@@ -2120,6 +2138,15 @@ if(WITH_MODELNET)
   target_link_libraries(bitcoin_node PRIVATE bitcoin_modelnet)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WITH_MODELNET=1)
 endif()
+
+if(WITH_COMPUTENET)
+  add_subdirectory(computenet)
+  target_sources(bitcoin_node PRIVATE computenet/node.cpp rpc/computenet.cpp)
+  target_link_libraries(bitcoin_node PRIVATE btx_computenet)
+  target_compile_definitions(bitcoin_node PUBLIC BTX_WITH_COMPUTENET=1)
+endif()
+target_link_libraries(bitcoin_node PRIVATE btx_commercial)
+target_sources(bitcoin_node PRIVATE rpc/commercial.cpp)
 
 
 # BTX daemon executable.
@@ -2300,6 +2327,16 @@ endif()
   endif()
   install_binary_component(btx-matmul-backend-info)
   btx_set_packaged_lib_runpath(btx-matmul-backend-info)
+
+  if(BTX_ENABLE_CUDA_EXPERIMENTAL)
+    add_executable(btx-cuda-kernel-proof cuda/prove_kernel.cpp)
+    target_link_libraries(btx-cuda-kernel-proof core_interface)
+    if((UNIX AND NOT APPLE) OR MINGW)
+      target_link_btx_linux_archive_group(btx-cuda-kernel-proof ${BTX_BASE_ARCHIVES})
+    else()
+      target_link_libraries(btx-cuda-kernel-proof bitcoin_common)
+    endif()
+  endif()
 
   # NOTE: the legacy standalone MatMul benchmarks (btx-matmul-metal-bench,
   # btx-matmul-solve-bench, btx-matmul-cost-bench) were REMOVED — they measured

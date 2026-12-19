@@ -119,9 +119,10 @@ class Journal:
                         '(SELECT id FROM sn_commit_receipts) ORDER BY expires LIMIT 1',(sender,)).fetchone()
                     require(old is not None,'INBOX_LIMIT','Replay cache full for this sender')
                     db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
+                    db.execute('DELETE FROM sn_inbox_directed WHERE id=?',(old[0],))
             while db.execute('SELECT count(*) FROM sn_inbox').fetchone()[0]>=8192:
                 old=db.execute('SELECT id FROM sn_inbox_broadcast ORDER BY expires LIMIT 1').fetchone()
-                if old is None:
+                if old is None and not broadcast:
                     heavy=db.execute(
                         'SELECT sender FROM sn_inbox_directed WHERE id NOT IN (SELECT id FROM sn_commit_receipts) '
                         'GROUP BY sender ORDER BY count(*) DESC, min(expires) LIMIT 1').fetchone()
@@ -132,6 +133,7 @@ class Journal:
                 require(old is not None,'INBOX_LIMIT','Replay cache full')
                 db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
                 db.execute('DELETE FROM sn_inbox_broadcast WHERE id=?',(old[0],))
+                db.execute('DELETE FROM sn_inbox_directed WHERE id=?',(old[0],))
             db.execute('INSERT INTO sn_inbox VALUES(?,?)',(mid,expires))
             if broadcast:db.execute('INSERT INTO sn_inbox_broadcast VALUES(?,?,?)',(mid,sender,expires))
             elif sender:db.execute('INSERT INTO sn_inbox_directed VALUES(?,?,?)',(mid,sender,expires))

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:rpc:pausecomputenetlease",
+  "title": "pausecomputenetlease request",
+  "type": "object",
+  "properties": {
+    "note_hex": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{2})+$",
+      "maxLength": 65536
+    }
+  },
+  "required": [
+    "note_hex"
+  ],
+  "additionalProperties": false
+}

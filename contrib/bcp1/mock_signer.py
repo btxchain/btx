@@ -313,21 +313,33 @@ def sign_digest(keystore: str, wire_algo: str, path: str, digest_hex: str) -> by
     return signature
 
 
+def _descriptor_pqhd_specs(desc: str, index: int) -> list[tuple[str, str]] | None:
+    """Extract (wire_algo, canonical_path) pairs in descriptor expression order.
+
+    Matches src/script/descriptor.cpp: bare pqhd() is ML-DSA-44 and
+    pk_slh(pqhd(...)) is SLH-DSA-128s, assigned expr_index 0, 1, ... left to right.
+    """
+    specs: list[tuple[str, str]] = []
+    text = desc or ""
+    for match in re.finditer(r"pqhd\(([^)]*)\)", text):
+        parts = [part for part in match.group(1).split("/") if part != ""]
+        if len(parts) < 4:
+            return None
+        coin, account, branch = parts[1], parts[2], parts[3]
+        if not coin.endswith(("h", "H", "'")) or not account.endswith(("h", "H", "'")):
+            return None
+        if branch not in ("0", "1"):
+            return None
+        algo = "slh_dsa_128s" if re.search(r"pk_slh\(\s*$", text[:match.start()]) else "ml_dsa_44"
+        specs.append((algo, f"m/87h/{coin}/{account}/{branch}/{index}"))
+    return specs or None
+
+
 def _canonical_path_from_descriptor(desc: str, index: int) -> str | None:
     """Map `mr(pqhd(<fingerprint>/<coin>h/<account>h/<branch>/*))` to the
     canonical BCP/1 path. Purpose 87h is implied by pqhd()."""
-    match = re.search(r"pqhd\(([^)]*)\)", desc or "")
-    if not match:
-        return None
-    parts = [part for part in match.group(1).split("/") if part != ""]
-    if len(parts) < 4:
-        return None
-    coin, account, branch = parts[1], parts[2], parts[3]
-    if not coin.endswith(("h", "H", "'")) or not account.endswith(("h", "H", "'")):
-        return None
-    if branch not in ("0", "1"):
-        return None
-    return f"m/87h/{coin}/{account}/{branch}/{index}"
+    specs = _descriptor_pqhd_specs(desc, index)
+    return specs[0][1] if specs else None
 
 
 # --- argv commands ---------------------------------------------------------
@@ -375,23 +387,22 @@ def getp2mrpubkeys(args) -> None:
     except ValueError:
         _emit({"error": "index must be an integer"})
         return
-    path = _canonical_path_from_descriptor(str(args.desc), index)
-    if path is None:
+    specs = _descriptor_pqhd_specs(str(args.desc), index)
+    if specs is None:
         _emit({"error": "UNSUPPORTED_DESCRIPTOR", "reason": "cannot map pqhd() to m/87h/.../<branch>/<index>"})
         return
     keystore = _resolve_keystore(args)
+    entries = []
     try:
-        slh = export_pubkey(keystore, "slh_dsa_128s", path)
-        ml = export_pubkey(keystore, "ml_dsa_44", path)
+        for expr_index, (algo, path) in enumerate(specs):
+            pubkey = export_pubkey(keystore, algo, path)
+            entries.append({"expr_index": expr_index, "algo": algo, "pubkey": pubkey.hex()})
     except SignerError as exc:
         _emit({"error": str(exc)})
         return
     _emit({
-        "entries": [
-            {"expr_index": 0, "algo": "slh_dsa_128s", "pubkey": slh.hex()},
-            {"expr_index": 1, "algo": "ml_dsa_44", "pubkey": ml.hex()},
-        ],
-        "path": path,
+        "entries": entries,
+        "path": specs[0][1],
         "fingerprint": FINGERPRINT,
     })
 

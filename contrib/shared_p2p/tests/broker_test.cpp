@@ -17,7 +17,22 @@ int main(){using namespace btx::p2p;char name[]="/tmp/btx-core-XXXXXX";char* dir
  int status=0;::waitpid(child,&status,0);assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
  assert(core.Status(Service::ModelNet).ingress_bytes==8192);assert(core.Status(Service::SwapNet).ingress_bytes==0);
  Client bad;bad.Configure(socket,std::string(64,'d'));assert(bad.Call({"status"})[0]=="ERROR");
- broker.Stop();std::filesystem::remove_all(directory);std::cout<<"real child-process broker authority, credential and service checks passed\n";
+ int stalled=::socket(AF_UNIX,SOCK_STREAM,0);assert(stalled>=0);
+ sockaddr_un addr{};addr.sun_family=AF_UNIX;std::memcpy(addr.sun_path,socket.c_str(),socket.size()+1);
+ assert(::connect(stalled,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0);
+ const unsigned char partial=0;assert(::send(stalled,&partial,1,0)==1);
+ const auto start=std::chrono::steady_clock::now();
+ Client ok;ok.Configure(socket,std::string(64,'c'));
+ std::vector<std::string> status_reply;
+ long long elapsed_ms=0;
+ do {
+  status_reply=ok.Call({"status"});
+  elapsed_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+  if(!status_reply.empty()&&status_reply[0]=="OK")break;
+ } while(elapsed_ms<3000);
+ assert(!status_reply.empty()&&status_reply[0]=="OK"&&elapsed_ms<3000);
+ ::close(stalled);
+ broker.Stop();std::filesystem::remove_all(directory);std::cout<<"real child-process broker authority, credential, stalled-peer and service checks passed\n";
 }
 #else
 int main(){std::cerr<<"NOT_RUN: upstream supervised ModelNet IPC unsupported on Windows\n";return 77;}

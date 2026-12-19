@@ -224,7 +224,7 @@ static std::vector<RPCArg> CreateTxDoc()
                         {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction id"},
                         {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "The output number"},
                         {"sequence", RPCArg::Type::NUM, RPCArg::DefaultHint{"depends on the value of the 'replaceable' and 'locktime' arguments"}, "The sequence number"},
-                        {"p2mr_leaf", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "P2MR leaf script hex, or a leaf index. createpsbt stores a hex script and rejects an index. walletcreatefundedpsbt resolves an index against the wallet descriptor.", RPCArgOptions{.skip_type_check = true}},
+                        {"p2mr_leaf", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "P2MR leaf script hex, or a leaf index. createpsbt rejects both, because it has no descriptor to find the control block a PSBT needs to carry the leaf; select the leaf with utxoupdatepsbt, descriptorprocesspsbt or walletprocesspsbt instead. walletcreatefundedpsbt resolves an index against the wallet descriptor.", RPCArgOptions{.skip_type_check = true}},
                     },
                 },
             },
@@ -876,6 +876,24 @@ static RPCHelpMan combinerawtransaction()
         view.SetBackend(viewDummy); // switch back to avoid locking mempool for too long
     }
 
+    // Checking a P2MR signature or a CTV hash needs precomputed data that
+    // includes the spent outputs. Build it per variant: the CTV hash commits
+    // to the scriptSigs, which the variants need not share.
+    std::vector<CTxOut> spent_outputs;
+    spent_outputs.reserve(mergedTx.vin.size());
+    for (const CTxIn& txin : mergedTx.vin) {
+        const Coin& coin = view.AccessCoin(txin.prevout);
+        if (coin.IsSpent()) {
+            throw JSONRPCError(RPC_VERIFY_ERROR, "Input not found or already spent");
+        }
+        spent_outputs.push_back(coin.out);
+    }
+    std::vector<PrecomputedTransactionData> variant_txdata(txVariants.size());
+    for (size_t idx{0}; idx < txVariants.size(); ++idx) {
+        variant_txdata[idx].Init(txVariants[idx], std::vector<CTxOut>{spent_outputs}, /*force=*/true);
+    }
+    const bool slhdsa_fips205 = SlhdsaFips205ForNextBlock(request.context);
+
     // Use CTransaction for the constant parts of the
     // transaction to avoid rehashing.
     const CTransaction txConst(mergedTx);
@@ -883,15 +901,13 @@ static RPCHelpMan combinerawtransaction()
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
         CTxIn& txin = mergedTx.vin[i];
         const Coin& coin = view.AccessCoin(txin.prevout);
-        if (coin.IsSpent()) {
-            throw JSONRPCError(RPC_VERIFY_ERROR, "Input not found or already spent");
-        }
         SignatureData sigdata;
 
         // ... and merge in other signatures:
-        for (const CMutableTransaction& txv : txVariants) {
+        for (size_t idx{0}; idx < txVariants.size(); ++idx) {
+            const CMutableTransaction& txv = txVariants[idx];
             if (txv.vin.size() > i) {
-                sigdata.MergeSignatureData(DataFromTransaction(txv, i, coin.out));
+                sigdata.MergeSignatureData(DataFromTransaction(txv, i, coin.out, &variant_txdata[idx], slhdsa_fips205));
             }
         }
         ProduceSignature(DUMMY_SIGNING_PROVIDER, MutableTransactionSignatureCreator(mergedTx, i, coin.out.nValue, 1), coin.out.scriptPubKey, sigdata);
@@ -1910,9 +1926,12 @@ static RPCHelpMan createpsbt()
         psbtx.outputs.emplace_back();
     }
 
-    bilingual_str leaf_error;
-    if (!ApplyP2MRLeafSelections(psbtx, ParseInputsP2MRLeaves(request.params[0]), /*provider=*/nullptr, leaf_error)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, leaf_error.original);
+    // A PSBT carries a selected P2MR leaf only together with its control block
+    // (PSBT_IN_P2MR_LEAF_SCRIPT), and createpsbt has no descriptor to find that
+    // block. A leaf script stored alone would be dropped when the PSBT is
+    // serialized, so refuse the selection instead of returning a PSBT without it.
+    if (!ParseInputsP2MRLeaves(request.params[0]).empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "createpsbt cannot store a p2mr_leaf selection without the output descriptor; select the leaf with utxoupdatepsbt, descriptorprocesspsbt or walletprocesspsbt");
     }
 
     // Serialize the PSBT

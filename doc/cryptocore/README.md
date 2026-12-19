@@ -24,7 +24,17 @@ patches and raw execution evidence. Paths to `evidence/`, `changes.json`,
 `MANIFEST.json` or package installation tools in these documents refer to that
 distribution; those archived execution files are not installed into the source tree.
 
-CryptoCore defaults off in ordinary public builds. Enable and qualify the Linux
-service installation explicitly. Source inclusion never issues operational
-qualification, performs a wallet conversion, starts a protected endpoint or
-transfers funds automatically.
+Source inclusion never issues operational qualification, performs a wallet
+conversion, starts a protected endpoint or transfers funds automatically.
+Approved mode still has to be selected and qualified explicitly. See
+[Operator notes (0.34.19)](#operator-notes-03419).
+
+## Operator notes (0.34.19)
+
+Public CryptoCore is on by default. Approved mode and the private gateway need
+an explicit manifest. Method 0 wallets still unlock. Method 2 is used only when
+a manifest is selected.
+
+`migrateprotection` keeps a locked wallet's plaintext shielded row only when it
+decodes as one complete tree-only record (no keys, notes, note classes, or
+witnesses). Any other plaintext shielded row is refused.

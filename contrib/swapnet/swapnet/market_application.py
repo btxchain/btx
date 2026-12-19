@@ -661,8 +661,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                     # let the last one run out.
                     self.public.standing_stopped(entry,'RENEW_UNTIL_REACHED' if expires==entry['until'] else 'MARKET_ENDING')
                     continue
-                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now)
-                self.public.standing_renewed(entry,env)
+                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now,
+                                        standing_entry=entry)
                 self._publish_offer(env)
             except SwapError as error:
                 self.public.standing_held(entry,error.code,now)
@@ -856,7 +856,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             integer(b['sequence'],lo=1);integer(b['issued_at']);integer(b['expires_at']);hex32(b['request_id'])
             require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+120,'QUOTE_EXPIRED','Public RFQ expired')
             require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,'IDENTITY','Invalid identity')
-            require(type(p['signature']) is str and 0<len(p['signature'])<=16384,'SIGNATURE','Invalid signature')
+            require(type(p['signature']) is str and 0<len(p['signature'])<=32768,'SIGNATURE','Invalid signature')
             require(self.identity.verify(b['sender'],p['signature'],REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,b)) is True,'BAD_SIGNATURE','Public RFQ signature rejected')
             self._learn_route(b['sender'],peer,b['expires_at'])
             mid=digest(REQUEST_DOMAIN+'/PACKET',p)
@@ -885,6 +885,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             else:
                 policies=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])==(rfq['sell_asset'],rfq['buy_asset'])]
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
+            maker=None
+            signed=None
             try:
                 self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
                 driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
@@ -892,12 +894,14 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
                 market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
                 signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot,requester_identity=sender)
+                self._quote_within_mandate(policy,signed.quote,sender)
+                if slot:self.public.bind_quote(slot,signed.quote,self.now())
             except SwapError:
+                if signed is not None and maker is not None:
+                    maker.release_uncommitted_quote(rid,signed.quote.id)
                 if slot:
                     self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
                 raise
-            if slot:self.public.bind_quote(slot,signed.quote,self.now())
-            self._quote_within_mandate(policy,signed.quote,sender)
             self.emit(sender,'quote',rid,{'request_id':rid,'quote':signed.as_dict()})
         except SwapError as e:
             self.emit(sender,'decline',rid,{'request_id':rid,'code':e.code,'message':e.message})
@@ -974,15 +978,24 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
             if self.private_transport:
                 self._route(provider,'sworeq',packet,0)
-            elif candidates and attempt<len(candidates):
-                self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
-            elif self.market_peers:
-                peers = sorted(self.market_peers)
-                # After directed attempts, try the next group on each bounded retry.
-                fanout = 8
-                start = (attempt - len(candidates)) * fanout % len(peers)
-                for peer in (peers[start:] + peers[:start])[:fanout]:
-                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode())
+            else:
+                targets = []
+                if candidates and attempt < len(candidates):
+                    targets = [candidates[attempt]]
+                elif self.market_peers:
+                    peers = sorted(self.market_peers)
+                    # After directed attempts, try the next group on each bounded retry.
+                    fanout = 8
+                    start = (attempt - len(candidates)) * fanout % len(peers)
+                    targets = (peers[start:] + peers[:start])[:fanout]
+                raw = dumps({'packet':packet,'hops':4}).decode()
+                for peer in targets:
+                    try:
+                        self.send(peer,'sworeq',raw)
+                    except RuntimeError:
+                        # A native queue exception leaves the saved request eligible
+                        # for its usual retry, just like a queue refusal.
+                        continue
             with self.store.transaction() as db:
                 db.execute('UPDATE sn_public_requests SET attempts=attempts+1,next_try=? WHERE request_id=?',(now+min(20,3*(attempt+1)),rid))
 

@@ -59,6 +59,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -882,6 +883,80 @@ BOOST_AUTO_TEST_CASE(recipients_object_form_matches_array_form)
         const std::string prepare = call(prepareexternalsign(), form).write();
         BOOST_CHECK_MESSAGE(prepare == expected.write(), "prepareexternalsign(" + form + ") gave " + prepare + ", want " + expected.write());
     }
+
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+}
+
+BOOST_AUTO_TEST_CASE(bcp1_rpc_rejects_ignored_and_out_of_range_fields)
+{
+    auto wallet = MakeBcp1WatchOnlyWallet(*this, "bcp1-review-rpc-types", /*external_signer=*/false);
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    AddWallet(context, wallet);
+
+    const ReviewDeposit a = MakeReviewDeposit(bcp1::BRANCH_DEPOSIT);
+    BOOST_REQUIRE(a.IsValid());
+
+    // Report the code a client gets: the RPC server turns a UniValue::type_error
+    // into RPC_TYPE_ERROR and any other std::exception into RPC_MISC_ERROR.
+    constexpr int ACCEPTED{0};
+    const auto client_code = [&](const RPCHelpMan& rpc, const std::string& params_json) {
+        UniValue params;
+        BOOST_REQUIRE(params.read(params_json));
+        JSONRPCRequest req = WalletRpc(context, params);
+        try {
+            (void)rpc.HandleRequest(req);
+        } catch (const UniValue& rpc_err) {
+            return rpc_err["code"].getInt<int>();
+        } catch (const UniValue::type_error&) {
+            return int{RPC_TYPE_ERROR};
+        } catch (const std::exception&) {
+            return int{RPC_MISC_ERROR};
+        }
+        return ACCEPTED;
+    };
+    const auto expect_code = [&](const RPCHelpMan& rpc, const std::string& params_json, int want, const std::string& label) {
+        const int got = client_code(rpc, params_json);
+        BOOST_CHECK_MESSAGE(got == want, strprintf("%s: expected code %d, got %d", label, want, got));
+    };
+
+    const std::string txid_hex = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+    // A number that is not a 64-bit or int integer was an internal error (-1).
+    expect_code(createexchangebatch(), strprintf(R"([[{"address":"%s","amount_atoms":1.5}]])", a.address), RPC_INVALID_PARAMETER, "batch float amount_atoms");
+    expect_code(listdepositutxos(), R"([{"min_confirmations":10000000000}])", RPC_INVALID_PARAMETER, "listdepositutxos min_confirmations past int");
+    expect_code(planconsolidation(), R"([{"minconf":10000000000}])", RPC_INVALID_PARAMETER, "plan minconf past int");
+
+    // A mistyped field the call used to ignore, running on without it.
+    expect_code(planconsolidation(), R"([{"fee_ceiling_atoms":"5"}])", RPC_TYPE_ERROR, "plan fee_ceiling_atoms str");
+    expect_code(createexchangebatch(), strprintf(R"([[{"address":"%s","amount":1}],{"change_address":123}])", a.address), RPC_TYPE_ERROR, "batch change_address int");
+    expect_code(listdepositutxos(), R"([{"addresses":"x"}])", RPC_TYPE_ERROR, "listdepositutxos addresses str");
+
+    // Wrong JSON types keep the code the server already returned for them.
+    expect_code(createexchangebatch(), "[{\"outputs\":[{\"address\":123,\"amount\":1}]}]", RPC_TYPE_ERROR, "batch address int");
+    expect_code(createexchangebatch(), strprintf(R"([[{"address":"%s","amount":1}],{"lock_unspents":"true"}])", a.address), RPC_TYPE_ERROR, "batch lock_unspents str");
+    expect_code(planconsolidation(), R"([{"plan":{"max_inputs":"2"}}])", RPC_TYPE_ERROR, "plan max_inputs str");
+    expect_code(planconsolidation(), strprintf(R"([{"selected_utxos":[{"txid":"%s","vout":"0"}]}])", txid_hex), RPC_TYPE_ERROR, "plan selected_utxos vout str");
+    expect_code(deriveexchangeaddress(), R"([{"index":"0"}])", RPC_TYPE_ERROR, "derive index str");
+    expect_code(deriveexchangeaddress(), R"([0,{"branch":"0"}])", RPC_TYPE_ERROR, "derive branch str");
+    expect_code(deriveexchangeaddress(), R"([0,{"account":"0"}])", RPC_TYPE_ERROR, "derive account str");
+    expect_code(deriveexchangeaddress(), R"([0,{"algorithm":123}])", RPC_TYPE_ERROR, "derive algorithm int");
+    expect_code(getdepositstatus(), strprintf(R"([{"txid":"%s","vout":"0"}])", txid_hex), RPC_TYPE_ERROR, "depositstatus vout str");
+    expect_code(listdepositutxos(), R"([{"addresses":[123]}])", RPC_TYPE_ERROR, "listdepositutxos addresses int");
+    expect_code(listdepositutxos(), R"([{"min_confirmations":"1"}])", RPC_TYPE_ERROR, "listdepositutxos min_confirmations str");
+
+    // finalizeexternalsign reports a bad signature entry as RPC_INVALID_PARAMETER;
+    // a non-string pubkey was skipped instead of checked.
+    bcp1::Package pkg;
+    std::string perr;
+    BOOST_REQUIRE(bcp1::FromUnsignedTx(MakeUnsignedSpendTx(), {CTxOut{25000000, CScript{} << OP_FALSE}},
+                                        Params().GetChainTypeString(), pkg, perr));
+    const UniValue pkg_json = bcp1::Encode(pkg);
+    expect_code(finalizeexternalsign(), strprintf(R"([%s,[{"vin":0,"pubkey":123,"signature":"00"}]])", pkg_json.write()),
+                RPC_INVALID_PARAMETER, "finalize pubkey int");
+    expect_code(finalizeexternalsign(), strprintf(R"([%s,[{"vin":1.5,"signature":"00"}]])", pkg_json.write()),
+                RPC_INVALID_PARAMETER, "finalize float vin");
 
     RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }

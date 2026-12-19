@@ -1,9 +1,9 @@
 # Cloud seeding (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the last final shipping tag recorded here is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.18**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
-**Status:** this tree is **0.34.18**. The last final shipping tag is
-**v0.34.16**. Helper RPCs `setcloudstorage` /
+**Status:** this tree is **0.34.19**. The shipped release is
+**v0.34.18**. Helper RPCs `setcloudstorage` /
 `testcloudstorage` / `getcloudstorageinfo` exist in this helper. FakeS3 is
 **unit-tested**. Live HTTPS/R2 is **NOT_RUN**. The CLI wrapper still **fails
 closed** if an older helper lacks the method. This page does **not** claim a
@@ -92,6 +92,11 @@ contrib/modelnet/btx-model --json cloud test
 contrib/modelnet/btx-model --json cloud status
 ```
 
+For a cloud setup you may need to retry, choose a unique operation key and add
+`--idempotency-key KEY` to the first command. Repeat the same options and key
+to replay that request while the same running helper retains it. Use a new key
+for a different configuration. Without the flag, each invocation generates a new key.
+
 `--secret-file /path/to/cloud.cred` (mode 0600) is the file form of the same
 ref. The wrapper **refuses** `--secret` / `--password` on argv.
 
@@ -100,6 +105,9 @@ It selects the compiled live HTTPS transport and may issue requests to the
 configured origin. Omitting the option retains `--transport fake`, which
 sends `use_fake:true`; a successful FakeS3 probe is not an R2 round trip.
 Read `use_fake` in `getcloudstorageinfo` before interpreting the health result.
+
+The CLI cloud test exits successfully only when the helper probe succeeds.
+On failure, it exits nonzero and retains the helper result in the JSON output.
 
 Unknown RPC → immediate error (`method not found (0.34.8-dev; fails closed
 if helper lacks method)`). Do not wait.
@@ -139,5 +147,5 @@ These figures are **not** in RPC, events, search records, or consensus.
 - `testcloudstorage` is a FakeS3 (or configured-backend) probe, not a
   production soak and not a PASS.
 - This tree does not record a successful live R2 bootstrap in this session.
-- `CLIENT_VERSION_IS_RELEASE=true` for the 0.34.18 candidate (native release evidence remains separate). Qt watches/cloud panels are 0.34.8-dev
+- `CLIENT_VERSION_IS_RELEASE=true` for the 0.34.19 candidate (native release evidence remains separate). Qt watches/cloud panels are 0.34.8-dev
   source (`BUILD_GUI=OFF`; do not claim `bitcoin-qt` was built).

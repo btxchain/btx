@@ -14,10 +14,13 @@
 #include <modelnet/model_nat.h>
 #include <crypto/sha384.h>
 #include <util/strencodings.h>
+#include <util/syserror.h>
 #include <util/time.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
@@ -369,6 +372,79 @@ bool ImportRegularFile(ModelStore& store, const Digest48& staging_artifact, uint
     return store.SavePieceIndex(staging_artifact, file_index, idx, err);
 }
 
+namespace {
+fs::path ImportStagingRoot(const ModelStore& store)
+{
+    return store.Root().parent_path() / "import-staging";
+}
+
+fs::path StagingArtifactDir(const ModelStore& store, const Digest48& staging)
+{
+    return store.Root() / "artifacts" / staging.Hex().c_str();
+}
+
+//! Staging ids whose marker this process holds. A POSIX lock does not keep
+//! out the process that holds it, and closing any descriptor of the file
+//! would release that lock, so the sweep checks this set first.
+std::mutex g_held_staging_mu;
+std::set<Digest48> g_held_staging;
+
+bool StagingHeldHere(const Digest48& staging)
+{
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    return g_held_staging.count(staging) > 0;
+}
+} // namespace
+
+ImportStagingMarker::ImportStagingMarker(const ModelStore& store, const Digest48& staging)
+    : m_staging(staging),
+      m_path(ImportStagingRoot(store) / staging.Hex().c_str()),
+      m_staging_dir(StagingArtifactDir(store, staging))
+{
+    {
+        std::lock_guard<std::mutex> lock(g_held_staging_mu);
+        if (!g_held_staging.insert(m_staging).second) {
+            m_error = "already held in this process";
+            return;
+        }
+    }
+    try {
+        fs::create_directories(m_path.parent_path());
+        if (FILE* file = fsbridge::fopen(m_path, "a")) {
+            std::fclose(file);
+            auto lock = std::make_unique<fsbridge::FileLock>(m_path);
+            if (lock->TryLock()) {
+                m_lock = std::move(lock);
+                return;
+            }
+            m_error = lock->GetReason();
+        } else {
+            m_error = SysErrorString(errno);
+        }
+    } catch (const fs::filesystem_error& e) {
+        m_error = e.code().message();
+    }
+    std::error_code ec;
+    fs::remove(m_path, ec);
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    g_held_staging.erase(m_staging);
+}
+
+ImportStagingMarker::~ImportStagingMarker()
+{
+    if (!m_lock) return;
+    // Release the lock, then remove the marker unless the staging directory
+    // is still there. A staging whose removal failed keeps its marker, so the
+    // next helper start removes it.
+    m_lock.reset();
+    std::error_code ec;
+    if (fs::symlink_status(m_staging_dir, ec).type() == fs::file_type::not_found) {
+        fs::remove(m_path, ec);
+    }
+    std::lock_guard<std::mutex> lock(g_held_staging_mu);
+    g_held_staging.erase(m_staging);
+}
+
 ModelCatalog::ModelCatalog(fs::path dir, uint64_t quota_bytes)
     : m_dir(std::move(dir)), m_store(m_dir / "store", quota_bytes)
 {
@@ -379,6 +455,72 @@ ModelCatalog::ModelCatalog(fs::path dir, uint64_t quota_bytes)
     std::string err;
     // A catalog.json that loaded only in part is not saved over either.
     if (!LoadLocked(err)) m_unreadable = true;
+}
+
+size_t ModelCatalog::RemoveLeftoverImportStaging()
+{
+    // An unreadable catalog is not a reason to delete artifacts, as in
+    // RecoverImportJournal. The markers stay for a start that can read it.
+    // This does not rewrite catalog.json, so a demand-seed bit is left as the
+    // publication rename stored it.
+    if (m_unreadable) return 0;
+    const fs::path root = ImportStagingRoot(m_store);
+    std::error_code ec;
+    // A link here could lead the removal out of the catalog directory.
+    if (!fs::is_directory(fs::symlink_status(root, ec))) return 0;
+    std::vector<std::pair<fs::path, Digest48>> markers;
+    for (auto it = fs::directory_iterator(root, ec), end = fs::directory_iterator();
+         !ec && it != end; it.increment(ec)) {
+        Digest48 staging;
+        std::string parse_err;
+        std::error_code file_ec;
+        if (!Digest48::FromHex(fs::PathToString(it->path().filename()), staging, parse_err) ||
+            !fs::is_regular_file(fs::symlink_status(it->path(), file_ec))) continue;
+        markers.emplace_back(it->path(), staging);
+    }
+    std::set<Digest48> live;
+    {
+        std::lock_guard<std::mutex> lock(m_mu);
+        for (const auto& m : m_models) {
+            live.insert(m.model_id);
+            live.insert(m.artifact_id);
+        }
+        for (const auto& [id, count] : m_active_artifacts) {
+            if (count != 0) live.insert(id);
+        }
+    }
+    size_t removed{0};
+    for (const auto& [marker, staging] : markers) {
+        if (StagingHeldHere(staging)) continue;
+        // A completed artifact, including plaintext a release holds back, is
+        // named by the catalog. Staging ids are not. Leave those directories
+        // and their markers alone.
+        if (live.count(staging) != 0) continue;
+        {
+            fsbridge::FileLock lock{marker};
+            // Another process holds it: that import is still running.
+            if (!lock.TryLock()) continue;
+            std::error_code dir_ec;
+            // The import made its staging as a directory. A link at that name
+            // is not followed.
+            if (fs::is_directory(fs::symlink_status(StagingArtifactDir(m_store, staging), dir_ec))) {
+                std::string err;
+                // RemoveArtifact takes the staging's pieces off UsedBytes().
+                // If it fails, the marker stays and the next start tries again.
+                if (!m_store.RemoveArtifact(staging, err)) continue;
+                ++removed;
+            }
+        }
+        std::error_code remove_ec;
+        fs::remove(marker, remove_ec);
+    }
+    return removed;
+}
+
+void ModelCatalog::SetImportPublicationObserver(std::function<void(const CatalogEntry&)> observer)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    m_publication_observer = std::move(observer);
 }
 
 void ModelCatalog::DemandSeedLocked(CatalogEntry& e)
@@ -574,6 +716,11 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, boo
         if (m_active_artifacts.count(it.artifact_id)) continue;
         if (!m_store.RemoveArtifact(it.artifact_id, err)) return false;
         DropPieceTreeCache(it.artifact_id);
+        // removemodel deletes the checkout too. Nothing else does, so the
+        // checkout of an evicted model stayed on disk, outside the quota, with
+        // no catalog entry left to remove it by.
+        std::error_code ec;
+        fs::remove_all(CheckoutDir(it.artifact_id), ec);
         m_models.erase(std::remove_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {
             return m.model_id == it.model_id;
         }), m_models.end());
@@ -807,6 +954,13 @@ bool ModelCatalog::LoadLocked(std::string& err)
                       (e.seeded ? AdmissionLevel::SEEDING : AdmissionLevel::STRUCTURE_VERIFIED);
         if (o.exists("bytes_verified")) e.bytes_verified = o["bytes_verified"].get_bool();
         else e.bytes_verified = e.seeded || e.pinned || AdmissionImpliesBytesVerified(e.admission);
+        if (e.incomplete) {
+            // A partial copy stays one after a restart: the levels above count
+            // as verified bytes for the serve route.
+            e.admission = AdmissionLevel::FETCHING;
+            e.bytes_verified = false;
+            e.seeded = false;
+        }
         if (e.pinned) {
             std::string pin_err;
             m_store.Pin(e.model_id, pin_err);
@@ -864,7 +1018,8 @@ void ModelCatalog::RecoverImportJournal()
     }
 }
 
-bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err)
+bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err,
+                              const std::function<bool(const CatalogEntry&)>& demand_seed_allowed)
 {
     if (m_store.QuotaBytes() == 0) {
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
@@ -957,6 +1112,14 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
     std::ostringstream nonce;
     nonce << std::hex << std::random_device{}() << std::random_device{}();
     const Digest48 staging = StagingId(nonce.str());
+    // Released after the staging is renamed or removed (declared first). If
+    // this process dies first, the helper removes the staging at its next
+    // start. The constructor does not.
+    const ImportStagingMarker marker{m_store, staging};
+    if (!marker.Held()) {
+        err = "import staging marker failed: " + marker.Error();
+        return false;
+    }
     bool commit_staging = false;
     struct StagingCleanup {
         ModelStore& store;
@@ -1017,9 +1180,24 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
     std::vector<unsigned char> aenc;
     if (!EncodeArtifactCore(ac, aenc, err)) return false;
     const Digest48 artifact_id = ArtifactCoreId(aenc);
+    // Decide demand-seed before the catalog lock and before the rename that
+    // publishes the entry. PlaintextServeAllowed reads the catalog, so it
+    // cannot run under m_mu. The bool below is what that one rename stores.
+    // A crash after the rename cannot resurrect a demand seed that was never
+    // written, and a reader cannot observe one that was written and deleted.
+    bool allow_demand_seed = true;
+    if (demand_seed_allowed) {
+        CatalogEntry preview;
+        preview.model_id = model_id;
+        preview.artifact_id = artifact_id;
+        preview.core = mc;
+        preview.artifact = ac;
+        allow_demand_seed = demand_seed_allowed(preview);
+    }
     // Preparation is done. The catalogue lock covers only the commit decision.
-    // Retired bytes are reclaimed after that lock is released: this object is
-    // declared first so its destructor runs second.
+    // Retired bytes are reclaimed after that lock is released. This object is
+    // declared before the lock, so its destructor runs after the lock and
+    // after the publication notice.
     struct RetiredDrop {
         ModelStore& store;
         fs::path dir;
@@ -1032,7 +1210,31 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             ClearImportJournal(dir, token);
         }
     } retired_drop{m_store, m_dir, {}};
+    // Declared before the lock so its destructor runs after the lock is
+    // released. A reader invoked here sees the entry the rename stored.
+    struct PublicationNotice {
+        std::function<void(const CatalogEntry&)> fn;
+        CatalogEntry entry;
+        bool armed{false};
+        ~PublicationNotice()
+        {
+            if (armed && fn) fn(entry);
+        }
+    } notice;
     std::lock_guard<std::mutex> lock(m_mu);
+    auto note_published = [&](const CatalogEntry& published) {
+        if (!m_publication_observer) return;
+        notice.entry = published;
+        notice.fn = m_publication_observer;
+        notice.armed = true;
+    };
+    auto apply_publication = [&](CatalogEntry& entry) {
+        if (!allow_demand_seed) {
+            entry.seeded = false;
+            return;
+        }
+        DemandSeedLocked(entry);
+    };
     if (m_store.QuotaBytes() == 0) {
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
         return false;
@@ -1164,12 +1366,14 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             CatalogEntry& m = *found;
             const bool promote_pin = pin && !m.pinned;
             const bool replacing = !retired_token.empty();
+            const bool withhold_seed = !allow_demand_seed && m.seeded;
             if (replacing) m_import_commit = retired_token;
-            if (m.source_path != path || promote_pin || !dropped.empty() || replacing) {
+            if (m.source_path != path || promote_pin || !dropped.empty() || replacing || withhold_seed) {
                 const auto previous_source_path = m.source_path;
                 const bool previous_pin = m.pinned;
                 const auto previous_admission = m.admission;
                 const bool previous_verification = m.bytes_verified;
+                const bool previous_seeded = m.seeded;
                 // This import verified the same artifact at the caller's path.
                 // Keep that usable source across subsequent calls and restarts.
                 m.source_path = path;
@@ -1178,11 +1382,13 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
                     m.admission = AdmissionLevel::PINNED;
                     m.bytes_verified = true;
                 }
+                if (withhold_seed) m.seeded = false;
                 if (!PersistLocked(err)) {
                     m.source_path = previous_source_path;
                     m.pinned = previous_pin;
                     m.admission = previous_admission;
                     m.bytes_verified = previous_verification;
+                    m.seeded = previous_seeded;
                     for (auto& d : dropped) m_models.push_back(std::move(d));
                     m_import_commit.clear();
                     restore_retired(true);
@@ -1197,6 +1403,7 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             err.clear();
             out = m;
             authorize_cleanup();
+            note_published(out);
             return true;
         }
         err.clear();
@@ -1232,7 +1439,7 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             out.useful_bytes_received = before.useful_bytes_received;
             out.last_served_at = before.last_served_at;
         }
-        DemandSeedLocked(out);
+        apply_publication(out);
         *partial = out;
         if (!retired_token.empty()) m_import_commit = retired_token;
         if (!PersistLocked(err)) {
@@ -1255,9 +1462,10 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
             DropPieceTreeCache(before.artifact_id);
         }
         authorize_cleanup();
+        note_published(out);
         return true;
     }
-    DemandSeedLocked(out);
+    apply_publication(out);
     if (m_models.size() >= MAX_CATALOG_MODELS) {
         err = "catalog entry cap";
         restore_retired(true);
@@ -1289,6 +1497,7 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         m_store.Pin(model_id, pin_err);
         m_store.Pin(artifact_id, pin_err);
     }
+    note_published(out);
     return true;
 }
 
@@ -1333,16 +1542,21 @@ bool ModelCatalog::PinModel(const Digest48& model_id, bool on, std::string& err)
     for (auto& m : m_models) {
         if (m.model_id == model_id || m.artifact_id == model_id) {
             m.pinned = on;
-            if (on) {
+            if (m.incomplete) {
+                // PINNED counts as verified bytes; a partial copy keeps FETCHING
+                // and its pin.
+                m.admission = AdmissionLevel::FETCHING;
+            } else if (on) {
                 m.admission = AdmissionLevel::PINNED;
+            }
+            if (on) {
                 std::string pin_err;
                 m_store.Pin(m.model_id, pin_err);
                 m_store.Pin(m.artifact_id, pin_err);
             } else {
                 m_store.Unpin(m.model_id);
                 m_store.Unpin(m.artifact_id);
-                if (m.seeded) m.admission = AdmissionLevel::SEEDING;
-                else m.admission = AdmissionLevel::STRUCTURE_VERIFIED;
+                if (!m.incomplete) m.admission = m.seeded ? AdmissionLevel::SEEDING : AdmissionLevel::STRUCTURE_VERIFIED;
             }
             return PersistLocked(err);
         }
@@ -1884,6 +2098,11 @@ bool ModelCatalog::VerifyFileDigest(const Digest48& artifact, uint32_t file_inde
         return false;
     }
     return true;
+}
+
+fs::path ModelCatalog::CheckoutDir(const Digest48& artifact) const
+{
+    return m_store.Root().parent_path() / "checkout" / fs::PathFromString(artifact.Hex());
 }
 
 bool ModelCatalog::MaterializeCheckout(const Digest48& model_or_artifact, const fs::path& dest, std::string& err)

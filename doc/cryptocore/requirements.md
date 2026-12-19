@@ -63,7 +63,7 @@ is not removed merely because a new policy excludes the original asset.
 | **A05 — Restart-safe revocation** | Shared `EnrollmentCheckpoint` persists epoch/hash and checks an independent authority record. The Python authority publishes authenticated bounded snapshots from signed credentials/revocations and retains export history. Policy dispatch rechecks current authority. | Test old snapshot after restart, same-epoch equivocation, old service-state restore, authority mismatch, interrupted publication, live revocation and bounded export. A genuine independent backup/rollback domain must be provisioned. Simultaneous rollback of all administrator-controlled anchors is outside the software guarantee. |
 | **A06 — Custody independence** | Distinct explicit endpoints, pinned stable node IDs and process-instance IDs; actual private-key-disabled wallets; exact wallet RPC restrictions; native BCP metadata/algorithm binding and independent verification. Coordinator broadcast remains absent. | `feature_cryptocore_custody.py` has executed against three real local daemons with a funded P2MR lifecycle, alias rejection, signature/finalization review, exact retry and explicit isolated confirmation. Repeat against the final binary; approved and physical-device runs need their genuine separate evidence. |
 | **A07 — Build and release qualification binding** | Exact running application/mapped-library identity, distinct ELF objects, approved operation scopes, provenance, authenticated accepted release and noncircular provider-policy projection. Descriptor-based launch and signed fixed entrypoints prevent unreviewed binary/script substitution. | Actual-provider negative tests reject changed applications/libraries, altered acceptance/policy, expiry and missing scopes. Test final-descriptor replacement, counter rollback/equivocation and C++/Python policy-vector agreement. Provision an independently authenticated bootstrap and final installation qualification; a candidate cannot issue its own trust. |
-| **A08 — Public build/platform isolation** | `BTX_WITH_CRYPTOCORE` defaults off. Linux platform services are explicitly gated. Private-service absence/failure does not stop the monetary daemon. Existing public networking and recovery paths retain ordinary operation. | Build normal public and enabled Linux configurations. Execute the optional-service daemon test. Public Windows and macOS build/test jobs were not run in this environment and remain separate required platform gates. Unsupported approved platform loaders must fail closed. |
+| **A08 — Public build/platform isolation** | `BTX_WITH_CRYPTOCORE` stays on by default. The public provider (`Mode::PublicTest`) is active in-process on Linux x86_64, Linux x86_64 CUDA 13 (the same sources), macOS arm64, and Windows. `BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows. The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. Ordinary wallet encryption stays derivation method 0. Method 2 is available on those platforms. Approved mode and the private gateway still require an explicit manifest or config. A missing private config does not stop monetary validation. `production_qualified` stays false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged. Private-service absence or failure does not stop the monetary daemon. Existing public networking and recovery paths retain ordinary operation. | Build the default-on configuration and one explicit `-DBTX_WITH_CRYPTOCORE=OFF` compatibility configuration. Execute the optional-service daemon test. Public Windows and macOS build/test jobs were not run in this environment and remain separate required platform gates. Unsupported approved platform loaders must fail closed. |
 
 ## Release gate sequence
 
@@ -80,11 +80,20 @@ is not runtime qualification: placeholder hashes and credentials remain unusable
 
 ### G2 — Build and dependency boundaries
 
-Build the native daemon, CLI, wallet tool, model helper and optional service
-executables with the recorded dependency/toolchain configuration. Separately
-build ordinary public operation with CryptoCore off. Confirm that unrelated public targets do not acquire the optional Linux
-service or additional CryptoCore dependency requirements; retain the baseline
-platform toolchain requirements. Record actual binaries and loaded library
+Build the native daemon, CLI, wallet tool, model helper and CryptoCore
+executables with the recorded dependency/toolchain configuration. The default
+build keeps `BTX_WITH_CRYPTOCORE` `ON`. The public provider (`Mode::PublicTest`)
+is active in-process on Linux x86_64, Linux x86_64 CUDA 13 (the same sources),
+macOS arm64, and Windows. Ordinary wallet encryption stays derivation method 0.
+Method 2 is available on those platforms. Approved mode and the private gateway
+still require an explicit manifest or config. A missing private config does not
+stop monetary validation. `production_qualified` stays false.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
+The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains
+the compatibility check. An unrelated public target does not gain a required
+provider. Retain the baseline platform toolchain requirements, plus OpenSSL 3.5
+where CryptoCore is compiled. Record actual binaries and loaded library
 identities, not only CMake success. A failed build cannot reuse stale binaries as successful acceptance.
 
 ### G3 — Cryptographic enforcement

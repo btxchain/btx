@@ -117,13 +117,44 @@ bcp1::Package PackageFromArg(const UniValue& raw)
     throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid BTXPSBT");
 }
 
+// A field of the wrong JSON type fails as RPC_TYPE_ERROR, as the RPC server
+// already reports a UniValue::type_error. A number that is not a 64-bit integer
+// fails as RPC_INVALID_PARAMETER instead of an internal "JSON integer out of range".
+int64_t RequireIntField(const UniValue& v, const char* name)
+{
+    if (!v.isNum()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, strprintf("%s must be an integer", name));
+    }
+    int64_t out = 0;
+    if (!ParseInt64(v.getValStr(), &out)) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be an integer", name));
+    }
+    return out;
+}
+
+bool RequireBoolField(const UniValue& v, const char* name)
+{
+    if (!v.isBool()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, strprintf("%s must be a boolean", name));
+    }
+    return v.get_bool();
+}
+
+std::string RequireStrField(const UniValue& v, const char* name)
+{
+    if (!v.isStr()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, strprintf("%s must be a string", name));
+    }
+    return v.get_str();
+}
+
 CAmount ParseAtomsOrAmount(const UniValue& o, const char* atoms_key, const char* amount_key)
 {
     if (o.exists(atoms_key) && !o[atoms_key].isNull()) {
         int64_t v = 0;
         bool parsed{false};
         if (o[atoms_key].isNum()) {
-            v = o[atoms_key].getInt<int64_t>();
+            v = RequireIntField(o[atoms_key], atoms_key);
             parsed = true;
         } else if (o[atoms_key].isStr() && ParseInt64(o[atoms_key].get_str(), &v)) {
             parsed = true;
@@ -153,7 +184,7 @@ std::vector<CRecipient> RecipientsFromValue(const UniValue& raw)
     recs.reserve(arr.size());
     for (const UniValue& item : arr.getValues()) {
         if (item.isObject() && item.exists("address")) {
-            const CTxDestination dest = DecodeDestination(item["address"].get_str());
+            const CTxDestination dest = DecodeDestination(RequireStrField(item["address"], "address"));
             if (!IsValidDestination(dest)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "address");
             recs.push_back(CRecipient{dest, ParseAtomsOrAmount(item, "amount_atoms", "amount"), false});
             continue;
@@ -360,26 +391,29 @@ CCoinControl CoinControlFromOptions(const CWallet& wallet, const UniValue& optio
     const UniValue& minconf = options.exists("minconf") ? options["minconf"] :
                               options.exists("min_confirmations") ? options["min_confirmations"] : NullUniValue;
     if (!minconf.isNull()) {
-        const int v = minconf.getInt<int>();
+        const int64_t v = RequireIntField(minconf, "minconf");
         if (v < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "minconf cannot be negative");
-        cc.m_min_depth = v;
+        if (v > std::numeric_limits<int>::max()) throw JSONRPCError(RPC_INVALID_PARAMETER, "minconf out of range");
+        cc.m_min_depth = static_cast<int>(v);
     }
     const UniValue& maxconf = options.exists("maxconf") ? options["maxconf"] :
                               options.exists("max_confirmations") ? options["max_confirmations"] : NullUniValue;
     if (!maxconf.isNull()) {
-        const int v = maxconf.getInt<int>();
+        const int64_t v = RequireIntField(maxconf, "maxconf");
         if (v < cc.m_min_depth) throw JSONRPCError(RPC_INVALID_PARAMETER, "maxconf cannot be lower than minconf");
-        cc.m_max_depth = v;
+        if (v > std::numeric_limits<int>::max()) throw JSONRPCError(RPC_INVALID_PARAMETER, "maxconf out of range");
+        cc.m_max_depth = static_cast<int>(v);
     }
-    if (options.exists("include_unsafe") && options["include_unsafe"].get_bool()) {
+    if (options.exists("include_unsafe") && !options["include_unsafe"].isNull() &&
+        RequireBoolField(options["include_unsafe"], "include_unsafe")) {
         cc.m_include_unsafe_inputs = true;
     }
     if (options.exists("fee_rate")) {
         cc.m_feerate = CFeeRate{AmountFromValue(options["fee_rate"], /*decimals=*/3)};
         cc.fOverrideFeeRate = true;
     }
-    if (options.exists("change_address") && options["change_address"].isStr()) {
-        const CTxDestination dest = DecodeDestination(options["change_address"].get_str());
+    if (options.exists("change_address") && !options["change_address"].isNull()) {
+        const CTxDestination dest = DecodeDestination(RequireStrField(options["change_address"], "change_address"));
         if (!IsValidDestination(dest)) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "change_address");
         cc.destChange = dest;
     }
@@ -496,7 +530,8 @@ bool SelectPlanInputs(CCoinControl& cc, const UniValue& options)
         const uint256 txid = ParseHashV(i["txid"], "txid");
         uint32_t vout{0};
         std::string vout_err;
-        if (i.exists("vout") && !ParseUint32Index(i["vout"].getInt<int64_t>(), vout, "vout", vout_err)) {
+        if (i.exists("vout") && !i["vout"].isNull() &&
+            !ParseUint32Index(RequireIntField(i["vout"], "vout"), vout, "vout", vout_err)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, vout_err);
         }
         cc.Select(COutPoint(Txid::FromUint256(txid), vout));
@@ -510,8 +545,8 @@ bool LockUnspentsRequested(const UniValue& options)
     if (options.exists("lockUnspents")) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Use lock_unspents instead of lockUnspents");
     }
-    if (!options.exists("lock_unspents")) return false;
-    return options["lock_unspents"].get_bool();
+    if (!options.exists("lock_unspents") || options["lock_unspents"].isNull()) return false;
+    return RequireBoolField(options["lock_unspents"], "lock_unspents");
 }
 
 // Lock selected_utxos after FundedPackage and the fee ceiling have accepted the
@@ -570,15 +605,19 @@ UniValue PlanCoins(CWallet& wallet, UniValue options, bool create_tx)
     const char* const max_key{options.exists("max_inputs") ? "max_inputs" : options.exists("batch_size") ? "batch_size" : nullptr};
     size_t max_inputs = all.size();
     if (max_key) {
-        const int64_t requested = options[max_key].getInt<int64_t>();
+        const int64_t requested = RequireIntField(options[max_key], max_key);
         if (requested < 1) throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be at least 1", max_key));
         max_inputs = static_cast<size_t>(requested);
     }
-    const int64_t target_utxos = options.exists("target_utxo_count") ? options["target_utxo_count"].getInt<int64_t>() : 1;
+    const int64_t target_utxos = (options.exists("target_utxo_count") && !options["target_utxo_count"].isNull())
+        ? RequireIntField(options["target_utxo_count"], "target_utxo_count")
+        : 1;
     CAmount fee_ceiling = MAX_MONEY;
-    if (options.exists("fee_ceiling")) fee_ceiling = AmountFromValue(options["fee_ceiling"]);
-    else if (options.exists("fee_ceiling_atoms") && options["fee_ceiling_atoms"].isNum()) {
-        fee_ceiling = options["fee_ceiling_atoms"].getInt<int64_t>();
+    if (options.exists("fee_ceiling") && !options["fee_ceiling"].isNull()) {
+        fee_ceiling = AmountFromValue(options["fee_ceiling"]);
+    } else if (options.exists("fee_ceiling_atoms") && !options["fee_ceiling_atoms"].isNull()) {
+        fee_ceiling = RequireIntField(options["fee_ceiling_atoms"], "fee_ceiling_atoms");
+        if (!MoneyRange(fee_ceiling)) throw JSONRPCError(RPC_INVALID_PARAMETER, "fee_ceiling_atoms out of range");
     }
     std::vector<COutput> selected;
     if (!have_plan_inputs) {
@@ -675,7 +714,11 @@ bool InsertExternalSig(bcp1::Package& pkg, size_t fallback_index, const UniValue
     const UniValue& vin_v = sig_item.exists("vin") ? sig_item["vin"] :
                             sig_item.exists("index") ? sig_item["index"] : NullUniValue;
     if (!vin_v.isNull()) {
-        const int64_t v = vin_v.getInt<int64_t>();
+        int64_t v = 0;
+        if (!vin_v.isNum() || !ParseInt64(vin_v.getValStr(), &v)) {
+            error = "vin must be an integer";
+            return false;
+        }
         if (v < 0) {
             error = "vin out of range";
             return false;
@@ -687,8 +730,8 @@ bool InsertExternalSig(bcp1::Package& pkg, size_t fallback_index, const UniValue
         return false;
     }
     const auto signature = ParseHex(sig_item["signature"].get_str());
-    if (sig_item.exists("pubkey") && sig_item["pubkey"].isStr()) {
-        if (!IsHex(sig_item["pubkey"].get_str())) {
+    if (sig_item.exists("pubkey") && !sig_item["pubkey"].isNull()) {
+        if (!sig_item["pubkey"].isStr() || !IsHex(sig_item["pubkey"].get_str())) {
             error = "pubkey must be hex";
             return false;
         }
@@ -851,8 +894,8 @@ RPCHelpMan deriveexchangeaddress()
                 }
             }
             int64_t index64 = -1;
-            if (first.isNum()) index64 = first.getInt<int64_t>();
-            else if (opt.exists("index")) index64 = opt["index"].getInt<int64_t>();
+            if (first.isNum()) index64 = RequireIntField(first, "index");
+            else if (opt.exists("index") && !opt["index"].isNull()) index64 = RequireIntField(opt["index"], "index");
             uint32_t index = 0;
             std::string idx_err;
             if (!ParseUint32Index(index64, index, "index", idx_err)) {
@@ -861,18 +904,19 @@ RPCHelpMan deriveexchangeaddress()
             uint32_t branch = bcp1::BRANCH_DEPOSIT;
             uint32_t account = 0;
             PQAlgorithm algo = PQAlgorithm::ML_DSA_44;
-            if (opt.exists("branch")) {
-                const int b = opt["branch"].getInt<int>();
+            if (opt.exists("branch") && !opt["branch"].isNull()) {
+                const int64_t b = RequireIntField(opt["branch"], "branch");
                 if (b != 0 && b != 1) throw JSONRPCError(RPC_INVALID_PARAMETER, "branch must be 0 or 1");
                 branch = static_cast<uint32_t>(b);
             }
-            if (opt.exists("account")) {
+            if (opt.exists("account") && !opt["account"].isNull()) {
                 std::string acc_err;
-                if (!ParseUint32Index(opt["account"].getInt<int64_t>(), account, "account", acc_err)) {
+                if (!ParseUint32Index(RequireIntField(opt["account"], "account"), account, "account", acc_err)) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, acc_err);
                 }
             }
-            if (opt.exists("algorithm") && !bcp1::ParseAlgo(opt["algorithm"].get_str(), algo)) {
+            if (opt.exists("algorithm") && !opt["algorithm"].isNull() &&
+                !bcp1::ParseAlgo(RequireStrField(opt["algorithm"], "algorithm"), algo)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "unknown algorithm");
             }
             const std::string want = PoolLabel(account, branch, index);
@@ -997,8 +1041,9 @@ RPCHelpMan importdepositpool()
             if (!pwallet) return UniValue::VNULL;
             (void)self;
             bool rescan = false;
-            if (!request.params[1].isNull() && request.params[1].isObject() && request.params[1].exists("rescan")) {
-                rescan = request.params[1]["rescan"].get_bool();
+            if (!request.params[1].isNull() && request.params[1].isObject() &&
+                request.params[1].exists("rescan") && !request.params[1]["rescan"].isNull()) {
+                rescan = RequireBoolField(request.params[1]["rescan"], "rescan");
             }
             // As importwalletbundle does: before importing, refuse a rescan the
             // node has no block data for; after it, report a scan that stopped
@@ -1070,7 +1115,9 @@ RPCHelpMan prepareexternalsign()
             std::shared_ptr<CWallet> pwallet = GetWalletForJSONRPCRequest(request);
             if (!pwallet) return UniValue::VNULL;
             (void)self;
-            if (!request.params[1].isNull() && request.params[1].exists("sign") && request.params[1]["sign"].get_bool()) {
+            if (!request.params[1].isNull() && request.params[1].isObject() &&
+                request.params[1].exists("sign") && !request.params[1]["sign"].isNull() &&
+                RequireBoolField(request.params[1]["sign"], "sign")) {
                 ThrowIfPrivateSign(*pwallet);
                 throw JSONRPCError(RPC_WALLET_ERROR, "prepareexternalsign does not sign with wallet keys");
             }
@@ -1173,7 +1220,9 @@ RPCHelpMan finalizeexternalsign()
             const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
             if (!pwallet) return UniValue::VNULL;
             (void)self;
-            if (!request.params[2].isNull() && request.params[2].exists("sign") && request.params[2]["sign"].get_bool()) {
+            if (!request.params[2].isNull() && request.params[2].isObject() &&
+                request.params[2].exists("sign") && !request.params[2]["sign"].isNull() &&
+                RequireBoolField(request.params[2]["sign"], "sign")) {
                 ThrowIfPrivateSign(*pwallet);
                 throw JSONRPCError(RPC_WALLET_ERROR, "finalizeexternalsign only attaches external signatures");
             }
@@ -1248,10 +1297,12 @@ RPCHelpMan getdepositstatus()
             int64_t vout64 = -1;
             if (first.isObject()) {
                 txid = ParseHashV(first["txid"], "txid");
-                vout64 = first["vout"].getInt<int64_t>();
+                if (first.exists("vout") && !first["vout"].isNull()) {
+                    vout64 = RequireIntField(first["vout"], "vout");
+                }
             } else {
                 txid = ParseHashV(first, "txid");
-                if (!request.params[1].isNull()) vout64 = request.params[1].getInt<int64_t>();
+                if (!request.params[1].isNull()) vout64 = RequireIntField(request.params[1], "vout");
             }
             uint32_t vout{0};
             std::string vout_err;
@@ -1292,16 +1343,24 @@ RPCHelpMan listdepositutxos()
             ListDepositUtxoFilter filter;
             if (!request.params[0].isNull() && request.params[0].isObject()) {
                 const UniValue& o = request.params[0];
-                if (o.exists("minconf")) filter.min_confirmations = o["minconf"].getInt<int>();
-                if (o.exists("min_confirmations")) filter.min_confirmations = o["min_confirmations"].getInt<int>();
-                if (o.exists("maxconf")) filter.max_confirmations = o["maxconf"].getInt<int>();
-                if (o.exists("max_confirmations")) filter.max_confirmations = o["max_confirmations"].getInt<int>();
-                if (o.exists("min_amount")) filter.min_amount = AmountFromValue(o["min_amount"]);
-                if (o.exists("min_input_value")) filter.min_amount = AmountFromValue(o["min_input_value"]);
-                if (o.exists("include_spent")) filter.include_spent = o["include_spent"].get_bool();
-                if (o.exists("include_change")) filter.include_change = o["include_change"].get_bool();
-                if (o.exists("addresses") && o["addresses"].isArray()) {
-                    for (const UniValue& a : o["addresses"].getValues()) filter.addresses.push_back(a.get_str());
+                const auto require_conf = [](const UniValue& v, const char* name) {
+                    const int64_t n = RequireIntField(v, name);
+                    if (n < 0 || n > std::numeric_limits<int>::max()) {
+                        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s out of range", name));
+                    }
+                    return static_cast<int>(n);
+                };
+                if (o.exists("minconf") && !o["minconf"].isNull()) filter.min_confirmations = require_conf(o["minconf"], "minconf");
+                if (o.exists("min_confirmations") && !o["min_confirmations"].isNull()) filter.min_confirmations = require_conf(o["min_confirmations"], "min_confirmations");
+                if (o.exists("maxconf") && !o["maxconf"].isNull()) filter.max_confirmations = require_conf(o["maxconf"], "maxconf");
+                if (o.exists("max_confirmations") && !o["max_confirmations"].isNull()) filter.max_confirmations = require_conf(o["max_confirmations"], "max_confirmations");
+                if (o.exists("min_amount") && !o["min_amount"].isNull()) filter.min_amount = AmountFromValue(o["min_amount"]);
+                if (o.exists("min_input_value") && !o["min_input_value"].isNull()) filter.min_amount = AmountFromValue(o["min_input_value"]);
+                if (o.exists("include_spent") && !o["include_spent"].isNull()) filter.include_spent = RequireBoolField(o["include_spent"], "include_spent");
+                if (o.exists("include_change") && !o["include_change"].isNull()) filter.include_change = RequireBoolField(o["include_change"], "include_change");
+                if (o.exists("addresses") && !o["addresses"].isNull()) {
+                    if (!o["addresses"].isArray()) throw JSONRPCError(RPC_TYPE_ERROR, "addresses must be an array");
+                    for (const UniValue& a : o["addresses"].getValues()) filter.addresses.push_back(RequireStrField(a, "address"));
                 }
             }
             LOCK(pwallet->cs_wallet);

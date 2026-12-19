@@ -103,11 +103,14 @@ export function modelsView(app){
  }catch(e){if(current(viewTicket))results.append(note(e.message,'danger'));}}
  for(const name of names)tabs.append(button(name,()=>{selected=name;show();},'',{dataset:{tab:name}}));
  const nodeFacts=el('div');
- let hostProfile=null,nodeAlive=true;
+ let initialHostProfile=null,hostProfileObserved=false,nodeAlive=true;
  function paintNode(){
   const sources=app.state.state.sources||{};
   const setup=sources.getsetupstatus?sources.getsetupstatus.result??null:null;
-  const status=modelNodeStatus(setup,hostProfile);
+  // Even a failed poll supersedes the initial direct read.
+  if(Object.hasOwn(sources,'getmodelhostprofile'))hostProfileObserved=true;
+  const profile=hostProfileObserved?sources.getmodelhostprofile:initialHostProfile;
+  const status=modelNodeStatus(setup,profile?.ok===false?null:profile?.result??null);
   nodeFacts.replaceChildren(...status.lines.map(text=>el('p',{},text)),el('p',{},`automatic_spend_atoms: ${status.spend}`));
  }
  paintNode();
@@ -137,11 +140,11 @@ export function modelsView(app){
  const earlierCleanup=app.cleanup;
  app.cleanup=()=>{nodeAlive=false;stopStatus();if(typeof earlierCleanup==='function')earlierCleanup();};
  const bridge=app.bridge;
- if(bridge&&bridge.mode!=='disconnected'&&bridge.connected===true&&typeof bridge.read==='function'){
+ if(!hostProfileObserved&&bridge&&bridge.mode!=='disconnected'&&bridge.connected===true&&typeof bridge.read==='function'){
   try{
    Promise.resolve(bridge.read('getmodelhostprofile')).then(envelope=>{
-    if(!nodeAlive)return;
-    hostProfile=envelope&&typeof envelope==='object'&&Object.prototype.hasOwnProperty.call(envelope,'result')?envelope.result:null;
+    if(!nodeAlive||hostProfileObserved)return;
+    initialHostProfile=envelope;
     paintNode();
    }).catch(()=>{});
   }catch{/* disconnected bridge refused the read */}}

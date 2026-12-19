@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -54,6 +55,26 @@ class GenerateGGUFTest(unittest.TestCase):
                 self.assertEqual(call.args[0], [str(executable), "-m", str(self.model), "-p", "test prompt",
                                                 "-n", "8", "-ngl", "0", "--no-display-prompt"])
                 self.assertEqual(result["text"], "result")
+
+    @unittest.skipUnless(os.name == "posix", "uses a POSIX executable fixture")
+    def test_bare_configured_executable_runs_with_current_directory_off_path(self):
+        self.model.touch()
+        executable = self.executable("local-gguf-fixture")
+        executable.write_text("#!/bin/sh\nprintf '%s\\n' 'offline fixture completion'\n", encoding="utf-8")
+        adapter = Path(__file__).with_name("generate_local.py").resolve()
+        proc = subprocess.run(
+            [sys.executable, str(adapter), "--dir", str(self.root)],
+            cwd=self.root,
+            env={**os.environ, "PATH": os.defpath, "BTX_LLAMA_CLI": executable.name},
+            input=json.dumps({"prompt": "test prompt", "max_new_tokens": 8}) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertTrue(result["generated"])
+        self.assertEqual(result["text"], "offline fixture completion")
 
     def test_selects_first_shard_of_the_discovered_model(self):
         first = self.root / "test-00001-of-00003.gguf"

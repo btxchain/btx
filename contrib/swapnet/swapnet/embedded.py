@@ -30,10 +30,10 @@ from .recovery import export_bundle
 from .directory import dial_endpoint, https_contact
 
 NATIVE_METHODS=frozenset({'getblockchaininfo','getblockhash','getblockcount','getbestblockhash','getblockheader','getblock',
- 'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress',
+ 'getrawtransaction','gettxout','scantxoutset','getmempoolentry','gettxspendingprevout','getdescriptorinfo','deriveaddresses','validateaddress','listsinceblock',
  'decodescript','decodepsbt','decoderawtransaction','createpsbt','finalizepsbt','sendrawtransaction','testmempoolaccept',
  'listwallets','getwalletinfo','getnewaddress','getaddressinfo','listunspent','listlockunspent','lockunspent','gettransaction','listtransactions',
- 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
+ 'exportpqkey','walletcreatefundedpsbt','walletprocesspsbt','importdescriptors','signmessage','verifymessage','_swapnet_private_sign','_swapnet_private_verify','_swapnet_private_verify_evidence','_swapnet_public_sign','_swapnet_public_verify','_swapnet_import_htlc','_swapnet_connect_peer','_swapnet_note_candidate','_swapnet_peer_group','_shared_p2p'})
 
 class Host:
     def __init__(self,config_json,core_call,send):
@@ -74,7 +74,8 @@ class Host:
             # identity service; public discovery keeps its native wallet binding.
             if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
         self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
-                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline)
+                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline,
+                                     cryptocore_active=self.config.get('cryptocore_active') is True)
         native_asset=Asset('btx',self.network).id
         self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
                            network=self.network,confirmations=self.config.get('btx_confirmations',20))}
@@ -105,6 +106,9 @@ class Host:
                              clear_startup_error=self.clear_startup_error,
                              export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
                              client_version=self.config.get('client_version'),
+                             cryptocore_active=self.config.get('cryptocore_active') is True,
+                             cryptocore_mode=self.config.get('cryptocore_mode'),
+                             cryptocore_network_sha384=self.config.get('cryptocore_network_sha384'),
                              private_transport=private_transport,
                              startup_mode=self.config.get('market_startup_mode') or None,
                              directory_bootstrap=self.config.get('directory_bootstrap', True),
@@ -118,6 +122,7 @@ class Host:
         # btxd refuses native RPC until this host is built (RPC warmup), so
         # reserved funding inputs are locked again from the first ticks.
         self._relock_pending=set(self.drivers)
+        self._reattach_next=0.0
     def clear_startup_error(self, asset):
         self.startup_errors.pop(asset, None)
         if asset.startswith('btc:'):
@@ -269,8 +274,30 @@ class Host:
             except SwapError as e:self.startup_errors[asset]=e.code
             else:
                 self._relock_pending.discard(asset);self.startup_errors.pop(asset,None)
+    def reattach(self):
+        # A chain client that was down when btxd started is retried here, like
+        # relock, so its swaps (and the offline refund) do not wait for a restart.
+        policies=self.journal.setting('asset_policies',{})
+        for asset in sorted(a for a in self.startup_errors if a in policies and a not in self.drivers):
+            try:driver=self.configure_asset(policies[asset],saved=True)
+            except SwapError as e:self.startup_errors[asset]=e.code
+            else:
+                self.drivers[asset]=driver;self._relock_pending.add(asset);self.startup_errors.pop(asset,None)
+        if 'bitcoin_auto' in self.startup_errors and not any(a.startswith('btc:') for a in self.drivers):
+            try:self.auto_bitcoin()
+            except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
+            else:
+                self.startup_errors.pop('bitcoin_auto',None)
+                self._relock_pending.update(a for a in self.drivers if a.startswith('btc:'))
+    def _reattach_due(self):
+        if not any(a=='bitcoin_auto' or (':' in a and a not in self.drivers) for a in self.startup_errors):return False
+        now=time.monotonic()
+        if now<self._reattach_next:return False
+        # A client that hangs costs one RPC timeout per minute, not one per tick.
+        self._reattach_next=now+60;return True
     def tick(self):
         if self._relock_pending:self.relock()
+        if self._reattach_due():self.reattach()
         try:self.app.tick()
         except SwapError as e:self.app.last_tick_error=e.as_dict()
     def close(self):self.app.close()

@@ -832,8 +832,10 @@ public:
 
     /** Fetch the inputs and sign with SIGHASH_ALL. */
     bool SignTransaction(CMutableTransaction& tx, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    /** Sign the tx given the input coins and sighash. */
-    bool SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum = nullptr, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt, bool adjust_timelocks = true, P2MRTimelockAdjustment* timelock_adjustment = nullptr) const;
+    /** Sign the tx given the input coins and sighash.
+     *  slhdsa_fips205_mode selects the SLH-DSA signature mode. std::nullopt
+     *  uses the mode the next block requires (SlhdsaFips205ForNextBlock()). */
+    bool SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, bilingual_str>& input_errors, std::optional<CAmount>* inputs_amount_sum = nullptr, std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt, bool adjust_timelocks = true, P2MRTimelockAdjustment* timelock_adjustment = nullptr, std::optional<bool> slhdsa_fips205_mode = std::nullopt) const;
     SigningResult SignMessage(const MessageSignatureFormat format, const std::string& message, const CTxDestination& address, std::string& str_sig) const;
 
     /**
@@ -850,6 +852,7 @@ public:
      * @param[out] n_signed the number of inputs signed by this wallet
      * @param[in] finalize whether to create the final scriptSig or scriptWitness if possible
      * @param[in] htlc_presign sign a selected htlc_sha256 claim leaf before its preimage is known
+     * @param[in] preferred_pq_signing_algo P2MR leaf preference for inputs with no selected leaf, as in SignTransaction
      * return error
      */
     std::optional<common::PSBTError> FillPSBT(PartiallySignedTransaction& psbtx,
@@ -863,7 +866,11 @@ public:
                   bilingual_str* error_detail = nullptr,
                   P2MRTimelockAdjustment* timelock_adjustment = nullptr,
                   const std::function<bool(PartiallySignedTransaction&, bilingual_str&)>& prepare = {},
-                  bool htlc_presign = false) const;
+                  bool htlc_presign = false,
+                  std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt) const;
+
+    /** Relay vsize floor for a shielded transaction including wallet input sigops. */
+    int64_t GetShieldedRelayVirtualSizeWithSigOps(const CTransaction& tx) const;
 
     /**
      * Submit the transaction to the node's mempool and then relay to peers.
@@ -1105,6 +1112,12 @@ public:
     void SetBroadcastTransactions(bool broadcast) { fBroadcastTransactions = broadcast; }
     /** Return whether wallet-authored transactions for the next block require FIPS-205 SLH-DSA signatures. */
     bool SlhdsaFips205ForNextBlock() const;
+    /** Return the P2MR leaf preference for a transaction signed for the next block.
+     *  An explicit preference is returned unchanged. Without one, prefer SLH-DSA
+     *  once the mempool refuses ML-DSA spends for the next block (the ML-DSA
+     *  disable height and its relay window); otherwise std::nullopt, which keeps
+     *  the ML-DSA-first default. */
+    std::optional<PQAlgorithm> PQSigningAlgoForNextBlock(std::optional<PQAlgorithm> requested) const;
 
     /** Return whether transaction can be abandoned */
     bool TransactionCanBeAbandoned(const uint256& hashTx) const;

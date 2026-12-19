@@ -131,6 +131,45 @@ class MarketTest(unittest.TestCase):
         env=self.publish();self.book.close_expired(NOW+121)
         self.assertEqual(reserved_inventory(self.store.db,BTC,NOW+121),0)
         self.assertFalse(self.book.page(NOW+121)['offers'])
+    def test_unused_expired_quote_returns_live_firm_offer_slot(self):
+        env=self.publish(slots=1);b=env['body'];rfq=self.rfq()
+        _,slot=self.book.allocate(b['offer_id'],b['sequence'],0,rfq,'buyer',NOW)
+        q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
+        self.assertEqual(q.expires_at,NOW+60)
+        later=q.expires_at
+        self.assertLess(later,b['expires_at'])
+        with self.assertRaisesRegex(SwapError,'OFFER_CAPACITY'):
+            self.book.allocate(b['offer_id'],b['sequence'],0,self.rfq('5'*64),'buyer',later)
+        self.book.close_expired(later)
+        state=self.store.db.execute('SELECT state,expires,quote_id,reservation_id FROM sn_public_slots WHERE slot_id=?',(slot,)).fetchone()
+        self.assertEqual(state,('available',b['expires_at'],None,None))
+        self.assertEqual(reserved_inventory(self.store.db,BTC,later),200)
+        _,again=self.book.allocate(b['offer_id'],b['sequence'],0,self.rfq('5'*64),'buyer',later)
+        self.assertEqual(again,slot)
+    def test_expired_quote_does_not_release_a_reserved_swap_slot(self):
+        env=self.publish(slots=1);b=env['body'];rfq=self.rfq()
+        _,slot=self.book.allocate(b['offer_id'],b['sequence'],0,rfq,'buyer',NOW)
+        q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
+        sid=digest('BTX/SWAPNET/SWAP/2',{'quote_id':q.id,'initiator':'buyer'})
+        reverse=Quote(NETWORK,'buyer',digest('BTX/SWAPNET/MAKER/2',{'swap_id':sid}),q.nonce,q.sequence,BTC,BTX,'199','100','0','0',NOW,q.expires_at)
+        rid=self.store.reserve(reverse,self.mandate.id,'owner','10',NOW)
+        self.book.close_expired(q.expires_at)
+        state=self.store.db.execute('SELECT state,reservation_id FROM sn_public_slots WHERE slot_id=?',(slot,)).fetchone()
+        self.assertEqual(state,('reserved',rid))
+        with self.assertRaisesRegex(SwapError,'OFFER_CAPACITY'):
+            self.book.allocate(b['offer_id'],b['sequence'],0,self.rfq('5'*64),'buyer',q.expires_at)
+    def test_expired_quote_does_not_revive_a_withdrawn_or_dead_offer(self):
+        env=self.publish(slots=1);b=env['body'];rfq=self.rfq()
+        _,slot=self.book.allocate(b['offer_id'],b['sequence'],0,rfq,'buyer',NOW)
+        q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
+        self.book.withdraw(b['offer_id'],NOW+1)
+        self.book.close_expired(q.expires_at)
+        self.assertEqual(self.store.db.execute('SELECT state FROM sn_public_slots WHERE slot_id=?',(slot,)).fetchone()[0],'expired')
+        live=self.publish(slots=1);body=live['body'];rfq2=self.rfq('6'*64)
+        _,slot2=self.book.allocate(body['offer_id'],body['sequence'],0,rfq2,'buyer',NOW)
+        q2=self.maker.quote(rfq2,self.market,NOW,public_slot=slot2).quote;self.book.bind_quote(slot2,q2,NOW)
+        self.book.close_expired(body['expires_at'])
+        self.assertEqual(self.store.db.execute('SELECT state FROM sn_public_slots WHERE slot_id=?',(slot2,)).fetchone()[0],'expired')
     def test_indicative_offer_does_not_reserve_inventory(self):
         self.publish('indicative');self.assertEqual(reserved_inventory(self.store.db,BTC,NOW),0)
     def test_total_mandate_and_inventory_caps(self):
@@ -177,5 +216,24 @@ class MarketTest(unittest.TestCase):
         created=node_invites.create(self.identity,NETWORK,['93.184.216.34:29447'],NOW,ttl=60)
         with self.assertRaisesRegex(SwapError,'INVITE_EXPIRED'):node_invites.inspect(created['uri'],NETWORK,NOW+60,self.identity.verify)
         with self.assertRaises(SwapError):node_invites.inspect(created['uri']+'=',NETWORK,NOW,self.identity.verify)
+    def test_invitation_rejects_noncanonical_ipv4_literals(self):
+        for ep in [
+            '127.1:8332',
+            '0177.0.0.1:8332',
+            '0x7f.0.0.1:8332',
+            '0x7f.0x00.0x00.0x01:8332',
+            '169.254.43518:80',
+            '0.0:1',
+            '192.168.258:8333',
+            '10.1:8333',
+            '224.1:8333',
+            'node.123:8333',
+        ]:
+            for allow_private in (False, True):
+                with self.subTest(endpoint=ep, allow_private=allow_private):
+                    with self.assertRaisesRegex(SwapError, 'INVITE_ENDPOINT'):
+                        node_invites.endpoint(ep, allow_private=allow_private)
+        # Valid DNS hostnames with alphabetic TLDs remain accepted.
+        self.assertEqual(node_invites.endpoint('swap.example.org:29447')['kind'], 'dns')
 
 if __name__=='__main__':unittest.main()
