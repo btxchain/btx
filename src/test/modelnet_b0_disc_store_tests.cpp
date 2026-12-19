@@ -840,12 +840,15 @@ BOOST_AUTO_TEST_CASE(store_10d_forget_empty_fetch_only_drops_an_empty_download)
         BOOST_REQUIRE(cat.Find(entry.model_id, got));
         BOOST_CHECK(got.pinned && got.admission == modelnet::AdmissionLevel::FETCHING);
         BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
-        // Unpinned again it is no longer FETCHING: the operator handled it.
+        // Unpinned again the copy is still partial, so it stays FETCHING and
+        // unverified (1a63fce4). Unpinned, empty and not in transfer, it is
+        // an entry ForgetEmptyFetch drops.
         BOOST_REQUIRE(cat.PinModel(entry.model_id, false, err));
         BOOST_REQUIRE(cat.Find(entry.model_id, got));
-        BOOST_CHECK(got.incomplete && got.admission != modelnet::AdmissionLevel::FETCHING);
-        BOOST_CHECK(!cat.ForgetEmptyFetch(entry.model_id, err));
-        BOOST_CHECK(cat.Find(entry.model_id, got));
+        BOOST_CHECK(got.incomplete && got.admission == modelnet::AdmissionLevel::FETCHING);
+        BOOST_CHECK(!got.bytes_verified);
+        BOOST_CHECK_MESSAGE(cat.ForgetEmptyFetch(entry.model_id, err), err);
+        BOOST_CHECK(!cat.Find(entry.model_id, got));
     }
     {
         // A download of a model this node already lists, here an imported one

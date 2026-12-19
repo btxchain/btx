@@ -60,7 +60,7 @@ constexpr char kPrefix[] = "v1";
 
 // Mirrors the read granularity of FileStreamHydration::Ingest, which allocates
 // std::vector<unsigned char> tmp(1 << 16) and issues one origin read per pass.
-constexpr uint64_t kHydrationReadBytes = kCloudStreamChunkBytes;
+constexpr uint64_t kHydrationReadBytes = modelnet::kCloudStreamChunkBytes;
 
 // Share the production upload ceiling; do not duplicate a test-only limit.
 constexpr uint64_t kClientMaxMultipartParts = modelnet::kCloudMaxMultipartParts;
