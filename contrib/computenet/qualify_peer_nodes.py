@@ -16,9 +16,30 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import time
+
+
+def untrusted_component(path):
+    """Return the first component of path that CryptoCore would refuse, or None.
+
+    CryptoCore opens every component of a vault path without following links
+    and requires a directory that is not writable by group or others and is
+    owned by root or this user (src/cryptocore/src/bridge_internal.hpp). The
+    vaults are created below path, so path itself must pass the same test.
+    """
+    current = Path("/")
+    for part in path.parts[1:]:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            return current
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022 or info.st_uid not in (0, os.geteuid()):
+            return current
+    return None
 
 
 def file_sha256(path):
@@ -201,9 +222,16 @@ def main():
     parser.add_argument("--library-path", default="")
     parser.add_argument("--disable-wallet", action="store_true", help="disable both native wallets and qualify read-only ComputeNet RPC availability")
     parser.add_argument("--timeout", type=float, default=90, help="startup and authentication timeout in seconds (1..600)")
+    parser.add_argument("--work-dir", type=Path,
+                        help="existing private directory for the disposable vaults and datadirs; every component must be "
+                             "a real directory owned by root or you and not writable by group or others (default: the "
+                             "system temporary directory)")
     args = parser.parse_args()
     if not 1 <= args.timeout <= 600:
         parser.error("--timeout must be between 1 and 600 seconds")
+    work_dir = Path(os.path.normpath(args.work_dir)) if args.work_dir else Path(tempfile.gettempdir())
+    if not work_dir.is_absolute():
+        parser.error("--work-dir must be an absolute path")
     daemon = args.daemon.resolve(strict=True)
     crypto_tool = args.cryptocore_tool.resolve(strict=True)
     env = os.environ.copy()
@@ -227,11 +255,16 @@ def main():
 
     nodes, reserved = [], []
     failed = None
-    with tempfile.TemporaryDirectory(prefix="btx-cn-native-peers-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="btx-cn-native-peers-", dir=work_dir) as temporary:
         root = Path(temporary)
         root.chmod(0o700)
         try:
-            identities = [provision(root / ("identity-" + str(i)), crypto_tool, env) for i in range(2)]
+            refused = untrusted_component(work_dir)
+            if refused is not None:
+                raise RuntimeError(str(refused) + " is a link, not owned by root or this user, or writable by group or "
+                                   "others; CryptoCore refuses vault paths below it. Pass --work-dir, or set TMPDIR, "
+                                   "to a private directory")
+            identities =[provision(root / ("identity-" + str(i)), crypto_tool, env) for i in range(2)]
             check("independent_ephemeral_vault_identities", identities[0]["identity"] != identities[1]["identity"])
             enroll(identities[0], identities[1])
             enroll(identities[1], identities[0])
