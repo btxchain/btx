@@ -6,8 +6,23 @@ retain the same nonce, value, target and calldata. Owner-approved absolute caps
 remain binding, including after mandate revocation.
 """
 from .canonical import atoms
-from .errors import require
+from .errors import SwapError, require
 from .terms import Agreement
+
+def _counterparty_claim_can_confirm(coordinator, s, incoming, in_name):
+    """True when this node already claimed the other leg and that claim can still land."""
+    claimed_here = bool(s.get('claim_op'))
+    ref = s.get('refs', {}).get(in_name)
+    if not ref:
+        return claimed_here
+    try:
+        report = coordinator._driver(incoming.asset).observe(incoming, ref)
+    except SwapError:
+        return claimed_here
+    obs = report.observation
+    if obs.refunded and obs.confirmations > 0:
+        return False
+    return claimed_here or obs.claimed
 
 def _bump_withdraw(coordinator, swap_id, rev, s, agr, new_fee_atoms):
     require(s['stage'] == 'withdrawing', 'WITHDRAW_SCOPE', 'Swap has no active withdrawal to replace')
@@ -91,6 +106,8 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
             funding_fee=atoms(driver.historical_funding_fee(leg,s['refs'][name]))
         require(new+funding_fee<=atoms(s['max_local_fee_atoms']),
                 'FEE_CAP','Funding plus replacement refund exceeds local authorization')
+        require(not _counterparty_claim_can_confirm(coordinator,s,incoming,in_name),
+                'CLAIM_LIVE','Refund replacement refused while the counterparty claim can still confirm')
     else:
         require(s['secret_exposed'],'SECRET_NOT_EXPOSED','Do not disclose a secret through a fee replacement')
     if driver.family=='evm':
@@ -104,7 +121,11 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
         prepared=driver.replace(old,new_fee_atoms)
     elif kind=='refund':prepared=driver.prepare_refund(swap_id,leg,s['refs'][name],key,new_fee_atoms)
     else:
-        template=driver.prepare_claim_template(swap_id,leg,s['refs'][name],key,new_fee_atoms,replacing=True)
+        # A late replacement is only for a claim whose preimage is already public.
+        # secret_exposed is saved before broadcast, so a prepared claim that never
+        # left this node still has to beat the refund lock.
+        late=old.get('state')=='broadcast' or report.observation.claimed
+        template=driver.prepare_claim_template(swap_id,leg,s['refs'][name],key,new_fee_atoms,replacing=True,allow_late_claim=late)
         prepared=driver.finish_claim(leg,s['refs'][name],template,coordinator.vault.secret(swap_id,leg.hashlock))
     require(prepared.txid!=old['txid'],'REPLACEMENT_IDENTICAL','Replacement did not change transaction')
     metadata={**prepared.metadata,'reference':s['refs'][name],'fee_atoms':prepared.fee_atoms,'replacement_of':old['txid']}

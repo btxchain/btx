@@ -17,7 +17,7 @@ def wrap_rbf(driver):
     state = {'fail_next': None, 'broadcast_calls': 0}
     orig_prepare_claim = driver.prepare_claim_template
 
-    def prepare_claim_template(sid, t, ref, key, fee_atoms=None, *, replacing=False):
+    def prepare_claim_template(sid, t, ref, key, fee_atoms=None, *, replacing=False, allow_late_claim=False):
         return orig_prepare_claim(sid, t, ref, key, fee_atoms)
 
     def accept(tx, txid, raw):
@@ -239,3 +239,29 @@ def test_controls_initial_prepared_and_higher_fee_and_policy_gates(tmp_path):
     result = bump(c, Principal('alice'), pair.sid, 'refund', '80')
     assert result['fee_atoms'] == '80'
     assert j.operation(pair.state('alice')['refund_op'])['state'] == 'broadcast'
+
+
+def test_refund_bump_refused_after_claiming_the_counterparty_leg(tmp_path):
+    pair = Pair(tmp_path)
+    advance_to_unconfirmed_claim(pair)
+    for _ in range(8):
+        pair.step(mine=False)
+        if pair.state('bob').get('claim_op'):
+            break
+        if pair.a.records and next(iter(pair.a.records.values()))['confirmations'] < 3:
+            pair.a.mine(3)
+        if pair.b.records and next(iter(pair.b.records.values()))['confirmations'] < 3:
+            pair.b.mine(3)
+    assert pair.state('bob').get('claim_op')
+    # Evict the taker's unconfirmed short claim so a refund could otherwise land.
+    short = pair.state('bob')['refs']['b']['txid']
+    pair.b.records[short]['state'] = 'locked'
+    pair.b.records[short]['confirmations'] = 3
+    pair.b.records[short]['preimage'] = None
+    pair.b.height = pair.state('bob')['agreement']['short_leg']['lock_value']
+    attach_rbf(pair, 'bob')
+    bob = pair.nodes['bob'][3]
+    with pytest.raises(SwapError, match='CLAIM_LIVE'):
+        bump(bob, Principal('bob'), pair.sid, 'refund', '50')
+    # The original refund stays; no replacement was prepared.
+    assert len([o for o in pair.nodes['bob'][1].operations(pair.sid) if o['kind'] == 'refund']) == 1

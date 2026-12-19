@@ -472,6 +472,30 @@ class PublicMarket:
 
     def close_expired(self, now: int) -> None:
         with self.store.transaction() as db:
+            # A bound quote shortens the slot expiry. If that quote dies unused
+            # while the firm offer is still live, return the slot so the offer
+            # can allocate again. Reserved swaps keep their capacity.
+            unused = db.execute(
+                "SELECT slot_id,offer_id,sequence FROM sn_public_slots "
+                "WHERE state='quoted' AND reservation_id IS NULL AND expires<=?",
+                (now,),
+            ).fetchall()
+            for slot_id, offer_id, sequence in unused:
+                offer = db.execute(
+                    "SELECT expires,body,sequence FROM sn_public_offers "
+                    "WHERE offer_id=? AND local=1",
+                    (offer_id,),
+                ).fetchone()
+                if offer is None or offer[0] <= now or offer[2] != sequence:
+                    continue
+                if loads(offer[1])['body'].get('withdrawn'):
+                    continue
+                db.execute(
+                    "UPDATE sn_public_slots SET state='available',expires=?,rfq_id=NULL,"
+                    "requester=NULL,quote_id=NULL,nonce=NULL "
+                    "WHERE slot_id=? AND state='quoted' AND reservation_id IS NULL",
+                    (offer[0], slot_id),
+                )
             db.execute("UPDATE sn_public_slots SET state='expired' WHERE expires<=? AND state IN ('available','allocating','quoted')",(now,))
             db.execute('DELETE FROM sn_public_requests WHERE expires<?',(now-MAX_TTL,))
             db.execute('DELETE FROM sn_market_refusals WHERE observed<?',(now-86400*7,))

@@ -613,6 +613,13 @@ class Coordinator:
             self._fund(sid,s,rev,agr)
         elif action in {'persist_secret_exposure_then_claim_short_leg','claim_long_leg','rebroadcast_short_claim'}:
             self._claim(sid,s,rev,agr)
+        elif action=='wait_or_refund_without_revealing' and s.get('secret_exposed') and s.get('claim_op') and s['role']=='initiator':
+            # The short lock may already be expired. Rebroadcast only a claim that
+            # was already handed to the network; do not finish a new reveal.
+            op=self.journal.operation(s['claim_op'])
+            if op.get('state')=='broadcast':
+                _,_,incoming_name,incoming=self._own(s,agr)
+                self.journal.broadcast(s['claim_op'],self._driver(incoming.asset))
         elif action=='refund_local_leg':
             _,own,_,_=self._own(s,agr)
             if not s.get('refund_op') and s.get('evm_refund_plan'):

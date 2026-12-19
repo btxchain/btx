@@ -258,8 +258,16 @@ class UTXODriver:
         # A replacement is built while our own claim is still unconfirmed, so
         # the spend's confirmation count is not the funding depth.
         if replacing:
-            require(report.observation.present and report.observation.exact_terms and not report.observation.refunded and not report.observation.conflicting,
+            obs=report.observation
+            require(obs.present and obs.exact_terms and not obs.conflicting,
                     'FUNDING_UNVERIFIED','Claim funding is not available to replace')
+            # An unconfirmed claim or refund can still be replaced. A confirmed
+            # spend is final. Evicted claims reuse the settled funding check.
+            if obs.claimed or obs.refunded:
+                require(obs.confirmations==0,'FUNDING_UNVERIFIED','Claim funding is not available to replace')
+            else:
+                require(obs.settled(self.family,self._policy(),self.now()),
+                        'FUNDING_UNVERIFIED','Claim funding is not sufficiently confirmed')
         else:
             require(report.observation.settled(self.family,self._policy(),self.now()) and not report.observation.refunded,
                     'FUNDING_UNVERIFIED','Claim funding is not sufficiently confirmed')
