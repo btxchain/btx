@@ -191,10 +191,12 @@ void Ledger::OpenAndReplay()
     for(auto& [id,lease]:m_state->leases)if(Occupies(lease)&&!IsZero(lease.job_id))lease.recovery_required=true;
 #endif
 }
-void Ledger::Append(std::uint8_t type,std::span<const std::uint8_t> payload)
+void Ledger::Append(std::uint8_t type,std::span<const std::uint8_t> payload,bool safety)
 {
     Check();Require(payload.size()<=MAX_FRAME_BYTES+8,ErrorCode::FrameTooLarge,"journal payload too large");Bytes record;U32(record,payload.size()+1);U64(record,m_journal_sequence+1);AddId(record,m_journal_hash);record.push_back(type);record.insert(record.end(),payload.begin(),payload.end());auto hash=m_crypto->Hash(record);AddId(record,hash);
-    Require(record.size()<=m_config.max_journal_bytes-m_journal_size,ErrorCode::ResourceExhausted,"journal quota reached; drain and archive with retained highwaters");
+    const std::uint64_t safety_reserve=safety?0:std::min<std::uint64_t>(m_config.max_journal_bytes/8,2ULL*1024*1024);
+    const std::uint64_t limit=m_config.max_journal_bytes>safety_reserve?m_config.max_journal_bytes-safety_reserve:m_config.max_journal_bytes;
+    Require(m_journal_size<=limit&&record.size()<=limit-m_journal_size,ErrorCode::ResourceExhausted,"journal quota reached; drain and archive with retained highwaters");
 #ifdef _WIN32
     Refuse(ErrorCode::SandboxUnavailable,"journal platform unsupported");
 #else
@@ -207,7 +209,7 @@ void Ledger::SetPolicy(const Policy& supplied)
     std::lock_guard lock(m_mutex);Check();ValidatePolicy(supplied);Policy policy=supplied;policy.digest=m_crypto->Hash(EncodeFields(PolicyFields(policy,false)));
     Require(IsZero(supplied.digest)||supplied.digest==policy.digest,ErrorCode::InvalidArgument,"supplied policy digest mismatch");Require(!m_state->policy_installed||policy.revision>m_state->policy.revision,ErrorCode::PolicyChanged,"policy revision must increase");
     std::uint64_t occupied=0;for(const auto& [id,l]:m_state->leases)if(Occupies(l))occupied+=l.slots;Require(policy.capacity_slots>=occupied,ErrorCode::ResourceExhausted,"policy cannot erase active resource holds");
-    Append(1,EncodeFields(PolicyFields(policy,true)));m_state->policy=policy;m_state->policy_installed=true;
+    Append(1,EncodeFields(PolicyFields(policy,true)),true);m_state->policy=policy;m_state->policy_installed=true;
 }
 Policy Ledger::GetPolicy() const {std::lock_guard lock(m_mutex);return m_state->policy;}
 std::uint64_t Ledger::NextSequence(const Id& sender) const {std::lock_guard lock(m_mutex);std::uint64_t highest=0;for(const auto& [key,value]:m_state->sequences)if(key.first==sender)highest=std::max(highest,value);Require(highest<UINT64_MAX,ErrorCode::ResourceExhausted,"identity sequence exhausted");return highest+1;}
@@ -218,7 +220,7 @@ std::size_t Ledger::ExpireReservations(std::uint64_t now_ms)
     std::vector<Id> expired;
     for(const auto& [id,l]:m_state->leases)if((l.state==LeaseState::Held||l.state==LeaseState::Acknowledged)&&IsZero(l.job_id)&&now_ms>=l.deadline_ms)expired.push_back(id);
     if(expired.empty())return 0;
-    Bytes payload;U64(payload,now_ms);Append(4,payload);
+    Bytes payload;U64(payload,now_ms);Append(4,payload,true);
     for(const auto& id:expired){auto& lease=m_state->leases.at(id);lease.state=LeaseState::Expired;lease.recovery_required=false;}
     m_state->last_now_ms=now_ms;return expired.size();
 }
@@ -227,14 +229,26 @@ std::optional<Lease> Ledger::FindJob(const Id& job) const {std::lock_guard lock(
 ApplyResult Ledger::Apply(const Envelope& envelope,std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyTo(next,envelope,now_ms,false);if(result.duplicate)return result;
-    Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body);*m_state=std::move(next);return result;
+    const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop;
+    Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body,safety);*m_state=std::move(next);return result;
 }
 ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool replay)
 {
     const auto id=m_crypto->RecordId(e);auto existing=s.records.find(id);const bool known=existing!=s.records.end()||s.suppressed.contains(id);
     m_crypto->Verify(e,m_config.genesis,now_ms,replay||known);
     if(known){ApplyResult r{id,{},true};if(e.fields.contains("lease_id"))r.lease_id=IdField(e.fields,"lease_id");return r;}
-    Require(s.records.size()<m_config.max_records,ErrorCode::ResourceExhausted,"record quota reached");Require(now_ms>=s.last_now_ms,ErrorCode::ClockRollback,"local clock moved behind committed journal time");
+    const bool safety_kind=e.kind==Kind::Revoke||e.kind==Kind::Cancel||e.kind==Kind::Stop;
+    const bool advisory_kind=e.kind==Kind::CommercialTerms||e.kind==Kind::ReputationStatement;
+    const std::size_t safety_reserve=(replay||safety_kind)?0:(m_config.max_records>=8?std::min<std::size_t>(64,m_config.max_records/8):(m_config.max_records>1?1:0));
+    const std::size_t record_limit=m_config.max_records>safety_reserve?m_config.max_records-safety_reserve:m_config.max_records;
+    Require(s.records.size()<record_limit,ErrorCode::ResourceExhausted,"record quota reached");
+    if(!replay&&advisory_kind){
+        const std::size_t advisory_cap=std::max<std::size_t>(1,m_config.max_records/4);
+        std::size_t advisory_count=0;
+        for(const auto& [rid,rec]:s.records)if(rec.kind==Kind::CommercialTerms||rec.kind==Kind::ReputationStatement)++advisory_count;
+        Require(advisory_count<advisory_cap,ErrorCode::ResourceExhausted,"advisory record quota reached");
+    }
+    Require(now_ms>=s.last_now_ms,ErrorCode::ClockRollback,"local clock moved behind committed journal time");
     const auto sequence_key=std::make_pair(e.sender,e.kind);auto high=s.sequences.find(sequence_key);Require(high==s.sequences.end()||e.sequence>high->second,ErrorCode::Replay,"record sequence did not advance");
     const auto& f=e.fields;ApplyResult result{id,{},false};
     auto record=[&](const Id& ref,Kind kind)->const Envelope&{auto it=s.records.find(ref);Require(it!=s.records.end(),ErrorCode::NotFound,"referenced record not found");Require(it->second.kind==kind,ErrorCode::Conflict,"reference has wrong record kind");return it->second;};
@@ -299,6 +313,7 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         Lease l;l.id=lid;l.quote_id=qid;l.mandate_id=mid;l.requester=e.sender;l.provider=m_config.provider_identity;l.attempt_id=attempt;l.artifact_digest=IdField(q.fields,"artifact_digest");l.policy_digest=IdField(q.fields,"policy_digest");l.profile=Field(q.fields,"profile_id");l.slots=slots;l.max_active_ms=Number(q.fields,"max_active_ms");l.max_atoms=Number(q.fields,"max_atoms");l.price_atoms_per_hour=Number(q.fields,"price_atoms_per_hour");l.deadline_ms=Number(q.fields,"ready_deadline_ms");l.mandate_expires_ms=mandate.expires_ms;
         s.leases.emplace(lid,l);s.reservations.emplace(idem,id);s.quote_leases.emplace(qid,lid);s.mandate_leases.emplace(mid,lid);
     }else if(e.kind==Kind::CommercialTerms){
+        local_recipient();
         Require(Field(f,"native_asset")=="BTX",ErrorCode::InvalidArgument,"native asset must be BTX");
         const auto native_price=Number(f,"native_price_atoms_per_hour",MAX_ATOMS);
         const auto price=Number(f,"price_per_hour",MAX_ATOMS);
@@ -306,10 +321,13 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         Require(unit.size()>=2&&unit.size()<=8&&std::all_of(unit.begin(),unit.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='0'&&c<='9');}),ErrorCode::InvalidArgument,"unit_code must match [A-Z0-9]{2,8}");
         const auto& name=Field(f,"operator_name");
         Require(name.size()>=1&&name.size()<=128&&std::all_of(name.begin(),name.end(),[](unsigned char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='.'||c==':'||c=='-';}),ErrorCode::InvalidArgument,"operator_name must match [A-Za-z0-9_.:-]{1,128}");
-        IdField(f,"quote_id",true);IdField(f,"offer_id");IdField(f,"unit_account_id");
+        const auto qid=IdField(f,"quote_id",true);const auto oid=IdField(f,"offer_id");IdField(f,"unit_account_id");
+        (void)record(oid,Kind::Offer);
+        if(!IsZero(qid))(void)record(qid,Kind::Quote);
         if(unit=="BTX"){Require(price==native_price,ErrorCode::InvalidArgument,"BTX unit price must equal the native price");IdField(f,"swapnet_operator_id",true);}
         else IdField(f,"swapnet_operator_id");
     }else if(e.kind==Kind::ReputationStatement){
+        local_recipient();
         const auto& service=Field(f,"service_id");
         Require(service=="1"||service=="2"||service=="3",ErrorCode::InvalidArgument,"service_id must be 1, 2, or 3");
         Number(f,"cancelled",UINT32_MAX);Number(f,"completed",UINT32_MAX);Number(f,"faulted",UINT32_MAX);
@@ -337,7 +355,7 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
             Require(sequence==l.receipt_sequence+1&&IdField(f,"prev_receipt_id",true)==l.last_receipt_id,ErrorCode::ReceiptGap,"missing or out-of-order usage receipt");
             Require(active>=l.active_ms&&begin>=l.last_window_end_ns&&end>=begin,ErrorCode::MeterReplay,"cumulative usage or monotonic window rolled back");Require(active-l.active_ms<=(end-begin)/1000000+1,ErrorCode::MeterReplay,"usage exceeds monotonic interval");
             Require(active<=l.max_active_ms&&charge==CumulativeCharge(l.price_atoms_per_hour,active)&&charge<=l.max_atoms,ErrorCode::SpendNotAuthorized,"usage exceeds exact authorized time or amount");
-            Require(now_ms>=l.ready_ms&&l.paused_wall_ms<=now_ms-l.ready_ms&&active<=now_ms-l.ready_ms-l.paused_wall_ms+60000&&e.created_ms<=l.mandate_expires_ms,ErrorCode::SpendNotAuthorized,"usage is outside authorized ready/expiry interval");
+            Require(now_ms>=l.ready_ms&&now_ms<=l.mandate_expires_ms&&e.created_ms<=l.mandate_expires_ms&&l.paused_wall_ms<=now_ms-l.ready_ms&&active<=now_ms-l.ready_ms-l.paused_wall_ms+60000,ErrorCode::SpendNotAuthorized,"usage is outside authorized ready/expiry interval");
             l.active_ms=active;l.charged_atoms=charge;l.receipt_sequence=sequence;l.last_window_end_ns=end;l.last_receipt_id=id;
         }else if(e.kind==Kind::Acceptance){
             const auto rid=IdField(f,"receipt_id");const auto& receipt=record(rid,Kind::Usage);Require(IdField(receipt.fields,"lease_id")==lid&&IdField(receipt.fields,"attempt_id")==l.attempt_id&&receipt.sender==l.provider,ErrorCode::Conflict,"acceptance receipt belongs to another lease/attempt");const auto amount=Number(f,"accepted_charge_atoms"),active=Number(f,"accepted_active_ms");
@@ -376,7 +394,7 @@ LedgerHealth Ledger::Health() const
 void Ledger::ObservePhysicalStop(const Id& lid,const Id& attempt,const Id& stop)
 {
     std::lock_guard lock(m_mutex);Check();auto it=m_state->leases.find(lid);Require(it!=m_state->leases.end()&&it->second.attempt_id==attempt,ErrorCode::NotFound,"physical stop lease/attempt mismatch");auto& lease=it->second;if(lease.state==LeaseState::Closed&&lease.process_stop_observed)return;
-    Require(lease.state==LeaseState::StopAttested,ErrorCode::InvalidState,"physical observation requires signed stop attestation first");auto r=m_state->records.find(stop);Require(r!=m_state->records.end()&&r->second.kind==Kind::Stop&&IdField(r->second.fields,"lease_id")==lid&&IdField(r->second.fields,"attempt_id")==attempt,ErrorCode::Conflict,"physical stop receipt binding mismatch");Bytes b;AddId(b,lid);AddId(b,attempt);AddId(b,stop);Append(3,b);lease.state=LeaseState::Closed;lease.process_stop_observed=true;lease.recovery_required=false;
+    Require(lease.state==LeaseState::StopAttested,ErrorCode::InvalidState,"physical observation requires signed stop attestation first");auto r=m_state->records.find(stop);Require(r!=m_state->records.end()&&r->second.kind==Kind::Stop&&IdField(r->second.fields,"lease_id")==lid&&IdField(r->second.fields,"attempt_id")==attempt,ErrorCode::Conflict,"physical stop receipt binding mismatch");Bytes b;AddId(b,lid);AddId(b,attempt);AddId(b,stop);Append(3,b,true);lease.state=LeaseState::Closed;lease.process_stop_observed=true;lease.recovery_required=false;
 }
 void Ledger::ObserveNoExecution(const Id& lid,const Id& attempt,const Id& job)
 {
@@ -385,7 +403,7 @@ void Ledger::ObserveNoExecution(const Id& lid,const Id& attempt,const Id& job)
     auto& lease=it->second;
     if(lease.state==LeaseState::Closed&&lease.no_execution_confirmed)return;
     Require((lease.state==LeaseState::JobAdmitted||lease.state==LeaseState::Interrupted||lease.state==LeaseState::Draining)&&!lease.execution_started&&lease.active_ms==0&&IsZero(lease.result_id),ErrorCode::InvalidState,"no-execution observation contradicts admitted execution state");
-    Bytes payload;AddId(payload,lid);AddId(payload,attempt);AddId(payload,job);Append(5,payload);
+    Bytes payload;AddId(payload,lid);AddId(payload,attempt);AddId(payload,job);Append(5,payload,true);
     lease.state=LeaseState::Closed;lease.no_execution_confirmed=true;lease.recovery_required=false;
 }
 std::vector<PayoutRequest> Ledger::GetPayouts(const std::optional<Id>& lease) const {std::lock_guard lock(m_mutex);std::vector<PayoutRequest> out;for(const auto& [id,req]:m_state->payouts)if(!lease||req.lease_id==*lease)out.push_back(req);return out;}
@@ -403,6 +421,22 @@ Id Ledger::SequenceDigest(const State& s) const
 Id Ledger::SuppressedDigest(const State& s) const {Bytes b;for(const auto& id:s.suppressed)AddId(b,id);return m_crypto->Hash(b);}
 bool Ledger::SupersededRecord(const State& s,const Id& id,const Envelope& record) const
 {
+    if(record.kind==Kind::CommercialTerms){
+        const auto oid=IdField(record.fields,"offer_id");const auto& unit=Field(record.fields,"unit_code");
+        for(const auto& [other_id,other]:s.records){
+            if(other_id==id||other.kind!=Kind::CommercialTerms||other.sender!=record.sender)continue;
+            if(other.sequence>record.sequence&&IdField(other.fields,"offer_id")==oid&&Field(other.fields,"unit_code")==unit)return true;
+        }
+        return false;
+    }
+    if(record.kind==Kind::ReputationStatement){
+        const auto subj=IdField(record.fields,"subject_identity");const auto& svc=Field(record.fields,"service_id");
+        for(const auto& [other_id,other]:s.records){
+            if(other_id==id||other.kind!=Kind::ReputationStatement||other.sender!=record.sender)continue;
+            if(other.sequence>record.sequence&&IdField(other.fields,"subject_identity")==subj&&Field(other.fields,"service_id")==svc)return true;
+        }
+        return false;
+    }
     if(record.kind!=Kind::Usage||!record.fields.contains("lease_id"))return false;
     const auto lid=IdField(record.fields,"lease_id");auto it=s.leases.find(lid);if(it==s.leases.end())return false;const auto& lease=it->second;
     if(id==lease.last_receipt_id||Number(record.fields,"receipt_sequence")>=lease.receipt_sequence)return false;
@@ -413,7 +447,7 @@ bool Ledger::SupersededRecord(const State& s,const Id& id,const Envelope& record
 ApplyResult Ledger::ApplyControl(const ControlNote& note,std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyControlTo(next,note,now_ms,false);if(result.duplicate)return result;
-    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());Append(6,body);*m_state=std::move(next);return result;
+    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());Append(6,body,note.kind==NoteKind::Pause);*m_state=std::move(next);return result;
 }
 ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_t now_ms,bool replay)
 {
@@ -504,7 +538,7 @@ CheckpointResult Ledger::Checkpoint(std::uint64_t now_ms)
     Bytes payload;U64(payload,now_ms);U64(payload,m_state->owner_epoch);U64(payload,outstanding);U64(payload,m_state->obligations.size());U64(payload,m_state->revoked.size());U64(payload,m_state->sequences.size()+m_state->control_sequences.size());
     AddId(payload,ObligationDigest(*m_state));AddId(payload,RevocationDigest(*m_state));AddId(payload,SequenceDigest(*m_state));AddId(payload,SuppressedDigest(*m_state));
     U32(payload,static_cast<std::uint32_t>(dropped.size()));for(const auto& id:dropped)AddId(payload,id);
-    auto next=*m_state;ApplyCheckpointPayload(next,payload,false);Append(7,payload);*m_state=std::move(next);
+    auto next=*m_state;ApplyCheckpointPayload(next,payload,false);Append(7,payload,true);*m_state=std::move(next);
     return {dropped.size(),m_state->owner_epoch,outstanding,m_state->obligations.size(),m_state->revoked.size()};
 }
 } // namespace computenet

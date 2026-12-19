@@ -194,10 +194,60 @@ void EpochRollsUnstartedInterruption(){
     const auto restored=*f.ledger->GetLease(f.lid);
     Check(restored.attempt_id==after.attempt_id&&restored.state==LeaseState::Acknowledged&&restored.charged_atoms==0,"epoch rollover survives restart without a charge");
 }
+void AdvisoryQuotaAndOwnerSafetyHeadroom(){
+    Fixture f;f.ledger.reset();std::filesystem::remove(f.config.journal_path);
+    f.config.max_records=16;f.ledger=std::make_unique<Ledger>(f.crypto,f.config);
+    f.Hosting();f.offer=f.MakeOffer();f.Apply(f.offer);
+    const auto account=f.Named("usd-book");
+    // Unbound offer_id and wrong recipient are rejected before consuming quota.
+    auto unbound=f.E(Kind::CommercialTerms,{{"native_asset","BTX"},{"native_price_atoms_per_hour","250000"},{"offer_id",Hex(f.Named("missing-offer"))},{"operator_name","desk"},{"price_per_hour","1500"},{"quote_id",Hex(Id{})},{"swapnet_operator_id",Hex(f.xid)},{"unit_account_id",Hex(account)},{"unit_code","USD"}},f.buyer,f.pid);
+    Refuses(ErrorCode::NotFound,[&]{f.Apply(unbound);});
+    auto wrong_rep=f.E(Kind::ReputationStatement,{{"cancelled","0"},{"completed","1"},{"faulted","0"},{"observed_through_ms","1000000"},{"service_id","3"},{"subject_identity",Hex(f.pid)}},f.buyer,f.xid);
+    Refuses(ErrorCode::WrongRecipient,[&]{f.Apply(wrong_rep);});
+    // Advisory sub-quota (max_records/4 = 4) caps CommercialTerms/ReputationStatement flood
+    // without blocking lease lifecycle or emergency owner revocation/checkpointing.
+    for(int i=0;i<4;++i){
+        auto rep=f.E(Kind::ReputationStatement,{{"cancelled","0"},{"completed",std::to_string(i+1)},{"faulted","0"},{"observed_through_ms",std::to_string(1000000+i)},{"service_id","3"},{"subject_identity",Hex(f.pid)}},f.buyer,f.pid);
+        f.Apply(rep);
+    }
+    auto overflow_rep=f.E(Kind::ReputationStatement,{{"cancelled","0"},{"completed","99"},{"faulted","0"},{"observed_through_ms","1000099"},{"service_id","3"},{"subject_identity",Hex(f.pid)}},f.buyer,f.pid);
+    Refuses(ErrorCode::ResourceExhausted,[&]{f.Apply(overflow_rep);});
+    // Superseded advisory records are reclaimed by Checkpoint(), unblocking fresh updates.
+    auto cp=f.ledger->Checkpoint(f.now);
+    Check(cp.dropped_records==3,"checkpoint drops superseded reputation statements while retaining latest");
+    f.Apply(overflow_rep);
+    // Owner Revoke succeeds even when non-safety record quota is saturated.
+    f.quote=f.MakeQuote(f.bid);f.Apply(f.quote);f.mandate=f.MakeMandate(f.quote);f.Apply(f.mandate);
+    f.reservation=f.MakeReservation(f.quote,f.mandate,f.lid,f.buyer);f.Apply(f.reservation);
+    while(f.ledger->Health().records<14){
+        auto extra=f.MakeOffer();
+        f.Apply(extra);
+    }
+    auto blocked_offer=f.MakeOffer();
+    Refuses(ErrorCode::ResourceExhausted,[&]{f.Apply(blocked_offer);});
+    auto revoke=f.E(Kind::Revoke,{{"mandate_id",Hex(f.Rid(f.mandate))},{"revocation_epoch","2"}},f.owner,f.pid);
+    f.Apply(revoke);
+    Check(f.ledger->OwnerEpoch()==2,"owner revoke succeeds using reserved safety headroom");
+}
+void BackdatedUsageCannotBypassMandateExpiry(){
+    Fixture f;f.Running();
+    const auto lease=*f.ledger->GetLease(f.lid);
+    // Advance wall clock past mandate expiry, then submit a Usage receipt with
+    // backdated created_ms == mandate_expires_ms (valid envelope expires_ms > now).
+    f.now=lease.mandate_expires_ms+1000;
+    Envelope e;e.kind=Kind::Usage;e.role=Role::Provider;e.genesis=f.config.genesis;
+    e.sender=f.pid;e.recipient=f.bid;e.sequence=++f.seq[f.pid];
+    e.created_ms=lease.mandate_expires_ms;e.expires_ms=f.now+60000;
+    e.nonce=f.Named("backdated-usage");
+    e.fields={{"attempt_id",Hex(f.attempt)},{"cumulative_active_ms","60000"},{"cumulative_charge_atoms",std::to_string(CumulativeCharge(lease.price_atoms_per_hour,60000))},{"evidence_digest",Hex(f.Named("ev-backdated"))},{"job_id",Hex(f.job)},{"lease_id",Hex(f.lid)},{"meter_epoch",Hex(lease.meter_epoch)},{"prev_receipt_id",Hex(Id{})},{"profile_id",lease.profile},{"quote_id",Hex(lease.quote_id)},{"receipt_sequence","1"},{"window_end_ns","60000000000"},{"window_start_ns","0"}};
+    f.crypto->Sign(e,f.signing);
+    Refuses(ErrorCode::SpendNotAuthorized,[&]{f.Apply(e);});
+    Check(f.ledger->GetLease(f.lid)->charged_atoms==0,"backdated usage after mandate expiry cannot bill");
+}
 } // namespace
 int main(){
     const std::vector<std::pair<const char*,std::function<void()>>> tests{
-        {"canonical_codec_and_real_cryptocore",CodecAndCrypto},{"signature_domain_and_sender_binding",SignatureContext},{"cumulative_rounding_vectors",GoldenCharge},{"default_zero_spend_owner_authority",DefaultsAndAuthority},{"immutable_quote_policy_revision",ImmutableQuoteAndPolicy},{"reservation_idempotency",ReservationIdempotency},{"concurrent_capacity_reservation",ConcurrentCapacity},{"usage_acceptance_obligation_separation",UsageChainAndAccounting},{"meter_bound_epoch_overlap",MeterBoundsAndEpoch},{"cancel_attestation_physical_observation",CancellationAndPhysicalStop},{"provider_fault_no_charge",FaultDoesNotBill},{"mandate_revocation_drain",RevocationAndDrain},{"replay_clock_expiry",ReplayAndClock},{"durable_restart_fence",PersistenceAndRecovery},{"corrupt_journal_fail_closed",CorruptJournal},{"torn_journal_exclusive_lock",TornJournalAndLock},{"journal_genesis_symlink_protection",GenesisAndPath},{"bounded_catalog_pagination",BoundedPagination},{"quota_failure_atomicity",JournalQuotaAtomicity},{"held_cancel_without_worker",HeldCancellation},{"unstarted_expiry_durable_idempotent",ExpiryDurableAndIdempotent},{"running_not_released_by_clock",RunningNeverReleasedByClock},{"quote_request_exact_response_restart",QuoteRequestBindingAndReplay},{"quote_request_budget_recipient",QuoteRequestRejectsBudgetAndRecipient},{"public_result_bytes_digest_binding",PublicResultBytesBinding},{"ready_deadline_no_false_never_created",ReadyDeadlineAndNoStartObservation},{"no_execution_observation_durable",NoExecutionObservationDurable},{"revocation_immediate_billing_cutoff",RevocationImmediateBillingCutoff},{"revoked_unstarted_tombstone_safe_release",RevokedUnstartedTombstone},{"pause_does_not_bill_the_gap",PauseDoesNotBillTheGap},{"resume_continues_the_same_hold",ResumeContinuesTheSameHold},{"checkpoint_retains_accepted_liability",CheckpointRetainsAcceptedLiability},{"payout_request_does_not_invent_a_transaction",PayoutRequestDoesNotInventTransaction},{"commercial_terms_stay_off_the_meter",CommercialTermsStayOffTheMeter},{"epoch_rolls_unstarted_interruption",EpochRollsUnstartedInterruption}};
+        {"canonical_codec_and_real_cryptocore",CodecAndCrypto},{"signature_domain_and_sender_binding",SignatureContext},{"cumulative_rounding_vectors",GoldenCharge},{"default_zero_spend_owner_authority",DefaultsAndAuthority},{"immutable_quote_policy_revision",ImmutableQuoteAndPolicy},{"reservation_idempotency",ReservationIdempotency},{"concurrent_capacity_reservation",ConcurrentCapacity},{"usage_acceptance_obligation_separation",UsageChainAndAccounting},{"meter_bound_epoch_overlap",MeterBoundsAndEpoch},{"cancel_attestation_physical_observation",CancellationAndPhysicalStop},{"provider_fault_no_charge",FaultDoesNotBill},{"mandate_revocation_drain",RevocationAndDrain},{"replay_clock_expiry",ReplayAndClock},{"durable_restart_fence",PersistenceAndRecovery},{"corrupt_journal_fail_closed",CorruptJournal},{"torn_journal_exclusive_lock",TornJournalAndLock},{"journal_genesis_symlink_protection",GenesisAndPath},{"bounded_catalog_pagination",BoundedPagination},{"quota_failure_atomicity",JournalQuotaAtomicity},{"held_cancel_without_worker",HeldCancellation},{"unstarted_expiry_durable_idempotent",ExpiryDurableAndIdempotent},{"running_not_released_by_clock",RunningNeverReleasedByClock},{"quote_request_exact_response_restart",QuoteRequestBindingAndReplay},{"quote_request_budget_recipient",QuoteRequestRejectsBudgetAndRecipient},{"public_result_bytes_digest_binding",PublicResultBytesBinding},{"ready_deadline_no_false_never_created",ReadyDeadlineAndNoStartObservation},{"no_execution_observation_durable",NoExecutionObservationDurable},{"revocation_immediate_billing_cutoff",RevocationImmediateBillingCutoff},{"revoked_unstarted_tombstone_safe_release",RevokedUnstartedTombstone},{"pause_does_not_bill_the_gap",PauseDoesNotBillTheGap},{"resume_continues_the_same_hold",ResumeContinuesTheSameHold},{"checkpoint_retains_accepted_liability",CheckpointRetainsAcceptedLiability},{"payout_request_does_not_invent_a_transaction",PayoutRequestDoesNotInventTransaction},{"commercial_terms_stay_off_the_meter",CommercialTermsStayOffTheMeter},{"epoch_rolls_unstarted_interruption",EpochRollsUnstartedInterruption},{"advisory_quota_and_owner_safety_headroom",AdvisoryQuotaAndOwnerSafetyHeadroom},{"backdated_usage_cannot_bypass_mandate_expiry",BackdatedUsageCannotBypassMandateExpiry}};
     unsigned failed=0;for(const auto& [name,fn]:tests){try{fn();std::cout<<"PASS "<<name<<'\n';}catch(const std::exception& e){++failed;std::cout<<"FAIL "<<name<<": "<<e.what()<<'\n';}}
     std::cout<<"{\"suite\":\"computenet_core_native\",\"cryptocore_mode\":\"public_test\",\"tests\":"<<tests.size()<<",\"passed\":"<<tests.size()-failed<<",\"failed\":"<<failed<<",\"synthetic_meter_vectors\":true,\"physical_worker_qualified_by_this_suite\":false}\n";return failed?1:0;
 }

@@ -340,6 +340,27 @@ std::optional<Envelope> Mailbox::Get(const Id& id) const
     std::lock_guard lock(m_mutex); const auto it = m_state->records.find(id);
     return it == m_state->records.end() ? std::nullopt : std::optional<Envelope>(it->second.envelope);
 }
+bool Mailbox::AnswersOutgoing(const Envelope& envelope) const
+{
+    std::lock_guard lock(m_mutex);
+    if (envelope.kind == Kind::HistoryPage) return true;
+    if (envelope.kind == Kind::Quote) {
+        const auto request = IdField(envelope.fields, "request_id", true);
+        if (IsZero(request)) return false;
+        const auto found = m_state->records.find(request);
+        return found != m_state->records.end() && found->second.outgoing &&
+               found->second.envelope.kind == Kind::QuoteRequest && found->second.envelope.recipient == envelope.sender;
+    }
+    if (envelope.kind != Kind::LeaseAck && envelope.kind != Kind::Ready && envelope.kind != Kind::Usage &&
+        envelope.kind != Kind::Fault && envelope.kind != Kind::Stop && envelope.kind != Kind::Result) return false;
+    const auto lease = IdField(envelope.fields, "lease_id");
+    for (const auto& [ignored, record] : m_state->records) {
+        (void)ignored;
+        if (record.outgoing && record.envelope.kind == Kind::Reservation && record.envelope.recipient == envelope.sender &&
+            IdField(record.envelope.fields, "lease_id") == lease) return true;
+    }
+    return false;
+}
 std::uint64_t Mailbox::NextSequence() const
 {
     std::lock_guard lock(m_mutex); Check();

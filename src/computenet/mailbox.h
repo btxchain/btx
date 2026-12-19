@@ -43,6 +43,10 @@ public:
                                       const Id& requester, const Id& cursor,
                                       std::size_t page_limit) const;
     std::optional<Envelope> Get(const Id& record_id) const;
+    // True when an incoming provider record answers a record this mailbox sent
+    // to that provider: a Quote its QuoteRequest, a lease record its
+    // Reservation. A HistoryPage is checked against its request by Store.
+    bool AnswersOutgoing(const Envelope& envelope) const;
     std::uint64_t NextSequence() const;
     static constexpr std::size_t MAX_RECORDS{8192};
     static constexpr std::uint64_t MAX_JOURNAL_BYTES{128ULL * 1024 * 1024};

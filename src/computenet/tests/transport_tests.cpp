@@ -215,6 +215,55 @@ int main()
         }, "exact private quote response was not emitted");
         Check(intended && !misdirected, "public offer relay cannot replace authenticated private route");
         {
+            // Incoming provider records must answer this identity's own outbox:
+            // a quote its QuoteRequest, a lease record its Reservation.
+            const cn::Caller owner{true, {}};
+            service->SetDirectedEmitter([](std::int64_t, const cn::Envelope&) { return false; });
+            auto inbox_has = [&](const cn::Envelope& envelope) {
+                const auto page = service->Execute("listcomputenetmessages", [] { UniValue r(UniValue::VOBJ); r.pushKV("direction", "inbox"); r.pushKV("limit", 64); return r; }(), owner);
+                for (const auto& item : page["records"].getValues()) if (item["record_id"].get_str() == cn::Hex(crypto->RecordId(envelope))) return true;
+                return false;
+            };
+            auto send = [&](const cn::Envelope& envelope) {
+                UniValue r(UniValue::VOBJ); r.pushKV("envelope_hex", cn::Hex(cn::EncodeEnvelope(envelope))); r.pushKV("peer_id", 0);
+                service->Execute("sendcomputenetrecord", r, owner);
+            };
+            auto refused = [&](const cn::Envelope& envelope) {
+                try { service->ImportPrivate(envelope); } catch (const cn::Error&) { return !inbox_has(envelope); }
+                return false;
+            };
+            auto remote_quote = [&](const cn::Id& request_id, std::uint64_t sequence) {
+                return Record(crypto, *remote_key, cn::Kind::Quote, genesis, local_id, {
+                    {"artifact_digest", cn::Hex(Id(1))}, {"asset", "BTX"}, {"fee_cap_atoms", "0"}, {"input_digest", cn::Hex(Id(2))},
+                    {"max_active_ms", "1000"}, {"max_atoms", "1000"}, {"offer_id", cn::Hex(crypto->RecordId(remote_offer))},
+                    {"policy_digest", cn::Hex(Id(3))}, {"price_atoms_per_hour", "3600000"}, {"profile_id", "btx-cpu-matmul-v1"},
+                    {"ready_deadline_ms", std::to_string(cn::EpochMs() + 30'000)}, {"request_id", cn::Hex(request_id)},
+                    {"requester_identity", cn::Hex(local_id)}, {"runtime_profile", "btx-cpu-matmul-v1"}, {"slots", "1"}}, cn::EpochMs(), sequence);
+            };
+            const auto lease_id = Id(0x61), attempt_id = Id(0x62);
+            auto remote_ack = [&](const cn::Id& lease, std::uint64_t sequence) {
+                return Record(crypto, *remote_key, cn::Kind::LeaseAck, genesis, local_id, {{"attempt_id", cn::Hex(attempt_id)},
+                    {"lease_id", cn::Hex(lease)}, {"max_active_ms", "1000"}, {"profile_id", "btx-cpu-matmul-v1"}, {"quote_id", cn::Hex(Id(4))}}, cn::EpochMs(), sequence);
+            };
+            Check(refused(remote_quote({}, 100)), "unsolicited remote quote is not stored");
+            Check(refused(remote_ack(lease_id, 100)), "lease record without a local reservation is not stored");
+            const auto request = Record(crypto, *local_key, cn::Kind::QuoteRequest, genesis, remote_id, {{"artifact_digest", cn::Hex(Id(1))},
+                {"input_digest", cn::Hex(Id(2))}, {"max_active_ms", "1000"}, {"max_atoms", "1000"},
+                {"offer_id", cn::Hex(crypto->RecordId(remote_offer))}, {"slots", "1"}}, cn::EpochMs(), 100);
+            send(request);
+            const auto answer = remote_quote(crypto->RecordId(request), 101);
+            service->ImportPrivate(answer);
+            Check(inbox_has(answer), "a quote answering the local request is stored");
+            const auto reservation = Record(crypto, *local_key, cn::Kind::Reservation, genesis, remote_id, {{"attempt_id", cn::Hex(attempt_id)},
+                {"idempotency_key", cn::Hex(lease_id)}, {"lease_id", cn::Hex(lease_id)}, {"mandate_id", cn::Hex(Id(5))},
+                {"quote_id", cn::Hex(crypto->RecordId(answer))}}, cn::EpochMs(), 101);
+            send(reservation);
+            const auto ack = remote_ack(lease_id, 101);
+            service->ImportPrivate(ack);
+            Check(inbox_has(ack), "a lease record for the local reservation is stored");
+            Check(refused(remote_ack(Id(0x63), 102)), "a lease record for another lease is not stored");
+        }
+        {
             // Enforce ComputeNet allowlist before persisting cnoffer into shared_p2p catalog.
             const auto unlisted_key = std::make_shared<cc::Key>(crypto->GenerateIdentity());
             const auto unlisted_id = crypto->Identity(provider->export_public_der(*unlisted_key));
@@ -229,6 +278,39 @@ int main()
                 [&](const p2p::Record& rec) { return rec.key == cn::Hex(unlisted_id); });
             btx::commercial::Book::Instance().SetAllowlist(p2p::Service::ComputeNet, {});
             Check(!leaked, "un-allowlisted cnoffer must not persist in shared_p2p catalog");
+        }
+        {
+            // The public catalog keeps at most 2047 identities. Expired entries
+            // must not hold that space once the catalog is full.
+            std::vector<cc::Key> keys;
+            for (int i = 0; i < 2049; ++i) keys.push_back(crypto->GenerateIdentity());
+            const auto sign_start = std::chrono::steady_clock::now();
+            for (int i = 0; i < 16; ++i) (void)Record(crypto, keys[i], cn::Kind::Offer, genesis, {}, remote_offer.fields, cn::EpochMs(), 1);
+            const auto per_offer_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sign_start).count() / 16 + 1;
+            const auto ttl_ms = static_cast<std::uint64_t>(per_offer_ms) * 2 * 2049 + 3000;
+            auto short_offer = [&](const cc::Key& key) {
+                cn::Envelope offer; offer.kind = cn::Kind::Offer; offer.genesis = genesis; offer.sequence = 1;
+                offer.created_ms = cn::EpochMs(); offer.expires_ms = offer.created_ms + ttl_ms; offer.fields = remote_offer.fields;
+                crypto->Sign(offer, key); return offer;
+            };
+            auto refused_as_full = [&](const cn::Envelope& offer) {
+                try { service->ImportPublic(offer); } catch (const cn::Error& error) { return error.code() == cn::ErrorCode::ResourceExhausted; }
+                return false;
+            };
+            std::size_t used = 0; bool full = false;
+            std::uint64_t last_expiry = 0;
+            while (used + 1 < keys.size()) {
+                const auto offer = short_offer(keys[used++]); last_expiry = offer.expires_ms;
+                if (refused_as_full(offer)) { full = true; break; }
+            }
+            Check(full, "public catalog reaches its identity bound");
+            Check(refused_as_full(short_offer(keys[used++])), "a full catalog of live offers still refuses a new identity");
+            while (cn::EpochMs() <= last_expiry) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto fresh = Record(crypto, keys[used], cn::Kind::Offer, genesis, {}, remote_offer.fields, cn::EpochMs(), 1);
+            Check(!service->ImportPublic(fresh).duplicate, "an expired entry gives way to a new identity once the catalog is full");
+            const auto listed = service->Offers(64).records;
+            Check(std::any_of(listed.begin(), listed.end(), [&](const cn::Envelope& offer) { return offer.sender == fresh.sender; }),
+                  "the new identity's offer is listed");
         }
         transport.PeerClosed(1); transport.PeerClosed(2);
         Check(transport.Status()["observed_peers"].getInt<std::uint64_t>() == 0, "closed peers removed");
