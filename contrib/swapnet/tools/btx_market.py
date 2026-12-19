@@ -65,17 +65,25 @@ def main(argv=None):
   # The native CLI emits UTF-8 JSON for both streamed and saved receipts.
   request_bytes = (json.dumps(request, separators=(',', ':')) + '\n').encode('utf-8')
   completed = subprocess.run(command, input=request_bytes, capture_output=True, timeout=180, check=False)
+  def as_bytes(value):
+   if isinstance(value, bytes):
+    return value
+   if isinstance(value, str):
+    return value.encode('utf-8')
+   return b''
+  stdout = as_bytes(completed.stdout)
+  stderr = as_bytes(completed.stderr)
   if completed.returncode:
-   message = completed.stderr.decode('utf-8', errors='replace').strip()
+   message = stderr.decode('utf-8', errors='replace').strip()
    print(message or 'Native operation failed', file=sys.stderr)
    return completed.returncode
-  reply = completed.stdout.decode('utf-8')
+  reply = stdout.decode('utf-8')
   if output is None:
    stream = getattr(sys.stdout, 'buffer', None)
    if stream is None:
     sys.stdout.write(reply)
    else:
-    stream.write(completed.stdout)
+    stream.write(stdout)
   else:
    try:
     verify_output_path(args.output, reserved)
