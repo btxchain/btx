@@ -27,6 +27,13 @@ constexpr size_t REDOWNLOAD_BUFFER_SIZE{7924}; // 7924/350 = ~22.6 commitments
 //! Synthetic index history kept for MatMul schedule-aware GetNextWorkRequired replay.
 constexpr size_t MATMUL_SYNTHETIC_INDEX_WINDOW{180};
 
+//! Mainnet keeps the ASERT anchor at 50,000 until the epoch-A re-anchor at
+//! 185,000, so an honest presync holds that whole contiguous span. Two spans
+//! still bound retained synthetic indexes. GetAncestor walks pprev and assumes
+//! each hop decrements height by one; this window never installs pskip.
+constexpr uint64_t MATMUL_HONEST_ANCHOR_SPAN{185000 - 50000};
+constexpr uint64_t MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES{MATMUL_HONEST_ANCHOR_SPAN * 2};
+
 std::optional<int> MatMulRequiredSyntheticFloor(
     const Consensus::Params& params,
     const CBlockIndex* previous_index)
@@ -274,33 +281,51 @@ bool HeadersSyncState::ValidateAndStoreHeadersCommitments(const std::vector<CBlo
     return true;
 }
 
-void HeadersSyncState::AdvanceSyntheticIndexWindow(
+bool HeadersSyncState::AdvanceSyntheticIndexWindow(
     const CBlockHeader& header,
     int64_t next_height,
     CBlockIndex*& last_index,
     std::list<CBlockIndex>& index_window)
 {
     Assume(IsRepresentableBlockIndexHeight(next_height));
+
+    // Contiguous ancestry back to the ASERT floor cannot be skipped: GetAncestor
+    // treats a missing pskip as a one-height pprev walk. Stop allocating once
+    // the retained window reaches the cap.
+    if (index_window.size() >= MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES) {
+        LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: synthetic index window exceeded %u entries\n",
+                 m_id, static_cast<unsigned>(MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES));
+        return false;
+    }
+
     index_window.emplace_back(header);
     CBlockIndex& synthesized = index_window.back();
     synthesized.nHeight = static_cast<int>(next_height);
     synthesized.pprev = last_index;
     last_index = &synthesized;
 
-    const std::optional<int> retained_floor = MatMulRequiredSyntheticFloor(m_consensus_params, last_index);
+    const std::optional<int> floor_after =
+        MatMulRequiredSyntheticFloor(m_consensus_params, last_index);
 
     // Retain contiguous ancestry back to the active ASERT anchor. CBlockIndex::
     // GetAncestor assumes that every pprev hop decrements height by exactly
     // one, so synthetic entries between the anchor and tip cannot be skipped.
+    // Ordinary (pre-ASERT) replay still keeps MATMUL_SYNTHETIC_INDEX_WINDOW.
     while (index_window.size() > MATMUL_SYNTHETIC_INDEX_WINDOW) {
         auto oldest = index_window.begin();
         auto second = oldest;
         ++second;
         if (second == index_window.end()) break;
-        if (retained_floor.has_value() && oldest->nHeight >= *retained_floor) break;
+        if (floor_after.has_value() && oldest->nHeight >= *floor_after) break;
         second->pprev = oldest->pprev;
         index_window.erase(oldest);
     }
+    if (index_window.size() > MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES) {
+        LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: synthetic index window exceeded %u entries\n",
+                 m_id, static_cast<unsigned>(MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES));
+        return false;
+    }
+    return true;
 }
 
 bool HeadersSyncState::ValidateAndAdvanceMatMulDifficulty(
@@ -311,6 +336,25 @@ bool HeadersSyncState::ValidateAndAdvanceMatMulDifficulty(
     if (!IsRepresentableBlockIndexHeight(next_height)) return false;
     CBlockIndex* previous = redownload_phase ? m_redownload_last_index : m_presync_last_index;
     if (previous == nullptr) return false;
+
+    // GetNextWorkRequired asks GetAncestor for the ASERT floor. That walk
+    // assumes contiguous pprev. If the retained window cannot name that
+    // ancestor at the expected height, fail the header closed.
+    const std::optional<int> required_floor =
+        MatMulRequiredSyntheticFloor(m_consensus_params, previous);
+    if (required_floor.has_value()) {
+        const CBlockIndex* const ancestor = previous->GetAncestor(*required_floor);
+        if (ancestor == nullptr || ancestor->nHeight != *required_floor) {
+            LogDebug(
+                BCLog::NET,
+                "Initial headers sync aborted with peer=%d: synthetic ancestry missing for ASERT floor=%d at prev_height=%d (%s phase)\n",
+                m_id,
+                *required_floor,
+                previous->nHeight,
+                redownload_phase ? "redownload" : "presync");
+            return false;
+        }
+    }
 
     const unsigned int expected_nbits = GetNextWorkRequired(previous, &header, m_consensus_params);
     if (header.nBits != expected_nbits) {
@@ -352,21 +396,13 @@ bool HeadersSyncState::ValidateAndAdvanceMatMulDifficulty(
     }
 
     if (redownload_phase) {
-        AdvanceSyntheticIndexWindow(header, next_height, m_redownload_last_index, m_redownload_index_window);
+        if (!AdvanceSyntheticIndexWindow(header, next_height, m_redownload_last_index, m_redownload_index_window)) {
+            return false;
+        }
     } else {
-        AdvanceSyntheticIndexWindow(header, next_height, m_presync_last_index, m_presync_index_window);
-    }
-    // Mainnet keeps the ASERT anchor at 50,000 until the epoch-A re-anchor at
-    // 185,000, so an honest presync holds that whole span. Two spans still
-    // bound the window. The difficulty check above already used the entries
-    // that are still present.
-    const std::list<CBlockIndex>& window = redownload_phase ? m_redownload_index_window : m_presync_index_window;
-    constexpr uint64_t honest_anchor_span{185000 - 50000};
-    constexpr uint64_t max_entries{honest_anchor_span * 2};
-    if (window.size() > max_entries) {
-        LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: synthetic index window exceeded %u entries\n",
-                 m_id, static_cast<unsigned>(max_entries));
-        return false;
+        if (!AdvanceSyntheticIndexWindow(header, next_height, m_presync_last_index, m_presync_index_window)) {
+            return false;
+        }
     }
     return true;
 }

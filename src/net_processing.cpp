@@ -22484,6 +22484,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                                 }
                                 peer->m_unknown_attested_header_requests.erase(requested);
                             }
+                            // Headers presync expects a continuous reply to its
+                            // own locator. A tip getheaders here, especially
+                            // with the send window bypassed, makes the peer
+                            // answer from our chain start; non-continuous
+                            // headers then abort that presync. Leave the
+                            // unknown-hash request window untouched so a later
+                            // attestation can still fetch after presync ends.
+                            {
+                                LOCK(peer->m_headers_sync_mutex);
+                                if (peer->m_headers_sync) {
+                                    LogDebug(
+                                        BCLog::NET,
+                                        "mmattest for unknown block=%s height=%d "
+                                        "from trusted signer; peer in headers "
+                                        "presync, not requesting headers peer=%d\n",
+                                        hash.ToString(),
+                                        attestation.statement.block_height,
+                                        pfrom.GetId());
+                                    continue;
+                                }
+                            }
                             CBlockLocator locator;
                             {
                                 LOCK(cs_main);
@@ -22832,6 +22853,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                             node::matmul_trusted::IsAuthorityPqSigner(
                                 attestation.signer)};
                         if (authority_signer) {
+                            {
+                                LOCK(peer->m_headers_sync_mutex);
+                                if (peer->m_headers_sync) {
+                                    continue;
+                                }
+                            }
                             CBlockLocator locator;
                             {
                                 LOCK(cs_main);

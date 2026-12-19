@@ -16584,6 +16584,23 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256& work, int64_t 
     }
 }
 
+/** Pre-v4 A/B payload is not header-committed. ContextualCheckBlock may ignore a
+ *  malformed or non-canonical matrix_a_data/matrix_b_data body and still accept
+ *  the header. Keep the payload only when Phase2WithPayload actually verifies
+ *  it: a historical arbitrary-matrix block can need those words, and GetHash()
+ *  does not cover them. v4 heights already reject any A/B payload, so this
+ *  never rewrites a v4 body. */
+static bool ShouldStripUnusedPreV4MatMulABPayload(const CBlock& block,
+                                                  const Consensus::Params& consensusParams,
+                                                  int nHeight)
+{
+    if (!consensusParams.fMatMulPOW) return false;
+    if (consensusParams.IsMatMulV4Active(nHeight)) return false;
+    if (!HasMatMulV2Payload(block)) return false;
+    if (!IsMatMulV2PayloadSizeValid(block, consensusParams)) return true;
+    return !CheckMatMulProofOfWork_Phase2WithPayload(block, consensusParams, nHeight);
+}
+
 /** Store block on disk. If dbp is non-nullptr, the file is known to already reside on disk */
 bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked)
 {
@@ -16745,6 +16762,23 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         return true;
     }
 
+    // Accept/reject already used the received body. Strip unused or
+    // non-canonical pre-v4 A/B payload only for a new disk write so later
+    // ReadBlock/serve cannot replay ignored bytes. dbp != nullptr means the
+    // body is already on disk (reindex/loadblock); leave that stored image.
+    std::shared_ptr<const CBlock> pblock_store{pblock};
+    const CBlock* block_store{&block};
+    if (dbp == nullptr &&
+        ShouldStripUnusedPreV4MatMulABPayload(block, params.GetConsensus(), pindex->nHeight)) {
+        auto stripped{std::make_shared<CBlock>(block)};
+        stripped->matrix_a_data.clear();
+        stripped->matrix_b_data.clear();
+        LogDebug(BCLog::NET, "Stripped unused matmul A/B payload for block %s\n",
+                 block.GetHash().ToString());
+        pblock_store = std::move(stripped);
+        block_store = pblock_store.get();
+    }
+
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
     // (but if it does not build on our best tip, let the SendMessages loop relay it).
     // Do not use IsInitialBlockDownload() here: AcceptBlock runs before ConnectTip,
@@ -16758,7 +16792,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
             ActiveTip() != nullptr &&
                 ActiveTip()->nChainWork >= MinimumChainWork()) &&
         m_options.signals) {
-        m_options.signals->NewPoWValidBlock(pindex, pblock);
+        m_options.signals->NewPoWValidBlock(pindex, pblock_store);
     }
 
     // Write block to history file
@@ -16769,13 +16803,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
             blockPos = *dbp;
             m_blockman.UpdateBlockInfo(block, pindex->nHeight, blockPos);
         } else {
-            blockPos = m_blockman.WriteBlock(block, pindex->nHeight);
+            blockPos = m_blockman.WriteBlock(*block_store, pindex->nHeight);
             if (blockPos.IsNull()) {
                 state.Error(strprintf("%s: Failed to find position to write new block to disk", __func__));
                 return false;
             }
         }
-        ReceivedBlockTransactions(block, pindex, blockPos);
+        ReceivedBlockTransactions(*block_store, pindex, blockPos);
     } catch (const std::runtime_error& e) {
         return FatalError(GetNotifications(), state, strprintf(_("System error while saving block to disk: %s"), e.what()));
     }
