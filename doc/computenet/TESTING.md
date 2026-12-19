@@ -55,6 +55,7 @@ The whole-node build/test receipts are separately required. Run the legacy PWC, 
 | `contrib/computenet/tests/test_contracts.py` | Native field/RPC/error drift and SDK method parity |
 | `contrib/computenet/tests/test_adapter.py` | Optional external application's cumulative 35/65 bookkeeping only |
 | `contrib/computenet/qualify_peer_nodes.py` | Two actual native daemons over localhost BTX P2P/RPC, independent vaults, fresh channel authentication, optional wallet-disabled discovery and clean shutdown |
+| `contrib/computenet/qualify_hosted_purchase.py` | One hosting regtest daemon with the pinned worker: owner policy and offer, a purchase through `examples/buyer.py` to an accepted unsettled obligation, exact replays, requester scope, clean restart, and a buyer cancel of a running job; Linux only |
 
 The final CTest inventory and receipts are authoritative for added service/mailbox and same-host encrypted endpoint tests. Test counts may increase during integration; use the final raw logs and acceptance summary rather than an earlier narrative count. Existing initial failures are retained alongside the corrected final runs, including the worker stop-race regression, to make the repair trace reviewable.
 
