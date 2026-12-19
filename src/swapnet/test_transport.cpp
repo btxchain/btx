@@ -142,7 +142,9 @@ int main() {
     assert(t.TakeInbound()->command=="swdget");
     assert(!t.Send(1,"swunknown","{}"));
     assert(!t.Receive(1,"swprov",std::string(65537,'x'),5000));
-    const auto rej_before=t.GetStats().rejected,in_before=t.GetStats().inbound,out_before=t.GetStats().outbound;
+    const auto rej_before=t.GetStats().rejected;
+    const auto in_before=t.GetStats().inbound;
+    const auto out_before=t.GetStats().outbound;
     assert(!t.Receive(1,"swprov",std::string("{\0}",3),5000));
     assert(t.GetStats().rejected==rej_before+1&&t.GetStats().inbound==in_before);
     assert(!t.Send(1,"swprov",std::string("{\0}",3)));
