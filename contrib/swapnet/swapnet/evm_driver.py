@@ -162,6 +162,11 @@ class EVMDriver:
                        address_bytes(beneficiary),address_bytes(ZERO)).hex()},tag['number']),16)
         ops=[o for o in self.journal.operations(sid,private=True) if o['asset']==self.asset.id and o['kind']=='withdraw']
         if ops:
+            for sibling in ops:
+                receipt=self.rpc('eth_getTransactionReceipt',sibling['txid'])
+                if receipt and int(receipt['status'],16)==1:
+                    return (int(receipt['blockNumber'],16)<=int(tag['number'],16)
+                            and self.rpc('eth_getBlockByNumber',receipt['blockNumber'],False)['hash']==receipt['blockHash'])
             op=ops[-1]
             if not self.has_transaction(op['txid']):
                 if 'retry_of' in op['metadata']:
@@ -260,6 +265,18 @@ class EVMDriver:
                 int(self.rpc('eth_getTransactionCount',beneficiary,block['number']),16)==nonce
                 for block in (finalized,latest)),'NONCE_HELD','Withdrawal signer has unresolved transactions')
         return remaining,nonce,finalized,latest
+
+    def withdrawal_retry_remaining_cap(self,t,original,*,refund):
+        """Return remaining withdrawal gas budget after deducting a reverted original's burned gas."""
+        beneficiary=t.refund_payout if refund else t.payout
+        data=calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),
+                      address_bytes(beneficiary),atoms(t.amount_atoms))
+        cap=atoms(t.max_refund_fee_atoms if refund else t.max_claim_fee_atoms)//2
+        finalized=self.rpc('eth_getBlockByNumber','finalized',False)
+        require(finalized,'FINALITY_UNAVAILABLE','Withdrawal replacement requires finalized chain state')
+        remaining=cap-self._retry_fee(original,original['txid'],finalized,beneficiary,data,cap)
+        require(remaining>0,'FEE_CAP','Finalized withdrawal exhausted its approved budget')
+        return remaining
 
     def _require_withdrawal_snapshot(self,finalized,latest):
         require(all(self.rpc('eth_getBlockByNumber',tag,False)['hash']==block['hash']
