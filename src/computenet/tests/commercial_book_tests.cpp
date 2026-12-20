@@ -276,6 +276,40 @@ void Persistence()
     const auto native = book.GetPrice();
     Check(native.set && native.unit_code == "BTX" && native.unit_account == IdFrom(11) && native.price_per_hour == 250000,
           "nonzero BTX unit account is accepted");
+
+    constexpr std::uint64_t kMaxAtoms = 21000000ULL * 100000000ULL;
+    btx::commercial::Price over_price = btx_price;
+    over_price.price_per_hour = kMaxAtoms + 1;
+    over_price.native_price_atoms_per_hour = kMaxAtoms + 1;
+    bool rejected_over = false;
+    try { book.SetPrice(over_price); }
+    catch (const std::invalid_argument&) { rejected_over = true; }
+    Check(rejected_over, "price exceeding kMaxAtoms is rejected by SetPrice");
+
+    btx::commercial::Price over_native = price;
+    over_native.native_price_atoms_per_hour = kMaxAtoms + 1;
+    bool rejected_over_native = false;
+    try { book.SetPrice(over_native); }
+    catch (const std::invalid_argument&) { rejected_over_native = true; }
+    Check(rejected_over_native, "native_price_atoms_per_hour exceeding kMaxAtoms is rejected by SetPrice");
+
+    // Tampered on-disk book files with zero unit_account or >kMaxAtoms must fail closed on import/load.
+    const std::string zero_disk =
+        "btx-commercial-1\nprice BTX " + btx::commercial::Hex(btx::commercial::Id{}) + " " +
+        btx::commercial::Hex(btx::commercial::Id{}) + " LOCAL 250000 250000\n";
+    bool rejected_zero_import = false;
+    try { book.Import(zero_disk); }
+    catch (const std::exception&) { rejected_zero_import = true; }
+    Check(rejected_zero_import, "all-zero unit_account_id in imported book is rejected");
+
+    const std::string over_disk =
+        "btx-commercial-1\nprice BTX " + btx::commercial::Hex(IdFrom(11)) + " " +
+        btx::commercial::Hex(btx::commercial::Id{}) + " LOCAL " + std::to_string(kMaxAtoms + 1) +
+        " " + std::to_string(kMaxAtoms + 1) + "\n";
+    bool rejected_over_import = false;
+    try { book.Import(over_disk); }
+    catch (const std::exception&) { rejected_over_import = true; }
+    Check(rejected_over_import, "price exceeding kMaxAtoms in imported book is rejected");
 }
 } // namespace
 int main()

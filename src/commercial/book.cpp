@@ -24,6 +24,7 @@ namespace {
 
 constexpr std::size_t kMaxAllowlist = 256;
 constexpr std::size_t kMaxBookBytes = 8 * 1024 * 1024;
+constexpr std::uint64_t kMaxAtoms = 21000000ULL * 100000000ULL;
 
 void Bump(std::uint32_t& counter)
 {
@@ -262,6 +263,10 @@ const char* PriceShapeProblem(const Price& price)
 {
     if (!ValidUnit(price.unit_code)) return "unit_code must match [A-Z0-9]{2,8}";
     if (!ValidName(price.operator_name)) return "operator name must match [A-Za-z0-9_.:-]{1,128}";
+    if (Zero(price.unit_account)) return "unit_account_id must be nonzero";
+    if (price.price_per_hour > kMaxAtoms || price.native_price_atoms_per_hour > kMaxAtoms) {
+        return "price exceeds maximum BTX supply bound";
+    }
     if (price.unit_code == "BTX") {
         if (price.price_per_hour != price.native_price_atoms_per_hour) {
             return "BTX price_per_hour must equal native_price_atoms_per_hour";
@@ -591,10 +596,6 @@ bool Book::AdmitsName(btx::p2p::Service service, const std::string& name) const
 void Book::SetPrice(const Price& price)
 {
     if (const char* problem = PriceShapeProblem(price)) throw std::invalid_argument(problem);
-    // Publish commits the offer before the commercial-terms record. Reject a
-    // zero account here so that offer is never stored. A native BTX unit with
-    // a nonzero account id still passes PriceShapeProblem without a SwapNet operator.
-    if (Zero(price.unit_account)) throw std::invalid_argument("unit_account_id must be nonzero");
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = Mutable();
     if (price.unit_code != "BTX" && !Listed(state.allowlists, btx::p2p::Service::SwapNet, price.swapnet_operator)) {
