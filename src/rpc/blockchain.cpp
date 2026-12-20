@@ -179,6 +179,11 @@ PrepareUTXOSnapshot(
     const std::function<void()>& interruption_point = {})
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+struct CapturedShieldedSnapshot {
+    DataStream bytes;
+    uint256 state_pin;
+};
+
 UniValue WriteUTXOSnapshot(
     const bool is_human_readable,
     const bool show_header,
@@ -191,7 +196,8 @@ UniValue WriteUTXOSnapshot(
     AutoFile&& afile,
     const fs::path& path,
     const fs::path& temppath,
-    const std::function<void()>& interruption_point = {});
+    const std::function<void()>& interruption_point = {},
+    const CapturedShieldedSnapshot* pre_captured_shielded = nullptr);
 
 /* Calculate the difficulty for a given block index.
  */
@@ -4045,6 +4051,8 @@ static RPCHelpMan dumptxoutset()
     Chainstate* chainstate;
     std::unique_ptr<CCoinsViewCursor> cursor;
     CCoinsStats stats;
+    CapturedShieldedSnapshot captured_shielded;
+    const CapturedShieldedSnapshot* captured_shielded_ptr{nullptr};
     {
         // Lock the chainstate before calling PrepareUtxoSnapshot, to be able
         // to get a UTXO database cursor while the chain is pointing at the
@@ -4065,6 +4073,14 @@ static RPCHelpMan dumptxoutset()
             throw JSONRPCError(RPC_MISC_ERROR, "Could not roll back to requested height.");
         } else {
             std::tie(cursor, stats, tip) = PrepareUTXOSnapshot(*chainstate, node.rpc_interruption_point);
+            if (!is_human_readable) {
+                std::string shielded_err;
+                if (!node::CaptureShieldedSection(*chainstate, tip, captured_shielded.bytes,
+                                                  captured_shielded.state_pin, shielded_err)) {
+                    throw JSONRPCError(RPC_INTERNAL_ERROR, shielded_err);
+                }
+                captured_shielded_ptr = &captured_shielded;
+            }
         }
     }
 
@@ -4078,7 +4094,8 @@ static RPCHelpMan dumptxoutset()
                                         std::move(afile),
                                         path,
                                         temppath,
-                                        node.rpc_interruption_point);
+                                        node.rpc_interruption_point,
+                                        captured_shielded_ptr);
     if (!fs::is_fifo(path_info)) fs::rename(temppath, path);
 
     result.pushKV("path", path.utf8string());
@@ -4137,7 +4154,8 @@ UniValue WriteUTXOSnapshot(
     AutoFile&& afile,
     const fs::path& path,
     const fs::path& temppath,
-    const std::function<void()>& interruption_point)
+    const std::function<void()>& interruption_point,
+    const CapturedShieldedSnapshot* pre_captured_shielded)
 {
     LOG_TIME_SECONDS(strprintf("writing UTXO snapshot at height %s (%s) to file %s (via %s)",
         tip->nHeight, tip->GetBlockHash().ToString(),
@@ -4148,7 +4166,7 @@ UniValue WriteUTXOSnapshot(
 
     std::optional<ShieldedSnapshotSectionHeader> shielded_section;
     if (!is_human_readable) {
-    {
+    if (pre_captured_shielded == nullptr) {
         LOCK(::cs_main);
         if (!chainstate.m_chainman.EnsureShieldedStateInitialized()) {
             throw std::ios_base::failure("Failed to initialize BTX shielded state for snapshot");
@@ -4227,22 +4245,27 @@ UniValue WriteUTXOSnapshot(
 
     std::optional<uint256> shielded_state_pin;
     if (!is_human_readable) {
-        CHECK_NONFATAL(shielded_section.has_value());
-        afile << *shielded_section;
-
-        LOCK(::cs_main);
-        std::string shielded_error;
-        if (!chainstate.m_chainman.AppendShieldedSnapshotPayload(
-                afile, *shielded_section, chainstate, tip, shielded_error)) {
-            throw std::ios_base::failure(shielded_error);
-        }
-        // Closed post-disable dumps pin the empty frozen section (same
-        // 94343b76… value as 55000 through 199300). Live pre-close dumps
-        // still hash the stores that produced the section.
-        if (shielded_section->IsClosedFrozenSection()) {
-            shielded_state_pin = chainstate.m_chainman.ComputeClosedShieldedSnapshotStatePin();
+        if (pre_captured_shielded != nullptr) {
+            afile.write(MakeByteSpan(pre_captured_shielded->bytes));
+            shielded_state_pin = pre_captured_shielded->state_pin;
         } else {
-            shielded_state_pin = chainstate.m_chainman.ComputeShieldedSnapshotStatePin();
+            CHECK_NONFATAL(shielded_section.has_value());
+            afile << *shielded_section;
+
+            LOCK(::cs_main);
+            std::string shielded_error;
+            if (!chainstate.m_chainman.AppendShieldedSnapshotPayload(
+                    afile, *shielded_section, chainstate, tip, shielded_error)) {
+                throw std::ios_base::failure(shielded_error);
+            }
+            // Closed post-disable dumps pin the empty frozen section (same
+            // 94343b76… value as 55000 through 199300). Live pre-close dumps
+            // still hash the stores that produced the section.
+            if (shielded_section->IsClosedFrozenSection()) {
+                shielded_state_pin = chainstate.m_chainman.ComputeClosedShieldedSnapshotStatePin();
+            } else {
+                shielded_state_pin = chainstate.m_chainman.ComputeShieldedSnapshotStatePin();
+            }
         }
     }
 
@@ -4280,7 +4303,19 @@ UniValue CreateUTXOSnapshot(
     const fs::path& path,
     const fs::path& tmppath)
 {
-    auto [cursor, stats, tip]{WITH_LOCK(::cs_main, return PrepareUTXOSnapshot(chainstate, node.rpc_interruption_point))};
+    std::unique_ptr<CCoinsViewCursor> cursor;
+    CCoinsStats stats;
+    const CBlockIndex* tip{nullptr};
+    CapturedShieldedSnapshot captured_shielded;
+    {
+        LOCK(::cs_main);
+        std::tie(cursor, stats, tip) = PrepareUTXOSnapshot(chainstate, node.rpc_interruption_point);
+        std::string shielded_err;
+        if (!node::CaptureShieldedSection(chainstate, tip, captured_shielded.bytes,
+                                          captured_shielded.state_pin, shielded_err)) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, shielded_err);
+        }
+    }
     return WriteUTXOSnapshot(
                              false, false, Span<std::byte>(), {},
                              chainstate,
@@ -4290,7 +4325,8 @@ UniValue CreateUTXOSnapshot(
                              std::move(afile),
                              path,
                              tmppath,
-                             node.rpc_interruption_point);
+                             node.rpc_interruption_point,
+                             &captured_shielded);
 }
 
 static RPCHelpMan loadtxoutset()
@@ -4575,6 +4611,17 @@ static RPCHelpMan dumptxoutsetattested()
             RPC_MISC_ERROR,
             "dumptxoutsetattested requires a configured MatMul attestation local signer");
     }
+    const auto local_signer{node::matmul_trusted::LocalSigner()};
+    if (!local_signer) {
+        throw JSONRPCError(
+            RPC_MISC_ERROR,
+            "dumptxoutsetattested requires a secp256k1 local signer (PQ-only signers cannot sign UTXO snapshot manifests)");
+    }
+    if (node::matmul_trusted::IsBlocked(*local_signer)) {
+        throw JSONRPCError(
+            RPC_MISC_ERROR,
+            "Local secp256k1 signer is blocklisted; refusing to attest a UTXO snapshot");
+    }
     const auto chain_id{node::matmul_trusted::ChainId()};
     const auto authority{node::matmul_trusted::ReplayAuthorityContext()};
     if (!chain_id || !authority) {
@@ -4599,6 +4646,17 @@ static RPCHelpMan dumptxoutsetattested()
         AbsPathForConfigVal(args, fs::u8path(self.Arg<std::string>("path")))};
     const fs::path manifest_path{
         AbsPathForConfigVal(args, fs::u8path(self.Arg<std::string>("manifest_path")))};
+    const fs::path body_name{path.lexically_normal()};
+    const fs::path manifest_name{manifest_path.lexically_normal()};
+    if (body_name == manifest_name ||
+        body_name == manifest_name + ".tmp" ||
+        manifest_name == body_name + ".tmp" ||
+        manifest_name == body_name + ".tmp.coins" ||
+        manifest_name + ".tmp" == body_name + ".tmp.coins") {
+        throw JSONRPCError(
+            RPC_INVALID_PARAMETER,
+            "path and manifest_path must not collide with each other or staging temp files");
+    }
     const fs::path tmppath{path + ".tmp"};
     if (fs::exists(path)) {
         throw JSONRPCError(
@@ -4736,6 +4794,17 @@ static RPCHelpMan signutxosnapshotmanifest()
         throw JSONRPCError(
             RPC_MISC_ERROR,
             "signutxosnapshotmanifest requires a configured MatMul attestation local signer");
+    }
+    const auto local_signer{node::matmul_trusted::LocalSigner()};
+    if (!local_signer) {
+        throw JSONRPCError(
+            RPC_MISC_ERROR,
+            "signutxosnapshotmanifest requires a secp256k1 local signer (PQ-only signers cannot sign UTXO snapshot manifests)");
+    }
+    if (node::matmul_trusted::IsBlocked(*local_signer)) {
+        throw JSONRPCError(
+            RPC_MISC_ERROR,
+            "Local secp256k1 signer is blocklisted; refusing to sign a UTXO snapshot manifest");
     }
     const auto chain_id{node::matmul_trusted::ChainId()};
     const auto authority{node::matmul_trusted::ReplayAuthorityContext()};

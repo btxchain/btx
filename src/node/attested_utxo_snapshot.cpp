@@ -112,6 +112,8 @@ void WriteTxOutputs(AutoFile& afile,
     }
 }
 
+} // namespace
+
 bool CaptureShieldedSection(Chainstate& chainstate,
                             const CBlockIndex* tip,
                             DataStream& out,
@@ -209,6 +211,8 @@ bool CaptureShieldedSection(Chainstate& chainstate,
     }
     return true;
 }
+
+namespace {
 
 bool HashSnapshotFile(const fs::path& path,
                       uint64_t& out_size,
