@@ -476,11 +476,12 @@ class PublicMarket:
             # while the firm offer is still live, return the slot so the offer
             # can allocate again. Reserved swaps keep their capacity.
             unused = db.execute(
-                "SELECT slot_id,offer_id,sequence FROM sn_public_slots "
+                "SELECT slot_id,offer_id,sequence,mandate_id,principal,buy_asset,buy_atoms,maker_fee_atoms,fee_atoms "
+                "FROM sn_public_slots "
                 "WHERE state='quoted' AND reservation_id IS NULL AND expires<=?",
                 (now,),
             ).fetchall()
-            for slot_id, offer_id, sequence in unused:
+            for slot_id, offer_id, sequence, mandate_id, principal, buy_asset, buy_atoms, maker_fee_atoms, fee_atoms in unused:
                 offer = db.execute(
                     "SELECT expires,body,sequence FROM sn_public_offers "
                     "WHERE offer_id=? AND local=1",
@@ -489,6 +490,25 @@ class PublicMarket:
                 if offer is None or offer[0] <= now or offer[2] != sequence:
                     continue
                 if loads(offer[1])['body'].get('withdrawn'):
+                    continue
+                mandate = db.execute(
+                    "SELECT body,held,used,revoked FROM mandates WHERE id=?",
+                    (mandate_id,),
+                ).fetchone()
+                if mandate is None or mandate[3]:
+                    continue
+                m = loads(mandate[0])
+                if now >= m['expires_at'] or m['principal'] != principal or m['asset'] != buy_asset:
+                    continue
+                payout = atoms(buy_atoms) - atoms(maker_fee_atoms)
+                fee = atoms(fee_atoms)
+                if fee > atoms(m['max_fee_atoms']) or payout > atoms(m['max_trade_atoms']):
+                    continue
+                existing = sum(
+                    atoms(r['buy_atoms']) - atoms(r['maker_fee_atoms']) + atoms(r['fee_atoms'])
+                    for r in _live_rows(db, now, mandate_id)
+                )
+                if atoms(mandate[1]) + atoms(mandate[2]) + existing + payout + fee > atoms(m['max_total_atoms']):
                     continue
                 db.execute(
                     "UPDATE sn_public_slots SET state='available',expires=?,rfq_id=NULL,"
