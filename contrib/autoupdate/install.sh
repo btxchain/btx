@@ -1245,45 +1245,71 @@ if mode == "--packaged-executable":
     print(packaged)
     raise SystemExit(0)
 
+def normalize_flag_name(token):
+    if token.startswith("--"):
+        return "-" + token[2:]
+    return token
+
 def take_flag(name):
     for i, token in enumerate(tokens):
-        if token == name and i + 1 < len(tokens):
+        norm = normalize_flag_name(token)
+        if norm == name and i + 1 < len(tokens):
             return tokens[i + 1]
-        if token.startswith(name + "="):
-            return token.split("=", 1)[1]
+        if norm.startswith(name + "="):
+            return norm.split("=", 1)[1]
     return ""
 
+bool_chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest", "-shieldedv2dev")
+truthy_values = {"1", "true"}
+falsy_values = {"0", "false"}
+
 chain_flag = ""
-for candidate in ("-testnet4", "-testnet", "-signet", "-regtest"):
-    if candidate in tokens:
-        chain_flag = candidate
+for i, token in enumerate(tokens[1:], start=1):
+    norm = normalize_flag_name(token)
+    if norm == "-chain" and i + 1 < len(tokens):
+        chain_flag = f"-chain={tokens[i + 1]}"
+        break
+    if norm.startswith("-chain="):
+        chain_val = norm.split("=", 1)[1]
+        if chain_val:
+            chain_flag = f"-chain={chain_val}"
+            break
+    if "=" in norm:
+        name, val = norm.split("=", 1)
+        if name in bool_chain_flags:
+            if val.lower() in truthy_values:
+                chain_flag = name
+                break
+    elif norm in bool_chain_flags:
+        chain_flag = norm
         break
 
 wallets = []
 for i, token in enumerate(tokens):
-    if token == "-wallet" and i + 1 < len(tokens):
+    norm = normalize_flag_name(token)
+    if norm == "-wallet" and i + 1 < len(tokens):
         wallets.append(tokens[i + 1])
-    elif token.startswith("-wallet="):
-        wallets.append(token.split("=", 1)[1])
+    elif norm.startswith("-wallet="):
+        wallets.append(norm.split("=", 1)[1])
 
 # restart_node already re-emits these; everything else on the command line is a residual
 # forwarded through its "$@" tail (and therefore through rollback_release too).
-consumed_value_flags = ("-datadir", "-conf", "-walletdir", "-blocksdir", "-pid", "-wallet")
-chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest")
+consumed_value_flags = ("-datadir", "-conf", "-walletdir", "-blocksdir", "-pid", "-wallet", "-chain")
 consumed = [False] * len(tokens)
 if tokens:
     consumed[0] = True  # argv0: the running binary, not a flag
 i = 1
 while i < len(tokens):
-    tok = tokens[i]
-    if tok in chain_flags:
-        consumed[i] = True
-        i += 1
-        continue
-    name = tok.split("=", 1)[0]
+    tok = normalize_flag_name(tokens[i])
+    name, sep, val = tok.partition("=")
+    if name in bool_chain_flags:
+        if not sep or val.lower() in truthy_values or val.lower() in falsy_values:
+            consumed[i] = True
+            i += 1
+            continue
     if name in consumed_value_flags:
         consumed[i] = True
-        if "=" not in tok and i + 1 < len(tokens):
+        if not sep and i + 1 < len(tokens):
             consumed[i + 1] = True
             i += 2
             continue
