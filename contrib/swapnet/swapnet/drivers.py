@@ -472,7 +472,7 @@ class UTXODriver:
             end_index=min(len(txids),tx_index+64)
             for txid in txids[tx_index:end_index]:
                 require(isinstance(txid,str),'CHAIN_RESPONSE','Invalid block txid entry')
-                tx=self.rpc('getrawtransaction',txid,True)
+                tx=self.rpc('getrawtransaction',txid,True,blockhash)
                 vins=tx.get('vin') if isinstance(tx,dict) else None
                 if not isinstance(vins,list):continue
                 if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
