@@ -73,6 +73,24 @@ UniValue BlocklistStatusJSON()
     return result;
 }
 
+bool LocalSignerInPin()
+{
+    if (const auto local{node::matmul_trusted::LocalSigner()}) {
+        if (node::matmul_trusted::IsAuthoritySigner(*local)) return true;
+    }
+    if (const auto local_pq{node::matmul_trusted::LocalPqSigner()}) {
+        if (node::matmul_trusted::IsAuthorityPqSigner(*local_pq)) return true;
+    }
+    return false;
+}
+
+bool SameChainAsTip(const CBlockIndex* tip, const CBlockIndex* idx)
+{
+    if (tip == nullptr || idx == nullptr) return false;
+    return tip->GetAncestor(idx->nHeight) == idx ||
+           idx->GetAncestor(tip->nHeight) == tip;
+}
+
 std::string EncodeAttestation(
     const matmul::trusted::ExactReplayAttestation& attestation)
 {
@@ -227,10 +245,7 @@ RPCHelpMan getmatmultrustedstatus()
             const size_t threshold{node::matmul_trusted::Threshold()};
             const bool trusted_mirror{node::matmul_trusted::IsTrustedMirror()};
             const bool configured{node::matmul_trusted::IsConfigured()};
-            bool signer_in_pin{false};
-            if (const auto local{node::matmul_trusted::LocalSigner()}) {
-                signer_in_pin = node::matmul_trusted::IsAuthoritySigner(*local);
-            }
+            const bool signer_in_pin{LocalSignerInPin()};
             result.pushKV(
                 "single_key_pin",
                 configured && (n_signers < 2 || threshold < 2));
@@ -339,8 +354,7 @@ RPCHelpMan getmatmultrustedstatus()
                     attested_tip.pushKV("height", attested->nHeight);
                     attested_tip.pushKV(
                         "on_active_chain",
-                        tip != nullptr &&
-                            tip->GetAncestor(attested->nHeight) == attested);
+                        SameChainAsTip(tip, attested));
                     attested_tip.pushKV(
                         "active_tip_has_quorum",
                         tip != nullptr &&
@@ -420,8 +434,7 @@ RPCHelpMan getmatmulattestedtip()
                 result.pushKV("height", attested->nHeight);
                 result.pushKV(
                     "on_active_chain",
-                    tip != nullptr &&
-                        tip->GetAncestor(attested->nHeight) == attested);
+                    SameChainAsTip(tip, attested));
             }
             if (const auto frontier{chainman.GetSignedFrontierStatus()};
                 frontier.available) {
@@ -855,10 +868,7 @@ RPCHelpMan getfinalityinfo()
                 const size_t threshold{node::matmul_trusted::Threshold()};
                 const bool trusted_mirror{node::matmul_trusted::IsTrustedMirror()};
                 const bool configured{node::matmul_trusted::IsConfigured()};
-                bool signer_in_pin{false};
-                if (const auto local{node::matmul_trusted::LocalSigner()}) {
-                    signer_in_pin = node::matmul_trusted::IsAuthoritySigner(*local);
-                }
+                const bool signer_in_pin{LocalSignerInPin()};
                 result.pushKV("threshold", static_cast<uint64_t>(threshold));
                 result.pushKV(
                     "unblocked_pin_members",
@@ -917,12 +927,12 @@ RPCHelpMan getfinalityinfo()
                     UniValue attested_tip{UniValue::VOBJ};
                     attested_tip.pushKV("hash", attested->GetBlockHash().GetHex());
                     attested_tip.pushKV("height", attested->nHeight);
-                    const bool on_chain{
+                    const bool active_descends{
                         tip != nullptr &&
                         tip->GetAncestor(attested->nHeight) == attested};
-                    attested_tip.pushKV("on_active_chain", on_chain);
+                    attested_tip.pushKV("on_active_chain", SameChainAsTip(tip, attested));
                     attested_tip.pushKV(
-                        "active_descends_from_attested", on_chain);
+                        "active_descends_from_attested", active_descends);
                     result.pushKV("attested_tip", std::move(attested_tip));
                 }
                 if (const auto frontier{chainman.GetSignedFrontierStatus()};
@@ -1046,10 +1056,7 @@ RPCHelpMan getfinalityinfo()
                 warnings.push_back("single_key_trusted_authority");
             }
             {
-                bool signer_in_pin{false};
-                if (const auto local{node::matmul_trusted::LocalSigner()}) {
-                    signer_in_pin = node::matmul_trusted::IsAuthoritySigner(*local);
-                }
+                const bool signer_in_pin{LocalSignerInPin()};
                 if (node::matmul_trusted::CollocatedSignerPinIsHijackAmplifier(
                         node::matmul_trusted::IsTrustedMirror(),
                         node::matmul_trusted::HasLocalSigner(),
