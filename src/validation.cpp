@@ -10034,6 +10034,8 @@ CBlockIndex* Chainstate::FindMostWorkChain()
     // (live public CPU archive headers=191013) is not walked under cs_main.
     if (node::matmul_trusted::IsTrustedMirror() && m_chain.Tip() != nullptr) {
         const CBlockIndex* const tip{m_chain.Tip()};
+        const bool tip_has_authority{
+            m_chainman.IndexHasTrustedMatMulAuthority(tip)};
         // A trusted authority may nominate a lower-work competing prefix for
         // acquisition, but bounded policy remains the authority for lifting a
         // persisted park. Without this prefilter FindMostWorkChain repeatedly
@@ -10045,7 +10047,7 @@ CBlockIndex* Chainstate::FindMostWorkChain()
         if (unique_abandon != nullptr &&
             m_chainman.IsOnParkedReorgBranch(unique_abandon) &&
             !m_chainman.AutomaticParkEscapeAllowed(
-                unique_abandon, /*non_bounded_escape=*/true)) {
+                unique_abandon, /*non_bounded_escape=*/!tip_has_authority)) {
             unique_abandon = nullptr;
         }
         auto covered_connectable = [&](CBlockIndex* cand) -> CBlockIndex* {
@@ -10121,7 +10123,7 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             m_chainman.IndexHasTrustedMatMulAuthority(unique_abandon)) {
             if (m_chainman.IsOnParkedReorgBranch(unique_abandon) &&
                 (!m_chainman.AutomaticParkEscapeAllowed(
-                     unique_abandon, /*non_bounded_escape=*/true) ||
+                     unique_abandon, /*non_bounded_escape=*/!tip_has_authority) ||
                  !m_chainman.UnparkReorgBranchContainingBlock(unique_abandon))) {
                 unique_abandon = nullptr;
             } else {
@@ -10258,12 +10260,16 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             // competing miner branch) has no quorum and stays parked.
             // Abandon-fork recovery also unparks: the attested chain may
             // carry less work than the unattested tip we are leaving.
+            const bool tip_has_authority_loop{
+                m_chain.Tip() != nullptr &&
+                m_chainman.IndexHasTrustedMatMulAuthority(m_chain.Tip())};
             const bool authority_escape{
-                (node::matmul_trusted::IsTrustedMirror() &&
-                 m_chainman.IndexHasTrustedMatMulAuthority(pindexNew) &&
-                 m_chain.Tip() != nullptr &&
-                 pindexNew->nChainWork >= m_chain.Tip()->nChainWork) ||
-                pindexNew == unique_abandon};
+                !tip_has_authority_loop &&
+                ((node::matmul_trusted::IsTrustedMirror() &&
+                  m_chainman.IndexHasTrustedMatMulAuthority(pindexNew) &&
+                  m_chain.Tip() != nullptr &&
+                  pindexNew->nChainWork >= m_chain.Tip()->nChainWork) ||
+                 pindexNew == unique_abandon)};
             // Deep-fork auto-resolve park-escape (RB-16 migration hand-off):
             // mirror the TryAddBlockIndexCandidate unpark for a parked
             // candidate already in the set (unique_abandon insert / unpark
@@ -10754,9 +10760,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         // behavior verbatim (df-attack R3).
         const bool deep_fork_auto_resolve{
             m_chainman.DeepForkAutoResolveMayAct(pindexMostWork)};
+        const bool attested_abandon_escapes_park{
+            m_chainman.IsAttestedAbandonForkCandidate(pindexMostWork) &&
+            !m_chainman.IndexHasTrustedMatMulAuthority(pindexOldTip)};
         const bool recovery_escape{
             m_chainman.IsAutomaticReorgRecoveryCandidate(pindexMostWork) ||
-            m_chainman.IsAttestedAbandonForkCandidate(pindexMostWork) ||
+            attested_abandon_escapes_park ||
             deep_fork_auto_resolve};
         bool park = kernel::DeepReorgShouldPark(
             cm_opts.deep_reorg_action, park_depth, reorg_depth, recovery_escape);
@@ -11024,6 +11033,26 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 // consensus impact.
                 if (m_chain.Tip() != nullptr) {
                     setBlockIndexCandidates.insert(m_chain.Tip());
+                    std::vector<CBlockIndex*> pending{m_chain.Tip()};
+                    while (!pending.empty()) {
+                        CBlockIndex* cur = pending.back();
+                        pending.pop_back();
+                        std::vector<CBlockIndex*> children;
+                        m_blockman.ForEachBlockChild(*cur, [&](CBlockIndex& child) {
+                            if ((child.nStatus & BLOCK_FAILED_MASK) == 0 &&
+                                (child.nStatus & BLOCK_HAVE_DATA) != 0 &&
+                                child.HaveNumChainTxs()) {
+                                children.push_back(&child);
+                            }
+                        });
+                        for (CBlockIndex* child : children) {
+                            const bool was_present{setBlockIndexCandidates.count(child) != 0};
+                            TryAddBlockIndexCandidate(child);
+                            if (!was_present && setBlockIndexCandidates.count(child) != 0) {
+                                pending.push_back(child);
+                            }
+                        }
+                    }
                 }
                 PruneBlockIndexCandidates();
                 if (!pindexOldTip || m_chain.Tip()->nChainWork > pindexOldTip->nChainWork) {
@@ -13135,6 +13164,16 @@ const CBlockIndex* ChainstateManager::FindUniqueCompetingAttestedIndex() const
         if (!trusted_mirror && idx->nChainWork < tip->nChainWork) {
             return;
         }
+        // A trusted mirror whose active tip already carries quorum must not
+        // roll back to an equal-or-lower-work competing branch that is not on
+        // the current signed-frontier chain (e.g. a stale attested losing
+        // sibling still within lca_depth <= 6 while newer frontier bodies are
+        // still downloading).
+        if (trusted_mirror && tip_has_quorum &&
+            !source_on_signed_frontier_chain &&
+            idx->nChainWork <= tip->nChainWork) {
+            return;
+        }
         // On-chain attested ancestors are not competing. Do this before
         // the HEADER_ONLY-hole pprev walk: LastCommonAncestor(tip, idx)
         // is idx, so walking idx->pprev never hits the LCA and runs to
@@ -14503,12 +14542,17 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
         }
     }
     if (first_changed == nullptr) return;
-    auto consider_best_header = [this](CBlockIndex& candidate)
+    std::vector<CBlockIndex*> candidate_readds;
+    auto consider_best_header = [this, &candidate_readds](CBlockIndex& candidate)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         AssertLockHeld(::cs_main);
         if (candidate.nStatus & BLOCK_FAILED_MASK) return;
         if (Phase1OnlyMatMulHeaderMustNotLead(candidate)) return;
         NoteAuthenticatedRecoveryCandidate(&candidate);
+        if ((candidate.nStatus & BLOCK_HAVE_DATA) != 0 &&
+            candidate.HaveNumChainTxs()) {
+            candidate_readds.push_back(&candidate);
+        }
         if (m_best_header == nullptr ||
             PreferMostWorkHeader(*m_best_header, candidate)) {
             SetBestHeader(&candidate);
@@ -14524,6 +14568,11 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
             m_blockman.ForEachBlockChild(parent, visit);
         },
         consider_best_header);
+    for (CBlockIndex* candidate : candidate_readds) {
+        for (Chainstate* c : GetAll()) {
+            c->TryAddBlockIndexCandidate(candidate);
+        }
+    }
 }
 
 /** Mark a block as having its data received and checked (up to BLOCK_VALID_TRANSACTIONS). */
