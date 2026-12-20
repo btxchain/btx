@@ -487,7 +487,7 @@ class Coordinator:
             else:claim=driver.finish_claim(incoming,s['refs'][incoming_name],s['claim_template'],secret)
             s['claim_op']=self._persist_prepared(sid,incoming.asset,'claim',claim);rev=self._save(sid,s,rev)
         self.journal.broadcast(s['claim_op'],driver)
-        s['stage']='claim_broadcast';s['updated_at']=self.now();return self._save(sid,s,rev)
+        s['claim_broadcast']=True;s['stage']='claim_broadcast';s['updated_at']=self.now();return self._save(sid,s,rev)
     def _imported_unknown(self,sid,s):
         if s.get('recovery_facts',{}).get('mode')=='observation_only':return True
         if (not self.journal.setting('restored_session:'+sid,False)
@@ -593,7 +593,9 @@ class Coordinator:
         rev=self._record_preimage(sid,s,rev,agr,ra,rb)
         if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
             return
-        state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'])
+        claim_op=self.journal.operation(s['claim_op']) if s.get('claim_op') else None
+        claim_broadcast=bool(s.get('claim_broadcast') or (claim_op is not None and claim_op.get('state')=='broadcast'))
+        state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'],claim_broadcast=claim_broadcast)
         action=decide(state,ra.observation,rb.observation,ra.clock,rb.clock,
                       Deadline(agr.long_leg.lock_domain,agr.long_leg.lock_value),Deadline(agr.short_leg.lock_domain,agr.short_leg.lock_value),self.policy,self.now())
         s['last_action']=action;s['last_error']=None;s['observations']={'a':asdict(ra.observation),'b':asdict(rb.observation)}
@@ -617,9 +619,13 @@ class Coordinator:
             # The short lock may already be expired. Rebroadcast only a claim that
             # was already handed to the network; do not finish a new reveal.
             op=self.journal.operation(s['claim_op'])
-            if op.get('state')=='broadcast':
+            if op.get('state')=='broadcast' and not rb.observation.refunded:
                 _,_,incoming_name,incoming=self._own(s,agr)
-                self.journal.broadcast(s['claim_op'],self._driver(incoming.asset))
+                incoming_driver=self._driver(incoming.asset)
+                short_expired=(rb.clock.height>=agr.short_leg.lock_value if agr.short_leg.lock_domain=='height'
+                               else rb.clock.timestamp>=agr.short_leg.lock_value)
+                if not (incoming_driver.family=='evm' and short_expired):
+                    self.journal.broadcast(s['claim_op'],incoming_driver)
         elif action=='refund_local_leg':
             _,own,_,_=self._own(s,agr)
             if not s.get('refund_op') and s.get('evm_refund_plan'):

@@ -43,10 +43,11 @@ class Session:
     funding_broadcast: bool = False
     recovery_ready: bool = False
     last_action: str = 'none'
+    claim_broadcast: bool = True
     def __post_init__(self):
         hex32(self.id)
         require(self.role in {'initiator','responder'},'ROLE','Invalid swap role')
-        for name in ('authorized','secret_exposed','funding_prepared','funding_broadcast','recovery_ready'):
+        for name in ('authorized','secret_exposed','funding_prepared','funding_broadcast','recovery_ready','claim_broadcast'):
             require(type(getattr(self,name)) is bool,'SESSION','Invalid session flag')
 
     def authorize(self): self.authorized=True; self.phase='authorized'
@@ -92,7 +93,7 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
             if local.present and not local.claimed and not local.refunded and _lock_expired(local_clock,local_deadline):
                 return 'refund_local_leg'
             return 'wait_or_refund_without_revealing'
-        if s.role=='initiator' and b_ok and not b.claimed and not b.refunded:
+        if s.role=='initiator' and s.claim_broadcast and b_ok and not b.claimed and not b.refunded:
             return 'rebroadcast_short_claim'
     if local.present and not local.claimed and not local.refunded:
         if _lock_expired(local_clock,local_deadline): return 'refund_local_leg'
