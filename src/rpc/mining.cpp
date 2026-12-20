@@ -2669,6 +2669,16 @@ static UniValue ResolveMatMulWorkProfile(
     return profile;
 }
 
+static int64_t CheckedSecondsToMs(double seconds, const char* field_name)
+{
+    if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 31536000.0) {
+        throw JSONRPCError(
+            RPC_INVALID_PARAMETER,
+            strprintf("invalid service challenge: %s must be finite and in [0, 31536000] seconds", field_name));
+    }
+    return static_cast<int64_t>(std::llround(seconds * 1000.0));
+}
+
 static UniValue BuildMatMulChallengeResponse(
     ChainstateManager& chainman,
     const NodeContext& node,
@@ -2729,7 +2739,7 @@ static UniValue BuildMatMulChallengeResponse(
     const arith_uint256 pow_limit{UintToArith256(consensus.powLimit)};
     const arith_uint256 current_target{*CHECK_NONFATAL(DeriveTarget(next_index.nBits, consensus.powLimit))};
     const int64_t current_solve_time_ms = static_cast<int64_t>(std::llround(consensus.nPowTargetSpacing * 1000.0));
-    const int64_t requested_solve_time_ms = static_cast<int64_t>(std::llround(solve_time_target_s * 1000.0));
+    const int64_t requested_solve_time_ms = CheckedSecondsToMs(solve_time_target_s, "solve_time_target_s");
     const arith_uint256 profiled_target = ScaleTargetForSolveTime(
         current_target,
         current_solve_time_ms,
@@ -4198,20 +4208,26 @@ static uint256 ParseUint256HexOrThrow(std::string_view hex, const char* message)
 static double ParseNumericServiceField(const UniValue& value, const char* field_name)
 {
     if (value.isNum()) {
-        return value.get_real();
+        const double out = value.get_real();
+        if (!std::isfinite(out)) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                strprintf("invalid service challenge: %s must be a finite number", field_name));
+        }
+        return out;
     }
     if (value.isStr()) {
         try {
             size_t parsed_chars{0};
             const double out = std::stod(value.get_str(), &parsed_chars);
-            if (parsed_chars != value.get_str().size()) {
-                throw std::invalid_argument("trailing characters");
+            if (parsed_chars != value.get_str().size() || !std::isfinite(out)) {
+                throw std::invalid_argument("non-finite or trailing characters");
             }
             return out;
         } catch (const std::exception&) {
             throw JSONRPCError(
                 RPC_INVALID_PARAMETER,
-                strprintf("invalid service challenge: %s must be numeric", field_name));
+                strprintf("invalid service challenge: %s must be a finite number", field_name));
         }
     }
     throw JSONRPCError(
@@ -5105,6 +5121,11 @@ static MatMulServiceChallengeContext ParseMatMulServiceChallenge(
         // proof height is anchor_height + 1. At and above nMatMulV4Height the
         // service instance uses the v4 dimension, the sketch tile b, and the v4
         // Freivalds round count; below the fork the v3 parameters stand.
+        if (ctx.anchor_height < 0 || ctx.anchor_height >= std::numeric_limits<int>::max()) {
+            throw JSONRPCError(
+                RPC_INVALID_PARAMETER,
+                "invalid service challenge: anchor_height out of range");
+        }
         ctx.challenge_height = ctx.anchor_height + 1;
         ctx.is_v4 = consensus.IsMatMulV4Active(ctx.challenge_height);
         if (ctx.is_v4) {
@@ -5123,9 +5144,9 @@ static MatMulServiceChallengeContext ParseMatMulServiceChallenge(
             ctx.b = static_cast<uint32_t>(consensus.nMatMulTranscriptBlockSize);
             ctx.r = static_cast<uint32_t>(consensus.nMatMulNoiseRank);
         }
-        const int64_t target_solve_time_ms = static_cast<int64_t>(std::llround(ctx.solve_time_target_s * 1000.0));
-        const int64_t validation_overhead_ms = static_cast<int64_t>(std::llround(ctx.validation_overhead_s * 1000.0));
-        const int64_t propagation_overhead_ms = static_cast<int64_t>(std::llround(ctx.propagation_overhead_s * 1000.0));
+        const int64_t target_solve_time_ms = CheckedSecondsToMs(ctx.solve_time_target_s, "solve_time_target_s");
+        const int64_t validation_overhead_ms = CheckedSecondsToMs(ctx.validation_overhead_s, "validation_overhead_s");
+        const int64_t propagation_overhead_ms = CheckedSecondsToMs(ctx.propagation_overhead_s, "propagation_overhead_s");
         ctx.challenge_id = ComputeMatMulServiceChallengeId(
             ctx.chain,
             ctx.binding_hash,
@@ -5781,7 +5802,11 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
         }
         kawpow_active = consensus.fKAWPOW && next_height >= consensus.nKAWPOWHeight;
         parent_median_time_past = pindex_prev->GetMedianTimePast();
-        tip_hash_before_mining = chainman.ActiveChain().Tip()->GetBlockHash();
+        const CBlockIndex* active_tip = chainman.ActiveChain().Tip();
+        if (!active_tip) {
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "active chain has no tip");
+        }
+        tip_hash_before_mining = active_tip->GetBlockHash();
         LogDebug(BCLog::MINING, "GenerateBlock: starting for height %d, prevhash=%s, tip=%s, matmul=%s, kawpow=%s, max_tries=%lu\n",
                  next_height, block.hashPrevBlock.GetHex(), tip_hash_before_mining.GetHex(),
                  matmul_active ? "true" : "false", kawpow_active ? "true" : "false",
@@ -5829,9 +5854,17 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
         });
     }
 
+    struct TipWatcherGuard {
+        std::atomic<bool>& abort_flag;
+        std::thread& watcher;
+        void Stop() noexcept {
+            abort_flag.store(true, std::memory_order_relaxed);
+            if (watcher.joinable()) watcher.join();
+        }
+        ~TipWatcherGuard() noexcept { Stop(); }
+    } watcher_guard{abort_mining, tip_watcher};
     auto cleanup_watcher = [&]() {
-        abort_mining.store(true, std::memory_order_relaxed);
-        if (tip_watcher.joinable()) tip_watcher.join();
+        watcher_guard.Stop();
     };
 
     if (matmul_active) {
@@ -6840,10 +6873,21 @@ static RPCHelpMan getmininginfo()
     obj.pushKV("max_block_shielded_verify_units", static_cast<int64_t>(chainman.GetConsensus().nMaxBlockShieldedVerifyCost));
     obj.pushKV("max_block_shielded_scan_units", static_cast<int64_t>(chainman.GetConsensus().nMaxBlockShieldedScanUnits));
     obj.pushKV("max_block_shielded_tree_update_units", static_cast<int64_t>(chainman.GetConsensus().nMaxBlockShieldedTreeUpdateUnits));
+    int next_height_for_policy{0};
+    if (!TryGetNextBlockHeight(&tip, next_height_for_policy)) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "next block height overflow");
+    }
     if (chainman.GetConsensus().fMatMulPOW) {
-        obj.pushKV("matmul_n", static_cast<int64_t>(chainman.GetConsensus().nMatMulDimension));
-        obj.pushKV("matmul_b", static_cast<int64_t>(chainman.GetConsensus().nMatMulTranscriptBlockSize));
-        obj.pushKV("matmul_r", static_cast<int64_t>(chainman.GetConsensus().nMatMulNoiseRank));
+        const auto& consensus = chainman.GetConsensus();
+        if (consensus.IsMatMulV4Active(next_height_for_policy)) {
+            obj.pushKV("matmul_n", static_cast<int64_t>(consensus.nMatMulV4Dimension));
+            obj.pushKV("matmul_b", static_cast<int64_t>(ResolveMatMulAdvertisedTileB(consensus, next_height_for_policy)));
+            obj.pushKV("matmul_r", static_cast<int64_t>(consensus.nMatMulV4FreivaldsRounds));
+        } else {
+            obj.pushKV("matmul_n", static_cast<int64_t>(consensus.nMatMulDimension));
+            obj.pushKV("matmul_b", static_cast<int64_t>(consensus.nMatMulTranscriptBlockSize));
+            obj.pushKV("matmul_r", static_cast<int64_t>(consensus.nMatMulNoiseRank));
+        }
     }
     obj.pushKV("chain_guard", MiningChainGuardToJSON(chain_guard_status));
     obj.pushKV("fork_health", BuildForkHealthSummary(chainman));
@@ -6857,10 +6901,6 @@ static RPCHelpMan getmininginfo()
             /*include_rc_runtime=*/true,
             static_cast<double>(
                 chainman.GetConsensus().nPowTargetSpacing)));
-    int next_height_for_policy{0};
-    if (!TryGetNextBlockHeight(&tip, next_height_for_policy)) {
-        throw JSONRPCError(RPC_INTERNAL_ERROR, "next block height overflow");
-    }
     CBlockHeader next_header{};
     next_header.nTime = tip.GetBlockTime();
     UpdateTime(&next_header, chainman.GetConsensus(), &tip);
@@ -10189,6 +10229,10 @@ static UniValue TemplateToJSON(
                                                     : static_cast<uint64_t>(consensusParams.nMatMulNoiseRank);
         const uint64_t gbt_matmul_q = gbt_matmul_v4 ? static_cast<uint64_t>(matmul::int8_field::kFieldPrime)
                                                     : static_cast<uint64_t>(consensusParams.nMatMulFieldModulus);
+        const uint64_t gbt_matmul_min_dim = gbt_matmul_v4 ? static_cast<uint64_t>(consensusParams.nMatMulV4MinDimension)
+                                                          : static_cast<uint64_t>(consensusParams.nMatMulMinDimension);
+        const uint64_t gbt_matmul_max_dim = gbt_matmul_v4 ? static_cast<uint64_t>(consensusParams.nMatMulV4MaxDimension)
+                                                          : static_cast<uint64_t>(consensusParams.nMatMulMaxDimension);
         UniValue matmul(UniValue::VOBJ);
         matmul.pushKV("n", block_header.matmul_dim);
         matmul.pushKV("b", gbt_matmul_b);
@@ -10196,8 +10240,8 @@ static UniValue TemplateToJSON(
         matmul.pushKV("q", gbt_matmul_q);
         matmul.pushKV("seed_a", block_header.seed_a.GetHex());
         matmul.pushKV("seed_b", block_header.seed_b.GetHex());
-        matmul.pushKV("min_dimension", static_cast<uint64_t>(consensusParams.nMatMulMinDimension));
-        matmul.pushKV("max_dimension", static_cast<uint64_t>(consensusParams.nMatMulMaxDimension));
+        matmul.pushKV("min_dimension", gbt_matmul_min_dim);
+        matmul.pushKV("max_dimension", gbt_matmul_max_dim);
         // Audit finding A (RPC): advertise the committed-operand ENCODING PROFILE
         // so an external miner/pool that computes the digest itself knows which
         // operand encoding to use across the ENC-S8 -> ENC-BMX4C fork. Every other
@@ -10218,8 +10262,8 @@ static UniValue TemplateToJSON(
         result.pushKV("seed_a", block_header.seed_a.GetHex());
         result.pushKV("seed_b", block_header.seed_b.GetHex());
         result.pushKV("matmul_field_modulus", gbt_matmul_q);
-        result.pushKV("matmul_min_dimension", static_cast<uint64_t>(consensusParams.nMatMulMinDimension));
-        result.pushKV("matmul_max_dimension", static_cast<uint64_t>(consensusParams.nMatMulMaxDimension));
+        result.pushKV("matmul_min_dimension", gbt_matmul_min_dim);
+        result.pushKV("matmul_max_dimension", gbt_matmul_max_dim);
 
         UniValue seed_derivation(UniValue::VOBJ);
         seed_derivation.pushKV("scope", MatMulSeedDerivationScope(consensusParams, next_height));
