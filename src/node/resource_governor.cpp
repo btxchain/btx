@@ -271,6 +271,7 @@ void ResourceGovernor::SetPolicy(const GovernorPolicy& p)
     m_policy = n;
     ++m_generation;
     ++m_status_seq;
+    MaybeTransition(m_last_tick_ms);
 }
 
 void ResourceGovernor::ResetPolicy()
@@ -809,7 +810,13 @@ bool ResourceGovernor::ApplyPolicyJson(const UniValue& o, std::string& err)
             err = std::string(k) + " must be a number";
             return false;
         }
-        int v = o[k].getInt<int>();
+        int v;
+        try {
+            v = o[k].getInt<int>();
+        } catch (const std::runtime_error&) {
+            err = std::string(k) + " must be an integer";
+            return false;
+        }
         if (v < lo || v > hi) {
             err = std::string(k) + " out of range";
             return false;
@@ -823,7 +830,13 @@ bool ResourceGovernor::ApplyPolicyJson(const UniValue& o, std::string& err)
             err = std::string(k) + " must be a number";
             return false;
         }
-        int64_t v = o[k].getInt<int64_t>();
+        int64_t v;
+        try {
+            v = o[k].getInt<int64_t>();
+        } catch (const std::runtime_error&) {
+            err = std::string(k) + " must be an integer";
+            return false;
+        }
         if (v < lo || v > hi) {
             err = std::string(k) + " out of range";
             return false;
