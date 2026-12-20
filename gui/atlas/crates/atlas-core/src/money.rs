@@ -199,16 +199,42 @@ impl Money {
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     Error::new("ADDRESS", "Node did not return an exact destination script")
-                })?;
+                })?
+                .to_ascii_lowercase();
+            if expected.contains_key(&script) {
+                return Err(Error::new("RECIPIENT", "Duplicate recipient script"));
+            }
             let amount = Amount::parse(&r.amount)?;
             if draft.subtract_fee && index == 0 {
-                subtract_script = Some(script.to_owned());
+                subtract_script = Some(script.clone());
             }
-            *expected.entry(script.into()).or_default() += amount.atoms();
+            expected.insert(script, amount.atoms());
             let mut map = serde_json::Map::new();
             map.insert(r.address.clone(), amount.json()?);
             outputs.push(Value::Object(map));
         }
+        let expected_change_script = if !draft.change_address.is_empty() {
+            let valid = rpc.call("validateaddress", &json!([draft.change_address]), None, 20)?;
+            if valid.get("isvalid") != Some(&Value::Bool(true)) {
+                return Err(Error::new("CHANGE", "Node rejected the change address"));
+            }
+            let change_script = valid
+                .get("scriptPubKey")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    Error::new("CHANGE", "Node did not return an exact change script")
+                })?
+                .to_ascii_lowercase();
+            if expected.contains_key(&change_script) {
+                return Err(Error::new(
+                    "CHANGE",
+                    "Change address must be a different valid address",
+                ));
+            }
+            Some(change_script)
+        } else {
+            None
+        };
         let rate: serde_json::Number = draft
             .fee_rate
             .parse()
@@ -267,7 +293,8 @@ impl Money {
             let script = o
                 .pointer("/scriptPubKey/hex")
                 .and_then(Value::as_str)
-                .ok_or_else(|| Error::new("OUTPUT", "Missing output script"))?;
+                .ok_or_else(|| Error::new("OUTPUT", "Missing output script"))?
+                .to_ascii_lowercase();
             if i as i64 == change_pos {
                 let address = o
                     .pointer("/scriptPubKey/address")
@@ -291,17 +318,19 @@ impl Money {
                         "Change output is not owned by the selected wallet",
                     ));
                 }
-                if !draft.change_address.is_empty() && address != draft.change_address {
-                    return Err(Error::new(
-                        "CHANGE",
-                        "Change address differs from the approved address",
-                    ));
+                if let Some(ref want) = expected_change_script {
+                    if &script != want {
+                        return Err(Error::new(
+                            "CHANGE",
+                            "Change address differs from the approved address",
+                        ));
+                    }
                 }
                 change = amount;
             } else {
-                let approved = expected.remove(script);
+                let approved = expected.remove(&script);
                 let matches = match approved {
-                    Some(n) if subtract_script.as_deref() == Some(script) => {
+                    Some(n) if subtract_script.as_deref() == Some(script.as_str()) => {
                         n == amount
                             .atoms()
                             .checked_add(fee.atoms())
@@ -686,5 +715,166 @@ mod tests {
         assert!(text.contains("Change was restricted to btx1qchange."));
         let open = plan_with("0.00000001", "").summary("p", 3).unwrap();
         assert!(open.contains("Change address was chosen by the wallet when change exists."));
+    }
+    fn spawn_mock_rpc(
+        handler: impl Fn(&str, &Value) -> Value + Send + 'static,
+    ) -> (Rpc, std::path::PathBuf) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cookie_path = std::env::temp_dir().join(format!(
+            "atlas-money-cookie-{}-{}",
+            std::process::id(),
+            addr.port()
+        ));
+        std::fs::write(&cookie_path, "__cookie__:test").unwrap();
+        std::fs::set_permissions(&cookie_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cookie = crate::auth::CookieSource::new(cookie_path.clone()).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut s = stream;
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0usize;
+                loop {
+                    match s.read(&mut buf[total..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            total += n;
+                            if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                let cl: usize = hdr
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse().ok())?
+                                    })
+                                    .unwrap_or(0);
+                                if total >= pos + 4 + cl {
+                                    let req: Value =
+                                        serde_json::from_slice(&buf[pos + 4..pos + 4 + cl])
+                                            .unwrap();
+                                    let id = req["id"].clone();
+                                    let method = req["method"].as_str().unwrap_or("");
+                                    let result = handler(method, &req["params"]);
+                                    let body = serde_json::to_vec(
+                                        &json!({"result": result, "error": null, "id": id}),
+                                    )
+                                    .unwrap();
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let _ = s.write_all(resp.as_bytes());
+                                    let _ = s.write_all(&body);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+        (
+            Rpc::new(&format!("127.0.0.1:{}", addr.port()), cookie).unwrap(),
+            cookie_path,
+        )
+    }
+    #[test]
+    fn uppercase_bech32_change_matches_by_canonical_script_pubkey() {
+        let (rpc, cookie) = spawn_mock_rpc(|method, params| match method {
+            "validateaddress" => {
+                let addr = params[0].as_str().unwrap().to_ascii_lowercase();
+                if addr == "btx1qrecv" {
+                    json!({"isvalid": true, "scriptPubKey": "5120" .to_owned() + &"11".repeat(32)})
+                } else {
+                    json!({"isvalid": true, "scriptPubKey": "5120".to_owned() + &"22".repeat(32)})
+                }
+            }
+            "walletcreatefundedpsbt" => json!({"psbt": "cHNidP8=", "fee": "0.00010000", "changepos": 1}),
+            "decodepsbt" => json!({"tx": {
+                "version": 2, "locktime": 0,
+                "vin": [{"txid": "a".repeat(64), "vout": 0, "sequence": 4294967293u64}],
+                "vout": [
+                    {"value": "1.00000000", "scriptPubKey": {"hex": "5120".to_owned() + &"11".repeat(32), "address": "btx1qrecv"}},
+                    {"value": "0.50000000", "scriptPubKey": {"hex": "5120".to_owned() + &"22".repeat(32), "address": "btx1qchange"}}
+                ]
+            }}),
+            "getaddressinfo" => json!({"ismine": true, "iswatchonly": false}),
+            _ => panic!("unexpected rpc {method}"),
+        });
+        let draft = SendDraft {
+            wallet: "test".into(),
+            recipients: vec![Recipient {
+                address: "btx1qrecv".into(),
+                amount: "1.00000000".into(),
+            }],
+            inputs: vec![],
+            maximum_fee: "0.00100000".into(),
+            fee_rate: "2".into(),
+            replaceable: true,
+            change_address: "BTX1QCHANGE".into(),
+            subtract_fee: false,
+        };
+        let mut money = Money::default();
+        let res = money.create(&rpc, draft, 1);
+        let _ = std::fs::remove_file(&cookie);
+        assert!(res.is_ok(), "uppercase bech32 change failed: {:?}", res.err());
+    }
+    #[test]
+    fn mixed_case_duplicate_recipient_and_change_collision_rejected() {
+        let (rpc, cookie) = spawn_mock_rpc(|method, _params| match method {
+            "validateaddress" => json!({"isvalid": true, "scriptPubKey": "5120".to_owned() + &"33".repeat(32)}),
+            _ => panic!("unexpected rpc {method}"),
+        });
+        let dup_draft = SendDraft {
+            wallet: "test".into(),
+            recipients: vec![
+                Recipient {
+                    address: "btx1qsame".into(),
+                    amount: "0.10000000".into(),
+                },
+                Recipient {
+                    address: "BTX1QSAME".into(),
+                    amount: "0.20000000".into(),
+                },
+            ],
+            inputs: vec![],
+            maximum_fee: "0.00100000".into(),
+            fee_rate: "2".into(),
+            replaceable: true,
+            change_address: String::new(),
+            subtract_fee: false,
+        };
+        let mut money = Money::default();
+        let dup_err = money
+            .create(&rpc, dup_draft, 1)
+            .err()
+            .expect("mixed-case duplicate recipient must be rejected");
+        assert_eq!(dup_err.code, "RECIPIENT");
+
+        let chg_draft = SendDraft {
+            wallet: "test".into(),
+            recipients: vec![Recipient {
+                address: "btx1qsame".into(),
+                amount: "0.10000000".into(),
+            }],
+            inputs: vec![],
+            maximum_fee: "0.00100000".into(),
+            fee_rate: "2".into(),
+            replaceable: true,
+            change_address: "BTX1QSAME".into(),
+            subtract_fee: false,
+        };
+        let chg_err = money
+            .create(&rpc, chg_draft, 1)
+            .err()
+            .expect("mixed-case change collision must be rejected");
+        let _ = std::fs::remove_file(&cookie);
+        assert_eq!(chg_err.code, "CHANGE");
     }
 }
