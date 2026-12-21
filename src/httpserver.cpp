@@ -25,7 +25,6 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -545,15 +544,6 @@ static void HTTPWorkQueueRun(WorkQueue<HTTPClosure>* queue, int worker_num)
     queue->Run();
 }
 
-/** True when libevent rejected the request because the body exceeded the limit. */
-static bool LibeventBodyTooLong(const char* msg)
-{
-    if (msg == nullptr) return false;
-    return std::strstr(msg, "Request body is too long") != nullptr ||
-           std::strstr(msg, "Request Entity Too Large") != nullptr ||
-           std::strstr(msg, "body is too long") != nullptr;
-}
-
 /** libevent event log callback */
 static void libevent_log_cb(int severity, const char *msg)
 {
@@ -573,12 +563,6 @@ static void libevent_log_cb(int severity, const char *msg)
         break;
     }
     LogPrintLevel(BCLog::LIBEVENT, level, "%s\n", msg);
-    // Surface oversized-body rejections in debug.log when -debug=libevent is off.
-    // The libevent message names the rejection; request bodies and credentials stay unlogged.
-    if (LibeventBodyTooLong(msg)) {
-        LogPrintf("HTTP request rejected because the body is too long (limit %zu bytes): %s\n",
-                  DEFAULT_HTTP_MAX_BODY_SIZE, msg);
-    }
 }
 
 bool InitHTTPServer(const util::SignalInterrupt& interrupt)

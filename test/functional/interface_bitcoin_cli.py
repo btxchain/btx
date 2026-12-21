@@ -5,7 +5,12 @@
 """Test bitcoin-cli"""
 
 from decimal import Decimal
+from http.server import (
+    BaseHTTPRequestHandler,
+    ThreadingHTTPServer,
+)
 import re
+import threading
 
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.netutil import test_ipv6_local, test_ipv6_local_bind
@@ -25,6 +30,10 @@ import time
 # Mine one matured coinbase reward for baseline wallet-balance checks. Concrete
 # reward values vary across forks/networks, so assertions use runtime balances.
 BLOCKS = COINBASE_MATURITY + 1
+
+# The server refuses a request body above this size (DEFAULT_HTTP_MAX_BODY_SIZE).
+# A reply has no such limit.
+HTTP_MAX_REQUEST_BODY = 64 * 1024 * 1024
 
 JSON_PARSING_ERROR = 'error: Error parsing JSON: foo'
 BLOCKS_VALUE_OF_ZERO = 'error: the first argument (number of blocks to generate, default: 1) must be an integer value greater than zero'
@@ -96,6 +105,32 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert re.match(rf"^{re.escape(self.config['environment']['CLIENT_NAME'])} client.+services [a-z0-9?]+$", det[0], flags=re.IGNORECASE)
         assert not any(line.startswith("Local services:") for line in det)
 
+    def test_large_reply(self):
+        """A verbose block or a large wallet listing can exceed 64 MiB of JSON."""
+        self.log.info("Test a reply larger than the server's request body limit")
+        # A stub server keeps this cheap: it answers any request with one long string.
+        body = b'{"result":"%s","error":null,"id":1}\n' % (b"f" * HTTP_MAX_REQUEST_BODY)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                reply = self.nodes[0].cli(f"-rpcport={server.server_port}").getbestblockhash()
+            finally:
+                server.shutdown()
+        assert_equal(len(reply), HTTP_MAX_REQUEST_BODY)
+
     def run_test(self):
         """Main test logic"""
         self.generate(self.nodes[0], BLOCKS)
@@ -125,6 +160,8 @@ class TestBitcoinCli(BitcoinTestFramework):
 
         self.log.info("Test connecting to a non-existing server")
         assert_raises_process_error(1, "Could not connect to the server", self.nodes[0].cli('-rpcport=1').echo)
+
+        self.test_large_reply()
 
         self.log.info("Test handling of invalid ports in rpcconnect")
         assert_raises_process_error(1, "Invalid port provided in -rpcconnect: 127.0.0.1:notaport", self.nodes[0].cli("-rpcconnect=127.0.0.1:notaport").echo)

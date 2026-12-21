@@ -12,7 +12,6 @@
 #include <compat/compat.h>
 #include <compat/stdin.h>
 #include <consensus/amount.h>
-#include <httpserver.h>
 #include <lightwatch.h>
 #include <policy/feerate.h>
 #include <univalue.h>
@@ -46,7 +45,6 @@
 #endif
 
 #include <event2/buffer.h>
-#include <event2/http.h>
 #include <event2/keyvalq_struct.h>
 #include <support/events.h>
 
@@ -918,9 +916,6 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
 
     // Synchronously look up hostname
     raii_evhttp_connection evcon = obtain_evhttp_connection_base(base.get(), host, port);
-    // Accept JSON-RPC bodies and responses up to the server HTTP limit so
-    // getblocktemplate of a 24 MB template and submitblock of that hex block succeed.
-    evhttp_connection_set_max_body_size(evcon.get(), static_cast<ev_ssize_t>(DEFAULT_HTTP_MAX_BODY_SIZE));
 
     // Set connection timeout
     {
