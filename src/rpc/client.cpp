@@ -434,6 +434,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "walletprocesspsbt", 4, "finalize" },
     { "walletprocesspsbt", 1, "allow_late_claim" },
     { "walletprocesspsbt", 1, "allow_unconfirmed_funding" },
+    { "walletprocesspsbt", 1, "allow_mempool_spent_funding" },
     { "walletprocesspsbt", 1, "min_confirmations" },
     { "walletprocesspsbt", 1, "min_refund_margin" },
     { "descriptorprocesspsbt", 1, "descriptors"},
