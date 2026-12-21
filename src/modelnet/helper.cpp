@@ -7578,7 +7578,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
                         ++responses;
                         if (is_index) ++index_queried;
-                        for (const auto& card : PeerBountySearchCards(reply, ConnNowMs()).getValues()) {
+                        const UniValue peer_cards = PeerBountySearchCards(reply, ConnNowMs());
+                        for (const auto& card : peer_cards.getValues()) {
                             extra.push_back(card);
                         }
                     } else if (to) {
