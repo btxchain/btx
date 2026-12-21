@@ -336,6 +336,12 @@ base hash can remain visible until the next restart. Mining
 readiness also requires catching up to known headers and leaving initial block
 download. If the active chain has already superseded the snapshot when loading
 it, the wrapper continues with that chainstate.
+
+Once the snapshot is loaded, ending the wrapper (for example with Ctrl-C) leaves
+the node running. If the bootstrap fails or is interrupted before that, the
+wrapper stops a node that it started itself, and says whether the node accepted
+the stop.
+
 Daemon-side RPC connection overrides such as `--daemon-arg=-rpcport=...` are
 also mirrored into the wrapper's internal `btx-cli` calls automatically.
 The snapshot base block must be known in the local header chain before

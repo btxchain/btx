@@ -14,11 +14,13 @@ download locations into the binary tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,7 @@ GITHUB_TOKEN_ENV_VARS = ("BTX_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_JSON_ACCEPT = "application/vnd.github+json"
 GITHUB_BINARY_ACCEPT = "application/octet-stream"
+DAEMON_STOP_WAIT_SECS = 60
 
 PRESET_CONF = {
     "miner": [
@@ -407,6 +410,41 @@ def wait_for_rpc_ready(cli_cmd: list[str], timeout_secs: int) -> None:
             break
         time.sleep(min(1, max(0, deadline - time.monotonic())))
     raise TimeoutError("Timed out waiting for btxd RPC to become ready")
+
+
+def stop_started_daemon(cli_cmd: list[str]) -> None:
+    """Stop the btxd this script launched and tell the user how that ended."""
+
+    def report(message: str) -> None:
+        # A closed stderr must neither skip the stop nor hide the original error.
+        with contextlib.suppress(OSError):
+            print(message, file=sys.stderr)
+
+    stop_cmd = [*cli_cmd, "stop"]
+    deadline = time.monotonic() + DAEMON_STOP_WAIT_SECS
+    try:
+        report("stopping the btxd started by this script (press Ctrl-C to stop waiting)")
+        while (remaining := deadline - time.monotonic()) > 0:
+            result = subprocess.run(
+                stop_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=remaining,
+            )
+            if result.returncode == 0:
+                report("btxd accepted the stop request and is shutting down")
+                return
+            # btxd refuses every RPC, stop included, until it has warmed up.
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
+
+    # Do not print an RPC password that was passed on the command line.
+    hint = shlex.join(
+        "-rpcpassword=<password>" if arg.lstrip("-").startswith("rpcpassword=") else arg
+        for arg in stop_cmd
+    )
+    report(f"btxd did not confirm the stop and may still be running; stop it with: {hint}")
 
 
 def reject_unsafe_snapshot_filename(filename: str) -> str:
@@ -949,28 +987,22 @@ def main(argv: list[str]) -> int:
         if load_result is not None:
             validate_snapshot_receipt(load_result, snapshot_entry)
             validate_snapshot_chainstates(rpc_json(cli_cmd, "getchainstates"), snapshot_entry)
-            print("loadtxoutset result:")
-            print(json.dumps(load_result, indent=2))
-
-        if args.keep_snapshot:
-            print(f"keeping snapshot for assumeutxo recovery: {snapshot_path}")
-        else:
-            snapshot_path.unlink(missing_ok=True)
-
-        monitor_chainstates(cli_cmd, args.poll_secs, args.follow)
     except BaseException:
         if started_daemon:
-            try:
-                subprocess.run(
-                    [*cli_cmd, "stop"],
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                )
-            except Exception:
-                pass
+            stop_started_daemon(cli_cmd)
         raise
+
+    # The node is bootstrapped, so it keeps running however the rest of this script ends.
+    if load_result is not None:
+        print("loadtxoutset result:")
+        print(json.dumps(load_result, indent=2))
+
+    if args.keep_snapshot:
+        print(f"keeping snapshot for assumeutxo recovery: {snapshot_path}")
+    else:
+        snapshot_path.unlink(missing_ok=True)
+
+    monitor_chainstates(cli_cmd, args.poll_secs, args.follow)
     return 0
 
 
