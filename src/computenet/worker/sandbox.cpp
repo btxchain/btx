@@ -301,25 +301,38 @@ bool InstallGpuSeccomp() noexcept {
 #ifdef CLONE_NEWTIME
     namespaces |= CLONE_NEWTIME;
 #endif
-    // clone3 is left allowed: glibc uses it for threads, and the new task inherits
-    // this filter, no_new_privs, and the Landlock domain.
+    // clone3 passes its flags in memory, which seccomp cannot read, so the
+    // namespace check below could not apply to it. Answer ENOSYS: glibc then
+    // falls back to clone for threads, and clone is checked.
+    if (!jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone3, 0, 1) ||
+        !stmt(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | static_cast<unsigned>(ENOSYS))) return false;
     if (!jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone, 0, 4) ||
         !stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])) ||
         !jump(BPF_JMP | BPF_JSET | BPF_K, namespaces, 0, 1) ||
         !stmt(BPF_RET | BPF_K, deny) ||
         !stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)) return false;
     const auto self = static_cast<unsigned>(getpid());
-    if (!jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_tgkill, 0, 4) ||
-        !stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])) ||
-        !jump(BPF_JMP | BPF_JEQ | BPF_K, self, 0, 1) ||
-        !stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW) ||
-        !stmt(BPF_RET | BPF_K, deny)) return false;
+    // Signals with a queued payload reach other processes like kill does, so
+    // they get the same rule as tgkill: this process only.
+    const long self_only[] = {SYS_tgkill, SYS_rt_sigqueueinfo, SYS_rt_tgsigqueueinfo};
+    for (const long nr : self_only) {
+        if (!jump(BPF_JMP | BPF_JEQ | BPF_K, static_cast<unsigned>(nr), 0, 4) ||
+            !stmt(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[0])) ||
+            !jump(BPF_JMP | BPF_JEQ | BPF_K, self, 0, 1) ||
+            !stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW) ||
+            !stmt(BPF_RET | BPF_K, deny)) return false;
+    }
     const long blocked[] = {
         SYS_execve, SYS_execveat, SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept, SYS_accept4,
         SYS_sendto, SYS_recvfrom, SYS_sendmsg, SYS_recvmsg, SYS_shutdown, SYS_socketpair, SYS_getsockopt, SYS_setsockopt,
-        SYS_mknod, SYS_mknodat, SYS_mount, SYS_umount2, SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
+        SYS_mknodat, SYS_mount, SYS_umount2, SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
         SYS_unshare, SYS_setns, SYS_kill, SYS_tkill, SYS_bpf, SYS_perf_event_open, SYS_init_module, SYS_delete_module,
-        SYS_kexec_load, SYS_open_by_handle_at, SYS_memfd_create, SYS_io_uring_setup, SYS_io_uring_enter
+        SYS_kexec_load, SYS_open_by_handle_at, SYS_memfd_create, SYS_io_uring_setup, SYS_io_uring_enter,
+        SYS_keyctl, SYS_add_key, SYS_request_key
+#ifdef SYS_mknod
+        // aarch64 has mknodat only.
+        , SYS_mknod
+#endif
 #ifdef SYS_sendmmsg
         , SYS_sendmmsg
 #endif

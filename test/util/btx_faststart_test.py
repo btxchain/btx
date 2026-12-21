@@ -1060,6 +1060,78 @@ class BTXFaststartTest(unittest.TestCase):
             url_resolved, _, _, _ = self.module.snapshot_from_args(url_args)
             self.assertEqual(url_resolved, "https://example.invalid/releases/v0.34.9/snapshot.dat")
 
+    def test_main_stops_self_started_daemon_on_loadtxoutset_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            source = root / "snapshot.dat"
+            source.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            }))
+            cli_calls = []
+
+            def fake_run(cmd, **_kwargs):
+                cli_calls.append(list(cmd))
+                return mock.Mock(returncode=1)
+
+            def fake_rpc_json(_cmd, method, *_params, **_kwargs):
+                if method == "loadtxoutset":
+                    raise RuntimeError("simulated loadtxoutset failure")
+                return {}
+
+            with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run), \
+                 mock.patch.object(self.module, "run_quiet") as launch, \
+                 mock.patch.object(self.module, "wait_for_rpc_ready"), \
+                 mock.patch.object(self.module, "rpc_json", side_effect=fake_rpc_json), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "simulated loadtxoutset failure"):
+                    self.module.main([
+                        "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                        f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                    ])
+
+            launch.assert_called_once()
+            self.assertEqual([cmd[-1] for cmd in cli_calls], ["getblockcount", "stop"])
+
+    def test_main_does_not_stop_preexisting_daemon_on_loadtxoutset_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            source = root / "snapshot.dat"
+            source.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            }))
+            cli_calls = []
+
+            def fake_run(cmd, **_kwargs):
+                cli_calls.append(list(cmd))
+                return mock.Mock(returncode=0, stdout="0\n")
+
+            def fake_rpc_json(_cmd, method, *_params, **_kwargs):
+                if method == "loadtxoutset":
+                    raise RuntimeError("simulated loadtxoutset failure")
+                return {}
+
+            with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run), \
+                 mock.patch.object(self.module, "run_quiet") as launch, \
+                 mock.patch.object(self.module, "wait_for_rpc_ready"), \
+                 mock.patch.object(self.module, "rpc_json", side_effect=fake_rpc_json), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "simulated loadtxoutset failure"):
+                    self.module.main([
+                        "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                        f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                    ])
+
+            launch.assert_not_called()
+            self.assertEqual([cmd[-1] for cmd in cli_calls], ["getblockcount"])
+
 
 if __name__ == "__main__":
     unittest.main()

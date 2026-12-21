@@ -42,6 +42,10 @@ def _bump_withdraw(coordinator, swap_id, rev, s, agr, new_fee_atoms):
     old = ops[-1]
     new = atoms(new_fee_atoms, positive=True)
     cap = atoms(leg.max_refund_fee_atoms if is_refund else leg.max_claim_fee_atoms) // 2
+    if 'retry_of' in old['metadata']:
+        orig = next((o for o in ops if o['txid'] == old['metadata']['retry_of']), None)
+        require(orig is not None, 'WITHDRAW_SCOPE', 'Original withdrawal record is unavailable')
+        cap = driver.withdrawal_retry_remaining_cap(leg, orig, refund=is_refund)
     old_fee = atoms(old['metadata']['fee_atoms'])
     retry_prepared = old['state'] == 'prepared' and 'replacement_of' in old['metadata'] and new == old_fee
     require((retry_prepared and new <= cap) or old_fee < new <= cap,
@@ -55,6 +59,9 @@ def _bump_withdraw(coordinator, swap_id, rev, s, agr, new_fee_atoms):
     require(prepared.txid != old['txid'], 'REPLACEMENT_IDENTICAL', 'Replacement did not change transaction')
     metadata = {**prepared.metadata, 'reference': s['refs'].get(name, {}),
                 'fee_atoms': prepared.fee_atoms, 'replacement_of': old['txid']}
+    for key in ('retry_of', 'retry_reference'):
+        if key in old['metadata']:
+            metadata[key] = old['metadata'][key]
     new_id = coordinator.journal.prepare(swap_id, leg.asset, 'withdraw', prepared.txid, prepared.raw, metadata)
     s['updated_at'] = coordinator.now()
     coordinator.journal.save(swap_id, s, rev)

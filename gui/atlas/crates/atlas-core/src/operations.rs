@@ -170,6 +170,9 @@ const SECRET_METHODS: &[&str] = &[
     "exportwalletbundle",
     "restorewalletbundle",
     "restorewalletbundlearchive",
+    "importdescriptors",
+    "importmulti",
+    "z_importviewingkey",
 ];
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -226,6 +229,8 @@ impl Request {
         let p = self.parse()?;
         let body = if self.method == "importdescriptors" {
             "Descriptor import. Descriptor material is hidden from this dialog. Approval still covers the exact submitted bytes.".to_owned()
+        } else if self.method == "importmulti" {
+            "Key import. Key and script material is hidden from this dialog. Approval still covers the exact submitted bytes.".to_owned()
         } else {
             // Redact credential fields, not the operation's non-secret semantics. The
             // native dialog still shows wallet, timeout, destination/message and switches.
@@ -234,7 +239,8 @@ impl Request {
                 "walletpassphrase"
                 | "encryptwallet"
                 | "importprivkey"
-                | "signmessagewithprivkey" => &[0],
+                | "signmessagewithprivkey"
+                | "z_importviewingkey" => &[0],
                 "walletpassphrasechange" => &[0, 1],
                 "createwallet" => &[3],
                 "migratewallet" | "sethdseed" | "exportwalletbundle" => &[1],
@@ -255,6 +261,7 @@ impl Request {
                 "privkeys",
                 "privkey",
                 "privatekey",
+                "viewing_key",
                 "seed",
             ];
             fn hide_names(value: &mut Value) {
@@ -322,9 +329,27 @@ pub fn read_allowed(method: &str, params: &Value) -> bool {
     ) {
         return search_stays_local(params);
     }
+    if matches!(method, "getmodelfeed" | "getreleasefeed" | "getrecentreleases") {
+        return feed_stays_local(params);
+    }
     true
 }
 fn search_stays_local(params: &Value) -> bool {
+    if let Some(o) = params.as_object() {
+        if let Some(args) = o.get("args") {
+            if !args.is_array() || !search_stays_local(args) {
+                return false;
+            }
+            if o.contains_key("scope") || o.contains_key("text") || o.contains_key("query") {
+                return match o.get("scope") {
+                    Some(Value::String(s)) => s.eq_ignore_ascii_case("local"),
+                    Some(_) => false,
+                    None => !o.contains_key("text") && !o.contains_key("query"),
+                };
+            }
+            return true;
+        }
+    }
     let query = if params.is_array() {
         match params.get(0) {
             Some(v) => v,
@@ -343,6 +368,34 @@ fn search_stays_local(params: &Value) -> bool {
         },
         _ => false,
     }
+}
+fn feed_stays_local(params: &Value) -> bool {
+    if let Some(o) = params.as_object() {
+        if let Some(args) = o.get("args") {
+            if !args.is_array() || !feed_stays_local(args) {
+                return false;
+            }
+            if let Some(scope) = o.get("scope") {
+                return scope.as_str().is_some_and(|s| s.eq_ignore_ascii_case("local"));
+            }
+            return true;
+        }
+    }
+    let query = if params.is_array() {
+        match params.get(0) {
+            Some(v) => v,
+            None => return false,
+        }
+    } else if params.is_object() {
+        params.get("query").unwrap_or(params)
+    } else {
+        return false;
+    };
+    query
+        .as_object()
+        .and_then(|o| o.get("scope"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("local"))
 }
 fn private_flag(params: &Value) -> bool {
     // Positional form, plus params["args"] when it is the array the node
@@ -499,16 +552,37 @@ pub fn verify_zero_spend(method: &str, p: &Value) -> Result<()> {
         fn walk(v: &Value) -> bool {
             match v {
                 Value::Object(m) => m.iter().all(|(k, v)| match k.as_str() {
-                    "automatic_spend_atoms" => v == "0" || v == &json!(0),
-                    "auto_pay" => v == &Value::Bool(false),
-                    "mode" | "retrieval_mode" => v == "FREE_ONLY",
+                    "automatic_spend_atoms"
+                    | "max_atoms"
+                    | "price_atoms"
+                    | "budget_atoms"
+                    | "pay_atoms" => v == "0" || v == &json!(0),
+                    "auto_pay" | "approved" => v == &Value::Bool(false),
+                    "mode" | "retrieval_mode" | "retrieval_policy" | "retrieval_default" => {
+                        v == "FREE_ONLY"
+                    }
                     _ => walk(v),
                 }),
                 Value::Array(a) => a.iter().all(walk),
                 _ => true,
             }
         }
-        if !walk(p) {
+        let getmodel_pos_ok = |args: &Vec<Value>| match args.get(1) {
+            None | Some(Value::Null) | Some(Value::Object(_)) => true,
+            Some(Value::String(s)) => s == "FREE_ONLY",
+            Some(_) => false,
+        };
+        let positional_ok = if method == "getmodel" {
+            let top = p.as_array().is_none_or(getmodel_pos_ok);
+            let nested = p
+                .get("args")
+                .and_then(Value::as_array)
+                .is_none_or(getmodel_pos_ok);
+            top && nested
+        } else {
+            true
+        };
+        if !positional_ok || !walk(p) {
             return Err(Error::new(
                 "AUTO_SPEND_DENIED",
                 "Atlas does not widen the current zero-spend/free-only policy",
@@ -1068,5 +1142,99 @@ mod tests {
             &json!([{"automatic_spend_atoms":"0","remap_only":false}])
         )
         .is_ok());
+        assert!(verify_zero_spend("getmodel", &json!(["m", "EXPLICIT_PAID"])).is_err());
+        assert!(
+            verify_zero_spend("getmodel", &json!({"args": ["m", "EXPLICIT_PAID"]})).is_err()
+        );
+        assert!(verify_zero_spend("getmodel", &json!(["m", "FREE_ONLY"])).is_ok());
+        assert!(
+            verify_zero_spend("getmodel", &json!(["m", {"retrieval_policy": "EXPLICIT_PAID"}]))
+                .is_err()
+        );
+        assert!(verify_zero_spend("getmodel", &json!(["m", {"approved": true}])).is_err());
+        assert!(verify_zero_spend("getmodel", &json!(["m", {"max_atoms": "1"}])).is_err());
+        assert!(verify_zero_spend("getmodel", &json!(["m", {"price_atoms": 5}])).is_err());
+        assert!(verify_zero_spend("getmodel", &json!(["m", {"budget_atoms": "1"}])).is_err());
+        assert!(verify_zero_spend("getmodel", &json!(["m", {"pay_atoms": "1"}])).is_err());
+        assert!(
+            verify_zero_spend("setmodelpolicy", &json!([{"retrieval_default": "PAID"}])).is_err()
+        );
+        assert!(verify_zero_spend(
+            "getmodel",
+            &json!(["m", {"retrieval_policy": "FREE_ONLY", "approved": false, "max_atoms": "0", "price_atoms": 0}])
+        )
+        .is_ok());
+    }
+    #[test]
+    fn args_unwrap_and_feed_reads_require_local_scope() {
+        assert!(!read_allowed(
+            "searchmodels",
+            &json!({"args": [{"scope": "NETWORK"}]})
+        ));
+        assert!(!read_allowed("searchmodels", &json!({"args": ["text"]})));
+        assert!(!read_allowed(
+            "searchmodels",
+            &json!({"args": [{"scope": "LOCAL"}], "scope": "NETWORK"})
+        ));
+        assert!(read_allowed(
+            "searchmodels",
+            &json!({"args": [{"scope": "LOCAL"}]})
+        ));
+        for method in ["getmodelfeed", "getreleasefeed", "getrecentreleases"] {
+            assert!(!read_allowed(method, &json!([])), "{method} empty");
+            assert!(!read_allowed(method, &json!([{}])), "{method} empty obj");
+            assert!(
+                !read_allowed(method, &json!([{"scope": "NETWORK"}])),
+                "{method} NETWORK"
+            );
+            assert!(
+                !read_allowed(method, &json!({"args": [{}]})),
+                "{method} args empty"
+            );
+            assert!(
+                read_allowed(method, &json!([{"scope": "LOCAL"}])),
+                "{method} LOCAL"
+            );
+            assert!(
+                read_allowed(method, &json!({"args": [{"scope": "local"}]})),
+                "{method} args local"
+            );
+        }
+    }
+    #[test]
+    fn import_and_viewing_key_methods_are_secret_and_redacted() {
+        let secret = "deadbeefsecretviewingkey";
+        let imp_desc = Request {
+            method: "importdescriptors".into(),
+            params_json: json!([{"desc": secret}]).to_string(),
+            wallet: None,
+        };
+        assert!(imp_desc.sensitive());
+        assert!(!imp_desc.summary().unwrap().contains(secret));
+
+        let imp_multi = Request {
+            method: "importmulti".into(),
+            params_json: json!([[{"keys": [secret]}]]).to_string(),
+            wallet: None,
+        };
+        assert!(imp_multi.sensitive());
+        assert!(!imp_multi.summary().unwrap().contains(secret));
+
+        let z_pos = Request {
+            method: "z_importviewingkey".into(),
+            params_json: json!([secret, "kempub", "addr"]).to_string(),
+            wallet: None,
+        };
+        assert!(z_pos.sensitive());
+        assert!(!z_pos.summary().unwrap().contains(secret));
+        assert!(z_pos.summary().unwrap().contains("[credential hidden]"));
+
+        let z_named = Request {
+            method: "z_importviewingkey".into(),
+            params_json: json!({"viewing_key": secret, "kem_public_key": "kempub"}).to_string(),
+            wallet: None,
+        };
+        assert!(!z_named.summary().unwrap().contains(secret));
+        assert!(z_named.summary().unwrap().contains("[credential hidden]"));
     }
 }

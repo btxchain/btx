@@ -104,7 +104,8 @@ def test_spend_lookup_reads_one_block_without_a_per_tx_rpc():
         if method == 'getblock':
             blocks.append(args)
             assert args[1] == 2
-            return {'tx': ['cc' * 32, {'txid': 'dd' * 32, 'vin': [{'txid': 'ee' * 32, 'vout': 1}]}]}
+            return {'tx': [{'txid': 'cc' * 32, 'vin': [{'txid': '00' * 32, 'vout': 0}]},
+                           {'txid': 'dd' * 32, 'vin': [{'txid': 'ee' * 32, 'vout': 1}]}]}
         raise AssertionError(method)
 
     driver.rpc = rpc

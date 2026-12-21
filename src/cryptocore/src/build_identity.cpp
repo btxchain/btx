@@ -83,7 +83,7 @@ BuildFile identify(const Provider& provider, const char* role, const std::string
     static std::mutex cache_mutex;static std::map<std::string,Cached> cache;
     const auto cache_key=path+"|"+provider.evidence().module_sha256+"|"+provider.evidence().library_version;
     {std::lock_guard lock(cache_mutex);auto found=cache.find(cache_key);
-        if(found!=cache.end()&&unchanged(found->second.st,before))return {role,path,found->second.digest};}
+        if(found!=cache.end()&&unchanged(found->second.st,before)){provider.require_healthy();return {role,path,found->second.digest};}}
     std::uint64_t total=0;
     auto digest=provider.hash_stream(Digest::Sha384,[&](std::span<std::uint8_t> buffer){
         ssize_t n;do{n=read(f.n,buffer.data(),buffer.size());}while(n<0&&errno==EINTR);
@@ -129,7 +129,20 @@ std::string apple_canonical(const std::string& input) {
 }
 BuildFile apple_identify(const Provider& provider, const char* role, const std::string& path, bool require_root) {
     const auto canonical=apple_canonical(path);
-    FileGuard opened(open(canonical.c_str(), O_RDONLY|O_CLOEXEC));
+    const std::filesystem::path p(canonical);
+    check(p.is_absolute() && p.lexically_normal()==p, "build object path must be absolute");
+    FileGuard current(open("/", O_RDONLY|O_DIRECTORY|O_CLOEXEC));
+    check(current.n>=0, "build path root");
+    for (const auto& item:p.parent_path().relative_path()) {
+        check(item!="." && item!="..", "build path directory");
+        int next=openat(current.n,item.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+        check(next>=0,"build path directory"); close(current.n); current.n=next;
+        if (require_root) {
+            struct stat dir{};
+            check(fstat(current.n,&dir)==0 && !(dir.st_mode&0022) && dir.st_uid==0, "unsafe build directory");
+        }
+    }
+    FileGuard opened(openat(current.n, p.filename().c_str(), O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
     check(opened.n>=0, "build file unavailable");
     struct stat before{}, after{};
     check(fstat(opened.n,&before)==0 && S_ISREG(before.st_mode) && before.st_nlink==1 &&
@@ -160,7 +173,7 @@ std::string apple_library(const void* symbol) {
 }
 BuildIdentity capture_build_identity(const Provider& provider,bool require_root) {
 #if defined(__APPLE__)
-    for (auto* name:{"DYLD_INSERT_LIBRARIES","DYLD_LIBRARY_PATH"})
+    for (auto* name:{"DYLD_INSERT_LIBRARIES","DYLD_LIBRARY_PATH","DYLD_FRAMEWORK_PATH","DYLD_FALLBACK_LIBRARY_PATH","DYLD_FALLBACK_FRAMEWORK_PATH","DYLD_IMAGE_SUFFIX"})
         check(!std::getenv(name) || !*std::getenv(name), "uncontrolled dynamic-loader environment");
     std::array<char,8192> raw{}; uint32_t raw_size=static_cast<uint32_t>(raw.size());
     check(_NSGetExecutablePath(raw.data(),&raw_size)==0, "executable identity unavailable");

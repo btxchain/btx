@@ -8235,8 +8235,9 @@ void CShieldedWallet::CatchUpToChainTip()
     // without wiping/re-scanning notes.
     if (!m_tree.HasCommitmentIndex()) {
         LogPrintf("CShieldedWallet::CatchUpToChainTip rebuilding commitment index only (notes already loaded)\n");
-        RebuildCommitmentIndex();
-        return;
+        if (RebuildCommitmentIndex()) {
+            return;
+        }
     }
 
     if ((m_smile_public_accounts.empty() ||
@@ -8294,7 +8295,7 @@ void CShieldedWallet::CatchUpToChainTip()
     }
 }
 
-void CShieldedWallet::RebuildCommitmentIndex()
+bool CShieldedWallet::RebuildCommitmentIndex()
 {
     AssertLockHeld(cs_shielded);
 
@@ -8302,16 +8303,17 @@ void CShieldedWallet::RebuildCommitmentIndex()
     // the position index.  The existing tree frontier, notes, and witnesses
     // are preserved — only the commitment index is populated.
     const auto tip_height = m_parent_wallet.chain().getHeight();
-    if (!tip_height.has_value() || *tip_height < 0) return;
+    if (!tip_height.has_value() || *tip_height < 0) return false;
+    const int target_height = (m_last_scanned_height >= 0) ? std::min(m_last_scanned_height, *tip_height) : *tip_height;
 
     shielded::ShieldedMerkleTree index_tree{shielded::ShieldedMerkleTree::IndexStorageMode::MEMORY_ONLY};
-    for (int height = 0; height <= *tip_height; ++height) {
+    for (int height = 0; height <= target_height; ++height) {
         CBlock block;
         if (!FindActiveBlock(m_parent_wallet.chain(), height, interfaces::FoundBlock().data(block)) || block.IsNull()) {
             LogPrintf("CShieldedWallet::RebuildCommitmentIndex aborted: missing block at height %d\n", height);
             // Fall back to full rebuild if a block is unavailable.
             RebuildFromActiveChain();
-            return;
+            return true;
         }
         for (const auto& txref : block.vtx) {
             if (!txref->HasShieldedBundle()) continue;
@@ -8329,7 +8331,7 @@ void CShieldedWallet::RebuildCommitmentIndex()
                   static_cast<unsigned int>(m_tree.Size()),
                   m_tree.Root().ToString());
         RebuildFromActiveChain();
-        return;
+        return true;
     }
 
     m_tree = std::move(index_tree);
@@ -8339,6 +8341,7 @@ void CShieldedWallet::RebuildCommitmentIndex()
     if (!PersistState()) {
         LogPrintf("CShieldedWallet: failed to persist state after commitment index rebuild\n");
     }
+    return false;
 }
 
 void CShieldedWallet::RebuildSmilePublicAccountIndex()

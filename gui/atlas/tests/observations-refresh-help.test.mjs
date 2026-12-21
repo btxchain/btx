@@ -59,6 +59,31 @@ for (const [name, methods] of [
   });
 }
 
+test('economy observations explicitly pass LOCAL scope for feed reads', async () => {
+  const doc = installDom({trackAttachment: true});
+  const callArgs = [];
+  const app = {
+    preferences: {},
+    state: {state: {wallet: '', sources: {}}},
+    bridge: {
+      supported: () => true,
+      async read(method, params) {
+        callArgs.push([method, params]);
+        return {result: {}};
+      },
+    },
+  };
+  const view = observationView(app, 'economy');
+  doc.body.append(view);
+  await flush();
+  assert.deepEqual(callArgs, [
+    ['getmodelfeed', [{scope: 'LOCAL'}]],
+    ['getfundablemodels', []],
+    ['getrecentreleases', [{scope: 'LOCAL'}]],
+    ['searchbounties', []],
+  ]);
+});
+
 test('observationView does not read after the page has already been removed', async () => {
   const doc = installDom({trackAttachment: true});
   const calls = [];

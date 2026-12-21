@@ -315,4 +315,32 @@ run_scheme verify_detached_signature ml-dsa-65
 grep -q '"state": "failed".*unsupported release signature scheme' "$scheme_dir/status.jsonl" \
   || fail "unknown scheme left no failed status record"
 
+# --- Chain flag variants: -chain=<net>, -chain <net>, -shieldedv2dev, =1, and -- prefix.
+check_chain_case() {
+  local expected="$1"
+  shift
+  local case_pid case_flags tok
+  "$live_bin" -datadir="$dd" "$@" >/dev/null 2>&1 &
+  case_pid=$!
+  CLEANUP_PIDS+=("$case_pid")
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$case_pid" >/dev/null 2>&1 && break
+    sleep 0.05
+  done
+  case_flags="$(extract_runtime_flags "$case_pid")"
+  kill "$case_pid" >/dev/null 2>&1 || true
+  wait "$case_pid" >/dev/null 2>&1 || true
+  CLEANUP_PIDS=()
+  require_line "CHAIN_FLAG=$expected" "$case_flags" "chain-case $*"
+  for tok in "$@"; do
+    forbid_line "RESIDUAL=$tok" "$case_flags" "chain-case $*"
+  done
+}
+
+check_chain_case "-chain=testnet4" -chain=testnet4
+check_chain_case "-chain=signet" -chain signet
+check_chain_case "-shieldedv2dev" -shieldedv2dev
+check_chain_case "-regtest" -regtest=1
+check_chain_case "-regtest" --regtest
+
 echo "autoupdate_install_restart_test: PASS"

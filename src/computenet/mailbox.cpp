@@ -303,6 +303,15 @@ ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std
     Require(!state.sequences.contains(sequence), ErrorCode::Replay, "conflicting evidence reused sender, kind and sequence");
     Require(!state.nonces.contains(nonce), ErrorCode::Replay, "conflicting evidence reused sender nonce");
     ValidateHistory(state, e, outgoing);
+    if (!outgoing) {
+        std::size_t from_sender = 0;
+        for (const auto& [ignored, record] : state.records) {
+            (void)ignored;
+            if (!record.outgoing && record.envelope.sender == e.sender) ++from_sender;
+        }
+        Require(from_sender < MAX_RECORDS_PER_PROVIDER, ErrorCode::ResourceExhausted,
+                "mailbox per-provider quota reached");
+    }
     // Do not highwater-reject incoming receipt sequences: authenticated usage,
     // READY and STOP can arrive over independent retrying encrypted channels.
     state.records.emplace(id, State::Record{e, outgoing});

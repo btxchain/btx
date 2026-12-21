@@ -11,7 +11,7 @@ license = {text = "MIT"}
 dependencies = ["aiohttp>=3.13.3,<4", "cryptography>=51.0.1,<52", "safetensors>=0.7.0,<0.8", "numpy>=1.24,<3"]
 
 [project.optional-dependencies]
-training = ["torch>=2.10,<2.11"]
+training = ["torch>=2.13,<2.14"]
 test = ["pytest>=8,<10", "pytest-asyncio>=0.23,<2"]
 
 [project.scripts]

@@ -107,3 +107,20 @@ def test_policy_bound():
     for bad in (-1, 3601, True, 1.5):
         with pytest.raises(SwapError):
             SafetyPolicy(rpc_retry_max_seconds=bad)
+
+
+def test_wrong_type_session_does_not_abort_the_scan():
+    clock = Clock()
+    journal = Journal("bad", "good")
+    c = Coordinator(journal, None, {}, None, None, None, clock=clock, policy=SafetyPolicy())
+    ran = []
+
+    def tick_one(sid):
+        ran.append(sid)
+        if sid == "bad":
+            raise TypeError("stored field of the wrong type")
+    c.tick_one = tick_one
+    c.tick()
+    assert ran == ["bad", "good"]
+    assert journal.saved[-1][0] == "bad"
+    assert journal.saved[-1][1]["code"] == "SESSION"

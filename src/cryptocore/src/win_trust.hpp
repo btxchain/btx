@@ -56,16 +56,28 @@ inline bool outsider_write(PACL dacl) {
     if (!GetAclInformation(dacl, &size, sizeof(size), AclSizeInformation)) return true;
     const WELL_KNOWN_SID_TYPE kinds[] = {WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid};
     std::array<std::array<unsigned char, SECURITY_MAX_SID_SIZE>, 3> storage{};
-    constexpr DWORD write_bits = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | GENERIC_WRITE | GENERIC_ALL | DELETE | WRITE_DAC | WRITE_OWNER;
+    constexpr DWORD write_bits = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | FILE_DELETE_CHILD | GENERIC_WRITE | GENERIC_ALL | DELETE | WRITE_DAC | WRITE_OWNER;
     for (DWORD i = 0; i < size.AceCount; ++i) {
         LPVOID ace = nullptr;
         if (!GetAce(dacl, i, &ace) || !ace) return true;
-        if (static_cast<ACE_HEADER*>(ace)->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
-        auto* allow = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+        const auto type = static_cast<ACE_HEADER*>(ace)->AceType;
+        PSID sid = nullptr;
+        ACCESS_MASK mask = 0;
+        if (type == ACCESS_ALLOWED_ACE_TYPE) {
+            auto* allow = static_cast<ACCESS_ALLOWED_ACE*>(ace);
+            sid = reinterpret_cast<PSID>(&allow->SidStart);
+            mask = allow->Mask;
+        } else if (type == ACCESS_ALLOWED_OBJECT_ACE_TYPE) {
+            auto* allow = static_cast<ACCESS_ALLOWED_OBJECT_ACE*>(ace);
+            sid = reinterpret_cast<PSID>(&allow->SidStart);
+            mask = allow->Mask;
+        } else {
+            continue;
+        }
         for (int k = 0; k < 3; ++k) {
             DWORD len = SECURITY_MAX_SID_SIZE;
             if (!CreateWellKnownSid(kinds[k], nullptr, storage[static_cast<std::size_t>(k)].data(), &len)) return true;
-            if (EqualSid(storage[static_cast<std::size_t>(k)].data(), reinterpret_cast<PSID>(&allow->SidStart)) && (allow->Mask & write_bits)) return true;
+            if (EqualSid(storage[static_cast<std::size_t>(k)].data(), sid) && (mask & write_bits)) return true;
         }
     }
     return false;
@@ -121,6 +133,36 @@ inline void walk(const std::filesystem::path& path, bool root_only, bool leaf_pr
     }
     CloseHandle(current);
 }
+inline bool sid_rid_is(PSID sid, std::uint64_t rid) {
+    if (rid == 0) return admin_sid(sid);
+    if (!sid || last_rid(sid) != rid) return false;
+    const auto user = current_sid();
+    auto* owner_sid = static_cast<SID*>(sid);
+    auto* user_sid = reinterpret_cast<SID*>(const_cast<unsigned char*>(user.data()));
+    if (owner_sid->IdentifierAuthority.Value[5] != user_sid->IdentifierAuthority.Value[5]) return false;
+    const auto owner_count = *GetSidSubAuthorityCount(sid);
+    const auto user_count = *GetSidSubAuthorityCount(reinterpret_cast<PSID>(user_sid));
+    if (owner_count != user_count || owner_count == 0) return false;
+    for (DWORD i = 0; i + 1 < owner_count; ++i) {
+        if (*GetSidSubAuthority(sid, i) != *GetSidSubAuthority(reinterpret_cast<PSID>(user_sid), i)) return false;
+    }
+    return true;
+}
+inline bool process_user_rid_is(DWORD pid, std::uint64_t rid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    need(process != nullptr, ErrorCode::UnsafePath, "policy peer process");
+    struct CloseProcess { HANDLE h; ~CloseProcess() { if (h) CloseHandle(h); } } process_guard{process};
+    HANDLE token = nullptr;
+    need(OpenProcessToken(process, TOKEN_QUERY, &token), ErrorCode::UnsafePath, "policy peer token");
+    struct CloseToken { HANDLE h; ~CloseToken() { if (h) CloseHandle(h); } } token_guard{token};
+    DWORD need_bytes = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &need_bytes);
+    need(need_bytes > 0, ErrorCode::UnsafePath, "policy peer token");
+    std::vector<unsigned char> buf(need_bytes);
+    need(GetTokenInformation(token, TokenUser, buf.data(), need_bytes, &need_bytes), ErrorCode::UnsafePath, "policy peer token");
+    auto* user = reinterpret_cast<TOKEN_USER*>(buf.data());
+    return sid_rid_is(user->User.Sid, rid);
+}
 inline bool owner_rid_is(const std::filesystem::path& path, std::uint64_t rid) {
     HANDLE handle = open_existing(path.wstring());
     struct Close { HANDLE h; ~Close() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); } } guard{handle};
@@ -129,8 +171,7 @@ inline bool owner_rid_is(const std::filesystem::path& path, std::uint64_t rid) {
     need(GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS,
          ErrorCode::UnsafePath, "owner sid unavailable");
     struct Free { PSECURITY_DESCRIPTOR p; ~Free() { if (p) LocalFree(p); } } hold{sd};
-    if (rid == 0) return admin_sid(owner);
-    return last_rid(owner) == rid;
+    return sid_rid_is(owner, rid);
 }
 inline Bytes read_file(const std::filesystem::path& path, std::size_t limit, bool root_only) {
     walk(path, root_only, false);

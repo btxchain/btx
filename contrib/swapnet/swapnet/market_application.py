@@ -219,7 +219,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
     def _save_directory_delta(self,name,book,before):
         """Persist the admitted envelope and any watermark left by an eviction.
         Restoring a row later does not dial, relay, or extend its lifetime."""
-        with self.store.transaction() as db:
+        with self.store.transaction(durable=False) as db:
             # Admission also pays down old rows when ticks are delayed. Each
             # call removes a bounded batch and inserts at most one new key.
             self._prune_directory_rows(db,name,self.now())

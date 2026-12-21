@@ -268,13 +268,13 @@ class MempoolAcceptanceTest(BitcoinTestFramework):
 
         self.log.info('A really large transaction')
         # On BTX a transaction is oversized above MAX_BLOCK_WEIGHT, 24,000,000
-        # bytes with no witness discount. Its hex does not fit an RPC request
-        # (MAX_SIZE, 32 MiB) and the transaction does not fit a P2P message
-        # (16 MB), so no interface can submit one; transaction_tests covers
-        # bad-txns-oversize at the boundary. Send the largest duplicate-input
-        # transaction an RPC request still carries.
-        rpc_request_limit = 0x02000000  # MAX_SIZE in src/serialize.h
-        max_tx_size = rpc_request_limit // 2 - 1_000_000  # hex doubles the size; leave room for the request
+        # bytes with no witness discount. The HTTP JSON-RPC body limit is 64 MiB,
+        # so hex of a max-weight transaction still fits an RPC request.
+        # transaction_tests covers bad-txns-oversize at the boundary. Send a
+        # large duplicate-input transaction that stays under MAX_BLOCK_WEIGHT
+        # and whose hex still fits the 64 MiB HTTP body.
+        rpc_request_limit = 64 * 1024 * 1024  # DEFAULT_HTTP_MAX_BODY_SIZE
+        max_tx_size = min(MAX_BLOCK_WEIGHT - 1_000_000, rpc_request_limit // 2 - 1_000_000)  # hex doubles the size; leave room for the JSON-RPC envelope
         tx = tx_from_hex(raw_tx_reference)
         tx.vin = [tx.vin[0]] * (max_tx_size // (len(tx.vin[0].serialize()) + 1))  # +1: each copy gets an empty witness
         raw_tx_large = tx.serialize().hex()

@@ -6,6 +6,7 @@
 #include <btx/cryptocore/tls.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <csignal>
 #include <vector>
@@ -16,6 +17,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #endif
@@ -45,7 +47,8 @@ struct Gateway {
     std::string certificate_pem, roots_pem;
     std::unique_ptr<EnrollmentCheckpoint> checkpoint;
     explicit Gateway(const std::string& path){
-        manifest=parse(readtext(path));auto pc=config_from(manifest);if(pc.mode==Mode::Approved)(void)readfile(path,1024*1024,false,true);
+        auto raw=readfile(path,1024*1024,false,false);manifest=parse({raw.begin(),raw.end()});auto pc=config_from(manifest);
+        if(pc.mode==Mode::Approved){raw=readfile(path,1024*1024,false,true);manifest=parse({raw.begin(),raw.end()});pc=config_from(manifest);}
         provider=std::make_shared<Provider>(pc);config=manifest["gateway"];require(config.isObject(),"gateway config missing");
         expected=enrollment(config["expected_peer"]);auto id=str(config,"profile");Profile profile;
         if(id=="BTX-PQ1-FIPS-V1")profile=Profile::Pq1Approved;else if(id=="BTX-PQ1-HIGH-V1")profile=Profile::HighApproved;else if(id=="PUBLIC_TEST"&&provider->mode()==Mode::PublicTest)profile=Profile::Pq1;else bad("gateway profile rejected");
@@ -117,16 +120,20 @@ Bytes local_call(const UniValue& c,ByteView original,const ChannelEvidence& chan
     Bytes header;for(int i=3;i>=0;--i)header.push_back(request.size()>>(i*8));writeall(fd.n,header);writeall(fd.n,request);auto h=readexact(fd.n,4);std::size_t n=0;for(auto b:h)n=(n<<8)|b;require(n>0&&n<=TlsChannel::MAX_FRAME,"policy reply limit");return readexact(fd.n,n);
 #endif
 }
-void serve_connection(std::shared_ptr<Gateway> gateway,int socket){
+void serve_connection(std::shared_ptr<Gateway> gateway,int socket,std::atomic<int>* handshakes){
 #if defined(_WIN32)
     struct Closer{SOCKET n;~Closer(){if(n!=INVALID_SOCKET)closesocket(n);}} fd{static_cast<SOCKET>(socket)};const int native=socket;
 #else
     Fd fd(socket);const int native=fd.n;
 #endif
+    bool handshake_slot=handshakes!=nullptr;
     try{
-        gateway->reload();TlsChannel channel(gateway->context,gateway->trust,gateway->expected_peer(),str(gateway->config,"network"),native,true,std::chrono::seconds(30));channel.handshake();
+        TlsChannel channel(gateway->context,gateway->trust,gateway->expected_peer(),str(gateway->config,"network"),native,true,std::chrono::seconds(30));channel.handshake();
+        if(handshake_slot){--(*handshakes);handshake_slot=false;}
+        gateway->reload();
         for(int i=0;i<32&&!stopped;++i){gateway->reload();channel.check_authorized();auto request=channel.receive();gateway->reload();channel.check_authorized();auto reply=local_call(gateway->config,request,channel.evidence());gateway->reload();channel.check_authorized();channel.send(reply);}
     }catch(const std::exception&){/* Close without revealing provider/policy details to unauthenticated peers. */}
+    if(handshake_slot)--(*handshakes);
 }
 #if defined(_WIN32)
 std::string local_listener_path(const UniValue& config){
@@ -147,7 +154,12 @@ int main(int argc,char**argv){try{
 #if !defined(_WIN32)
     std::signal(SIGPIPE,SIG_IGN);
 #endif
-    std::signal(SIGTERM,stop);std::signal(SIGINT,stop);auto gateway=std::make_shared<Gateway>(argv[3]);
+#if !defined(_WIN32)
+    struct sigaction sa{};sa.sa_handler=stop;sigemptyset(&sa.sa_mask);sa.sa_flags=0;sigaction(SIGTERM,&sa,nullptr);sigaction(SIGINT,&sa,nullptr);
+#else
+    std::signal(SIGTERM,stop);std::signal(SIGINT,stop);
+#endif
+    auto gateway=std::make_shared<Gateway>(argv[3]);
 #if defined(_WIN32)
     ensure_winsock();
 #if !defined(AF_UNIX)
@@ -166,10 +178,16 @@ int main(int argc,char**argv){try{
     }
     require(bind(fd.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0&&listen(fd.n,16)==0,"listen failed");
     std::vector<std::future<void>> workers;
+    std::atomic<int> handshakes{0};
     while(!stopped){
         for(auto it=workers.begin();it!=workers.end();)if(it->wait_for(std::chrono::milliseconds(0))==std::future_status::ready){it->get();it=workers.erase(it);}else ++it;
-        WSAPOLLFD pol{fd.n,POLLIN,0};if(WSAPoll(&pol,1,200)<=0)continue;SOCKET client=accept(fd.n,nullptr,nullptr);if(client==INVALID_SOCKET)continue;if(workers.size()>=8){closesocket(client);continue;}
-        SetHandleInformation(reinterpret_cast<HANDLE>(client),HANDLE_FLAG_INHERIT,0);workers.push_back(std::async(std::launch::async,serve_connection,gateway,narrow_socket(client)));
+        WSAPOLLFD pol{fd.n,POLLIN,0};if(WSAPoll(&pol,1,200)<=0)continue;SOCKET client=accept(fd.n,nullptr,nullptr);if(client==INVALID_SOCKET)continue;
+        struct ClientCloser{SOCKET n;~ClientCloser(){if(n!=INVALID_SOCKET)closesocket(n);}SOCKET release(){SOCKET out=n;n=INVALID_SOCKET;return out;}} accepted{client};
+        if(handshakes.load()>=8||workers.size()>=16)continue;
+        SetHandleInformation(reinterpret_cast<HANDLE>(client),HANDLE_FLAG_INHERIT,0);
+        const int native=narrow_socket(accepted.release());
+        ++handshakes;
+        workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
     }
     for(auto& worker:workers)worker.get();return 0;
 #endif
@@ -187,9 +205,16 @@ int main(int argc,char**argv){try{
     }
     int reuse=1;setsockopt(fd.n,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse));require(bind(fd.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0&&listen(fd.n,16)==0,"listen failed");
     std::vector<std::future<void>> workers;
+    std::atomic<int> handshakes{0};
     while(!stopped){
         for(auto it=workers.begin();it!=workers.end();)if(it->wait_for(std::chrono::milliseconds(0))==std::future_status::ready){it->get();it=workers.erase(it);}else ++it;
-        pollfd pol{fd.n,POLLIN,0};if(poll(&pol,1,200)<=0)continue;int client=accept(fd.n,nullptr,nullptr);if(client<0)continue;if(workers.size()>=8){close(client);continue;}fcntl(client,F_SETFD,FD_CLOEXEC);workers.push_back(std::async(std::launch::async,serve_connection,gateway,client));
+        pollfd pol{fd.n,POLLIN,0};if(poll(&pol,1,200)<=0)continue;int client=accept(fd.n,nullptr,nullptr);if(client<0)continue;
+        Fd accepted(client);
+        if(handshakes.load()>=8||workers.size()>=16)continue;
+        fcntl(accepted.n,F_SETFD,FD_CLOEXEC);
+        const int native=accepted.n;accepted.n=-1;
+        ++handshakes;
+        workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
     }
     for(auto& worker:workers)worker.get();return 0;
 #endif

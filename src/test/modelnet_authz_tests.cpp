@@ -408,6 +408,41 @@ BOOST_AUTO_TEST_CASE(hosted_grant_is_not_spent_by_a_failed_request)
     BOOST_CHECK_EQUAL(nresp.status, 403);
 }
 
+// A 429 for a full upload slot must not record a grant use. The refund cap
+// would otherwise spend the grant after four refused retries.
+BOOST_AUTO_TEST_CASE(upload_slot_refusal_does_not_spend_free_grant)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "authz-grant-slot", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    std::string err;
+    auto held = modelnet::ModelUploadLease::Acquire("slot-holder", "slot-holder", 1000, err);
+    BOOST_REQUIRE(held);
+
+    auto refuse_then_fetch = [&](bool whole_file) {
+        auto request = AuthorizedUploadRequest(cat, imported, whole_file, whole_file ? "file-slot" : "piece-slot");
+        modelnet::NativeResponse response;
+        for (int i = 0; i < 6; ++i) {
+            response = {};
+            BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+            BOOST_CHECK_EQUAL(response.status, 429);
+            BOOST_CHECK(response.body.find("UPLOAD_SCHEDULER") != std::string::npos);
+        }
+        held.reset();
+        response = {};
+        BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+        BOOST_CHECK_EQUAL(response.status, 200);
+        response = {};
+        BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+        BOOST_CHECK_EQUAL(response.status, 403);
+        held = modelnet::ModelUploadLease::Acquire("slot-holder", "slot-holder", 1000, err);
+        BOOST_REQUIRE(held);
+    };
+    refuse_then_fetch(false);
+    refuse_then_fetch(true);
+    held.reset();
+}
+
 BOOST_AUTO_TEST_CASE(hosted_grant_is_bound_to_its_model_and_piece_range)
 {
     // A valid grant covers the model and the pieces it was issued for, and

@@ -356,6 +356,7 @@ BASE_SCRIPTS = [
     'wallet_reorgsrestore.py',
     'wallet_chain_reprocess.py',
     'interface_http.py',
+    'rpc_submitblock_http_body.py',
     'interface_rpc.py',
     'interface_usdt_coinselection.py',
     'interface_usdt_mempool.py',

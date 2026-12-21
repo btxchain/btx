@@ -127,8 +127,14 @@ void EnrollmentCheckpoint::accept(const std::string& organization,std::uint64_t 
     const std::optional<ByteView> prev_view=previous?std::optional<ByteView>(*previous):std::nullopt;
     if(!checkpoint_validate_transition(authority,prev_view,organization,epoch,hash,text))return;
     static std::atomic<unsigned long> counter{0};
-    auto temp=path.parent_path()/(".checkpoint."+std::to_string(GetCurrentProcessId())+"."+std::to_string(counter++));
-    HANDLE out=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    std::filesystem::path temp;
+    HANDLE out=INVALID_HANDLE_VALUE;
+    for (int attempt=0; attempt<64; ++attempt) {
+        temp=path.parent_path()/(".checkpoint."+std::to_string(GetCurrentProcessId())+"."+std::to_string(counter++));
+        out=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if (out!=INVALID_HANDLE_VALUE) break;
+        if (GetLastError()!=ERROR_FILE_EXISTS) break;
+    }
     wintrust::need(out!=INVALID_HANDLE_VALUE,ErrorCode::CryptoFailure,"checkpoint temporary file unavailable");
     DWORD wrote=0;BOOL ok=WriteFile(out,text.data(),static_cast<DWORD>(text.size()),&wrote,nullptr);ok=ok&&wrote==text.size()&&FlushFileBuffers(out);CloseHandle(out);
     if(!ok||!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
@@ -193,8 +199,15 @@ Bytes read_fd(int fd, std::uint64_t uid, std::size_t limit, bool private_file) {
 }
 void save(int dir, const std::string& name, const std::string& content) {
     static std::atomic<unsigned long> counter{0};
-    const auto temp = ".checkpoint."+std::to_string(getpid())+"."+std::to_string(counter++);
-    File fd(openat(dir,temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+    std::string temp;
+    int raw_fd = -1;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        temp = ".checkpoint." + std::to_string(getpid()) + "." + std::to_string(counter++);
+        raw_fd = openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (raw_fd >= 0) break;
+        if (errno != EEXIST) break;
+    }
+    File fd(raw_fd);
     need(fd.fd>=0,"checkpoint temporary file unavailable");
     try {
         std::size_t pos=0;

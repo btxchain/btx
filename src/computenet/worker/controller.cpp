@@ -140,7 +140,16 @@ Fd NewMemfd(const char* name,bool executable) {
 #else
     (void)executable;
 #endif
-    Fd fd(static_cast<int>(syscall(SYS_memfd_create,name,flags)));
+    int raw=static_cast<int>(syscall(SYS_memfd_create,name,flags));
+#ifdef MFD_EXEC
+    // Kernels before 6.3 reject unknown memfd flags with EINVAL. Retry without
+    // MFD_EXEC so a binary built against newer headers can still seal.
+    if(raw<0&&errno==EINVAL&&executable){
+        flags&=~static_cast<unsigned>(MFD_EXEC);
+        raw=static_cast<int>(syscall(SYS_memfd_create,name,flags));
+    }
+#endif
+    Fd fd(raw);
     if(fd.get()<0)Refuse("SANDBOX_UNAVAILABLE","sealed memory descriptors unavailable");
     return fd;
 }

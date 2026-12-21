@@ -297,8 +297,10 @@ class ModelnetWalletRestrictionTest(BitcoinTestFramework):
         The params only have to pass btxd's own argument check; the stub
         helper answers every one of them with {}."""
         pkg = {"path": p}
+        # decoderesource is not here: btxd answers it itself from the
+        # string (src/rpc/modelnet.cpp), so it never reaches the helper
+        # or a server path.
         return [
-            ("decoderesource", [p]),
             ("decoderesourceuri", [p]),
             ("openbtxuri", [p]),
             ("openmodelshare", [p]),

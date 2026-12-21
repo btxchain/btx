@@ -36,7 +36,9 @@ if(NOT TARGET univalue AND EXISTS "${BTX_SOURCE_ROOT}/src/univalue/lib/univalue.
     ${BTX_SOURCE_ROOT}/src/univalue/lib/univalue_write.cpp)
   target_include_directories(univalue PUBLIC ${BTX_SOURCE_ROOT}/src/univalue/include)
 endif()
-if(BTX_CRYPTOCORE_PLATFORM_SERVICES AND TARGET univalue)
+# Helper tools each define main(), which collides with libFuzzer's main()
+# when BUILD_FOR_FUZZING links every executable with -fsanitize=fuzzer.
+if(BTX_CRYPTOCORE_PLATFORM_SERVICES AND TARGET univalue AND NOT BUILD_FOR_FUZZING)
   add_executable(btx-cryptocore-tool src/tool.cpp)
   target_link_libraries(btx-cryptocore-tool PRIVATE btx_cryptocore univalue)
   add_executable(btx-cryptocore-gateway src/gateway.cpp)

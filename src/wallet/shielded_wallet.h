@@ -757,7 +757,7 @@ private:
     void LoadPersistedState() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
     void CatchUpToChainTip() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
     /** Rebuild only the commitment position index by replaying output commitments from the chain. */
-    void RebuildCommitmentIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
+    bool RebuildCommitmentIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
     /** Rebuild the public SMILE-account index by replaying output metadata from the chain. */
     void RebuildSmilePublicAccountIndex() EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
     /** Rebuild in-memory shielded cache by scanning active chain from genesis. */

@@ -160,8 +160,6 @@ ApplyResult PrivateTransport::Receive(std::span<const std::uint8_t> frame, std::
                                       const DurableAccept& durable_accept)
 {
     RequireSupported();
-    if (m_boundary_guard) m_boundary_guard();
-    std::lock_guard lock(m_mutex);
     Require(static_cast<bool>(durable_accept), ErrorCode::PersistenceFailure,
             "durable record acceptance is required before private acknowledgment");
     Require(frame.size() > PREFIX_BYTES && frame.size() <= MAX_PRIVATE_FRAME_BYTES,
@@ -172,11 +170,18 @@ ApplyResult PrivateTransport::Receive(std::span<const std::uint8_t> frame, std::
     std::copy_n(frame.begin() + 8, 32, sender.begin());
     std::copy_n(frame.begin() + 40, 32, recipient.begin());
     Require(recipient == m_identity, ErrorCode::WrongRecipient, "private frame recipient differs from local identity");
-    const auto& peer = EligiblePeer(sender, now_ms);
     std::uint32_t length{0};
     for (std::size_t index = 72; index < PREFIX_BYTES; ++index) length = (length << 8) | frame[index];
     Require(length == frame.size() - PREFIX_BYTES, ErrorCode::InvalidArgument,
             "private frame length mismatch or trailing bytes");
+    {
+        std::lock_guard lock(m_mutex);
+        (void)EligiblePeer(sender, now_ms);
+    }
+    // Vault reload and key decrypt run only after the cheap frame checks.
+    if (m_boundary_guard) m_boundary_guard();
+    std::lock_guard lock(m_mutex);
+    const auto& peer = EligiblePeer(sender, now_ms);
 #if defined(COMPUTENET_HAVE_PRIVATE_MESSAGE) && COMPUTENET_HAVE_PRIVATE_MESSAGE
     cc::MessageBinding authenticated;
     auto opened = cc::open_message(*m_crypto->Provider(), *m_kem, peer.signer,

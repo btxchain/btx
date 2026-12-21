@@ -43,7 +43,9 @@ Fields LeaseFields(const Lease& lease) {
     return {{"lease_id", Hex(lease.id)}, {"attempt_id", Hex(lease.attempt_id)}, {"job_id", Hex(lease.job_id)}};
 }
 void RequireAdmittedCounterparty(const Id& sender, const Id& provider, Kind kind) {
-    if (sender == provider || (kind != Kind::Reservation && kind != Kind::QuoteRequest && kind != Kind::Offer)) return;
+    if (sender == provider || (kind != Kind::Reservation && kind != Kind::QuoteRequest &&
+                               kind != Kind::Offer && kind != Kind::Capability &&
+                               kind != Kind::CommercialTerms && kind != Kind::ReputationStatement)) return;
     Require(btx::commercial::Book::Instance().Admits(btx::p2p::Service::ComputeNet, sender),
             ErrorCode::SpendNotAuthorized, "counterparty is outside the ComputeNet allowlist");
 }

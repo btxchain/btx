@@ -4000,4 +4000,59 @@ BOOST_AUTO_TEST_CASE(network_bounty_search_takes_verified_peer_records_only)
     BOOST_CHECK_EQUAL(PeerBountySearchCards(reply, 2'000'000).size(), 0U);
 }
 
+// publishbounty marks the signed BOUNTY record local_catalog. ext/search hid
+// every local_catalog row a peer may not list as a model, so a NETWORK
+// searchbounties reply arrived with no record for PeerBountySearchCards to
+// take, while searchmodels would have kept that verified record.
+BOOST_AUTO_TEST_CASE(peer_ext_search_lists_a_published_bounty_record)
+{
+    using namespace modelnet;
+    GlobalSafety().ResetForTests();
+    const fs::path dir = m_path_root / "peer-ext-search-published-bounty";
+    ModelCatalog cat{dir, 1 << 20};
+    UniValue result;
+    std::string code, err;
+    UniValue draft_params(UniValue::VARR);
+    draft_params.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("createbountydraft", draft_params), result, code, err), err);
+    UniValue pub(UniValue::VOBJ);
+    pub.pushKV("draft_id", result["draft_id"].get_str());
+    UniValue pub_params(UniValue::VARR);
+    pub_params.push_back(pub);
+    result = UniValue(UniValue::VOBJ);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("publishbounty", pub_params), result, code, err), err);
+    const std::string bounty_id = result["bounty_id"].get_str();
+    BOOST_REQUIRE(!bounty_id.empty());
+
+    NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/search";
+    nreq.body = "{\"filters\":{\"object_kind\":\"BOUNTY\"}}";
+    NativeResponse nresp;
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    UniValue reply;
+    BOOST_REQUIRE(reply.read(nresp.body) && reply.isObject());
+    BOOST_REQUIRE(reply.exists("records") && reply["records"].isArray());
+    bool saw = false;
+    for (const auto& recj : reply["records"].getValues()) {
+        if (recj.isObject() && recj.exists("bounty_id") && recj["bounty_id"].isStr() &&
+            recj["bounty_id"].get_str() == bounty_id) {
+            saw = true;
+        }
+    }
+    BOOST_CHECK(saw);
+
+    const UniValue cards = PeerBountySearchCards(reply, 1);
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), bounty_id);
+    BOOST_CHECK_EQUAL(cards[0]["object_kind"].get_str(), "BOUNTY");
+
+    BOOST_REQUIRE(GlobalSafety().LocalReport(
+        bounty_id, SAFETY_TARGET_MODEL, SAFETY_MALWARE, "operator", 1700000000, err));
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK(nresp.body.find(bounty_id) == std::string::npos);
+    GlobalSafety().ResetForTests();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

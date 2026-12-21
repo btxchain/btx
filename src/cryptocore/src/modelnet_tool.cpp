@@ -124,10 +124,10 @@ int main(int argc,char** argv)
     try {
         const auto args=arguments(argc,argv);
         require(args.count("manifest"),"manifest required");
-        const auto raw=readfile(args.at("manifest"),1024*1024);
-        const auto manifest=parse({raw.begin(),raw.end()});
+        auto raw=readfile(args.at("manifest"),1024*1024);
+        auto manifest=parse({raw.begin(),raw.end()});
         auto cfg=config(manifest); cfg.max_operation_bytes=modelnet::RELEASE_WRAP_MAX_BYTES+1024;
-        if(cfg.mode==Mode::Approved)(void)readfile(args.at("manifest"),1024*1024,false,true);
+        if(cfg.mode==Mode::Approved){raw=readfile(args.at("manifest"),1024*1024,false,true);manifest=parse({raw.begin(),raw.end()});cfg=config(manifest);cfg.max_operation_bytes=modelnet::RELEASE_WRAP_MAX_BYTES+1024;}
         Provider provider(cfg);
         const auto operation=std::string(argv[1]);
         RequireQualifiedService(provider,manifest,operation=="csr"?"modelnet_identity":operation=="secret"?"modelnet_storage":"modelnet_storage_migration");

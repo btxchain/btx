@@ -313,12 +313,14 @@ bool SolveQualification(const UniValue& challenge, uint64_t time_budget_ms, bool
         err = "production profile execution requires -enablecomputeproductionwork=1";
         return false;
     }
-    const uint32_t n = static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>());
-    if (n < kQualEpisodeMin || n > kQualEpisodeMax) {
+    const int64_t episode_count_value = challenge["episode_count"].getInt<int64_t>();
+    if (episode_count_value < static_cast<int64_t>(kQualEpisodeMin) ||
+        episode_count_value > static_cast<int64_t>(kQualEpisodeMax)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = "episode_count";
         return false;
     }
+    const uint32_t n = static_cast<uint32_t>(episode_count_value);
     std::array<unsigned char, 48> cid{};
     if (!Hex48(challenge["challenge_id"].get_str(), cid)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
@@ -475,7 +477,12 @@ bool QualificationRegistry::Load(std::string& err)
             e.subject = row["subject"].get_str();
             e.issued_at_ms = row["issued_at_ms"].getInt<int64_t>();
             e.expires_at_ms = row["expires_at_ms"].getInt<int64_t>();
-            e.episode_count = static_cast<uint32_t>(row["episode_count"].getInt<int64_t>());
+            const int64_t stored_episodes = row["episode_count"].getInt<int64_t>();
+            if (stored_episodes < static_cast<int64_t>(kQualEpisodeMin) ||
+                stored_episodes > static_cast<int64_t>(kQualEpisodeMax)) {
+                return false;
+            }
+            e.episode_count = static_cast<uint32_t>(stored_episodes);
             e.max_elapsed_ms = row.exists("max_elapsed_ms") ? row["max_elapsed_ms"].getInt<uint64_t>() : 0;
             e.redeemed = row["redeemed"].get_bool();
             e.redeemed_at_ms = row.exists("redeemed_at_ms") ? row["redeemed_at_ms"].getInt<int64_t>() : 0;
@@ -615,7 +622,14 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
     e.subject = challenge["subject_digest"].get_str();
     e.issued_at_ms = challenge["issued_at_ms"].getInt<int64_t>();
     e.expires_at_ms = challenge["expires_at_ms"].getInt<int64_t>();
-    e.episode_count = static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>());
+    const int64_t registered_episodes = challenge["episode_count"].getInt<int64_t>();
+    if (registered_episodes < static_cast<int64_t>(kQualEpisodeMin) ||
+        registered_episodes > static_cast<int64_t>(kQualEpisodeMax)) {
+        err_code = "COMPUTE_CHALLENGE_INVALID";
+        err = "episode_count";
+        return false;
+    }
+    e.episode_count = static_cast<uint32_t>(registered_episodes);
     e.max_elapsed_ms = challenge.exists("max_elapsed_ms") ? challenge["max_elapsed_ms"].getInt<uint64_t>() : 0;
     e.canonical = challenge.write();
     m_entries.push_back(std::move(e));
@@ -678,7 +692,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
         challenge["subject_digest"].get_str() != entry->subject ||
         challenge["issued_at_ms"].getInt<int64_t>() != entry->issued_at_ms ||
         challenge["expires_at_ms"].getInt<int64_t>() != entry->expires_at_ms ||
-        static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>()) != entry->episode_count) {
+        challenge["episode_count"].getInt<int64_t>() != static_cast<int64_t>(entry->episode_count)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = "challenge bytes";
         return false;
@@ -716,7 +730,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
         err = "episode count";
         return false;
     }
-    std::set<int64_t> seen;
+    std::set<uint32_t> seen;
     std::array<unsigned char, 48> cid{};
     if (!Hex48(id, cid)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
@@ -730,8 +744,21 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
             err = "episode";
             return false;
         }
+        if (!ep["index"].isNum()) {
+            err_code = "COMPUTE_CHALLENGE_INVALID";
+            err = "episode index";
+            return false;
+        }
         const int64_t index = ep["index"].getInt<int64_t>();
-        if (index < 0 || static_cast<uint32_t>(index) >= entry->episode_count || !seen.insert(index).second) {
+        // Compare the full integer before narrowing. A 64-bit index whose low
+        // 32 bits collide with a real episode must not reuse that episode.
+        if (index < 0 || index >= static_cast<int64_t>(entry->episode_count)) {
+            err_code = "COMPUTE_CHALLENGE_INVALID";
+            err = "episode index";
+            return false;
+        }
+        const uint32_t episode_index = static_cast<uint32_t>(index);
+        if (!seen.insert(episode_index).second) {
             err_code = "COMPUTE_CHALLENGE_INVALID";
             err = "episode index";
             return false;
@@ -743,7 +770,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
             return false;
         }
         const uint256 actual = matmul::v4::rc::RecomputeResidentCurriculumReference(
-            EpisodeHeader(cid, static_cast<uint32_t>(index)), profile->params, 0);
+            EpisodeHeader(cid, episode_index), profile->params, 0);
         if (*claimed != actual || actual.IsNull()) {
             err_code = "COMPUTE_DIGEST_MISMATCH";
             err = "digest";

@@ -76,7 +76,7 @@ class BCP1LockUnspentsTest(BitcoinTestFramework):
         assert_equal(locked(), [])
 
         self.log.info("lock_unspents must be a bool")
-        assert_raises_rpc_error(-3, "expected type bool", venue.createexchangebatch, out, {"change_address": change, "lock_unspents": 1})
+        assert_raises_rpc_error(-3, "lock_unspents must be a boolean", venue.createexchangebatch, out, {"change_address": change, "lock_unspents": 1})
         assert_equal(locked(), [])
 
         self.log.info("estimateconsolidationfee locks nothing; createconsolidationtx with lock_unspents locks its inputs")

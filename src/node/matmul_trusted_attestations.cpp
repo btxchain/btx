@@ -1691,6 +1691,12 @@ std::optional<CPubKey> LocalSigner()
     return store ? store->LocalSignerPubKey() : std::nullopt;
 }
 
+std::optional<std::vector<unsigned char>> LocalPqSigner()
+{
+    auto store{Store()};
+    return store ? store->LocalPqPubKey() : std::nullopt;
+}
+
 std::optional<uint256> ReplayAuthorityContext()
 {
     auto store{Store()};

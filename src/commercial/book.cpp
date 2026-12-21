@@ -24,6 +24,7 @@ namespace {
 
 constexpr std::size_t kMaxAllowlist = 256;
 constexpr std::size_t kMaxBookBytes = 8 * 1024 * 1024;
+constexpr std::uint64_t kMaxAtoms = 21000000ULL * 100000000ULL;
 
 void Bump(std::uint32_t& counter)
 {
@@ -64,6 +65,7 @@ struct Book::State {
     std::map<std::string, Id> bindings;
     Price price;
     std::filesystem::path storage;
+    bool storage_unavailable{false};
     std::map<Subject, Reputation> reputation;
     std::map<Subject, Statement> statements;
     std::map<Subject, bool> noted_leases;
@@ -262,6 +264,10 @@ const char* PriceShapeProblem(const Price& price)
 {
     if (!ValidUnit(price.unit_code)) return "unit_code must match [A-Z0-9]{2,8}";
     if (!ValidName(price.operator_name)) return "operator name must match [A-Za-z0-9_.:-]{1,128}";
+    if (Zero(price.unit_account)) return "unit_account_id must be nonzero";
+    if (price.price_per_hour > kMaxAtoms || price.native_price_atoms_per_hour > kMaxAtoms) {
+        return "price exceeds maximum BTX supply bound";
+    }
     if (price.unit_code == "BTX") {
         if (price.price_per_hour != price.native_price_atoms_per_hour) {
             return "BTX price_per_hour must equal native_price_atoms_per_hour";
@@ -479,23 +485,33 @@ Book::State& Book::Mutable()
 
 void Book::SetStorage(const std::filesystem::path& file)
 {
-    RefuseUnsafeBookPath(file);
-    EnsureBookParent(file);
-    std::lock_guard<std::mutex> lock(mutex_);
-    RefuseUnsafeBookPath(file);
-    auto& state = Mutable();
-    if (IsSymlink(file)) throw std::runtime_error("commercial book path is a symlink");
-    std::error_code ec;
-    const auto status = std::filesystem::symlink_status(file, ec);
-    if (status.type() == std::filesystem::file_type::none) throw std::runtime_error("commercial book path is unsafe");
-    if (status.type() == std::filesystem::file_type::not_found) {
-        SaveBook(file, state.allowlists, state.bindings, state.price);
-    } else if (status.type() != std::filesystem::file_type::regular) {
-        throw std::runtime_error("commercial book path is not a file");
-    } else {
-        LoadBook(ReadBook(file), state.allowlists, state.bindings, state.price);
+    try {
+        RefuseUnsafeBookPath(file);
+        EnsureBookParent(file);
+        std::lock_guard<std::mutex> lock(mutex_);
+        RefuseUnsafeBookPath(file);
+        auto& state = Mutable();
+        if (IsSymlink(file)) throw std::runtime_error("commercial book path is a symlink");
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(file, ec);
+        if (status.type() == std::filesystem::file_type::none) throw std::runtime_error("commercial book path is unsafe");
+        if (status.type() == std::filesystem::file_type::not_found) {
+            SaveBook(file, state.allowlists, state.bindings, state.price);
+        } else if (status.type() != std::filesystem::file_type::regular) {
+            throw std::runtime_error("commercial book path is not a file");
+        } else {
+            LoadBook(ReadBook(file), state.allowlists, state.bindings, state.price);
+        }
+        state.storage = file;
+        state.storage_unavailable = false;
+    } catch (...) {
+        // Startup may log the load error and continue. An empty allowlist would
+        // otherwise admit every authenticated identity, so refuse admission
+        // until a later SetStorage succeeds. Allowlists stay local policy.
+        std::lock_guard<std::mutex> lock(mutex_);
+        Mutable().storage_unavailable = true;
+        throw;
     }
-    state.storage = file;
 }
 
 void Book::SetAllowlist(btx::p2p::Service service, std::vector<Id> identities)
@@ -541,6 +557,7 @@ bool Book::Admits(btx::p2p::Service service, const Id& identity) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_ == nullptr) return true;
+    if (state_->storage_unavailable) return false;
     const auto found = state_->allowlists.find(service);
     if (found == state_->allowlists.end() || found->second.empty()) return true;
     for (const Id& id : found->second) {
@@ -578,6 +595,7 @@ bool Book::AdmitsName(btx::p2p::Service service, const std::string& name) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_ == nullptr) return true;
+    if (state_->storage_unavailable) return false;
     const auto found = state_->allowlists.find(service);
     if (found == state_->allowlists.end() || found->second.empty()) return true;
     const auto bound = state_->bindings.find(name);
@@ -591,10 +609,6 @@ bool Book::AdmitsName(btx::p2p::Service service, const std::string& name) const
 void Book::SetPrice(const Price& price)
 {
     if (const char* problem = PriceShapeProblem(price)) throw std::invalid_argument(problem);
-    // Publish commits the offer before the commercial-terms record. Reject a
-    // zero account here so that offer is never stored. A native BTX unit with
-    // a nonzero account id still passes PriceShapeProblem without a SwapNet operator.
-    if (Zero(price.unit_account)) throw std::invalid_argument("unit_account_id must be nonzero");
     std::lock_guard<std::mutex> lock(mutex_);
     auto& state = Mutable();
     if (price.unit_code != "BTX" && !Listed(state.allowlists, btx::p2p::Service::SwapNet, price.swapnet_operator)) {

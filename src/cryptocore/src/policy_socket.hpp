@@ -17,8 +17,8 @@
 // gateway key paths: the terminal directory belongs to the *configured policy
 // UID*. No arbitrary third-party ancestor, writable directory or symlink is
 // accepted. Inode and connected peer credentials are checked independently.
-// Windows has no equivalent peer-credential check. A connected AF_UNIX socket
-// is closed and rejected; it is not an approved policy socket.
+// Windows AF_UNIX has no SO_PEERCRED. After connect, the listening process
+// id is read and its token user SID must match the configured policy owner.
 inline int ConnectPolicySocket(const std::string& path, std::uint64_t policy_uid,
                                std::uint64_t policy_gid, unsigned int timeout_seconds=30)
 {
@@ -47,6 +47,13 @@ inline int ConnectPolicySocket(const std::string& path, std::uint64_t policy_uid
     const bool linked=opted&&connect(connected,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0;
     require(linked,"policy unavailable");
     require(wintrust::owner_rid_is(socket_path,policy_uid),"policy socket changed while connecting");
+#ifndef SIO_AF_UNIX_GETPEERPID
+#define SIO_AF_UNIX_GETPEERPID _WSAIOR(IOC_VENDOR, 256)
+#endif
+    DWORD peer_pid=0; DWORD peer_bytes=0;
+    require(WSAIoctl(connected,SIO_AF_UNIX_GETPEERPID,nullptr,0,&peer_pid,sizeof(peer_pid),&peer_bytes,nullptr,nullptr)==0&&
+            peer_bytes==sizeof(peer_pid)&&peer_pid!=0,"policy peer pid");
+    require(wintrust::process_user_rid_is(peer_pid,policy_uid),"policy peer credential mismatch");
     require(connected<=static_cast<SOCKET>(INT_MAX),"socket handle");
     return guard.release();
 #endif

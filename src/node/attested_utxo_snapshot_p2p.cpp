@@ -9,6 +9,25 @@
 #include <algorithm>
 
 namespace node {
+namespace {
+
+// A wall-clock step backward makes (now - last) negative. Adding that
+// negative elapsed would shrink the bucket, then rewriting last to the
+// earlier now would grant a full refill when the clock recovered. Treat
+// non-positive elapsed as zero and keep the later refill timestamp.
+std::chrono::microseconds NonNegativeElapsed(std::chrono::microseconds now,
+                                             std::chrono::microseconds last)
+{
+    if (now <= last) return 0us;
+    return now - last;
+}
+
+void AdvanceRefillClock(std::chrono::microseconds& last, std::chrono::microseconds now)
+{
+    if (last == 0us || now > last) last = now;
+}
+
+} // namespace
 
 void AttestedUTXOSnapshotP2P::ResetForTest()
 {
@@ -27,7 +46,7 @@ bool AttestedUTXOSnapshotP2P::AdmitManifestRequest(NodeId peer,
     auto& budget{m_budgets[peer]};
     constexpr auto refill_period{std::chrono::microseconds{60'000'000}};
     if (budget.manifest_refill != 0us) {
-        const auto elapsed{now - budget.manifest_refill};
+        const auto elapsed{NonNegativeElapsed(now, budget.manifest_refill)};
         const double added{
             static_cast<double>(elapsed.count()) /
             static_cast<double>(refill_period.count()) *
@@ -36,7 +55,7 @@ bool AttestedUTXOSnapshotP2P::AdmitManifestRequest(NodeId peer,
             static_cast<double>(ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_REQ_PER_MIN),
             budget.manifest_tokens + added);
     }
-    budget.manifest_refill = now;
+    AdvanceRefillClock(budget.manifest_refill, now);
     if (budget.manifest_tokens < 1.0) return false;
     budget.manifest_tokens -= 1.0;
     return true;
@@ -55,7 +74,7 @@ bool AttestedUTXOSnapshotP2P::AdmitChunkRequest(NodeId peer,
     }
     constexpr auto refill_period{std::chrono::microseconds{1'000'000}};
     if (budget.chunk_refill != 0us) {
-        const auto elapsed{now - budget.chunk_refill};
+        const auto elapsed{NonNegativeElapsed(now, budget.chunk_refill)};
         const double added{
             static_cast<double>(elapsed.count()) /
             static_cast<double>(refill_period.count()) *
@@ -64,7 +83,7 @@ bool AttestedUTXOSnapshotP2P::AdmitChunkRequest(NodeId peer,
             static_cast<double>(ATTESTED_UTXO_SNAPSHOT_MAX_CHUNK_REQ_PER_SEC),
             budget.chunk_tokens + added);
     }
-    budget.chunk_refill = now;
+    AdvanceRefillClock(budget.chunk_refill, now);
     if (budget.chunk_tokens < 1.0) return false;
     budget.chunk_tokens -= 1.0;
     budget.active_transfers += 1;

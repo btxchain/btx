@@ -170,6 +170,37 @@ class MarketTest(unittest.TestCase):
         q2=self.maker.quote(rfq2,self.market,NOW,public_slot=slot2).quote;self.book.bind_quote(slot2,q2,NOW)
         self.book.close_expired(body['expires_at'])
         self.assertEqual(self.store.db.execute('SELECT state FROM sn_public_slots WHERE slot_id=?',(slot2,)).fetchone()[0],'expired')
+    def test_expired_quote_does_not_revive_under_revoked_mandate(self):
+        env=self.publish(slots=1);b=env['body'];rfq=self.rfq()
+        _,slot=self.book.allocate(b['offer_id'],b['sequence'],0,rfq,'buyer',NOW)
+        q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
+        self.store.db.execute('UPDATE mandates SET revoked=1 WHERE id=?',(self.mandate.id,))
+        self.store.db.commit()
+        self.book.close_expired(q.expires_at)
+        self.assertEqual(self.store.db.execute('SELECT state FROM sn_public_slots WHERE slot_id=?',(slot,)).fetchone()[0],'expired')
+    def test_expired_quote_does_not_revive_under_expired_mandate(self):
+        short_m=Mandate('owner',BTC,'1000','1000','10',NOW+60,'4'*64)
+        self.store.install_mandate(short_m,owner_authorized=True)
+        policy={**self.policy,'mandate_id':short_m.id}
+        env=self.book.publish(policy,['100'],'firm',1,120,'1000',NOW);b=env['body'];rfq=self.rfq('7'*64)
+        _,slot=self.book.allocate(b['offer_id'],b['sequence'],0,rfq,'buyer',NOW)
+        q=self.maker.quote(rfq,self.market,NOW,public_slot=slot).quote;self.book.bind_quote(slot,q,NOW)
+        self.book.close_expired(q.expires_at)
+        self.assertEqual(self.store.db.execute('SELECT state FROM sn_public_slots WHERE slot_id=?',(slot,)).fetchone()[0],'expired')
+    def test_expired_quote_does_not_exceed_remaining_mandate_budget(self):
+        # Each slot costs buy_atoms(200) - maker_fee(1) + fee(10) = 209.
+        # Publish 2 slots (418), bind quotes to both, let both expire, then consume
+        # mandate held=700 so only 300 remains: at most 1 slot may return to available.
+        env=self.publish(slots=2);b=env['body']
+        _,s1=self.book.allocate(b['offer_id'],b['sequence'],0,self.rfq('8'*64),'buyer',NOW)
+        q1=self.maker.quote(self.rfq('8'*64),self.market,NOW,public_slot=s1).quote;self.book.bind_quote(s1,q1,NOW)
+        _,s2=self.book.allocate(b['offer_id'],b['sequence'],0,self.rfq('9'*64),'buyer',NOW)
+        q2=self.maker.quote(self.rfq('9'*64),self.market,NOW,public_slot=s2).quote;self.book.bind_quote(s2,q2,NOW)
+        self.store.db.execute("UPDATE mandates SET held='700' WHERE id=?",(self.mandate.id,))
+        self.store.db.commit()
+        self.book.close_expired(max(q1.expires_at,q2.expires_at))
+        states=sorted(r[0] for r in self.store.db.execute('SELECT state FROM sn_public_slots WHERE offer_id=?',(b['offer_id'],)).fetchall())
+        self.assertEqual(states,['available','expired'])
     def test_indicative_offer_does_not_reserve_inventory(self):
         self.publish('indicative');self.assertEqual(reserved_inventory(self.store.db,BTC,NOW),0)
     def test_total_mandate_and_inventory_caps(self):

@@ -5956,7 +5956,7 @@ void CWallet::SetupImportedPQWalletBundle(WalletBatch& batch, Span<const unsigne
             throw std::runtime_error(std::string(__func__) + ": writing encrypted imported PQ master seed failed");
         }
         if (!batch.ErasePQMasterSeed()) {
-            WalletLogPrintf("%s: failed to erase plaintext PQ master seed after importing encrypted .btxwallet seed\n", __func__);
+            throw std::runtime_error(std::string(__func__) + ": failed to erase plaintext PQ master seed after importing encrypted .btxwallet seed");
         }
     } else {
         if (!batch.WritePQMasterSeed(seed_vec)) {

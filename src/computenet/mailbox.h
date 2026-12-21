@@ -49,6 +49,7 @@ public:
     bool AnswersOutgoing(const Envelope& envelope) const;
     std::uint64_t NextSequence() const;
     static constexpr std::size_t MAX_RECORDS{8192};
+    static constexpr std::size_t MAX_RECORDS_PER_PROVIDER{256};
     static constexpr std::uint64_t MAX_JOURNAL_BYTES{128ULL * 1024 * 1024};
 private:
     struct State;

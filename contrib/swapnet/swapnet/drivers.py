@@ -412,12 +412,15 @@ class UTXODriver:
                 if type(confirmations) is int and confirmations < 0:continue
                 try:tx=self._read_tx(txid)
                 except SwapError:continue
-                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
+                vins=tx.get('vin') if isinstance(tx,dict) else None
+                if not isinstance(vins,list):continue
+                if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
                     return tx
         return None
     def _spending(self,ref,terms,funding_height):
         key='spend:'+self.asset.id+':'+ref['txid']+':'+str(ref['vout'])
         cached=self.journal.setting(key,{})
+        if not isinstance(cached,dict):cached={}
         if cached.get('txid'):
             try:
                 tx=self._read_tx(cached['txid'])
@@ -429,8 +432,10 @@ class UTXODriver:
             cached={}
         try:
             rows=self.rpc('gettxspendingprevout',[{'txid':ref['txid'],'vout':ref['vout']}])
-            if rows and rows[0].get('spendingtxid'):
+            if isinstance(rows,list) and rows and isinstance(rows[0],dict) and rows[0].get('spendingtxid'):
                 tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
+                require(isinstance(tx,dict) and isinstance(tx.get('vin'),list) and isinstance(tx.get('txid'),str),
+                        'CHAIN_RESPONSE','Spending transaction is unavailable')
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
         # Wallet history from the funding block, before one block of full
@@ -472,9 +477,10 @@ class UTXODriver:
             end_index=min(len(txids),tx_index+64)
             for txid in txids[tx_index:end_index]:
                 require(isinstance(txid,str),'CHAIN_RESPONSE','Invalid block txid entry')
-                tx=self.rpc('getrawtransaction',txid,True)
-                vins=tx.get('vin') if isinstance(tx,dict) else None
-                if not isinstance(vins,list):continue
+                tx=self.rpc('getrawtransaction',txid,True,blockhash)
+                require(isinstance(tx,dict),'CHAIN_RESPONSE','Block transaction is unavailable')
+                vins=tx.get('vin')
+                require(isinstance(vins,list),'CHAIN_RESPONSE','Block transaction inputs are unavailable')
                 if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
                     found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
                     self.journal.set_setting(key,{'txid':txid,'height':start});return found
@@ -486,12 +492,12 @@ class UTXODriver:
         txs=listed.get('tx') if isinstance(listed,dict) else None
         require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
         for tx in txs:
-            if not isinstance(tx,dict):continue
+            require(isinstance(tx,dict),'CHAIN_RESPONSE','Block transaction is unavailable')
             vins=tx.get('vin')
-            if not isinstance(vins,list):continue
+            require(isinstance(vins,list),'CHAIN_RESPONSE','Block transaction inputs are unavailable')
             if not any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):continue
             txid=tx.get('txid')
-            if not isinstance(txid,str):continue
+            require(isinstance(txid,str),'CHAIN_RESPONSE','Block transaction identity is unavailable')
             found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
             self.journal.set_setting(key,{'txid':txid,'height':start});return found
         self.journal.set_setting(key,{'height':start+1,'hash':blockhash})
@@ -524,11 +530,17 @@ class UTXODriver:
             return Report(LegObservation(conflicting=True,observed_at=now),clock,None,blockhash)
         spending=self._spending(ref,terms,fund_height)
         if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        require(isinstance(spending,dict),'CHAIN_RESPONSE','Spending transaction is unavailable')
+        vins=spending.get('vin')
+        require(isinstance(vins,list),'CHAIN_RESPONSE','Spending inputs are unavailable')
         preimage=None
-        for i in spending['vin']:
+        for i in vins:
+            if not isinstance(i,dict):continue
             if (i.get('txid'),i.get('vout'))==(ref['txid'],ref['vout']):
-                for value in i.get('txinwitness',[]):
-                    if len(value)==64:
+                witness=i.get('txinwitness',[])
+                if not isinstance(witness,list):continue
+                for value in witness:
+                    if type(value) is str and len(value)==64:
                         try:raw=bytes.fromhex(value)
                         except ValueError:continue
                         if hashlib.sha256(raw).hexdigest()==terms.hashlock:preimage=value

@@ -326,7 +326,13 @@ class Journal:
             rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (after,limit)).fetchall()
             if after and len(rows)<limit:
                 rows+=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id<=? ORDER BY id LIMIT ?', (after,limit-len(rows))).fetchall()
-        return [(r[0],r[1],local_load(r[2])) for r in rows]
+        loaded=[]
+        for r in rows:
+            try:loaded.append((r[0],r[1],local_load(r[2])))
+            except (TypeError,ValueError,json.JSONDecodeError):
+                # A corrupt body must not hide the rest of this scan.
+                continue
+        return loaded
     def active_asset_in_use(self, asset):
         # Reorgs can reopen terminal rows beyond the new-session active cap.
         # Stream all active agreements; do not apply a display/session limit.

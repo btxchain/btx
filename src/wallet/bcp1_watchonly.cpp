@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -53,6 +54,7 @@ const bilingual_str& PrivateSignRefusedMessage()
 /** PQ seeds embedded in descriptors. HavePrivateKeys() is not used: public
  *  mr(hex) descriptors still render a ToPrivateString (the hex itself). */
 bool WalletContainsPQSeeds(const CWallet& wallet)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     for (ScriptPubKeyMan* spk_man : wallet.GetAllScriptPubKeyMans()) {
         auto* desc_spk = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
@@ -140,19 +142,6 @@ std::optional<PoolSlot> PoolSlotFromLabel(const std::string& label)
     return PoolSlot{account, branch, index};
 }
 
-//! The address a single-script public descriptor watches.
-bool DescriptorDestination(const std::string& descriptor, CTxDestination& out)
-{
-    FlatSigningProvider keys;
-    std::string parse_err;
-    auto parsed = Parse(WithChecksum(descriptor), keys, parse_err, /*require_checksum=*/true);
-    if (parsed.size() != 1 || !parsed[0]) return false;
-    std::vector<CScript> scripts;
-    FlatSigningProvider expand_keys;
-    if (!parsed[0]->Expand(/*pos=*/0, keys, scripts, expand_keys) || scripts.size() != 1) return false;
-    return ExtractDestination(scripts[0], out);
-}
-
 bool PubkeyHexToDescriptor(const std::string& hex_or_slh, std::string& descriptor, bilingual_str& err)
 {
     std::string body = hex_or_slh;
@@ -238,8 +227,16 @@ bool AddressToDescriptor(const std::string& address, std::string& descriptor, bi
     return true;
 }
 
-bool ImportPublicDescriptor(CWallet& wallet, const std::string& descriptor, const std::string& label, bilingual_str& err)
-    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+struct PreparedDepositDescriptor {
+    std::unique_ptr<Descriptor> desc;
+    FlatSigningProvider expand_keys;
+    std::string checksummed;
+    std::string descriptor;
+    std::string label;
+    std::optional<CTxDestination> destination;
+};
+
+bool PreparePublicDescriptor(const std::string& descriptor, const std::string& label, PreparedDepositDescriptor& out, bilingual_str& err)
 {
     if (LooksLikePrivateToken(descriptor)) {
         err = Untranslated("Deposit pool refuses private key material");
@@ -292,11 +289,15 @@ bool ImportPublicDescriptor(CWallet& wallet, const std::string& descriptor, cons
         }
     }
 
-    WalletDescriptor w_desc(std::move(desc), static_cast<uint64_t>(GetTime()),
-                            /*range_start=*/0, /*range_end=*/1, /*next_index=*/0);
-    if (!wallet.AddWalletDescriptor(w_desc, expand_keys, label, /*internal=*/false)) {
-        err = Untranslated(strprintf("Could not add deposit descriptor '%s'", checksummed));
-        return false;
+    out.desc = std::move(desc);
+    out.expand_keys = std::move(expand_keys);
+    out.checksummed = checksummed;
+    out.descriptor = descriptor;
+    out.label = label;
+    out.destination.reset();
+    if (scripts.size() == 1) {
+        CTxDestination dest;
+        if (ExtractDestination(scripts[0], dest)) out.destination = dest;
     }
     return true;
 }
@@ -388,9 +389,16 @@ bool ItemToDescriptorAndLabel(const UniValue& item, size_t index, std::string& d
         return verify_address(bcp1::EncodeP2MRFromPubkeys(ml_bytes, slh_bytes));
     }
     if (have_ml) {
-        if (!PubkeyHexToDescriptor(item["pubkey"].get_str(), descriptor, err)) return false;
-        const auto ml_bytes = ParseHex(ToLower(item["pubkey"].get_str()));
-        if (!address.empty() && !verify_address(bcp1::EncodeP2MRFromPubkeys(ml_bytes, {}))) {
+        std::string key_hex = item["pubkey"].get_str();
+        if (!PubkeyHexToDescriptor(key_hex, descriptor, err)) return false;
+        if (key_hex.rfind("pk_slh(", 0) == 0 && key_hex.size() > 8 && key_hex.back() == ')') {
+            key_hex = key_hex.substr(7, key_hex.size() - 8);
+        }
+        const auto key_bytes = ParseHex(ToLower(key_hex));
+        const std::string computed = (key_bytes.size() == SLHDSA128S_PUBKEY_SIZE)
+            ? bcp1::EncodeP2MRFromPubkeys({}, key_bytes)
+            : bcp1::EncodeP2MRFromPubkeys(key_bytes, {});
+        if (!address.empty() && !verify_address(computed)) {
             return false;
         }
         return true;
@@ -566,15 +574,17 @@ bool ImportDepositPool(CWallet& wallet, const UniValue& addresses_or_pubkeys, bi
         return false;
     }
 
-    // Read every item before importing any, so a bad item does not leave the ones
-    // before it imported.
-    std::vector<std::pair<std::string, std::string>> parsed;
-    parsed.reserve(items.size());
+    // Read and fully validate every item before importing any, so a bad item
+    // does not leave the ones before it imported.
+    std::vector<PreparedDepositDescriptor> prepared;
+    prepared.reserve(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
         std::string descriptor;
         std::string label;
         if (!ItemToDescriptorAndLabel(items[i], i, descriptor, label, err)) return false;
-        parsed.emplace_back(std::move(descriptor), std::move(label));
+        PreparedDepositDescriptor entry;
+        if (!PreparePublicDescriptor(descriptor, label, entry, err)) return false;
+        prepared.push_back(std::move(entry));
     }
     // deriveexchangeaddress returns the first address-book entry whose label names
     // the slot, so a second address on a slot would make the address handed out for
@@ -584,21 +594,25 @@ bool ImportDepositPool(CWallet& wallet, const UniValue& addresses_or_pubkeys, bi
     for (const auto& [dest, entry] : wallet.m_address_book) {
         if (const auto slot = PoolSlotFromLabel(entry.GetLabel())) slots.emplace(*slot, dest);
     }
-    for (size_t i = 0; i < parsed.size(); ++i) {
-        const auto slot = PoolSlotFromLabel(parsed[i].second);
-        CTxDestination dest;
-        if (!slot || !DescriptorDestination(parsed[i].first, dest)) continue;
-        const auto [it, inserted] = slots.emplace(*slot, dest);
-        if (!inserted && !(it->second == dest)) {
-            err = Untranslated(strprintf("Deposit pool item %u: %s is already imported for another address", i, parsed[i].second));
+    for (size_t i = 0; i < prepared.size(); ++i) {
+        const auto slot = PoolSlotFromLabel(prepared[i].label);
+        if (!slot || !prepared[i].destination) continue;
+        const auto [it, inserted] = slots.emplace(*slot, *prepared[i].destination);
+        if (!inserted && !(it->second == *prepared[i].destination)) {
+            err = Untranslated(strprintf("Deposit pool item %u: %s is already imported for another address", i, prepared[i].label));
             return false;
         }
     }
     int imported = 0;
     int address_only = 0;
-    for (const auto& [descriptor, label] : parsed) {
-        if (descriptor.rfind("addr(", 0) == 0) ++address_only;
-        if (!ImportPublicDescriptor(wallet, descriptor, label, err)) return false;
+    for (auto& entry : prepared) {
+        if (entry.descriptor.rfind("addr(", 0) == 0) ++address_only;
+        WalletDescriptor w_desc(std::move(entry.desc), static_cast<uint64_t>(GetTime()),
+                                /*range_start=*/0, /*range_end=*/1, /*next_index=*/0);
+        if (!wallet.AddWalletDescriptor(w_desc, entry.expand_keys, entry.label, /*internal=*/false)) {
+            err = Untranslated(strprintf("Could not add deposit descriptor '%s'", entry.checksummed));
+            return false;
+        }
         ++imported;
     }
     details = UniValue(UniValue::VOBJ);
@@ -660,8 +674,8 @@ UniValue CommandSignerHealthReport(const ArgsManager& args)
 bool WalletHasDepositMaterial(const CWallet& wallet)
 {
     if (!wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return false;
-    if (WalletContainsPQSeeds(wallet)) return false;
     LOCK(wallet.cs_wallet);
+    if (WalletContainsPQSeeds(wallet)) return false;
     // Address-book hits require a structured pool label AND a P2MR dest.
     // A bare setlabel on a P2MR receive address must not flip deposits_ok.
     for (const auto& [dest, entry] : wallet.m_address_book) {
@@ -681,7 +695,8 @@ Bcp1Readiness EvaluateBcp1Readiness(const CWallet& wallet, const ArgsManager& ar
 {
     Bcp1Readiness r;
     r.descriptors_ok = wallet.IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS);
-    r.watchonly_ok = wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !WalletContainsPQSeeds(wallet);
+    r.watchonly_ok = wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
+                     !WITH_LOCK(wallet.cs_wallet, return WalletContainsPQSeeds(wallet));
     r.synced_ok = !wallet.chain().isInitialBlockDownload();
     r.deposits_ok = WalletHasDepositMaterial(wallet);
     r.signer_health = CommandSignerHealthReport(args);

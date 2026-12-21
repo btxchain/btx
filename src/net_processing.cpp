@@ -738,13 +738,16 @@ static std::chrono::steady_clock::duration MatMulBudgetRefillRetryDelay(
 static std::chrono::steady_clock::duration MatMulRCSourceBudgetRetryDelay(
     const MatMulPeerVerificationBudget& address_budget,
     const MatMulPeerVerificationBudget& keyed_netgroup_budget,
-    std::chrono::steady_clock::time_point now)
+    std::chrono::steady_clock::time_point now,
+    bool progress_lane)
 {
-    const auto remaining{std::max({
-        MatMulBudgetWindowRetryDelay(address_budget.rc_window_start, now),
-        MatMulBudgetWindowRetryDelay(keyed_netgroup_budget.rc_window_start, now),
-        MatMulBudgetWindowRetryDelay(address_budget.rc_progress_window_start, now),
-        MatMulBudgetWindowRetryDelay(keyed_netgroup_budget.rc_progress_window_start, now)})};
+    const auto remaining{progress_lane
+        ? std::max(
+              MatMulBudgetWindowRetryDelay(address_budget.rc_progress_window_start, now),
+              MatMulBudgetWindowRetryDelay(keyed_netgroup_budget.rc_progress_window_start, now))
+        : std::max(
+              MatMulBudgetWindowRetryDelay(address_budget.rc_window_start, now),
+              MatMulBudgetWindowRetryDelay(keyed_netgroup_budget.rc_window_start, now))};
     // No open window: the miss is not a rate-window wait (for example an
     // effective budget below the job's work units), so no refill will admit
     // it. Use the cooldown, as MatMulBudgetRefillRetryDelay does, not the 1s
@@ -1279,6 +1282,9 @@ struct Peer {
     double m_matmul_attestation_inbound_tokens GUARDED_BY(NetEventsInterface::g_msgproc_mutex){
         MATMUL_ATTESTATION_INBOUND_BURST};
     std::chrono::microseconds m_matmul_attestation_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
+    /** Inbound MMATTEST/MMATTESTPQ/MMATREFUTE refill clock. Kept separate so
+     *  those messages cannot starve GETMMATTEST serve-token refill. */
+    std::chrono::microseconds m_matmul_attestation_inbound_last_refill GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
     /** Heard statements served to this peer after a pinned GETMMATTEST
      *  answer (-matmulopenattestors=1 only). Own bucket and clock; the
      *  cursor rotates through the heard keys of a hash across answers. */
@@ -4350,6 +4356,7 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
         .verification_count = work,
         .charged_at = charged_at,
         .refundable = true,
+        .progress_lane = progress_lane && rc,
     };
     const auto refund_charge = [&] {
         if (!rc) return;
@@ -9150,7 +9157,8 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
                     progress_scale)) {
                 if (retry_delay != nullptr) {
                     *retry_delay = MatMulRCSourceBudgetRetryDelay(
-                        budget_state.budget, netgroup_state.budget, now);
+                        budget_state.budget, netgroup_state.budget, now,
+                        /*progress_lane=*/progress_scale > 0);
                 }
                 if (allow_idle_catchup()) return true;
                 return false;
@@ -9231,9 +9239,11 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
             }
             if (!ConsumeGlobalMatMulRCBudget(global_budget, verification_count, now)) {
                 RefundMatMulRCPeerVerifyBudget(
-                    budget_state.budget, verification_count, now);
+                    budget_state.budget, verification_count, now,
+                    /*progress_lane=*/progress_scale > 0);
                 RefundMatMulRCPeerVerifyBudget(
-                    netgroup_state.budget, verification_count, now);
+                    netgroup_state.budget, verification_count, now,
+                    /*progress_lane=*/progress_scale > 0);
                 global_exhausted = true;
                 if (retry_delay != nullptr) {
                     *retry_delay = ClampMatMulBudgetDeferredDelay(
@@ -9329,13 +9339,13 @@ void PeerManagerImpl::RefundMatMulRCPeerBudgetForHandoff(
         it != m_matmul_addr_budgets.end()) {
         RefundMatMulRCPeerVerifyBudget(
             it->second.budget, refund->verification_count,
-            refund->charged_at);
+            refund->charged_at, refund->progress_lane);
     }
     if (const auto it{m_matmul_netgroup_budgets.find(keyed_netgroup)};
         it != m_matmul_netgroup_budgets.end()) {
         RefundMatMulRCPeerVerifyBudget(
             it->second.budget, refund->verification_count,
-            refund->charged_at);
+            refund->charged_at, refund->progress_lane);
     }
 }
 
@@ -9354,13 +9364,13 @@ void PeerManagerImpl::RefundMatMulRCVerificationBudgetForPeer(
             it != m_matmul_addr_budgets.end()) {
             RefundMatMulRCPeerVerifyBudget(
                 it->second.budget, refund->verification_count,
-                refund->charged_at);
+                refund->charged_at, refund->progress_lane);
         }
         if (const auto it{m_matmul_netgroup_budgets.find(keyed_netgroup)};
             it != m_matmul_netgroup_budgets.end()) {
             RefundMatMulRCPeerVerifyBudget(
                 it->second.budget, refund->verification_count,
-                refund->charged_at);
+                refund->charged_at, refund->progress_lane);
         }
     }
     RefundGlobalMatMulRCBudget(
@@ -12538,15 +12548,17 @@ bool PeerManagerImpl::ConsumeMatMulAttestationVerifyBudget(
     MatMulAttestationSourceBudget& source{source_it->second};
     if (source.verify_last_refill != 0us) {
         const auto elapsed{now - source.verify_last_refill};
-        const double added{
-            static_cast<double>(elapsed.count()) /
-            static_cast<double>(
-                std::chrono::duration_cast<
-                    std::chrono::microseconds>(
-                    MATMUL_ATTESTATION_TOKEN_REFILL).count())};
-        source.verify_tokens = std::min(
-            MATMUL_ATTESTATION_NETGROUP_VERIFY_BURST,
-            source.verify_tokens + added);
+        if (elapsed > 0us) {
+            const double added{
+                static_cast<double>(elapsed.count()) /
+                static_cast<double>(
+                    std::chrono::duration_cast<
+                        std::chrono::microseconds>(
+                        MATMUL_ATTESTATION_TOKEN_REFILL).count())};
+            source.verify_tokens = std::min(
+                MATMUL_ATTESTATION_NETGROUP_VERIFY_BURST,
+                source.verify_tokens + added);
+        }
     }
     source.verify_last_refill = now;
     source.last_seen = now;
@@ -14374,6 +14386,7 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
                     .verification_count = work,
                     .charged_at = handoff_charged_at,
                     .refundable = true,
+                    .progress_lane = false,
                 };
             }
             const uint256 hash{header.GetHash()};
@@ -14490,6 +14503,7 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
             .verification_count = work,
             .charged_at = charged_at,
             .refundable = true,
+            .progress_lane = progress_lane,
         };
         charged_address = peer.m_addr;
         charged_netgroup = node.nKeyedNetGroup;
@@ -15856,6 +15870,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                     .verification_count = matmul_admission.work_units,
                     .charged_at = charged_at,
                     .refundable = true,
+                    .progress_lane = progress_lane,
                 };
                 body_charged_address = peer->m_addr;
                 body_charged_netgroup = node.nKeyedNetGroup;
@@ -17546,6 +17561,7 @@ bool PeerManagerImpl::AdmitMatMulBlockVerification(
                 .verification_count = work,
                 .charged_at = handoff_charged_at,
                 .refundable = true,
+                .progress_lane = false,
             };
         }
         lifecycle_token = MarkMatMulAsyncVerification(block_hash);
@@ -21888,7 +21904,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             Misbehaving(*peer, "getmmattest trailing data");
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
         int32_t height{-1};
         auto note_ignored = [&](const char* reason) {
             MaybeLogAttestationServe(
@@ -21915,32 +21932,47 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (peer->m_matmul_attestation_last_refill != 0us) {
             const auto elapsed{
                 now - peer->m_matmul_attestation_last_refill};
-            const double live_refill{
-                static_cast<double>(elapsed.count()) /
-                static_cast<double>(
-                    std::chrono::duration_cast<
-                        std::chrono::microseconds>(
-                        MATMUL_ATTESTATION_TOKEN_REFILL).count())};
-            const double historical_refill{
-                static_cast<double>(elapsed.count()) /
-                static_cast<double>(
-                    std::chrono::duration_cast<
-                        std::chrono::microseconds>(
-                        MATMUL_ATTESTATION_HISTORICAL_TOKEN_REFILL).count())};
-            peer->m_matmul_attestation_request_tokens =
-                std::min(MATMUL_ATTESTATION_REQUEST_BURST,
-                         peer->m_matmul_attestation_request_tokens +
-                             live_refill);
-            peer->m_matmul_attestation_historical_request_tokens =
-                std::min(MATMUL_ATTESTATION_HISTORICAL_REQUEST_BURST,
-                         peer->m_matmul_attestation_historical_request_tokens +
-                             historical_refill);
-            peer->m_matmul_attestation_inbound_tokens =
-                std::min(MATMUL_ATTESTATION_INBOUND_BURST,
-                         peer->m_matmul_attestation_inbound_tokens +
-                             live_refill);
+            if (elapsed > 0us) {
+                const double live_refill{
+                    static_cast<double>(elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<
+                            std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_TOKEN_REFILL).count())};
+                const double historical_refill{
+                    static_cast<double>(elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<
+                            std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_HISTORICAL_TOKEN_REFILL).count())};
+                peer->m_matmul_attestation_request_tokens =
+                    std::min(MATMUL_ATTESTATION_REQUEST_BURST,
+                             peer->m_matmul_attestation_request_tokens +
+                                 live_refill);
+                peer->m_matmul_attestation_historical_request_tokens =
+                    std::min(MATMUL_ATTESTATION_HISTORICAL_REQUEST_BURST,
+                             peer->m_matmul_attestation_historical_request_tokens +
+                                 historical_refill);
+            }
         }
         peer->m_matmul_attestation_last_refill = now;
+        if (peer->m_matmul_attestation_inbound_last_refill != 0us) {
+            const auto inbound_elapsed{
+                now - peer->m_matmul_attestation_inbound_last_refill};
+            if (inbound_elapsed > 0us) {
+                const double inbound_refill{
+                    static_cast<double>(inbound_elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<
+                            std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_TOKEN_REFILL).count())};
+                peer->m_matmul_attestation_inbound_tokens =
+                    std::min(MATMUL_ATTESTATION_INBOUND_BURST,
+                             peer->m_matmul_attestation_inbound_tokens +
+                                 inbound_refill);
+            }
+        }
+        peer->m_matmul_attestation_inbound_last_refill = now;
         if (!node::matmul_trusted::IsConfigured() ||
             !node::matmul_trusted::ServesAttestations()) {
             MaybeLogAttestationServe(
@@ -22316,22 +22348,25 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                           count));
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
-        if (peer->m_matmul_attestation_last_refill != 0us) {
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
+        if (peer->m_matmul_attestation_inbound_last_refill != 0us) {
             const auto elapsed{
-                now - peer->m_matmul_attestation_last_refill};
-            const double refill{
-                static_cast<double>(elapsed.count()) /
-                static_cast<double>(
-                    std::chrono::duration_cast<
-                        std::chrono::microseconds>(
-                        MATMUL_ATTESTATION_TOKEN_REFILL).count())};
-            peer->m_matmul_attestation_inbound_tokens =
-                std::min(MATMUL_ATTESTATION_INBOUND_BURST,
-                         peer->m_matmul_attestation_inbound_tokens +
-                             refill);
+                now - peer->m_matmul_attestation_inbound_last_refill};
+            if (elapsed > 0us) {
+                const double refill{
+                    static_cast<double>(elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<
+                            std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_TOKEN_REFILL).count())};
+                peer->m_matmul_attestation_inbound_tokens =
+                    std::min(MATMUL_ATTESTATION_INBOUND_BURST,
+                             peer->m_matmul_attestation_inbound_tokens +
+                                 refill);
+            }
         }
-        peer->m_matmul_attestation_last_refill = now;
+        peer->m_matmul_attestation_inbound_last_refill = now;
         if (peer->m_matmul_attestation_inbound_tokens <
             static_cast<double>(count)) {
             LogDebug(
@@ -22758,20 +22793,23 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 strprintf("mmattestpq count=%u exceeds bound", count));
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
-        if (peer->m_matmul_attestation_last_refill != 0us) {
-            const auto elapsed{now - peer->m_matmul_attestation_last_refill};
-            const double refill{
-                static_cast<double>(elapsed.count()) /
-                static_cast<double>(
-                    std::chrono::duration_cast<std::chrono::microseconds>(
-                        MATMUL_ATTESTATION_TOKEN_REFILL)
-                        .count())};
-            peer->m_matmul_attestation_inbound_tokens = std::min(
-                MATMUL_ATTESTATION_INBOUND_BURST,
-                peer->m_matmul_attestation_inbound_tokens + refill);
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
+        if (peer->m_matmul_attestation_inbound_last_refill != 0us) {
+            const auto elapsed{now - peer->m_matmul_attestation_inbound_last_refill};
+            if (elapsed > 0us) {
+                const double refill{
+                    static_cast<double>(elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_TOKEN_REFILL)
+                            .count())};
+                peer->m_matmul_attestation_inbound_tokens = std::min(
+                    MATMUL_ATTESTATION_INBOUND_BURST,
+                    peer->m_matmul_attestation_inbound_tokens + refill);
+            }
         }
-        peer->m_matmul_attestation_last_refill = now;
+        peer->m_matmul_attestation_inbound_last_refill = now;
         if (peer->m_matmul_attestation_inbound_tokens <
             static_cast<double>(count)) {
             LogDebug(BCLog::NET,
@@ -22978,20 +23016,23 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 strprintf("mmatrefute count=%u exceeds bound", count));
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
-        if (peer->m_matmul_attestation_last_refill != 0us) {
-            const auto elapsed{now - peer->m_matmul_attestation_last_refill};
-            const double refill{
-                static_cast<double>(elapsed.count()) /
-                static_cast<double>(
-                    std::chrono::duration_cast<std::chrono::microseconds>(
-                        MATMUL_ATTESTATION_TOKEN_REFILL)
-                        .count())};
-            peer->m_matmul_attestation_inbound_tokens = std::min(
-                MATMUL_ATTESTATION_INBOUND_BURST,
-                peer->m_matmul_attestation_inbound_tokens + refill);
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
+        if (peer->m_matmul_attestation_inbound_last_refill != 0us) {
+            const auto elapsed{now - peer->m_matmul_attestation_inbound_last_refill};
+            if (elapsed > 0us) {
+                const double refill{
+                    static_cast<double>(elapsed.count()) /
+                    static_cast<double>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            MATMUL_ATTESTATION_TOKEN_REFILL)
+                            .count())};
+                peer->m_matmul_attestation_inbound_tokens = std::min(
+                    MATMUL_ATTESTATION_INBOUND_BURST,
+                    peer->m_matmul_attestation_inbound_tokens + refill);
+            }
         }
-        peer->m_matmul_attestation_last_refill = now;
+        peer->m_matmul_attestation_inbound_last_refill = now;
         if (peer->m_matmul_attestation_inbound_tokens <
             static_cast<double>(count)) {
             LogDebug(

@@ -12,6 +12,8 @@
 
 ## Fixes
 
+The HTTP JSON-RPC body limit is 64 MiB, so `submitblock` can carry a 24 MB block. REST `getutxos` stays capped at 32 MiB. Consensus block size is unchanged.
+
 The FastStart agent token is sent only to GitHub hosts. A nested `mr()` backup descriptor is parsed by walking an explicit heap stack, so a deep tree does not overflow the thread stack, a normal `mr()` descriptor still parses, the walk does not add a new rejection depth, and script consensus is unchanged. A moved-from PQ key can be copied and destroyed without reading a null pointer, and the secret it replaces is wiped. The signer does not return a signature for a CTV leaf that commits to a different transaction. `send`, `sendall`, and `walletprocesspsbt` sign the same `preferred_pq_algo` leaf the fee was sized for. SLH-DSA message proofs use the mode `verifymessage` already checks. A malformed capability request returns an error instead of stopping `btx-capabilityd`. SwapNet observation reads the UTXO set when the funding transaction cannot be fetched, so an unspent lock is not reported as absent. A wallet bundle larger than 32 MiB can be restored within a finite bound. A model's recovery export keeps that funding's own refund height.
 
 An inbound peer that refused transaction relay is not used as a stem relay. Default mempool limits can hold one max-standard transaction and a child. The Send tab refuses a payee the node's standardness rules already reject, and a `btx:` amount cannot expand without a bound. An empty transaction input list is not shown as sent from this wallet. Wallet selection understands a `commit()` leaf the script rules already allow. The AVX2 self-test runs only when the CPU has AVX2. A snapshot fetch rejects a manifest path equal to the snapshot path and prefers an outbound peer.
@@ -58,7 +60,7 @@ A mandate rejection releases the quote. An expired, revoked, or over-budget mand
 
 An interrupted S3 body read is retried. A real zero-length read still ends the body.
 
-The Node binding uses tar 8.1.9, which refuses a symlink that resolves outside the extraction directory.
+The Node binding uses tar 8.1.12, which refuses a symlink that resolves outside the extraction directory.
 
 A leftover `swapnet.catalog.new` does not stick publishing off. A regular leftover is removed before the next publish. A symlink stays an error. The committed catalog changes only by rename.
 

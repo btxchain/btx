@@ -3256,7 +3256,7 @@ bool DemandSeedIfDownloadable(ModelCatalog& cat, const Digest48& id, std::string
 
 bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req, const CatalogEntry& entry,
                                uint32_t file_index, uint32_t piece_index, bool whole_file, uint32_t n_pieces,
-                               UniValue& gbody, NativeResponse& resp)
+                               UniValue& gbody, NativeResponse& resp, bool record_use = true)
 {
     EnsureSafetyBound(HelperDir(cat));
     if (GlobalSafety().SubjectBlocked(entry.model_id.Hex()) || GlobalSafety().SubjectBlocked(entry.artifact_id.Hex())) {
@@ -3315,6 +3315,10 @@ bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req
         resp.body = JsonError("ENTITLEMENT", "piece not in grant range");
         return false;
     }
+    // Slot admission runs after this verify and before the use is recorded, so
+    // a 429 UPLOAD_SCHEDULER never spends the grant. Other failures still
+    // record first and rely on FreeGrantUseGuard.
+    if (!record_use) return true;
     const uint64_t charge = FreeGrantChargeBytes(entry, file_index, piece_index, whole_file);
     if (!VerifyHostedFreeGrant(HelperDir(cat), *payload, *sig, presented, now, use_key, gbody, gerr,
                                /*record_use=*/true, charge)) {
@@ -3325,9 +3329,10 @@ bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req
     return true;
 }
 
-//! CheckFreeGrantEntitlement records the grant use before the bytes are read.
-//! A request that then fails (a missing piece, a 429 throttle, a bad subpiece)
-//! must not spend the grant: unless the response is a 200, take the use back.
+//! After the upload slot is held, CheckFreeGrantEntitlement records the grant
+//! use before the bytes are read. A request that then fails (a missing piece,
+//! a 429 throttle, a bad subpiece) must not spend the grant: unless the
+//! response is a 200, take the use back.
 class FreeGrantUseGuard
 {
     const ModelCatalog& m_cat;
@@ -3452,6 +3457,20 @@ bool PeerMayListModel(ModelCatalog& cat, const UniValue& m)
 bool PeerMaySeeReleaseRecord(const ModelSearchRecord& rec)
 {
     if (rec.release_id.empty() || !rec.signed_ok) return false;
+    if (GlobalSafety().SubjectBlocked(rec.model_id.Hex())) return false;
+    if (!rec.artifact_id.IsNull() && GlobalSafety().SubjectBlocked(rec.artifact_id.Hex())) return false;
+    std::string admission_code;
+    return LivePathAllowed(rec.model_id.Hex(), false, admission_code);
+}
+
+// publishbounty signs a BOUNTY search record and marks it local_catalog. The
+// bounty_id is not a catalog model, so PeerMayListModel never lists it and
+// PeerMaySeeReleaseRecord refuses it (no release_id). ext/search then hid the
+// record, a peer's NETWORK searchbounties counted the reply and kept no hit,
+// and searchmodels would have kept the same verified record had it been sent.
+bool PeerMaySeeBountyRecord(const ModelSearchRecord& rec)
+{
+    if (rec.object_kind != "BOUNTY" || !rec.signed_ok) return false;
     if (GlobalSafety().SubjectBlocked(rec.model_id.Hex())) return false;
     if (!rec.artifact_id.IsNull() && GlobalSafety().SubjectBlocked(rec.artifact_id.Hex())) return false;
     std::string admission_code;
@@ -3626,7 +3645,26 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             return true;
         }
         UniValue gbody;
-        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp)) {
+        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
+                                       /*record_use=*/false)) {
+            return true;
+        }
+        const uint64_t known_size =
+            file_index < entry.core.files.size() ? entry.core.files[file_index].size : 0;
+        const uint64_t piece_off = uint64_t{piece_index} * PIECE_SIZE;
+        const uint64_t admit_bytes =
+            known_size > piece_off ? std::min<uint64_t>(PIECE_SIZE, known_size - piece_off) : PIECE_SIZE;
+        std::string upload_err;
+        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
+                                                     admit_bytes, upload_err);
+        if (!upload_lease) {
+            resp.status = 429;
+            resp.body = JsonError("UPLOAD_SCHEDULER", upload_err.empty() ? "upload slots full" : upload_err);
+            resp.headers.emplace_back("Retry-After", "1");
+            return true;
+        }
+        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
+                                       /*record_use=*/true)) {
             return true;
         }
         const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, piece_index, /*whole_file=*/false, resp};
@@ -3641,15 +3679,6 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         if (!AllowModelSeedBytes(cat, bytes.size())) {
             resp.status = 429;
             resp.body = JsonError("RESOURCE_GOVERNOR", "background upload budget exhausted");
-            resp.headers.emplace_back("Retry-After", "1");
-            return true;
-        }
-        std::string upload_err;
-        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
-                                                     bytes.size(), upload_err);
-        if (!upload_lease) {
-            resp.status = 429;
-            resp.body = JsonError("UPLOAD_SCHEDULER", upload_err.empty() ? "upload slots full" : upload_err);
             resp.headers.emplace_back("Retry-After", "1");
             return true;
         }
@@ -3774,7 +3803,30 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         }
         const uint32_t n_pieces = file_size == 0 ? 1u : static_cast<uint32_t>((file_size + PIECE_SIZE - 1) / PIECE_SIZE);
         UniValue gbody;
-        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp)) {
+        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp,
+                                       /*record_use=*/false)) {
+            return true;
+        }
+        std::shared_ptr<ModelUploadLease> upload_lease;
+        std::string peer = OriginRatePeer(req);
+        std::string ng = OriginRateNetgroup(req);
+        if (file_size != 0) {
+            std::string serr;
+            if (!GlobalOriginStampede().Allow(peer, ng, ConnNowMs(), serr)) {
+                resp.status = 429;
+                resp.body = JsonError("ORIGIN_STAMPEDE", serr);
+                return true;
+            }
+            upload_lease = ModelUploadLease::Acquire(peer, ng, file_size, serr);
+            if (!upload_lease) {
+                resp.status = 429;
+                resp.body = JsonError("UPLOAD_SCHEDULER", serr.empty() ? "upload slots full" : serr);
+                resp.headers.emplace_back("Retry-After", "1");
+                return true;
+            }
+        }
+        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp,
+                                       /*record_use=*/true)) {
             return true;
         }
         const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, 0, /*whole_file=*/true, resp};
@@ -3792,21 +3844,6 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.headers.emplace_back("X-BTX-File-Size", "0");
             resp.headers.emplace_back("X-BTX-Pieces-Root", entry.core.files[file_index].pieces_root.Hex());
             resp.headers.emplace_back("X-BTX-Capability", FULL_FILE_STREAM_V1);
-            return true;
-        }
-        std::string peer = OriginRatePeer(req);
-        std::string ng = OriginRateNetgroup(req);
-        std::string serr;
-        if (!GlobalOriginStampede().Allow(peer, ng, ConnNowMs(), serr)) {
-            resp.status = 429;
-            resp.body = JsonError("ORIGIN_STAMPEDE", serr);
-            return true;
-        }
-        auto upload_lease = ModelUploadLease::Acquire(peer, ng, file_size, serr);
-        if (!upload_lease) {
-            resp.status = 429;
-            resp.body = JsonError("UPLOAD_SCHEDULER", serr.empty() ? "upload slots full" : serr);
-            resp.headers.emplace_back("Retry-After", "1");
             return true;
         }
         resp.status = 200;
@@ -4241,7 +4278,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         // allows, as the availability and ext/resolve routes already enforce.
         // Records signed by other publishers are not local_catalog and are
         // unaffected. This node's own signed records are local_catalog; a
-        // release campaign's record passes PeerMaySeeReleaseRecord.
+        // release campaign's record passes PeerMaySeeReleaseRecord, and a
+        // published bounty passes PeerMaySeeBountyRecord.
         {
             UniValue listed;
             cat.List(listed);
@@ -4258,7 +4296,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                            [&](const SearchHit& h) {
                                return h.rec.local_catalog &&
                                       !listable.count(h.rec.model_id.Hex()) &&
-                                      !PeerMaySeeReleaseRecord(h.rec);
+                                      !PeerMaySeeReleaseRecord(h.rec) &&
+                                      !PeerMaySeeBountyRecord(h.rec);
                            }),
                        hits.end());
         }
@@ -7578,7 +7617,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
                         ++responses;
                         if (is_index) ++index_queried;
-                        for (const auto& card : PeerBountySearchCards(reply, ConnNowMs()).getValues()) {
+                        const UniValue cards = PeerBountySearchCards(reply, ConnNowMs());
+                        for (const auto& card : cards.getValues()) {
                             extra.push_back(card);
                         }
                     } else if (to) {
@@ -12291,7 +12331,6 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
     std::vector<std::pair<std::string, std::string>> grant_headers;
     std::mutex grant_mu;
     auto issue_grant = [&](Pq1Session& s, uint32_t file_index, std::string& gerr) -> bool {
-        std::lock_guard<std::mutex> lock(grant_mu);
         NativeRequest grant_req;
         NativeResponse grant_resp;
         grant_req.method = "POST";
@@ -12302,6 +12341,8 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         gb.pushKV("file_index", static_cast<int>(file_index));
         grant_req.body = gb.write();
         bool granted = false;
+        // The host may 429 grant issue for a minute. Sleep on Retry-After
+        // without grant_mu so the other piece workers can keep fetching.
         for (int waits = 0;; ++waits) {
             gerr.clear();
             granted = s.Request(grant_req, grant_resp, gerr) && grant_resp.status == 200;
@@ -12327,6 +12368,7 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         issued.emplace_back("X-BTX-Grant-Payload", gj["payload_hex"].get_str());
         issued.emplace_back("X-BTX-Grant-Sig", gj["sig_hex"].get_str());
         issued.emplace_back("X-BTX-Grant-Pubkey", gj["pubkey_hex"].get_str());
+        std::lock_guard<std::mutex> lock(grant_mu);
         s.piece_headers = issued;
         // A grant is signed by the host that issued it, and only that host
         // accepts it (VerifyHostedFreeGrant, "grant identity"). The shared

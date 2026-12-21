@@ -179,7 +179,7 @@ void Ledger::OpenAndReplay()
         else if(type==2){std::size_t p=0;const auto now=ReadN(payload,p,8);auto record=DecodeEnvelope(payload.subspan(p));ApplyTo(*m_state,record,now,true);}
         else if(type==3){std::size_t p=0;auto lease_id=ReadId(payload,p);auto attempt=ReadId(payload,p);auto stop=ReadId(payload,p);Require(p==payload.size(),ErrorCode::RecoveryRequired,"invalid stop observation record");auto it=m_state->leases.find(lease_id);Require(it!=m_state->leases.end()&&it->second.attempt_id==attempt&&it->second.state==LeaseState::StopAttested,ErrorCode::RecoveryRequired,"invalid physical stop journal ordering");auto r=m_state->records.find(stop);Require(r!=m_state->records.end()&&r->second.kind==Kind::Stop&&IdField(r->second.fields,"lease_id")==lease_id,ErrorCode::RecoveryRequired,"physical stop journal record binding mismatch");it->second.state=LeaseState::Closed;it->second.process_stop_observed=true;}
         else if(type==4){std::size_t p=0;const auto now=ReadN(payload,p,8);Require(p==payload.size()&&now>=m_state->last_now_ms,ErrorCode::RecoveryRequired,"invalid reservation expiry journal time");for(auto& [key,lease]:m_state->leases)if((lease.state==LeaseState::Held||lease.state==LeaseState::Acknowledged)&&IsZero(lease.job_id)&&now>=lease.deadline_ms){lease.state=LeaseState::Expired;lease.recovery_required=false;}m_state->last_now_ms=now;}
-        else if(type==5){std::size_t p=0;const auto lid=ReadId(payload,p),attempt=ReadId(payload,p),job=ReadId(payload,p);Require(p==payload.size(),ErrorCode::RecoveryRequired,"invalid no-execution observation record");auto it=m_state->leases.find(lid);Require(it!=m_state->leases.end()&&it->second.attempt_id==attempt&&it->second.job_id==job&&!IsZero(job),ErrorCode::RecoveryRequired,"no-execution identity binding mismatch");auto& lease=it->second;Require((lease.state==LeaseState::JobAdmitted||lease.state==LeaseState::Interrupted||lease.state==LeaseState::Draining)&&!lease.execution_started&&lease.active_ms==0&&IsZero(lease.result_id),ErrorCode::RecoveryRequired,"no-execution observation contradicts durable lease state");lease.state=LeaseState::Closed;lease.no_execution_confirmed=true;lease.recovery_required=false;}
+        else if(type==5){std::size_t p=0;const auto lid=ReadId(payload,p),attempt=ReadId(payload,p),job=ReadId(payload,p);Require(p==payload.size(),ErrorCode::RecoveryRequired,"invalid no-execution observation record");auto it=m_state->leases.find(lid);Require(it!=m_state->leases.end()&&it->second.attempt_id==attempt&&it->second.job_id==job&&!IsZero(job),ErrorCode::RecoveryRequired,"no-execution identity binding mismatch");auto& lease=it->second;Require((lease.state==LeaseState::JobAdmitted||lease.state==LeaseState::Interrupted||lease.state==LeaseState::Draining)&&!lease.execution_started&&lease.active_ms==0&&IsZero(lease.result_id)&&IsZero(lease.meter_epoch)&&!m_state->ready_records.contains(lid),ErrorCode::RecoveryRequired,"no-execution observation contradicts durable lease state");lease.state=LeaseState::Closed;lease.no_execution_confirmed=true;lease.recovery_required=false;}
         else if(type==6){std::size_t p=0;const auto now=ReadN(payload,p,8);auto note=DecodeControlNote(payload.subspan(p),true);ApplyControlTo(*m_state,note,now,true);}
         else if(type==7)ApplyCheckpointPayload(*m_state,payload,true);
         else Refuse(ErrorCode::RecoveryRequired,"unsupported journal event version");
@@ -363,7 +363,7 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
             const auto delta=amount-l.accepted_atoms;if(delta){std::uint64_t total=delta;for(const auto& [key,existing_obligation]:s.obligations){Require(existing_obligation.amount_atoms<=UINT64_MAX-total,ErrorCode::ResourceExhausted,"aggregate liability exceeds accounting width");total+=existing_obligation.amount_atoms;}Bytes binding{'B','T','X','/','C','N','/','O','b','l','i','g','a','t','i','o','n','/','v','1'};AddId(binding,id);Obligation ob;ob.id=m_crypto->Hash(binding);ob.lease_id=lid;ob.quote_id=l.quote_id;ob.acceptance_id=id;ob.receipt_id=rid;ob.payer=record(l.mandate_id,Kind::Mandate).sender;ob.beneficiary=l.provider;ob.amount_atoms=delta;s.obligations.emplace(ob.id,ob);}l.accepted_ms=active;l.accepted_atoms=amount;
         }else if(e.kind==Kind::Cancel){
             if(l.state==LeaseState::Held||l.state==LeaseState::Acknowledged){l.state=LeaseState::Closed;l.no_execution_confirmed=true;l.recovery_required=false;}else if(Occupies(l)&&l.state!=LeaseState::StopAttested){l.state=LeaseState::Draining;l.cancel_ms=now_ms;}
-        }else if(e.kind==Kind::Fault){Require(Occupies(l),ErrorCode::InvalidState,"closed or expired lease cannot fault");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id,ErrorCode::ReceiptGap,"fault missing latest meter receipt");l.state=LeaseState::Interrupted;}
+        }else if(e.kind==Kind::Fault){Require(Occupies(l)&&l.state!=LeaseState::StopAttested,ErrorCode::InvalidState,"closed, expired or stop-attested lease cannot fault");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id,ErrorCode::ReceiptGap,"fault missing latest meter receipt");l.state=LeaseState::Interrupted;}
         else if(e.kind==Kind::Stop){
             Require(Occupies(l),ErrorCode::InvalidState,"lease already closed or expired");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id&&Number(f,"final_active_ms")==l.active_ms,ErrorCode::ReceiptGap,"stop must bind last recorded usage without new charge");Require(Field(f,"process_terminated")=="true"&&Field(f,"sandbox_disposed")=="true",ErrorCode::InvalidState,"stop attestation is incomplete");l.state=LeaseState::StopAttested;
         }else if(e.kind==Kind::Result){
@@ -402,7 +402,7 @@ void Ledger::ObserveNoExecution(const Id& lid,const Id& attempt,const Id& job)
     Require(it!=m_state->leases.end()&&it->second.attempt_id==attempt&&it->second.job_id==job&&!IsZero(job),ErrorCode::NotFound,"no-execution observation must bind exact lease, attempt and admitted job");
     auto& lease=it->second;
     if(lease.state==LeaseState::Closed&&lease.no_execution_confirmed)return;
-    Require((lease.state==LeaseState::JobAdmitted||lease.state==LeaseState::Interrupted||lease.state==LeaseState::Draining)&&!lease.execution_started&&lease.active_ms==0&&IsZero(lease.result_id),ErrorCode::InvalidState,"no-execution observation contradicts admitted execution state");
+    Require((lease.state==LeaseState::JobAdmitted||lease.state==LeaseState::Interrupted||lease.state==LeaseState::Draining)&&!lease.execution_started&&lease.active_ms==0&&IsZero(lease.result_id)&&IsZero(lease.meter_epoch)&&!m_state->ready_records.contains(lid),ErrorCode::InvalidState,"no-execution observation contradicts admitted execution state");
     Bytes payload;AddId(payload,lid);AddId(payload,attempt);AddId(payload,job);Append(5,payload,true);
     lease.state=LeaseState::Closed;lease.no_execution_confirmed=true;lease.recovery_required=false;
 }
@@ -447,7 +447,7 @@ bool Ledger::SupersededRecord(const State& s,const Id& id,const Envelope& record
 ApplyResult Ledger::ApplyControl(const ControlNote& note,std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyControlTo(next,note,now_ms,false);if(result.duplicate)return result;
-    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());Append(6,body,note.kind==NoteKind::Pause);*m_state=std::move(next);return result;
+    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());const bool safety=note.kind==NoteKind::Pause&&(note.sender==m_config.provider_identity||note.sender==m_config.owner_identity);Append(6,body,safety);*m_state=std::move(next);return result;
 }
 ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_t now_ms,bool replay)
 {
@@ -460,6 +460,10 @@ ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_
     auto key=m_crypto->Provider()->import_public_der(cc::Algorithm::MlDsa87,std::span<const std::uint8_t>(note.public_key_der));
     Require(m_crypto->Provider()->verify(key,canonical,note.signature,cc::bytes_of(CONTROL_NOTE_DOMAIN)),ErrorCode::SignatureInvalid,"control note signature verification failed");
     if(prior!=s.notes.end())return {id,note.lease_id,true};
+    const bool safety_note=note.kind==NoteKind::Pause&&(note.sender==m_config.provider_identity||note.sender==m_config.owner_identity);
+    const std::size_t note_reserve=(replay||safety_note)?0:(m_config.max_records>=8?std::min<std::size_t>(64,m_config.max_records/8):(m_config.max_records>1?1:0));
+    const std::size_t note_limit=m_config.max_records>note_reserve?m_config.max_records-note_reserve:m_config.max_records;
+    Require(s.notes.size()<note_limit,ErrorCode::ResourceExhausted,"control note quota reached");
     Require(now_ms>=s.last_now_ms,ErrorCode::ClockRollback,"local clock moved behind committed journal time");
     const auto seq_key=std::make_pair(note.sender,static_cast<std::uint8_t>(note.kind));auto high=s.control_sequences.find(seq_key);
     Require(high==s.control_sequences.end()||note.sequence>high->second,ErrorCode::Replay,"control note sequence did not advance");
@@ -478,6 +482,8 @@ ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_
         Require(!l.recovery_required,ErrorCode::RecoveryRequired,"ambiguous active hold cannot pause or resume until reconciliation");
         Require(note.receipt_id==l.last_receipt_id,ErrorCode::ReceiptGap,"resume cannot move the meter high-water");
         Require(note.link_id==l.pause_note_id&&!IsZero(l.pause_note_id),ErrorCode::Conflict,"resume must bind the exact pause note");
+        auto pause_it=s.notes.find(l.pause_note_id);
+        Require(pause_it!=s.notes.end()&&pause_it->second.kind==NoteKind::Pause&&note.sender==pause_it->second.sender,ErrorCode::WrongRole,"resume must be signed by the party that paused the lease");
         Require(now_ms>=l.pause_started_ms,ErrorCode::ClockRollback,"resume clock moved behind the pause");
         auto mandate=s.records.find(l.mandate_id);Require(mandate!=s.records.end()&&mandate->second.kind==Kind::Mandate,ErrorCode::NotFound,"mandate missing");
         Require(!s.revoked.contains(l.mandate_id)&&Number(mandate->second.fields,"revocation_epoch")==s.owner_epoch&&now_ms<mandate->second.expires_ms,ErrorCode::SpendNotAuthorized,"mandate revoked, stale or expired");
@@ -503,10 +509,10 @@ ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_
     }else if(note.kind==NoteKind::Epoch){
         Require(note.sender==m_config.owner_identity,ErrorCode::SpendNotAuthorized,"epoch rollover is not signed by the local owner");
         Require(note.recipient==m_config.provider_identity,ErrorCode::WrongRecipient,"epoch rollover is not addressed to the configured provider");
-        Require(l.state==LeaseState::Interrupted&&!l.execution_started&&l.active_ms==0&&l.charged_atoms==0,ErrorCode::InvalidState,"epoch rollover requires an interrupted attempt that never started and never billed");
+        Require(!l.recovery_required,ErrorCode::RecoveryRequired,"epoch rollover requires physical reconciliation first");
+        Require(l.state==LeaseState::Interrupted&&!l.execution_started&&l.active_ms==0&&l.charged_atoms==0&&IsZero(l.meter_epoch)&&!s.ready_records.contains(l.id),ErrorCode::InvalidState,"epoch rollover requires an interrupted attempt that never reached ready and never billed");
         Require(note.receipt_id==l.last_receipt_id,ErrorCode::ReceiptGap,"epoch rollover must bind the current receipt high-water");
-        if(!IsZero(l.job_id))s.jobs.erase(l.job_id);
-        l.job_id={};l.attempt_id=note.link_id;l.state=LeaseState::Acknowledged;l.recovery_required=false;
+        l.job_id={};l.attempt_id=note.link_id;l.state=LeaseState::Acknowledged;
     }else Refuse(ErrorCode::InvalidArgument,"unsupported control note kind");
     s.notes.emplace(id,note);s.control_sequences[seq_key]=note.sequence;s.last_now_ms=now_ms;return {id,l.id,false};
 }

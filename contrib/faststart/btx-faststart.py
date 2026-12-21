@@ -904,55 +904,73 @@ def main(argv: list[str]) -> int:
     except subprocess.TimeoutExpired:
         # A stalled RPC connection does not establish that the node is stopped.
         raise TimeoutError("Timed out checking whether btxd RPC is ready") from None
+    started_daemon = False
     if not ready:
         if args.no_start_daemon:
             raise RuntimeError("RPC is not ready and --no-start-daemon was provided")
         print(f"starting daemon with preset '{args.preset}'")
         run_quiet(daemon)
-        wait_for_rpc_ready(cli_cmd, args.rpc_wait_secs)
+        started_daemon = True
 
-    if args.chain == "main" and args.matmul_validation == "trusted":
-        pubkeys = [key.strip() for key in operator_pubkeys if key.strip()]
-        threshold = (
-            args.matmul_trusted_threshold
-            if args.matmul_trusted_threshold is not None
-            else (2 if len(pubkeys) >= 2 else 1)
-        )
-        verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
+    try:
+        if started_daemon:
+            wait_for_rpc_ready(cli_cmd, args.rpc_wait_secs)
 
-    download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
+        if args.chain == "main" and args.matmul_validation == "trusted":
+            pubkeys = [key.strip() for key in operator_pubkeys if key.strip()]
+            threshold = (
+                args.matmul_trusted_threshold
+                if args.matmul_trusted_threshold is not None
+                else (2 if len(pubkeys) >= 2 else 1)
+            )
+            verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
 
-    if args.snapshot_url:
-        wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)
-    else:
-        wait_for_snapshot_header(cli_cmd, snapshot_entry, args.header_wait_secs)
-    load_result = None
-    if snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry):
-        print("snapshot already superseded by active chainstate; skipping loadtxoutset")
-    else:
-        try:
-            load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
-        except RuntimeError as exc:
-            if "Work does not exceed active chainstate" in str(exc) and (
-                snapshot_entry.get("blockhash") is None
-                or snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry)
-            ):
-                print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
-            else:
-                raise
+        download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
 
-    if load_result is not None:
-        validate_snapshot_receipt(load_result, snapshot_entry)
-        validate_snapshot_chainstates(rpc_json(cli_cmd, "getchainstates"), snapshot_entry)
-        print("loadtxoutset result:")
-        print(json.dumps(load_result, indent=2))
+        if args.snapshot_url:
+            wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)
+        else:
+            wait_for_snapshot_header(cli_cmd, snapshot_entry, args.header_wait_secs)
+        load_result = None
+        if snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry):
+            print("snapshot already superseded by active chainstate; skipping loadtxoutset")
+        else:
+            try:
+                load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
+            except RuntimeError as exc:
+                if "Work does not exceed active chainstate" in str(exc) and (
+                    snapshot_entry.get("blockhash") is None
+                    or snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry)
+                ):
+                    print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
+                else:
+                    raise
 
-    if args.keep_snapshot:
-        print(f"keeping snapshot for assumeutxo recovery: {snapshot_path}")
-    else:
-        snapshot_path.unlink(missing_ok=True)
+        if load_result is not None:
+            validate_snapshot_receipt(load_result, snapshot_entry)
+            validate_snapshot_chainstates(rpc_json(cli_cmd, "getchainstates"), snapshot_entry)
+            print("loadtxoutset result:")
+            print(json.dumps(load_result, indent=2))
 
-    monitor_chainstates(cli_cmd, args.poll_secs, args.follow)
+        if args.keep_snapshot:
+            print(f"keeping snapshot for assumeutxo recovery: {snapshot_path}")
+        else:
+            snapshot_path.unlink(missing_ok=True)
+
+        monitor_chainstates(cli_cmd, args.poll_secs, args.follow)
+    except BaseException:
+        if started_daemon:
+            try:
+                subprocess.run(
+                    [*cli_cmd, "stop"],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                )
+            except Exception:
+                pass
+        raise
     return 0
 
 

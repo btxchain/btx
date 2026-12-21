@@ -74,8 +74,12 @@ class Store:
             self.db.close()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, durable=True):
         with self.lock:
+            # Catalog advertisements are re-fetched from peers. Do not fsync the
+            # shared journal connection on the message thread for those writes.
+            if not durable:
+                self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self.db
@@ -83,6 +87,9 @@ class Store:
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
+            finally:
+                if not durable:
+                    self.db.execute("PRAGMA synchronous=FULL")
 
     def _audit(self, db, event):
         raw = dumps(event)
