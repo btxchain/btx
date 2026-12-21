@@ -721,7 +721,10 @@ void Service::HarvestLocked() {
                 Sign(Kind::Result, lease.requester, std::move(fields), MAX_ACTIVE_MS);
             } else if (event.kind == worker::EventKind::RESULT && lease.state == LeaseState::Paused && !lease.recovery_required && IsZero(lease.result_id)) {
                 break;
-            } else if (event.kind == worker::EventKind::FAULT && lease.state != LeaseState::Closed && lease.state != LeaseState::Interrupted) {
+            } else if (event.kind == worker::EventKind::FAULT && lease.state != LeaseState::Closed && lease.state != LeaseState::Interrupted &&
+                       lease.state != LeaseState::StopAttested) {
+                // A restart reads the events again. After a signed stop only the
+                // physical stop observation is still missing.
                 const bool active_limit = event.fault_code == "ACTIVE_LIMIT_REACHED";
                 if (active_limit || !PauseWallFault(job_id, lease, event.fault_code)) {
                     auto fields = LeaseFields(lease); fields["fault_code"] = event.fault_code.empty() ? "WORKER_FAILED" : event.fault_code; fields["last_receipt_id"] = Hex(lease.last_receipt_id);
