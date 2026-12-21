@@ -7,6 +7,7 @@
 #include <util/translation.h>
 #include <span.h>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -56,7 +57,9 @@ void SymlinkAndHardlink(){
     Fixture f;std::filesystem::rename(f.directory/"weights.safetensors",f.directory/"actual");Check(symlink("actual",(f.directory/"weights.safetensors").c_str())==0,"create link");Refuses(ErrorCode::UnsafePath,[&]{f.Verify();});std::filesystem::remove(f.directory/"weights.safetensors");Check(link((f.directory/"actual").c_str(),(f.directory/"weights.safetensors").c_str())==0,"create hardlink");Refuses(ErrorCode::UnsafePath,[&]{f.Verify();});
 #endif
 }
-void DescriptorRecheck(){Fixture f;auto verified=f.Verify();{std::fstream file(f.directory/"weights.safetensors",std::ios::binary|std::ios::in|std::ios::out);file.put('x');}Refuses(ErrorCode::Conflict,[&]{verified.Recheck();});Refuses(ErrorCode::Conflict,[&]{verified.DuplicateReadOnlyFd(0);});}
+// Linux can stamp file times with the scheduler tick. A write in the same tick
+// as the fixture leaves mtime and ctime unchanged, so let the tick pass first.
+void DescriptorRecheck(){Fixture f;auto verified=f.Verify();std::this_thread::sleep_for(std::chrono::milliseconds(50));{std::fstream file(f.directory/"weights.safetensors",std::ios::binary|std::ios::in|std::ios::out);file.put('x');}Refuses(ErrorCode::Conflict,[&]{verified.Recheck();});Refuses(ErrorCode::Conflict,[&]{verified.DuplicateReadOnlyFd(0);});}
 void ManifestUnknownAndProfile(){Fixture f;f.request.manifest.pushKV("signed_ok",true);Refuses(ErrorCode::InvalidArgument,[&]{f.Verify();});f.request.manifest=f.Manifest();f.request.manifest.pushKVEnd("model_id",f.vm.model_id.Hex());Refuses(ErrorCode::InvalidArgument,[&]{f.Verify();});}
 void MutationDuringStreaming(){
 #ifndef _WIN32
