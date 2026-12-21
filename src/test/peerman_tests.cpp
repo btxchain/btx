@@ -15446,9 +15446,28 @@ private:
     std::vector<std::unique_ptr<CNode>> m_nodes;
 };
 
+// Also freezes the steady clock, which the attestation buckets refill from.
 struct HeardServeStoreReset {
-    ~HeardServeStoreReset() { node::matmul_trusted::ResetForTest(); }
+    HeardServeStoreReset()
+    {
+        MockableSteadyClock::SetMockTime(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                MockableSteadyClock::now().time_since_epoch()));
+    }
+    ~HeardServeStoreReset()
+    {
+        MockableSteadyClock::ClearMockTime();
+        node::matmul_trusted::ResetForTest();
+    }
 };
+
+void AdvanceHeardServeClocks(std::chrono::seconds interval)
+{
+    SetMockTime(GetTime<std::chrono::seconds>() + interval);
+    MockableSteadyClock::SetMockTime(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            MockableSteadyClock::now().time_since_epoch()) + interval);
+}
 } // namespace
 
 // The pinned answer goes out exactly as before; the heard vote follows in
@@ -15641,9 +15660,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_paced_per_requester)
     BOOST_CHECK_EQUAL(heard_items, node::matmul_trusted::GETMMATTEST_HEARD_PER_ANSWER);
 
     // One more heard item per 4s. The live serve bucket refills too.
-    SetMockTime(GetTime<std::chrono::seconds>() +
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    node::matmul_trusted::GETMMATTEST_HEARD_TOKEN_REFILL));
+    AdvanceHeardServeClocks(node::matmul_trusted::GETMMATTEST_HEARD_TOKEN_REFILL);
     auto later{AskMmAttest(connman, requester, NetMsgType::GETMMATTEST, hashes[0])};
     BOOST_CHECK_EQUAL(later.size(), 2U);
     BOOST_CHECK_EQUAL(HeardItems(later, pinned.GetPubKey()), 1U);
@@ -15702,7 +15719,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_flood_keeps_pin_first)
     const auto first_heard{DecodeMmAttest(first[1])};
     BOOST_REQUIRE_EQUAL(first_heard.size(), room);
 
-    SetMockTime(GetTime<std::chrono::seconds>() + std::chrono::seconds{16});
+    AdvanceHeardServeClocks(std::chrono::seconds{16});
     const auto second{AskMmAttest(connman, requester, NetMsgType::GETMMATTEST, hash)};
     BOOST_REQUIRE_EQUAL(second.size(), 2U);
     BOOST_CHECK(second[0] == first[0]);
@@ -16000,7 +16017,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_only_spends_serve_token)
     }
 
     // One second refills one serve token: the heard-only answer goes out.
-    SetMockTime(GetTime<std::chrono::seconds>() + std::chrono::seconds{1});
+    AdvanceHeardServeClocks(std::chrono::seconds{1});
     payloads = AskMmAttest(connman, requester, NetMsgType::GETMMATTEST,
                            tip->GetBlockHash());
     BOOST_REQUIRE_EQUAL(payloads.size(), 1U);
