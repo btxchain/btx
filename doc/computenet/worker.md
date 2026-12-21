@@ -193,19 +193,20 @@ stores is not a means of manufacturing extra physical capacity.
 
 ## Meter, stop and durable recovery
 
-For this profile, billable `active_ms` is **process CPU time spent inside matrix
-work**, measured from the actual monotonic process CPU clock and conservatively
-capped, for each kernel invocation, by that invocation's monotonic wall span.
-This prevents coarse or virtualized CPU-accounting ticks from claiming more
-than one core's available time inside any receipt interval. IPC, readiness,
-queueing, preparation and sleeps are excluded. The monotonic wall window is
-recorded separately. A quote using this profile must retain those meter
-semantics; it must not describe the same number as a GPU-hour or arbitrary wall
-reservation.
+For this profile, billable `active_ms` is the worker's **process CPU time** from
+the start of the job, read from the process CPU clock. Two caps apply. The total
+never exceeds the request ceiling, and no report grows by more than the
+monotonic wall time since the previous report. The second cap prevents coarse or
+virtualized CPU-accounting ticks from claiming more than one core's available
+time inside any receipt interval. Readiness, queueing, preparation and sleeps
+are excluded. The monotonic wall window is recorded separately. A quote using
+this profile must retain those meter semantics; it must not describe the same
+number as a GPU-hour or arbitrary wall reservation.
 
-On systems whose process CPU clock advances in coarse ticks, this per-kernel
-cap can conservatively undercount work. The raw final CPU-accounting observation
-is retained for audit; the provider does not charge the difference or infer an
+On systems whose process CPU clock advances in coarse ticks, the report cap can
+hold back up to about one tick. A later report catches up; the final one can stay
+that much below the CPU used. The raw final CPU-accounting observation is
+retained for audit; the provider does not charge the difference or infer an
 unobserved interval. Qualification and pricing review should measure this
 behavior on the deployment kernel before commercial use of this profile.
 

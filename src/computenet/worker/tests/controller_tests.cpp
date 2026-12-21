@@ -266,6 +266,25 @@ int main(int argc,char** argv){
             q.workload.iterations=1'000'000;q.binding.input_digest=InputDigest(p,q.workload);q.max_active_ms=30;q.max_wall_ms=1000;
             const auto s=Execute(c,q);Require(s.physical_stop_confirmed&&s.active_ms<=30&&s.fault_code=="ACTIVE_LIMIT_REACHED","authorized active ceiling");
         });
+        Test("usage_never_grows_faster_than_its_own_window",[&]{
+            // The CPU clock can move in scheduler ticks. A 14 ms interval puts a
+            // different number of 10, 4 or 3.3 ms ticks between two reports.
+            auto o=Policy(p,executable,Temporary());o.meter_interval_ms=14;WorkerController c(p,o,[](const JobRequest&){return true;});auto q=Job(p,o,"window");
+            q.workload.iterations=1'000'000;q.binding.input_digest=InputDigest(p,q.workload);q.max_active_ms=300;q.max_wall_ms=8000;
+            const auto s=Execute(c,q);Require(s.physical_stop_confirmed&&s.fault_code=="ACTIVE_LIMIT_REACHED","job runs to its active limit");
+            std::uint64_t active=0,end=0,after=0;std::size_t reports=0;
+            for(auto page=c.Events(q.binding.job_id);!page.empty();page=c.Events(q.binding.job_id,after)){
+                for(const auto& event:page){
+                    after=event.sequence;
+                    if(event.kind==EventKind::STARTED)end=event.monotonic_end_ns;
+                    if(event.kind!=EventKind::USAGE)continue;
+                    Require(event.active_ms>=active&&event.monotonic_end_ns>=end,"usage is cumulative");
+                    Require(event.active_ms-active<=(event.monotonic_end_ns-end)/1'000'000+1,"usage exceeds the wall time since the last report");
+                    active=event.active_ms;end=event.monotonic_end_ns;++reports;
+                }
+            }
+            Require(reports>5&&s.active_ms>=250&&s.active_ms<=300,"job was metered up to its limit");
+        });
         Test("terminal_restart_replays_without_new_execution_or_usage",[&]{
             const auto o=Policy(p,executable,Temporary());const auto q=Job(p,o,"restore");Snapshot before;
             {WorkerController c(p,o,[](const JobRequest&){return true;});before=Execute(c,q);}
