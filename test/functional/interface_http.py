@@ -104,6 +104,25 @@ class HTTPBasicsTest (BitcoinTestFramework):
         out1 = conn.getresponse()
         assert_equal(out1.status, http.client.BAD_REQUEST)
 
+        # HTTP body size must fit a hex-encoded MAX_BLOCK_SERIALIZED_SIZE block
+        # in submitblock JSON-RPC requests (2 * 24 MB + envelope), so 32 MiB + 1
+        # must not return 413 while 64 MiB + 1 must still be rejected with 413.
+        import socket
+        with socket.create_connection((urlNode2.hostname, urlNode2.port), timeout=5) as sock:
+            sock.settimeout(0.5)
+            sock.sendall(b'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 33554433\r\n\r\n')
+            try:
+                resp_32 = sock.recv(256)
+                assert not resp_32.startswith(b'HTTP/1.1 413'), f"Unexpected 413 for 32 MiB + 1: {resp_32!r}"
+            except socket.timeout:
+                pass  # expected: server accepted headers and waited for body
+
+        with socket.create_connection((urlNode2.hostname, urlNode2.port), timeout=5) as sock:
+            sock.settimeout(5)
+            sock.sendall(b'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 67108865\r\n\r\n')
+            resp_64 = sock.recv(256)
+            assert resp_64.startswith(b'HTTP/1.1 413'), f"Expected 413 for 64 MiB + 1, got: {resp_64!r}"
+
 
 if __name__ == '__main__':
     HTTPBasicsTest(__file__).main()

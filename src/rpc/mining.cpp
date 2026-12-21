@@ -21,6 +21,7 @@
 #include <deploymentinfo.h>
 #include <deploymentstatus.h>
 #include <hash.h>
+#include <httpserver.h>
 #include <interfaces/mining.h>
 #include <key_io.h>
 #include <logging.h>
@@ -9510,6 +9511,7 @@ static RPCHelpMan getblocktemplate()
                     {RPCResult::Type::NUM, "max_block_serialized_size", "consensus maximum serialized block size in bytes"},
                     {RPCResult::Type::NUM, "max_protocol_message_length", "maximum length in bytes of an ordinary (non-block-bearing) P2P protocol message"},
                     {RPCResult::Type::NUM, "relay_serialized_limit", "maximum serialized size in bytes of a block-bearing P2P message (block/blocktxn); a fully assembled block must fit within this to be relayable"},
+                    {RPCResult::Type::NUM, "rpc_max_body_size", "maximum HTTP JSON-RPC request body size in bytes; a hex-encoded block in submitblock plus JSON envelope must fit within this limit"},
                     {RPCResult::Type::NUM, "matmul_proof_reserved_bytes", "bytes reserved in the block for the mandatory in-block MatMul v4 product-sketch payload (subtract from max_block_serialized_size for the effective transaction budget); 0 at segregated-proof heights (sketch relayed off-body) and non-v4 heights"},
                     {RPCResult::Type::NUM, "max_block_sigops_cost", "consensus maximum block sigops cost"},
                     {RPCResult::Type::NUM, "default_block_max_weight", "default block template weight target"},
@@ -10126,6 +10128,7 @@ static UniValue TemplateToJSON(
     // effective ceiling a fully assembled block must fit within on the wire.
     block_capacity.pushKV("max_protocol_message_length", static_cast<int64_t>(MAX_PROTOCOL_MESSAGE_LENGTH));
     block_capacity.pushKV("relay_serialized_limit", static_cast<int64_t>(MAX_BLOCK_MESSAGE_LENGTH));
+    block_capacity.pushKV("rpc_max_body_size", static_cast<int64_t>(DEFAULT_HTTP_MAX_BODY_SIZE));
     // Adversarial finding L1: at legacy IN-BLOCK MatMul v4 heights the solved
     // block MUST carry a mandatory ~8 MiB product-sketch payload (BlockAssembler
     // reserves exactly this before tx selection), so the effective transaction

@@ -939,6 +939,11 @@ static bool rest_getutxos(const std::any& context, HTTPRequest* req, const std::
 
     // throw exception in case of an empty request
     std::string strRequestMutable = req->ReadBody();
+    if (strRequestMutable.size() > MAX_SIZE) {
+        LogPrintf("WARNING: REST getutxos request rejected: body size %zu exceeds %u bytes\n",
+                  strRequestMutable.size(), static_cast<unsigned int>(MAX_SIZE));
+        return RESTERR(req, HTTP_BAD_REQUEST, "Error: request body too large");
+    }
     if (strRequestMutable.length() == 0 && uriParts.size() == 0)
         return RESTERR(req, HTTP_BAD_REQUEST, "Error: empty request");
 

@@ -34,6 +34,13 @@ static const int DEFAULT_HTTP_CONTROL_WORKQUEUE=32;
 
 static const int DEFAULT_HTTP_SERVER_TIMEOUT=600;
 
+/**
+ * Maximum HTTP request body size (64 MiB).
+ * Must hold a hex-encoded MAX_BLOCK_SERIALIZED_SIZE block (2 * 24 MB = 48 MB)
+ * plus JSON-RPC envelope overhead for submitblock and getblocktemplate proposals.
+ */
+static constexpr size_t DEFAULT_HTTP_MAX_BODY_SIZE = 64 * 1024 * 1024;
+
 struct evhttp_request;
 struct event_base;
 class CService;

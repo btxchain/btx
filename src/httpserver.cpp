@@ -8,6 +8,7 @@
 #include <common/args.h>
 #include <common/messages.h>
 #include <compat/compat.h>
+#include <consensus/consensus.h>
 #include <logging.h>
 #include <netbase.h>
 #include <node/interface_ui.h>
@@ -592,7 +593,9 @@ bool InitHTTPServer(const util::SignalInterrupt& interrupt)
 
     evhttp_set_timeout(http, gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT));
     evhttp_set_max_headers_size(http, MAX_HEADERS_SIZE);
-    evhttp_set_max_body_size(http, MAX_SIZE);
+    static_assert(DEFAULT_HTTP_MAX_BODY_SIZE >= 2 * static_cast<size_t>(MAX_BLOCK_SERIALIZED_SIZE) + 1024 * 1024,
+                  "DEFAULT_HTTP_MAX_BODY_SIZE must accommodate a hex-encoded max-size block in submitblock");
+    evhttp_set_max_body_size(http, DEFAULT_HTTP_MAX_BODY_SIZE);
     evhttp_set_gencb(http, http_request_cb, (void*)&interrupt);
 
     if (!HTTPBindAddresses(http)) {
