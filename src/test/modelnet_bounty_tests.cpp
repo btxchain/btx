@@ -21,6 +21,7 @@
 #include <univalue.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 #ifdef ENABLE_WALLET
 #include <pqkey.h>
 #include <script/interpreter.h>
@@ -3998,6 +3999,51 @@ BOOST_AUTO_TEST_CASE(network_bounty_search_takes_verified_peer_records_only)
 
     // An expired record adds nothing either.
     BOOST_CHECK_EQUAL(PeerBountySearchCards(reply, 2'000'000).size(), 0U);
+}
+
+// publishbounty signs the bounty's search record and marks it local_catalog.
+// The peer ext/search route dropped every local_catalog hit whose model
+// PeerMayListModel refuses, and a bounty is never a catalog model, so no peer
+// saw a bounty through a network search or the search sync.
+BOOST_AUTO_TEST_CASE(search_http_lists_a_published_bounty_record)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "search-http-published-bounty";
+    ModelCatalog cat{dir, 1 << 20};
+    UniValue result;
+    std::string code, err;
+    UniValue draftp(UniValue::VARR);
+    draftp.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("createbountydraft", draftp), result, code, err), code + " " + err);
+    UniValue pub(UniValue::VOBJ);
+    pub.pushKV("draft_id", result["draft_id"].get_str());
+    UniValue pubp(UniValue::VARR);
+    pubp.push_back(pub);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("publishbounty", pubp), result, code, err), code + " " + err);
+    BOOST_REQUIRE(result.exists("search_record"));
+    const std::string bounty_id = result["bounty_id"].get_str();
+
+    NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/search";
+    nreq.body = "{}";
+    NativeResponse nresp;
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 200);
+    UniValue page;
+    BOOST_REQUIRE(page.read(nresp.body));
+    // A peer takes the record: it parses, verifies and names this bounty.
+    const int64_t now_ms = TicksSinceEpoch<std::chrono::milliseconds>(SystemClock::now());
+    const UniValue cards = PeerBountySearchCards(page, now_ms);
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), bounty_id);
+
+    // A safety advisory on the bounty id still hides the record from peers.
+    BOOST_REQUIRE(GlobalSafety().LocalReport(
+        bounty_id, SAFETY_TARGET_MODEL, SAFETY_MALWARE, "operator", 1700000000, err));
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK(nresp.body.find(bounty_id) == std::string::npos);
+    GlobalSafety().ResetForTests();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

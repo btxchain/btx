@@ -3457,6 +3457,19 @@ bool PeerMaySeeReleaseRecord(const ModelSearchRecord& rec)
     std::string admission_code;
     return LivePathAllowed(rec.model_id.Hex(), false, admission_code);
 }
+
+// publishbounty and revisebounty sign the bounty's search record and mark it
+// local_catalog. A bounty is not a catalog model, so PeerMayListModel never
+// lists it. The record announces the bounty and carries no model bytes, so it
+// stays visible to peers unless a safety advisory blocks the bounty id. Only
+// a record whose bounty_id is its signed model_id is this node's bounty, the
+// same rule PeerBountySearchCards applies on the receiving side.
+bool PeerMaySeeBountyRecord(const ModelSearchRecord& rec)
+{
+    if (rec.object_kind != "BOUNTY" || !rec.signed_ok) return false;
+    if (rec.bounty_id.empty() || rec.bounty_id != rec.model_id.Hex()) return false;
+    return !GlobalSafety().SubjectBlocked(rec.model_id.Hex());
+}
 } // namespace
 
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp)
@@ -4241,7 +4254,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         // allows, as the availability and ext/resolve routes already enforce.
         // Records signed by other publishers are not local_catalog and are
         // unaffected. This node's own signed records are local_catalog; a
-        // release campaign's record passes PeerMaySeeReleaseRecord.
+        // release campaign's record passes PeerMaySeeReleaseRecord and a
+        // published bounty's record passes PeerMaySeeBountyRecord.
         {
             UniValue listed;
             cat.List(listed);
@@ -4258,7 +4272,8 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                            [&](const SearchHit& h) {
                                return h.rec.local_catalog &&
                                       !listable.count(h.rec.model_id.Hex()) &&
-                                      !PeerMaySeeReleaseRecord(h.rec);
+                                      !PeerMaySeeReleaseRecord(h.rec) &&
+                                      !PeerMaySeeBountyRecord(h.rec);
                            }),
                        hits.end());
         }
