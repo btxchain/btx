@@ -2344,6 +2344,12 @@ bool QueryExtPeer(Pq1Context& pq, const fs::path& pinfile, const std::string& en
     sess.pinfile = pinfile;
     sess.handshake_ms = SEARCH_PEER_TIMEOUT_MS;
     sess.io_ms = SEARCH_PEER_TIMEOUT_MS;
+    // The search and feed fan-out refuses loopback targets like any other
+    // outbound dial. Functional tests run every helper on 127.0.0.1, so no
+    // test ever reached a peer's ext/search or ext/feed reply. Allow loopback
+    // on regtest only; other chains, and a helper started without a chain,
+    // keep refusing it.
+    sess.allow_loopback = g_native_network == "regtest";
     if (!sess.Connect(pq, host, port, err)) {
         timed_out = true;
         return false;
