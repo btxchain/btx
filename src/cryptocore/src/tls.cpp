@@ -173,7 +173,7 @@ void TlsChannel::wait_io(int result,std::chrono::steady_clock::time_point deadli
         return;
     }
 }
-void TlsChannel::handshake() {
+void TlsChannel::handshake(const std::function<Enrollment()>& current_peer) {
     if(handshake_started_){authorized_=false;reject("handshake already attempted");}
     handshake_started_=true;
     auto deadline=std::chrono::steady_clock::now()+timeout_;
@@ -184,6 +184,7 @@ void TlsChannel::handshake() {
     const auto* chain=SSL_get0_verified_chain(ssl_);const char* algorithm=context_->profile()==Profile::HighApproved?"ML-DSA-87":"ML-DSA-44";
     if(!chain)reject("verified certificate chain required");
     for(int i=0;i<sk_X509_num(chain);++i)if(!X509_get0_pubkey(sk_X509_value(chain,i))||!EVP_PKEY_is_a(X509_get0_pubkey(sk_X509_value(chain,i)),algorithm))reject("classical certificate chain rejected");
+    if(current_peer){expected_=current_peer();validate(expected_);}
     evidence_.profile=profile_id(context_->profile());evidence_.organization=expected_.organization;evidence_.node=expected_.node;evidence_.service=expected_.service;
     evidence_.endpoint=expected_.endpoint;evidence_.application=expected_.application;evidence_.credential_version=expected_.credential_version;evidence_.revocation_epoch=expected_.revocation_epoch;
     evidence_.provider_approved=context_->provider()->mode()==Mode::Approved;

@@ -171,6 +171,11 @@ concurrent updates. Python tests cover signed-authority projection, rotation,
 revocation, publication interruption, restored database rejection, current
 credential checks, exact endpoint overrides and least-privilege RPC.
 
+`cryptocore_gateway_tests` runs the gateway's session code over mutual PQ TLS with
+a local policy stand-in. It covers rotation, renewal, delayed activation,
+revocation and rejected snapshots, each on the first connection after the change
+and without a restart.
+
 `cryptocore_policy_socket_tests` uses real separate UIDs and restricted-group
 sockets on an isolated privileged Linux runner. When the named service accounts
 exist it uses them; otherwise it uses isolated numeric test identities. It also
@@ -190,4 +195,4 @@ own qualification claim.
 
 ## Gateway key rotation
 
-Publish the new signed credential under the same enrolled organizational scope with a strictly higher credential version, then publish its current snapshot/checkpoint pair. The gateway accepts the new SPKI only after authenticating that publication against the durable independent checkpoint. A same-version key substitution, lower version, ambiguous matching scope, expired credential or revoked credential fails closed. Existing channels retain their original enrollment and cannot continue after the trust-store epoch changes. A future-dated credential remains unavailable until its authenticated activation time; it can become active without inventing another snapshot epoch. Client request and response boundaries refresh the same authority, including after a delayed stdin read.
+Publish the new signed credential under the same enrolled organizational scope with a strictly higher credential version, then publish its current snapshot/checkpoint pair. The gateway accepts the new SPKI only after authenticating that publication against the durable independent checkpoint. It reads the current publication on every connection, after TLS has verified the peer certificate and before it checks the enrollment, so a new key works on its first connection without a restart. A same-version key substitution, lower version, ambiguous matching scope, expired credential or revoked credential fails closed. Existing channels retain their original enrollment and cannot continue after the trust-store epoch changes. A future-dated credential remains unavailable until its authenticated activation time; it can become active without inventing another snapshot epoch. Client request and response boundaries refresh the same authority, including after a delayed stdin read.
