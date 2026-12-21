@@ -3049,10 +3049,15 @@ bool FeedHidesModel(const Digest48& model_id, const ModelSearchRecord& rec)
 //! notes only records it does not hold yet.
 void AfterIndexPut(const ModelSearchRecord& rec, int64_t now_ms, bool new_observation = true)
 {
-    if (new_observation) {
-        g_feed.NoteSearchRecord(rec, now_ms);
-    } else {
-        g_feed.RefreshSearchRecord(rec, now_ms);
+    // A bounty's search record shares the index with models but is not one.
+    // The feed would note it as MODEL_PUBLISHED and list the bounty in
+    // getmodelfeed; bounties are found with searchbounties instead.
+    if (rec.object_kind != "BOUNTY") {
+        if (new_observation) {
+            g_feed.NoteSearchRecord(rec, now_ms);
+        } else {
+            g_feed.RefreshSearchRecord(rec, now_ms);
+        }
     }
     {
         std::lock_guard<std::recursive_mutex> lock(g_campaign_mu);
