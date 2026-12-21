@@ -141,6 +141,14 @@ Fd NewMemfd(const char* name,bool executable) {
     (void)executable;
 #endif
     Fd fd(static_cast<int>(syscall(SYS_memfd_create,name,flags)));
+#ifdef MFD_EXEC
+    // Built with 6.3+ headers, run on an older kernel: it rejects the unknown
+    // MFD_EXEC flag with EINVAL. It has no noexec memfds either, so the
+    // descriptor is executable without the flag. A 6.3+ kernel that refuses
+    // executable memfds (vm.memfd_noexec=2) answers EACCES and still fails.
+    if(fd.get()<0&&errno==EINVAL&&(flags&MFD_EXEC)!=0)
+        fd=Fd(static_cast<int>(syscall(SYS_memfd_create,name,flags&~static_cast<unsigned>(MFD_EXEC))));
+#endif
     if(fd.get()<0)Refuse("SANDBOX_UNAVAILABLE","sealed memory descriptors unavailable");
     return fd;
 }
