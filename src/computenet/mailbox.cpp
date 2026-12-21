@@ -303,15 +303,9 @@ ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std
     Require(!state.sequences.contains(sequence), ErrorCode::Replay, "conflicting evidence reused sender, kind and sequence");
     Require(!state.nonces.contains(nonce), ErrorCode::Replay, "conflicting evidence reused sender nonce");
     ValidateHistory(state, e, outgoing);
-    if (!outgoing) {
-        std::size_t from_sender = 0;
-        for (const auto& [ignored, record] : state.records) {
-            (void)ignored;
-            if (!record.outgoing && record.envelope.sender == e.sender) ++from_sender;
-        }
-        Require(from_sender < MAX_RECORDS_PER_PROVIDER, ErrorCode::ResourceExhausted,
-                "mailbox per-provider quota reached");
-    }
+    // The quota applies on admission only. A journal that already holds more
+    // records from one provider must still open.
+    if (!outgoing && !replay) CheckProviderQuota(state, e);
     // Do not highwater-reject incoming receipt sequences: authenticated usage,
     // READY and STOP can arrive over independent retrying encrypted channels.
     state.records.emplace(id, State::Record{e, outgoing});
@@ -375,6 +369,43 @@ std::uint64_t Mailbox::NextSequence() const
     std::lock_guard lock(m_mutex); Check();
     Require(m_state->local_sequence < UINT64_MAX, ErrorCode::ResourceExhausted, "local mailbox sequence exhausted");
     return m_state->local_sequence + 1;
+}
+void Mailbox::CheckProviderQuota(const State& state, const Envelope& envelope) const
+{
+    // ValidateHistory already limits pages to one per local history request.
+    if (envelope.kind == Kind::HistoryPage) return;
+    std::uint64_t limit{MAX_RECORDS_PER_PROVIDER};
+    // Leases this identity reserved with the sender, with the quoted active time.
+    std::map<Id, std::uint64_t> leases;
+    for (const auto& [ignored, record] : state.records) {
+        (void)ignored;
+        const auto& sent = record.envelope;
+        if (!record.outgoing || sent.recipient != envelope.sender) continue;
+        if (sent.kind == Kind::QuoteRequest) ++limit;
+        if (sent.kind != Kind::Reservation) continue;
+        const auto quote = state.records.find(IdField(sent.fields, "quote_id"));
+        if (quote == state.records.end() || quote->second.envelope.kind != Kind::Quote ||
+            quote->second.envelope.sender != envelope.sender) continue;
+        auto& active_ms = leases[IdField(sent.fields, "lease_id")];
+        active_ms = std::max(active_ms, Number(quote->second.envelope.fields, "max_active_ms", MAX_ACTIVE_MS));
+    }
+    // Usage and the other records of a reserved lease are counted apart. All
+    // remaining records from this provider share one count.
+    const auto scope = [&leases](const Envelope& record) {
+        const auto lease = record.fields.contains("lease_id") ? IdField(record.fields, "lease_id") : Id{};
+        return leases.contains(lease) ? std::make_pair(lease, record.kind == Kind::Usage) : std::make_pair(Id{}, false);
+    };
+    const auto counted = scope(envelope);
+    if (const auto lease = leases.find(counted.first); lease != leases.end()) {
+        limit = LEASE_RECORD_MARGIN + (counted.second ? lease->second / METER_INTERVAL_MS : 0);
+    }
+    std::uint64_t held{0};
+    for (const auto& [ignored, record] : state.records) {
+        (void)ignored;
+        const auto& prior = record.envelope;
+        if (!record.outgoing && prior.sender == envelope.sender && prior.kind != Kind::HistoryPage && scope(prior) == counted) ++held;
+    }
+    Require(held < limit, ErrorCode::ResourceExhausted, "mailbox per-provider quota reached");
 }
 void Mailbox::ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const
 {

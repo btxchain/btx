@@ -192,7 +192,7 @@ void Service::ConfigureWorkerLocked() {
     options.state_directory = m_config.worker_directory; options.network_genesis = Hex(m_config.ledger.genesis);
     options.provider_id = Hex(m_config.ledger.provider_identity); options.profile_id = policy.profile; options.policy_digest = Hex(policy.digest);
     options.hosting_enabled = true; options.maximum_jobs = policy.capacity_slots; options.maximum_active_ms = policy.max_active_ms;
-    options.meter_interval_ms = 1000;
+    options.meter_interval_ms = METER_INTERVAL_MS;
     m_worker = std::make_unique<worker::WorkerController>(*m_crypto->Provider(), options, m_config.admission_gate);
     if (m_worker->RecoveryRequired()) return;
     m_qualification = m_worker->Qualify();
