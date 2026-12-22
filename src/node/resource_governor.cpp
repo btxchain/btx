@@ -4,6 +4,7 @@
 
 #include <node/resource_governor.h>
 
+#include <common/system.h>
 #include <logging.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -911,6 +912,11 @@ bool ResourceGovernor::WritePermitFile(const std::string& path) const
     return RenameOver(tmp, target);
 }
 
+int LoadAveragePercent(double load, int threads)
+{
+    return ClampInt(int(std::min(100.0, load * 100.0 / std::max(4, threads))), 0, 100);
+}
+
 SystemSignals SampleHostSignals()
 {
     SystemSignals s;
@@ -919,7 +925,7 @@ SystemSignals SampleHostSignals()
         std::ifstream f("/proc/loadavg");
         double a = -1;
         if (f >> a) {
-            s.cpu_load_pct = ClampInt(int(a * 25.0), 0, 100);
+            s.cpu_load_pct = LoadAveragePercent(a, GetNumCores());
             s.cpu_pressure = s.cpu_load_pct > 85 ? PressureState::HIGH : PressureState::OK;
         }
     }

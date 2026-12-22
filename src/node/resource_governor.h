@@ -210,6 +210,10 @@ bool GovernorAuthorizesSpend();
 ResourceGovernor& GlobalResourceGovernor();
 void ResetGlobalResourceGovernorForTest();
 
+/** A load average as a percentage, 0 to 100: one runnable task per hardware
+ *  thread is 100. Fewer than 4 threads count as 4, so that a small host may
+ *  still run its own hosted jobs. */
+int LoadAveragePercent(double load, int threads);
 /** Linux best-effort sample. Unknown metrics stay -1 / UNKNOWN. Never throws. */
 SystemSignals SampleHostSignals();
 
