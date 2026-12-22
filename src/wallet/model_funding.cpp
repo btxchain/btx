@@ -20,6 +20,7 @@
 #include <script/interpreter.h>
 #include <script/signingprovider.h>
 #include <span.h>
+#include <txmempool.h>
 #include <util/result.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
@@ -993,11 +994,15 @@ UniValue ObserveReleaseFunding(const std::vector<CWallet*>& wallets, const std::
             wallets[0]->chain().findCoins(coins);
             for (const auto& [op, coin] : coins) {
                 if (coin.IsSpent() || coin.out.nValue <= 0) continue;
+                if (coin.nHeight == MEMPOOL_HEIGHT) {
+                    add(op, coin.out.nValue, /*is_confirmed=*/false);
+                    continue;
+                }
                 // Recorded outpoints are matched by outpoint. The P2MR program
                 // does not contain the hashlock, so a script substring search is not used.
-                int depth = 1;
-                if (tip > 0 && coin.nHeight > 0 && static_cast<int>(coin.nHeight) <= tip) {
-                    depth = tip - static_cast<int>(coin.nHeight) + 1;
+                int depth = 0;
+                if (coin.nHeight > 0 && (tip <= 0 || static_cast<int>(coin.nHeight) <= tip)) {
+                    depth = tip > 0 ? (tip - static_cast<int>(coin.nHeight) + 1) : 1;
                 }
                 add(op, coin.out.nValue, depth > 0);
             }
