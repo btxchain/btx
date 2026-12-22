@@ -392,6 +392,42 @@ class BuyerFlowTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 cpu_input_digest(1, value if value != 0 else 16, value if value == 0 else 1)
 
+    def test_remote_purchase_reads_past_the_records_of_earlier_purchases(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        earlier = []
+        for number in range(1200):
+            view = copy.deepcopy(world.node.usage_view)
+            view["record_id"] = f"{number + 1:064x}"
+            view["envelope_hex"] = f"{number + 1:064x}"
+            view["fields"]["lease_id"] = hid(0x51)
+            earlier.append(view)
+        listed = world.node.list_messages
+        world.node.verified = 0
+        verify = world.node.verify
+
+        def paged(request):
+            records = earlier + listed(request)["records"]
+            start = int(request.get("cursor") or "0", 16)
+            page = records[start:start + request["limit"]]
+            following = start + len(page)
+            return {"records": page, "next_cursor": f"{following:064x}" if following < len(records) else "",
+                    "complete": False, "evidence_only": True, "payment_confirmed": False}
+
+        def counted(request):
+            world.node.verified += 1
+            return verify(request)
+
+        world.node.list_messages, world.node.verify = paged, counted
+        world.buyer.request_quote(world.terms)
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.buyer.observe_ready()
+        world.buyer.sign_start()
+        world.buyer.read_result()
+        world.buyer.accept(OUTPUT)
+        self.assertLess(world.node.verified, 100)
+
     def test_discover_does_not_spend_or_create_a_journal(self):
         page = self.world.buyer.discover(PageRequest(16))
         self.assertFalse(page["complete"])

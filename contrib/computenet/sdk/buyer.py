@@ -48,7 +48,8 @@ OUTPUT_BYTES = 32
 PRIVATE_VALIDITY_MAX_MS = 23 * 60 * 60 * 1000
 JOURNAL_VERSION = 1
 JOURNAL_BYTES = 1 << 20
-MAX_PAGES = 8
+# The node mailbox holds at most 8192 records and a page holds 64.
+MAX_PAGES = 128
 SIGNER_KINDS = frozenset({"quote_request", "reservation", "job", "start", "acceptance", "cancel"})
 PROVIDER_KINDS = frozenset({
     "offer", "quote", "lease_ack", "ready", "usage", "fault", "stop", "result", "capability",
@@ -1145,7 +1146,8 @@ class Buyer:
             source = "inbox"
         matches: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for view in self._collect(source):
+        lease_id = self._operation_ids()["lease_id"] if kind != "quote" else None
+        for view in self._collect(source, kind, lease_id):
             if view.get("kind") != kind:
                 continue
             record_id = str(view.get("record_id", ""))
@@ -1159,7 +1161,7 @@ class Buyer:
                 continue
         return matches
 
-    def _collect(self, source: str) -> list[dict[str, Any]]:
+    def _collect(self, source: str, kind: str, lease_id: str | None) -> list[dict[str, Any]]:
         cursor = ""
         seen_cursors: set[str] = set()
         found: list[dict[str, Any]] = []
@@ -1183,6 +1185,12 @@ class Buyer:
                 raise ProtocolError("evidence page is a list")
             for record in records:
                 if not isinstance(record, dict) or not isinstance(record.get("envelope_hex"), str):
+                    continue
+                # The inbox also holds earlier purchases. Verify only records that can match.
+                fields = record.get("fields")
+                if record.get("kind", kind) != kind:
+                    continue
+                if lease_id is not None and isinstance(fields, dict) and fields.get("lease_id", lease_id) != lease_id:
                     continue
                 try:
                     verified = self._verify(record["envelope_hex"])
