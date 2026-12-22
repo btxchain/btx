@@ -74,20 +74,50 @@ class PeerTransport:
                 return peer_id
         raise MeshError("TLS_PIN")
 
-    async def _post(self, peer: str, path: str, body: bytes):
+    async def raw(self, peer: str, method: str, path: str, body: bytes | None = None, limit: int = 64 * 1024 * 1024) -> bytes:
         require(self.session is not None, "TRANSPORT_STOPPED")
         require(peer in self.peers, "UNKNOWN_PEER")
+        require(method in {"GET", "POST", "PUT"}, "HTTP_METHOD")
+        require(isinstance(path, str) and path.startswith("/") and not path.startswith("//"), "HTTP_PATH")
+        require(isinstance(limit, int) and 0 < limit <= 64 * 1024 * 1024, "BODY_LIMIT")
         url = self.peers[peer]["endpoint"].rstrip("/") + path
-        async with self.session.post(url, data=body, ssl=self.client_ssl[peer], headers={"Content-Type": "application/json"}) as response:
-            raw = await response.read()
+        headers = {}
+        if body is not None:
+            headers["Content-Type"] = "application/json" if method == "POST" else "application/octet-stream"
+        async with self.session.request(
+            method,
+            url,
+            data=body,
+            ssl=self.client_ssl[peer],
+            headers=headers,
+            allow_redirects=False,
+        ) as response:
             require(response.status == 200, "RPC_STATUS", str(response.status))
-            require(len(raw) <= 64 * 1024 * 1024, "BODY_LIMIT")
-            return decode(raw, max(len(raw), 1))
+            if response.content_length is not None:
+                require(response.content_length <= limit, "BODY_LIMIT")
+            data = await response.content.read(limit + 1)
+            require(len(data) <= limit, "BODY_LIMIT")
+            return data
+
+    async def _post(self, peer: str, path: str, body: bytes, limit: int = 64 * 1024 * 1024):
+        raw = await self.raw(peer, "POST", path, body=body, limit=limit)
+        return decode(raw, max(len(raw), 1))
+
+    async def fetch_artifact(self, peer: str, store, realm: str, artifact_id: str):
+        manifest_raw = await self.raw(peer, "GET", f"/blobs/{realm}/{artifact_id}/manifest", limit=4 * 1024 * 1024)
+        manifest = decode(manifest_raw, 4 * 1024 * 1024)
+        require(isinstance(manifest, dict) and manifest.get("artifact") == artifact_id, "ARTIFACT_DIGEST")
+        for part in store.missing(realm, manifest):
+            digest = part["digest"]
+            piece = await self.raw(peer, "GET", f"/pieces/{realm}/{digest}", limit=64 * 1024 * 1024)
+            store.put_piece(realm, piece, digest)
+        store.accept_manifest(realm, manifest)
+        return manifest
 
     async def rpc(self, peer: str, method: str, payload: dict):
         require(method in {"vote", "append", "snapshot"}, "RAFT_METHOD")
         limit = 64 * 1024 * 1024 if method == "snapshot" else MAX_BODY
-        return await self._post(peer, f"/raft/{method}", encode(payload, limit))
+        return await self._post(peer, f"/raft/{method}", encode(payload, limit), limit=limit)
 
     async def command(self, leader: str, envelope: dict):
         return await self._post(leader, "/command", encode(envelope))
