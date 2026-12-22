@@ -579,6 +579,18 @@ class BuyerFlowTests(unittest.TestCase):
         with self.assertRaises(TermsRejected):
             self.world.buyer.read_result()
 
+    def test_sequence_passes_the_records_of_another_purchase(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        world.buyer.request_quote(world.terms)
+        world.node.status_view["next_local_sequence"] = "40"
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.node.status_view["next_local_sequence"] = "60"
+        world.buyer.observe_ready()
+        world.buyer.sign_start()
+        self.assertEqual([call["sequence"] for call in world.signer.calls], [1, 40, 41, 60])
+
     def test_cancel_uses_the_original_operation(self):
         self.world.buyer.request_quote(self.world.terms)
         self.world.buyer.reserve(MANDATE_HEX)

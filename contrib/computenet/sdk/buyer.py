@@ -1060,12 +1060,12 @@ class Buyer:
         return {"envelope_hex": envelope.envelope_hex, "record_id": record_id}
 
     def _allocate_sequence(self) -> int:
-        current = self._journal.data.get("next_sequence")
-        if current is None:
-            status = self._status()
-            current = _decimal(status.get("next_local_sequence"), "next_local_sequence", 1, (1 << 64) - 1)
-        else:
-            current = _decimal(current, "next_sequence", 1, (1 << 64) - 1)
+        # Another purchase of this identity may have used later numbers since the
+        # last step, and the provider refuses a number that does not advance.
+        current = _decimal(self._status().get("next_local_sequence"), "next_local_sequence", 1, (1 << 64) - 1)
+        saved = self._journal.data.get("next_sequence")
+        if saved is not None:
+            current = max(current, _decimal(saved, "next_sequence", 1, (1 << 64) - 1))
         self._journal.data["next_sequence"] = current + 1
         return current
 
