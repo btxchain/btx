@@ -696,8 +696,19 @@ class ReleaseBundleManifestTest(unittest.TestCase):
                     verneed={"libc.so.6": ["GLIBC_2.38"]},
                     extra=ZMQ_HELP,
                 ),
+                "btx-29.2/bin/btx-cli": make_elf(
+                    ["libc.so.6"],
+                    verneed={"libc.so.6": ["GLIBC_2.38"]},
+                ),
             })
-            with contextlib.redirect_stdout(io.StringIO()):
+            verifier = self.module._load_verify_release_btxd()
+            real_verify_archive = verifier.verify_archive
+            with (
+                patch.object(verifier, "elf_needed_ldd", side_effect=lambda p: verifier.elf_dynamic_info(p).needed),
+                patch.object(verifier, "verify_archive", side_effect=lambda p, **kw: real_verify_archive(p, launch=False, **kw)),
+                patch.object(self.module, "_load_verify_release_btxd", return_value=verifier),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 self.assertEqual(self.module.main(args), 0)
             self.assertEqual((bundle / archive.name).read_bytes(), archive.read_bytes())
             self.assertTrue((bundle / "btx-release-manifest.json").is_file())
