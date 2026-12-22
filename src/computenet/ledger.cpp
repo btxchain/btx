@@ -216,10 +216,11 @@ std::uint64_t Ledger::NextSequence(const Id& sender) const {std::lock_guard lock
 std::uint64_t Ledger::OwnerEpoch() const {std::lock_guard lock(m_mutex);return m_state->owner_epoch;}
 std::size_t Ledger::ExpireReservations(std::uint64_t now_ms)
 {
-    std::lock_guard lock(m_mutex);Check();Require(now_ms>=m_state->last_now_ms,ErrorCode::ClockRollback,"expiry clock moved behind committed time");
+    std::lock_guard lock(m_mutex);Check();
     std::vector<Id> expired;
     for(const auto& [id,l]:m_state->leases)if((l.state==LeaseState::Held||l.state==LeaseState::Acknowledged)&&IsZero(l.job_id)&&now_ms>=l.deadline_ms)expired.push_back(id);
     if(expired.empty())return 0;
+    Require(now_ms>=m_state->last_now_ms,ErrorCode::ClockRollback,"expiry clock moved behind committed time");
     Bytes payload;U64(payload,now_ms);Append(4,payload,true);
     for(const auto& id:expired){auto& lease=m_state->leases.at(id);lease.state=LeaseState::Expired;lease.recovery_required=false;}
     m_state->last_now_ms=now_ms;return expired.size();

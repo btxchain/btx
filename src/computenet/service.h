@@ -72,7 +72,14 @@ private:
     std::string m_failure;
     std::function<void(const Envelope&)> m_emit;
     std::function<bool(std::int64_t, const Envelope&)> m_directed_emit;
-    std::map<Id, Envelope> m_public_catalog;
+    struct PauseMeter {
+        std::uint64_t baseline_ms{0};
+        std::uint64_t carry_ms{0};
+        std::uint64_t suppressed_ms{0};
+        bool suspended{false};
+    };
+    std::map<Id, PauseMeter> m_pause_meters;
+    std::map<std::pair<Id, Kind>, Envelope> m_public_catalog;
     Envelope Sign(Kind kind, const Id& recipient, Fields fields, std::uint64_t ttl_ms);
     Envelope Publish();
     Envelope Quote(const UniValue& request, const Id& request_id = {});

@@ -59,13 +59,6 @@ void CancelActiveWorkers(const Ledger& ledger, worker::WorkerController* worker)
 }
 // CPU observed while a hold is suspended. Subtracted from later usage so paused
 // wall time is not billed and a worker that kept running cannot fence the service.
-struct PauseMeter {
-    std::uint64_t baseline_ms{0};
-    std::uint64_t carry_ms{0};
-    std::uint64_t suppressed_ms{0};
-    bool suspended{false};
-};
-std::map<Id, PauseMeter> g_pause_meters;
 void SignalWorker(worker::WorkerController* worker, const std::string& job_hex, int signo) noexcept {
 #ifdef __linux__
     if (!worker || job_hex.empty() || signo == 0) return;
@@ -80,9 +73,18 @@ void SignalWorker(worker::WorkerController* worker, const std::string& job_hex, 
     (void)worker; (void)job_hex; (void)signo;
 #endif
 }
-std::uint64_t BillableActive(const Id& job, std::uint64_t worker_active) {
-    const auto found = g_pause_meters.find(job);
-    if (found == g_pause_meters.end()) return worker_active;
+void CancelWorkerIfPresent(worker::WorkerController* worker, const std::string& job_hex) {
+    if (!worker || job_hex.empty()) return;
+    try {
+        worker->Cancel(job_hex);
+    } catch (const worker::WorkerError& error) {
+        if (error.Code() != "JOB_NOT_FOUND") throw;
+    }
+}
+template <typename MeterMap>
+std::uint64_t BillableActive(const MeterMap& meters, const Id& job, std::uint64_t worker_active) {
+    const auto found = meters.find(job);
+    if (found == meters.end()) return worker_active;
     const auto suppressed = found->second.suppressed_ms;
     return worker_active > suppressed ? worker_active - suppressed : 0;
 }
@@ -92,24 +94,27 @@ std::uint64_t PauseAllowance(const Lease& lease) {
     const auto span = now - lease.ready_ms - lease.paused_wall_ms + 60000;
     return std::min(lease.max_active_ms, span);
 }
-void NotePausedCpu(const Id& job, const Lease& lease, std::uint64_t worker_active) {
-    const auto found = g_pause_meters.find(job);
-    if (found == g_pause_meters.end()) return;
+template <typename MeterMap>
+void NotePausedCpu(MeterMap& meters, const Id& job, const Lease& lease, std::uint64_t worker_active) {
+    const auto found = meters.find(job);
+    if (found == meters.end()) return;
     auto& meter = found->second;
     if (!meter.suspended && lease.state != LeaseState::Paused) return;
     if (worker_active > meter.baseline_ms) {
         meter.suppressed_ms = std::max(meter.suppressed_ms, meter.carry_ms + (worker_active - meter.baseline_ms));
     }
 }
-bool PauseOverlap(const Id& job) {
-    const auto found = g_pause_meters.find(job);
-    return found != g_pause_meters.end() && found->second.suppressed_ms > 0;
+template <typename MeterMap>
+bool PauseOverlap(const MeterMap& meters, const Id& job) {
+    const auto found = meters.find(job);
+    return found != meters.end() && found->second.suppressed_ms > 0;
 }
-bool PauseWallFault(const Id& job, const Lease& lease, const std::string& fault) {
+template <typename MeterMap>
+bool PauseWallFault(const MeterMap& meters, const Id& job, const Lease& lease, const std::string& fault) {
     if (fault != "WALL_LIMIT_REACHED" && fault != "WALL_LIMIT") return false;
     if (lease.state == LeaseState::Paused) return true;
-    const auto found = g_pause_meters.find(job);
-    return found != g_pause_meters.end() && found->second.suspended;
+    const auto found = meters.find(job);
+    return found != meters.end() && found->second.suspended;
 }
 }
 std::uint64_t EpochMs() {
@@ -162,8 +167,9 @@ Service::Service(std::shared_ptr<CryptoContext> crypto, ServiceConfig config)
     do {
         const auto page = m_ledger.ListOffers(EpochMs(), 100, cursor);
         for (const auto& offer : page.records) {
-            auto previous = m_public_catalog.find(offer.sender);
-            if (previous == m_public_catalog.end() || previous->second.sequence < offer.sequence) m_public_catalog[offer.sender] = offer;
+            const auto key = std::make_pair(offer.sender, offer.kind);
+            auto previous = m_public_catalog.find(key);
+            if (previous == m_public_catalog.end() || previous->second.sequence < offer.sequence) m_public_catalog[key] = offer;
         }
         cursor = page.next_cursor;
     } while (!cursor.empty());
@@ -217,7 +223,7 @@ Envelope Service::Sign(Kind kind, const Id& recipient, Fields fields, std::uint6
     Require(envelope.sender == m_config.ledger.provider_identity, ErrorCode::WrongRole, "provider signing identity changed");
     const auto applied = m_ledger.Apply(envelope, EpochMs());
     if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id, true, envelope.kind);
-    if (envelope.kind == Kind::Offer || envelope.kind == Kind::Capability) m_public_catalog[envelope.sender] = envelope;
+    if (envelope.kind == Kind::Offer || envelope.kind == Kind::Capability) m_public_catalog[{envelope.sender, envelope.kind}] = envelope;
     // Emitter only queues immutable envelopes. It must never synchronously call
     // transport Receive/Seal or this service while their admission locks are held.
     if (m_emit) m_emit(envelope);
@@ -345,7 +351,7 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
         }
     } else if (envelope.kind == Kind::Cancel && m_worker) {
         const auto lease = m_ledger.GetLease(applied.lease_id);
-        if (lease && !IsZero(lease->job_id) && lease->state != LeaseState::Closed) m_worker->Cancel(Hex(lease->job_id));
+        if (lease && !IsZero(lease->job_id) && lease->state != LeaseState::Closed) CancelWorkerIfPresent(m_worker.get(), Hex(lease->job_id));
     } else if (envelope.kind == Kind::Revoke && m_worker) {
         // Revocation fences new commitments in the ledger and physically stops
         // any current work under the revoked owner epoch.
@@ -397,7 +403,8 @@ ApplyResult Service::ImportPublic(const Envelope& envelope) {
         return {id, {}, true};
     }
     RequireAdmittedCounterparty(envelope.sender, m_config.ledger.provider_identity, envelope.kind);
-    const auto prior = m_public_catalog.find(envelope.sender);
+    const auto catalog_key = std::make_pair(envelope.sender, envelope.kind);
+    const auto prior = m_public_catalog.find(catalog_key);
     if (prior != m_public_catalog.end()) {
         Require(envelope.sequence >= prior->second.sequence, ErrorCode::Replay, "public identity sequence rollback");
         if (envelope.sequence == prior->second.sequence) {
@@ -417,7 +424,7 @@ ApplyResult Service::ImportPublic(const Envelope& envelope) {
         }
         Require(m_public_catalog.size() < 2047, ErrorCode::ResourceExhausted, "bounded public catalog full");
     }
-    m_public_catalog[envelope.sender] = envelope;
+    m_public_catalog[catalog_key] = envelope;
     return {id, {}, false};
 }
 ApplyResult Service::ImportPrivate(const Envelope& envelope) {
@@ -627,7 +634,7 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
                 std::uint64_t observed = lease->active_ms;
                 try { observed = std::max(observed, m_worker->Get(job_hex).active_ms); } catch (...) {}
                 if (pausing) {
-                    auto& meter = g_pause_meters[lease->job_id];
+                    auto& meter = m_pause_meters[lease->job_id];
                     meter.carry_ms = meter.suppressed_ms;
                     meter.baseline_ms = observed;
                     meter.suspended = true;
@@ -635,8 +642,8 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
                     SignalWorker(m_worker.get(), job_hex, SIGSTOP);
 #endif
                 } else {
-                    const auto found = g_pause_meters.find(lease->job_id);
-                    if (found != g_pause_meters.end()) {
+                    const auto found = m_pause_meters.find(lease->job_id);
+                    if (found != m_pause_meters.end()) {
                         auto& meter = found->second;
                         if (observed > meter.baseline_ms) {
                             meter.suppressed_ms = std::max(meter.suppressed_ms, meter.carry_ms + (observed - meter.baseline_ms));
@@ -699,9 +706,9 @@ void Service::HarvestLocked() {
             if (event.kind == worker::EventKind::NO_START) {
                 m_ledger.ObserveNoExecution(lease.id, lease.attempt_id, lease.job_id);
             } else if (event.kind == worker::EventKind::USAGE && !lease.recovery_required) {
-                NotePausedCpu(job_id, lease, event.active_ms);
-                auto billable = BillableActive(job_id, event.active_ms);
-                if (g_pause_meters.count(job_id)) billable = std::min(billable, PauseAllowance(lease));
+                NotePausedCpu(m_pause_meters, job_id, lease, event.active_ms);
+                auto billable = BillableActive(m_pause_meters, job_id, event.active_ms);
+                if (m_pause_meters.count(job_id)) billable = std::min(billable, PauseAllowance(lease));
                 if (lease.state == LeaseState::Running && billable > lease.active_ms) {
                     auto fields = LeaseFields(lease);
                     fields["cumulative_active_ms"] = std::to_string(billable); fields["cumulative_charge_atoms"] = std::to_string(CumulativeCharge(lease.price_atoms_per_hour, billable));
@@ -712,7 +719,7 @@ void Service::HarvestLocked() {
                         Sign(Kind::Usage, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                     } catch (const Error& error) {
                         // A worker that kept running during pause must not fence the service.
-                        if (!PauseOverlap(job_id) || (error.code() != ErrorCode::SpendNotAuthorized && error.code() != ErrorCode::MeterReplay && error.code() != ErrorCode::InvalidState)) throw;
+                        if (!PauseOverlap(m_pause_meters, job_id) || (error.code() != ErrorCode::SpendNotAuthorized && error.code() != ErrorCode::MeterReplay && error.code() != ErrorCode::InvalidState)) throw;
                     }
                 }
             } else if (event.kind == worker::EventKind::RESULT && lease.state == LeaseState::Running && !lease.recovery_required && IsZero(lease.result_id)) {
@@ -726,7 +733,7 @@ void Service::HarvestLocked() {
                 // A restart reads the events again. After a signed stop only the
                 // physical stop observation is still missing.
                 const bool active_limit = event.fault_code == "ACTIVE_LIMIT_REACHED";
-                if (active_limit || !PauseWallFault(job_id, lease, event.fault_code)) {
+                if (active_limit || !PauseWallFault(m_pause_meters, job_id, lease, event.fault_code)) {
                     auto fields = LeaseFields(lease); fields["fault_code"] = event.fault_code.empty() ? "WORKER_FAILED" : event.fault_code; fields["last_receipt_id"] = Hex(lease.last_receipt_id);
                     Sign(Kind::Fault, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 }
@@ -736,6 +743,7 @@ void Service::HarvestLocked() {
                 const auto stop = Sign(Kind::Stop, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 m_ledger.ObservePhysicalStop(lease.id, lease.attempt_id, m_crypto->RecordId(stop));
                 NoteCommercialOutcomeLocked(lease.id, false, Kind::Stop);
+                m_pause_meters.erase(job_id);
             }
             m_harvested[job_id] = event.sequence;
         }
@@ -753,7 +761,7 @@ void Service::Monitor() noexcept {
                 if (executable && expired) {
                     auto fields = LeaseFields(lease); fields["fault_code"] = "AUTHORIZATION_EXPIRED"; fields["last_receipt_id"] = Hex(lease.last_receipt_id);
                     Sign(Kind::Fault, lease.requester, std::move(fields), MAX_ACTIVE_MS);
-                    if (m_worker && !IsZero(lease.job_id)) m_worker->Cancel(Hex(lease.job_id));
+                    if (m_worker && !IsZero(lease.job_id)) CancelWorkerIfPresent(m_worker.get(), Hex(lease.job_id));
                 }
             }
             HarvestLocked();

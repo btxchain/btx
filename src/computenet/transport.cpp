@@ -155,10 +155,11 @@ void Transport::Process(std::int64_t peer, const WireFrame& frame) {
             !btx::commercial::Book::Instance().Admits(btx::p2p::Service::ComputeNet, envelope.sender))
             throw Error(ErrorCode::SpendNotAuthorized, "counterparty is outside the ComputeNet allowlist");
         const std::string bytes(frame.payload.begin(), frame.payload.end());
-        if (!m_core.PublishVerified(btx::p2p::Service::ComputeNet,
-                {Hex(envelope.sender), bytes, envelope.sequence, static_cast<std::int64_t>(envelope.expires_ms / 1000)}, EpochMs() / 1000))
-            throw Error(ErrorCode::Replay, "public catalog rollback or quota");
         m_service->ImportPublic(envelope);
+        const std::string catalog_key = Hex(envelope.sender) + ":" + KindName(envelope.kind);
+        if (!m_core.PublishVerified(btx::p2p::Service::ComputeNet,
+                {catalog_key, bytes, envelope.sequence, static_cast<std::int64_t>(envelope.expires_ms / 1000)}, EpochMs() / 1000))
+            throw Error(ErrorCode::Replay, "public catalog rollback or quota");
         // Public record relays never authenticate reply routes.
     } else if (frame.command == "cnprivate") {
         if (!m_private) throw Error(ErrorCode::CryptoCoreUnavailable, "no enrolled private-message channel");

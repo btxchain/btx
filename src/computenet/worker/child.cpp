@@ -148,7 +148,6 @@ int Run() {
     const auto started=message.start_ns;
     const auto cpu_origin=ProcessCpuNs();
     const std::uint64_t maximum_ns=request.max_active_ms*1'000'000ULL;
-    const auto wall_deadline=started+request.max_wall_ms*1'000'000ULL;
     auto next_report=started+static_cast<std::uint64_t>(interval)*1'000'000ULL;
     std::uint64_t total_cpu_ns=0,reported_cpu_ns=0,reported_at=started,checksum=0,xor_sum=0;
     ChildFault ending=ChildFault::NONE;
@@ -159,7 +158,6 @@ int Run() {
         if(cmd<0||cmd==2){ending=ChildFault::IPC_LOST;break;}
         const auto before=MonotonicNs();
         if(before==0){ending=ChildFault::CLOCK_FAILURE;break;}
-        if(before>=wall_deadline){ending=ChildFault::WALL_LIMIT;break;}
         if(total_cpu_ns>=maximum_ns){ending=ChildFault::ACTIVE_LIMIT;break;}
         for(std::uint32_t row=0;row<dimension;++row){
             for(std::uint32_t col=0;col<dimension;++col){
