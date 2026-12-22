@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -335,7 +336,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--region", default="sfo3", help="DigitalOcean region slug")
     parser.add_argument("--size", default="s-2vcpu-4gb-amd", help="DigitalOcean droplet size slug")
     parser.add_argument("--image", default="ubuntu-24-04-x64", help="DigitalOcean image slug")
-    parser.add_argument("--ssh-key-id", type=int, default=54710021, help="DigitalOcean SSH key id")
+    env_ssh_key_id = os.environ.get("BTX_DO_SSH_KEY_ID", "").strip()
+    parser.add_argument(
+        "--ssh-key-id",
+        type=int,
+        default=int(env_ssh_key_id) if env_ssh_key_id else None,
+        help="DigitalOcean SSH key id (or set BTX_DO_SSH_KEY_ID)",
+    )
     parser.add_argument(
         "--ssh-private-key",
         default=str(Path.home() / ".ssh" / "id_ed25519"),
@@ -357,8 +364,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--portseed", type=int, default=36000)
     parser.add_argument(
         "--do-token-file",
-        default=str(M22_REMOTE_MODULE.default_do_token_file()),
-        help="DigitalOcean API token file; defaults to the repo-adjacent infra key path when present",
+        default=os.environ.get("BTX_DO_TOKEN_FILE"),
+        help="DigitalOcean API token file (or set BTX_DO_TOKEN_FILE)",
     )
     parser.add_argument("--send-scenarios", default="1x2,2x2,2x4")
     parser.add_argument("--ingress-native-leaf-count", type=int, default=4)
@@ -429,6 +436,11 @@ def main() -> int:
         M22_REMOTE_MODULE.persist_manifest(output_dir, manifest)
         print(json.dumps({"overall_status": "dry_run", "output_dir": str(output_dir)}, indent=2))
         return 0
+
+    if args.ssh_key_id is None:
+        raise RuntimeError("--ssh-key-id (or BTX_DO_SSH_KEY_ID) is required unless --dry-run is set")
+    if not args.do_token_file:
+        raise RuntimeError("--do-token-file (or BTX_DO_TOKEN_FILE) is required unless --dry-run is set")
 
     private_key = Path(args.ssh_private_key).expanduser().resolve()
     if not private_key.is_file():
