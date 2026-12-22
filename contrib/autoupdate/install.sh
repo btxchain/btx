@@ -127,7 +127,11 @@ cleanup_worktree() {
     rm -rf "$BTX_TMPDIR"
   fi
   if [[ -n "$BTX_CLEANUP_LOCK_DIR" && -d "$BTX_CLEANUP_LOCK_DIR" ]]; then
-    rm -rf "$BTX_CLEANUP_LOCK_DIR" 2>/dev/null || true
+    local lock_holder=""
+    [[ -f "$BTX_CLEANUP_LOCK_DIR/pid" ]] && lock_holder="$(cat "$BTX_CLEANUP_LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ -z "$lock_holder" || "$lock_holder" == "$$" ]]; then
+      rm -rf "$BTX_CLEANUP_LOCK_DIR" 2>/dev/null || true
+    fi
   fi
 }
 
@@ -141,14 +145,35 @@ acquire_lock() {
   while ! mkdir "$lock_dir" 2>/dev/null; do
     local holder=""
     [[ -f "$lock_dir/pid" ]] && holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
-    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-      die "another btx-updater run (pid $holder) is in progress for $BTX_INSTALL_ROOT"
+    if [[ -n "$holder" ]]; then
+      if kill -0 "$holder" 2>/dev/null; then
+        die "another btx-updater run (pid $holder) is in progress for $BTX_INSTALL_ROOT"
+      fi
+      rm -rf "$lock_dir" 2>/dev/null || true
+    else
+      # Another process may have just created $lock_dir and not yet written pid; wait briefly
+      # before treating a pid-less lock directory as stale.
+      local lock_age=""
+      lock_age="$(python3 -I - "$lock_dir" <<'PY' 2>/dev/null || true
+import os, sys, time
+try:
+    print(int(time.time() - os.stat(sys.argv[1]).st_mtime))
+except OSError:
+    print(999)
+PY
+)"
+      if [[ -n "$lock_age" && "$lock_age" =~ ^[0-9]+$ && "$lock_age" -ge 5 ]]; then
+        rm -rf "$lock_dir" 2>/dev/null || true
+      else
+        sleep 1
+      fi
     fi
-    rm -rf "$lock_dir" 2>/dev/null || true
     tries=$((tries + 1))
-    [[ "$tries" -ge 3 ]] && die "could not acquire updater lock at $lock_dir"
+    [[ "$tries" -ge 6 ]] && die "could not acquire updater lock at $lock_dir"
   done
-  printf '%s\n' "$$" >"$lock_dir/pid"
+  local pid_tmp="$lock_dir/pid.$$.tmp"
+  printf '%s\n' "$$" >"$pid_tmp"
+  mv -f "$pid_tmp" "$lock_dir/pid"
   BTX_CLEANUP_LOCK_DIR="$lock_dir"
 }
 
@@ -1103,7 +1128,7 @@ extract_flag_value_from_lines() {
 }
 
 extract_wallet_args_from_lines() {
-  awk -F= '$1 == "WALLET" && length($0) > length($1) + 1 {print "-wallet=" substr($0, length($1) + 2)}'
+  awk -F= '$1 == "WALLET" {print "-wallet=" substr($0, length($1) + 2)}'
 }
 
 # Command-line tokens that restart_node does not reconstruct (prune/port/bind/autoupdate*/…).
@@ -1251,13 +1276,14 @@ def normalize_flag_name(token):
     return token
 
 def take_flag(name):
-    for i, token in enumerate(tokens):
+    result = ""
+    for i, token in enumerate(tokens[1:], start=1):
         norm = normalize_flag_name(token)
-        if norm == name and i + 1 < len(tokens):
-            return tokens[i + 1]
-        if norm.startswith(name + "="):
-            return norm.split("=", 1)[1]
-    return ""
+        if norm == name and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            result = tokens[i + 1]
+        elif norm.startswith(name + "="):
+            result = norm.split("=", 1)[1]
+    return result
 
 bool_chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest", "-shieldedv2dev")
 
@@ -1281,7 +1307,7 @@ def interpret_bool(value):
 chain_flag = ""
 for i, token in enumerate(tokens[1:], start=1):
     norm = normalize_flag_name(token)
-    if norm == "-chain" and i + 1 < len(tokens):
+    if norm == "-chain" and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
         chain_flag = f"-chain={tokens[i + 1]}"
         break
     if norm.startswith("-chain="):
@@ -1304,10 +1330,13 @@ for i, token in enumerate(tokens[1:], start=1):
         break
 
 wallets = []
-for i, token in enumerate(tokens):
+for i, token in enumerate(tokens[1:], start=1):
     norm = normalize_flag_name(token)
-    if norm == "-wallet" and i + 1 < len(tokens):
-        wallets.append(tokens[i + 1])
+    if norm == "-wallet":
+        if i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            wallets.append(tokens[i + 1])
+        else:
+            wallets.append("")
     elif norm.startswith("-wallet="):
         wallets.append(norm.split("=", 1)[1])
 
@@ -1328,7 +1357,7 @@ while i < len(tokens):
         continue
     if name in consumed_value_flags:
         consumed[i] = True
-        if not sep and i + 1 < len(tokens):
+        if not sep and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
             consumed[i + 1] = True
             i += 2
             continue
@@ -1706,21 +1735,36 @@ restart_node() {
   # rollback/start-if-stopped under `set -e`. Warn and fall through; health_probe is the adjudicator
   # on the update path (and rollback already dies if its own probe fails).
   if ! kill -0 "$restarted_pid" >/dev/null 2>&1; then
-    if [[ -n "$pidfile" ]]; then
-      local candidate_path candidate_pid
-      local -a pidfile_candidates=("$pidfile")
-      if [[ "$pidfile" != /* && -n "$datadir" ]]; then
-        pidfile_candidates+=("$datadir/$pidfile")
-      fi
-      for candidate_path in "${pidfile_candidates[@]}"; do
-        [[ -f "$candidate_path" ]] || continue
-        candidate_pid="$(tr -d '[:space:]' <"$candidate_path" 2>/dev/null || true)"
-        if pid_is_numeric "${candidate_pid:-}" && kill -0 "$candidate_pid" >/dev/null 2>&1; then
-          found_daemon_pid="$candidate_pid"
-          break
+    local pidfile_name="${pidfile:-btxd.pid}"
+    local candidate_path candidate_pid
+    local -a pidfile_candidates=()
+    if [[ "$pidfile_name" == /* ]]; then
+      pidfile_candidates+=("$pidfile_name")
+    else
+      if [[ -n "$datadir" ]]; then
+        local chain_subdir=""
+        case "$chain_flag" in
+          -regtest|-chain=regtest) chain_subdir="regtest" ;;
+          -testnet4|-chain=testnet4) chain_subdir="testnet4" ;;
+          -testnet|-chain=test) chain_subdir="testnet3" ;;
+          -signet|-chain=signet) chain_subdir="signet" ;;
+          -shieldedv2dev|-chain=shieldedv2dev) chain_subdir="shieldedv2dev" ;;
+        esac
+        if [[ -n "$chain_subdir" ]]; then
+          pidfile_candidates+=("$datadir/$chain_subdir/$pidfile_name")
         fi
-      done
+        pidfile_candidates+=("$datadir/$pidfile_name")
+      fi
+      [[ -n "$pidfile" ]] && pidfile_candidates+=("$pidfile")
     fi
+    for candidate_path in "${pidfile_candidates[@]}"; do
+      [[ -f "$candidate_path" ]] || continue
+      candidate_pid="$(tr -d '[:space:]' <"$candidate_path" 2>/dev/null || true)"
+      if pid_is_numeric "${candidate_pid:-}" && kill -0 "$candidate_pid" >/dev/null 2>&1; then
+        found_daemon_pid="$candidate_pid"
+        break
+      fi
+    done
     if [[ -n "$found_daemon_pid" ]]; then
       note "restarted btxd daemonized to pid ${found_daemon_pid}; RPC health probe is the adjudicator"
     else
@@ -1886,6 +1930,7 @@ main() {
   require_cmd python3
 
   BTX_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/btx-updater.XXXXXX")"
+  trap cleanup_worktree EXIT
 
   local manifest_path="$BTX_TMPDIR/version.txt"
   local manifest_sig_path="$BTX_TMPDIR/version.txt.sig"
