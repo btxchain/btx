@@ -19,16 +19,17 @@ class LegObservation:
     refunded: bool = False
     conflicting: bool = False
     observed_at: int = 0
+    spend_pending: bool = False
 
     def __post_init__(self):
-        for name in ('present','exact_terms','canonical','finalized','claimed','refunded','conflicting'):
+        for name in ('present','exact_terms','canonical','finalized','claimed','refunded','conflicting','spend_pending'):
             require(type(getattr(self,name)) is bool,'OBSERVATION','Boolean observation required')
         integer(self.confirmations); integer(self.observed_at)
         require(not(self.claimed and self.refunded),'OBSERVATION','A leg cannot be both claimed and refunded')
 
     def settled(self,family,policy,now):
         return (0 <= now-self.observed_at <= policy.max_observation_age_seconds and self.present
-                and self.exact_terms and self.canonical and not self.conflicting
+                and self.exact_terms and self.canonical and not self.conflicting and not self.spend_pending
                 and self.confirmations >= policy.confirmations(family)
                 and (family!='evm' or not policy.require_evm_finalized or self.finalized))
 
@@ -90,12 +91,12 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
         if s.role=='responder' and a_ok and not a.claimed and not a.refunded:
             return 'claim_long_leg'
         if s.role=='initiator' and not b.claimed and short_expired:
-            if local.present and not local.claimed and not local.refunded and _lock_expired(local_clock,local_deadline):
+            if local.present and not local.claimed and not local.refunded and not local.spend_pending and _lock_expired(local_clock,local_deadline):
                 return 'refund_local_leg'
             return 'wait_or_refund_without_revealing'
         if s.role=='initiator' and s.claim_broadcast and b_ok and not b.claimed and not b.refunded:
             return 'rebroadcast_short_claim'
-    if local.present and not local.claimed and not local.refunded:
+    if local.present and not local.claimed and not local.refunded and not local.spend_pending:
         if _lock_expired(local_clock,local_deadline): return 'refund_local_leg'
     if s.role=='initiator' and a_ok and b_ok and not a.claimed and not b.claimed and not a.refunded and not b.refunded:
         try: policy.validate_deadlines(long,short,clock_a,clock_b,now)

@@ -131,7 +131,7 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
         # A late replacement is only for a claim whose preimage is already public.
         # secret_exposed is saved before broadcast, so a prepared claim that never
         # left this node still has to beat the refund lock.
-        late=old.get('state')=='broadcast' or report.observation.claimed
+        late=old.get('state')=='broadcast' or report.observation.claimed or (s.get('role')=='responder' and bool(s.get('secret_exposed')))
         template=driver.prepare_claim_template(swap_id,leg,s['refs'][name],key,new_fee_atoms,replacing=True,allow_late_claim=late)
         prepared=driver.finish_claim(leg,s['refs'][name],template,coordinator.vault.secret(swap_id,leg.hashlock))
     require(prepared.txid!=old['txid'],'REPLACEMENT_IDENTICAL','Replacement did not change transaction')

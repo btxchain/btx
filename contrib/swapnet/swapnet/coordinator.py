@@ -470,7 +470,7 @@ class Coordinator:
             # Rebuild after exposure may skip the refund-final check only when a
             # claim transaction was already prepared. A first reveal still refuses
             # once the refund path is final.
-            if driver.family=='btx' and s.get('secret_exposed') and s.get('claim_op'):
+            if driver.family=='btx' and s.get('secret_exposed') and (s.get('claim_op') or s.get('role')=='responder'):
                 s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'],allow_late_claim=True)
             else:
                 s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
@@ -635,9 +635,13 @@ class Coordinator:
                     self.journal.broadcast(s['claim_op'],incoming_driver)
         elif action=='refund_local_leg':
             _,own,_,_=self._own(s,agr)
-            if not s.get('refund_op') and s.get('evm_refund_plan'):
-                prepared=self._driver(own.asset).materialize_refund(s['evm_refund_plan'])
-                s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared);rev=self._save(sid,s,rev)
+            if not s.get('refund_op'):
+                previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==own.asset]
+                if previous:
+                    s['refund_op']=previous[-1]['id'];rev=self._save(sid,s,rev)
+                elif s.get('evm_refund_plan'):
+                    prepared=self._driver(own.asset).materialize_refund(s['evm_refund_plan'])
+                    s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared);rev=self._save(sid,s,rev)
             require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
             self.journal.broadcast(s['refund_op'],self._driver(own.asset))
             s['stage']='refund_broadcast';self._save(sid,s,rev)
@@ -818,10 +822,15 @@ class Coordinator:
                     'RECOVERY_CONFLICT','Saved refund does not match local funding')
             if s['stage']=='refund_broadcast' and driver.has_transaction(op['txid']):
                 return True
-        elif s.get('evm_refund_plan'):
-            prepared=driver.materialize_refund(s['evm_refund_plan'])
-            s['refund_op']=self._persist_prepared(sid,short.asset,'refund',prepared)
-            rev=self._save(sid,s,rev)
+        else:
+            previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==short.asset]
+            if previous:
+                s['refund_op']=previous[-1]['id']
+                rev=self._save(sid,s,rev)
+            elif s.get('evm_refund_plan'):
+                prepared=driver.materialize_refund(s['evm_refund_plan'])
+                s['refund_op']=self._persist_prepared(sid,short.asset,'refund',prepared)
+                rev=self._save(sid,s,rev)
         require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
         self.journal.broadcast(s['refund_op'],driver)
         s['stage']='refund_broadcast'
