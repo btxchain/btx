@@ -142,6 +142,27 @@ int main(int argc,char** argv){
             Require(!recovered.RecoveryRequired()&&recovered.AbortUnstarted(q).event_id==tombstone.event_id&&
                 recovered.Prepare(q).execution_never_started,"nonexecution tombstone survives restart without invented STOP or meter");
         });
+        Test("finished_jobs_do_not_hold_descriptors",[&]{
+            const auto o=Policy(p,executable,Temporary());
+            const auto held=[]{std::size_t n=0;for(const auto& entry:std::filesystem::directory_iterator("/proc/self/fd")){(void)entry;++n;}return n;};
+            const auto refused=Job(p,o,"descriptors-refused");std::string last;
+            {
+                WorkerController c(p,o,[](const JobRequest&){return true;});const auto before=held();
+                for(int i=0;i<4;++i){
+                    const auto q=Job(p,o,"descriptors-"+std::to_string(i));last=q.binding.job_id;
+                    Require(Execute(c,q).state==State::COMPLETED,"job completes");
+                }
+                c.AbortUnstarted(refused);
+                Require(held()==before,"a finished job must not keep a descriptor");
+                Require(c.Events(last).back().kind==EventKind::STOP&&c.Events(refused.binding.job_id).size()==1,"evidence of a finished job stays readable");
+                Require(held()==before,"reading evidence must not keep a descriptor");
+            }
+            const auto empty=Policy(p,executable,Temporary());std::size_t fresh=0;
+            {WorkerController c(p,empty,[](const JobRequest&){return true;});fresh=held();}
+            WorkerController recovered(p,o,[](const JobRequest&){return true;});
+            Require(!recovered.RecoveryRequired()&&recovered.Events(last).back().kind==EventKind::STOP,"evidence survives a restart");
+            Require(held()==fresh,"restored finished jobs must not keep a descriptor");
+        });
         Test("existing_process_history_cannot_be_declared_unstarted",[&]{
             const auto o=Policy(p,executable,Temporary());WorkerController c(p,o,[](const JobRequest&){return true;});const auto q=Job(p,o,"already-prepared");
             c.Prepare(q);Refused("NO_START_CONFLICT",[&]{c.AbortUnstarted(q);});c.Cancel(q.binding.job_id);Wait(c,q.binding.job_id);

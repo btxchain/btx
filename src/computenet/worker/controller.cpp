@@ -325,7 +325,12 @@ public:
         entry.previous=event.event_id;
     }
     Event ReadEvent(const Entry& entry,const Index& index)const{
-        auto record=ReadAt(entry.journal.get(),index.offset+4,index.size);
+        Fd reopened;
+        if(entry.journal.get()<0){
+            reopened=Fd(openat(directory.get(),(entry.request.binding.job_id+".events").c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW));
+            SafeStat(reopened.get());
+        }
+        auto record=ReadAt(entry.journal.get()<0?reopened.get():entry.journal.get(),index.offset+4,index.size);
         if(record.size()<32)Refuse("RECOVERY_REQUIRED","short worker event");
         const auto body=std::span<const std::uint8_t>(record.data(),record.size()-32);
         const auto calculated=Hex(provider.hash(Digest::Sha256,body));
@@ -357,7 +362,12 @@ public:
         try{WriteAll(entry.journal.get(),frame.bytes);if(fsync(entry.journal.get())!=0)Refuse("WORKER_STATE_IO","cannot sync worker event");}
         catch(...){entry.journal_failed=true;throw;}
         state_bytes+=frame.bytes.size();entry.records.push_back({static_cast<std::uint64_t>(offset),static_cast<std::uint32_t>(body.size()+hash.size()),event.event_id});
-        Apply(entry,event);
+        Apply(entry,event);CloseFinished(entry);
+    }
+    // A finished job takes no more events. Keeping its journal open would cost
+    // one descriptor per job for as long as btxd runs; ReadEvent reopens it.
+    static void CloseFinished(Entry& entry){
+        if(entry.snapshot.physical_stop_confirmed||entry.snapshot.execution_never_started)entry.journal=Fd();
     }
     void Load(){
         Fd copied(fcntl(directory.get(),F_DUPFD_CLOEXEC,16));
@@ -404,6 +414,7 @@ public:
                 e->records.push_back(index);Apply(*e,event);offset+=4+n;
             }
             if(!e->snapshot.physical_stop_confirmed&&!e->snapshot.execution_never_started){e->snapshot.state=State::RECOVERY_REQUIRED;e->snapshot.fault_code="RECOVERY_REQUIRED";fenced=true;}
+            CloseFinished(*e);
             entries.emplace(id,std::move(e));
         }
     }
