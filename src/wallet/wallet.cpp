@@ -2358,6 +2358,25 @@ void CWallet::blockConnected(ChainstateRole role, const interfaces::BlockInfo& b
     MaybeRecoverPendingBridgeOperations();
 }
 
+// Send the current mempool transactions to transactionAddedToMempool.
+// requestMempoolTransactions takes cs_main and mempool.cs, and the callback
+// then takes cs_shielded. Other paths call the chain, and so take cs_main,
+// while they hold cs_shielded: the unlock path, and RPCs that do not hold
+// cs_wallet (z_sweeptotransparent, the z_sendmany fee estimate). Take
+// cs_shielded here first so that it always comes before cs_main.
+// cs_shielded is a RecursiveMutex, so the callback takes it again without
+// adding a lock order.
+static void ReplayMempoolTransactions(CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (wallet.m_shielded_wallet) {
+        LOCK(wallet.m_shielded_wallet->cs_shielded);
+        wallet.chain().requestMempoolTransactions(wallet);
+        return;
+    }
+    wallet.chain().requestMempoolTransactions(wallet);
+}
+
 bool CWallet::RehydrateShieldedStateAfterUnlock()
 {
     AssertLockHeld(cs_wallet);
@@ -2372,7 +2391,7 @@ bool CWallet::RehydrateShieldedStateAfterUnlock()
     }
     // The mempool pass at load found no note of an unconfirmed transaction
     // while the keys were missing. Now that they are loaded, go over it again.
-    if (rehydrated) chain().requestMempoolTransactions(*this);
+    if (rehydrated) ReplayMempoolTransactions(*this);
     return rehydrated;
 }
 
@@ -3161,7 +3180,7 @@ CWallet::ScanResult CWallet::ScanForWalletTransactions(const uint256& start_bloc
     }
     if (!max_height) {
         WalletLogPrintf("Scanning current mempool transactions.\n");
-        WITH_LOCK(cs_wallet, chain().requestMempoolTransactions(*this));
+        WITH_LOCK(cs_wallet, ReplayMempoolTransactions(*this));
     }
     ShowProgress(strprintf("%s %s", GetDisplayName(), _("Rescanning…")), 100); // hide progress dialog in GUI
     if (fAbortRescan) {
@@ -5486,7 +5505,7 @@ void CWallet::postInitProcess()
     WITH_LOCK(cs_wallet, AbandonStuckShieldingTransactions());
 
     // Update wallet transactions with current mempool transactions.
-    WITH_LOCK(cs_wallet, chain().requestMempoolTransactions(*this));
+    WITH_LOCK(cs_wallet, ReplayMempoolTransactions(*this));
 
     MaybeReconcileArchivedBridgeOperations();
     MaybeRecoverPendingBridgeOperations();
