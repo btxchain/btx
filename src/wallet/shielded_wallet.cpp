@@ -37,6 +37,7 @@
 #include <util/strencodings.h>
 #include <wallet/crypter.h>
 #include <wallet/pq_keyderivation.h>
+#include <wallet/receive.h>
 #include <wallet/shielded_privacy.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -365,12 +366,19 @@ struct TransparentWalletCoin
 {
     AssertLockHeld(wallet.cs_wallet);
     std::vector<TransparentWalletCoin> coins;
+    std::set<uint256> trusted_parents;
     for (const auto& [txid, wtx] : wallet.mapWallet) {
+        if (wtx.isAbandoned()) continue;
+        const int depth = wallet.GetTxDepthInMainChain(wtx);
+        if (depth < 0) continue;
+        if (depth == 0 && !wtx.InMempool()) continue;
+        if (!CachedTxIsTrusted(wallet, wtx, trusted_parents)) continue;
         if (wtx.IsCoinBase() && wallet.GetTxBlocksToMaturity(wtx) > 0) continue;
         for (uint32_t n = 0; n < wtx.tx->vout.size(); ++n) {
             if (!(wallet.IsMine(wtx.tx->vout[n]) & ISMINE_SPENDABLE)) continue;
             const COutPoint outpoint{Txid::FromUint256(txid), n};
             if (wallet.IsSpent(outpoint)) continue;
+            if (wallet.IsLockedCoin(outpoint)) continue;
             coins.push_back({outpoint, wtx.tx->vout[n].nValue});
         }
     }
@@ -1993,7 +2001,10 @@ std::optional<ShieldedAddress> CShieldedWallet::GetPreferredReceiveAddress() con
     AssertLockHeld(cs_shielded);
     std::optional<std::pair<int32_t, ShieldedAddress>> rotated_successor_candidate;
     std::optional<ShieldedAddress> first_active_candidate;
-    for (const auto& [addr, _] : m_key_sets) {
+    for (const auto& [addr, keyset] : m_key_sets) {
+        if (!keyset.has_spending_key) {
+            continue;
+        }
         const auto lifecycle_it = m_address_lifecycles.find(addr);
         if (lifecycle_it == m_address_lifecycles.end()) {
             if (!first_active_candidate.has_value()) {
@@ -8521,8 +8532,10 @@ void CShieldedWallet::ReleasePendingSpends(const std::vector<Nullifier>& nullifi
 {
     AssertLockHeld(cs_shielded);
     for (const auto& nf : nullifiers) {
-        m_pending_spends.erase(nf);
         m_inflight_spends.erase(nf);
+        if (!NullifierReservedByAnotherMempoolTx(nf)) {
+            m_pending_spends.erase(nf);
+        }
     }
 }
 
