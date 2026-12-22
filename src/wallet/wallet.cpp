@@ -3387,13 +3387,12 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
                 if (coin_keys) {
                     if (!coin_keys->p2mr_spends.empty()) have_p2mr_spends = true;
                     merged.Merge(std::move(*coin_keys));
-                    break;
                 }
             }
         }
-        if (have_p2mr_spends && merged.pq_keys.empty()) {
+        if (have_p2mr_spends) {
             // Extract PQ pubkeys from the leaf scripts in p2mr_spends, then
-            // look each one up across all descriptors to find matching private keys.
+            // look each missing one up across all descriptors to find matching private keys.
             std::set<std::vector<unsigned char>> pq_pubkeys_needed;
             for (const auto& [output, spenddata] : merged.p2mr_spends) {
                 for (const auto& [leaf_script, controls] : spenddata.scripts) {
@@ -3411,6 +3410,7 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
                 }
             }
             for (const auto& pq_pub : pq_pubkeys_needed) {
+                if (merged.GetPQKey(pq_pub) != nullptr) continue;
                 for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
                     auto* desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man);
                     if (!desc_spk_man) continue;
