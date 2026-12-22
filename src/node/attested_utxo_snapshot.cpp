@@ -394,7 +394,7 @@ AttestedUTXOSnapshotExportResult CreateAttestedUTXOSnapshot(
         fs::remove(coins_tmp);
         throw std::runtime_error("Couldn't reopen temporary coins file");
     }
-    {
+    try {
         // Heap, not stack: a 1 MiB std::array overflows the ~544 KiB RPC
         // worker stack and crashes btxd deterministically (audit P0).
         std::vector<uint8_t> buf(1 << 20);
@@ -405,14 +405,16 @@ AttestedUTXOSnapshotExportResult CreateAttestedUTXOSnapshot(
             }
             if (n < buf.size()) {
                 if (ferror(coins_in)) {
-                    fclose(coins_in);
-                    fs::remove(coins_tmp);
                     throw std::runtime_error("Error reading temporary coins file");
                 }
                 break;
             }
             if (interruption_point) interruption_point();
         }
+    } catch (...) {
+        fclose(coins_in);
+        fs::remove(coins_tmp);
+        throw;
     }
     fclose(coins_in);
     fs::remove(coins_tmp);
