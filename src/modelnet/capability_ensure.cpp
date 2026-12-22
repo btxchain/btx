@@ -742,9 +742,36 @@ bool EnsureCapability(ModelCatalog& cat, const UniValue& request, UniValue& resu
     }
     std::string berr;
     const uint64_t host_need = grant.host_bytes ? grant.host_bytes : 0;
-    if (host_need > 0 && !GlobalCapabilityBroker().Reserve(host_need, 0, grant.device_bytes, false, berr)) {
+    const uint64_t device_need = grant.device_bytes;
+    bool reserved_broker = false;
+    if ((host_need > 0 || device_need > 0) &&
+        !GlobalCapabilityBroker().Reserve(host_need, 0, device_need, false, berr)) {
         return FailResult(result, err_code, err, "MEMORY_RESERVATION_FAILED", berr, "reserve");
     }
+    if (host_need > 0 || device_need > 0) reserved_broker = true;
+
+    std::string table_lease_id;
+    bool committed = false;
+    struct EnsureRollbackGuard {
+        bool& committed;
+        bool& reserved_broker;
+        uint64_t host_need;
+        uint64_t device_need;
+        std::string& table_lease_id;
+        ~EnsureRollbackGuard()
+        {
+            if (committed) return;
+            if (!table_lease_id.empty()) {
+                (void)GlobalCapabilityLeases().Cancel(table_lease_id, /*still_inflight=*/false);
+                std::string rerr;
+                (void)GlobalCapabilityLeases().ReleaseIfQuiescent(table_lease_id, rerr);
+                ReleaseRuntimeSession(table_lease_id);
+            }
+            if (reserved_broker) {
+                GlobalCapabilityBroker().Release(host_need, 0, device_need, false);
+            }
+        }
+    } rollback_guard{committed, reserved_broker, host_need, device_need, table_lease_id};
 
     const bool resident = FieldTrue(request, "resident_base");
     if (resident) {
@@ -838,10 +865,12 @@ bool EnsureCapability(ModelCatalog& cat, const UniValue& request, UniValue& resu
     job.plan_id = plan_id;
     job.cancel_disp = PhysicalDisposition::NOT_DISPATCHED;
 
-    auto& table_lease = GlobalCapabilityLeases().Create(LeaseClass::LOAD, grant.caller,
-                                                        host_need ? host_need : fixture.size(), job.generation);
-    table_lease.operation_id = job.job_id;
-    const std::string table_lease_id = table_lease.lease_id;
+    table_lease_id = GlobalCapabilityLeases()
+                         .Create(LeaseClass::LOAD, grant.caller, host_need ? host_need : fixture.size(), job.generation)
+                         .lease_id;
+    (void)GlobalCapabilityLeases().SetReservation(table_lease_id, job.job_id,
+                                                  reserved_broker ? host_need : 0,
+                                                  reserved_broker ? device_need : 0);
     (void)TransitionLease(table_lease_id, LeaseLife::ALLOCATED);
     (void)TransitionLease(table_lease_id, LeaseLife::POPULATING);
 
@@ -908,6 +937,7 @@ bool EnsureCapability(ModelCatalog& cat, const UniValue& request, UniValue& resu
     }
 
     ReadyReceipt receipt;
+    receipt.lease_id = table_lease_id;
     const bool block_warmup = FieldTrue(request, "block_warmup") || FieldTrue(request, "smoke_blocked");
     if (!LoadTrustedRuntime(runtime_id, Span<const unsigned char>{fixture.data(), fixture.size()}, typed, receipt,
                             err_code, err)) {
@@ -949,6 +979,7 @@ bool EnsureCapability(ModelCatalog& cat, const UniValue& request, UniValue& resu
     if (job.receipt.lease_id.empty()) job.receipt.lease_id = table_lease_id;
     StoreCapabilityJob(job);
     RecordTtc(job.job_id, stages);
+    committed = true;
 
     UniValue ev(UniValue::VOBJ);
     ev.pushKV("kind", "ensure");
