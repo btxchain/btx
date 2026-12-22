@@ -36,7 +36,8 @@ bool IsValidP2MRPartialSigForInput(const PartiallySignedTransaction& psbt,
                                    const size_t input_index,
                                    const std::pair<uint256, std::vector<unsigned char>>& leaf_pubkey,
                                    const std::vector<unsigned char>& sig,
-                                   const PrecomputedTransactionData& txdata)
+                                   const PrecomputedTransactionData& txdata,
+                                   const bool slhdsa_fips205)
 {
     const std::vector<unsigned char>& pubkey = leaf_pubkey.second;
     const PQAlgorithm algo =
@@ -67,10 +68,10 @@ bool IsValidP2MRPartialSigForInput(const PartiallySignedTransaction& psbt,
     execdata.m_codeseparator_pos = 0xFFFFFFFF;
     execdata.m_tapleaf_hash_init = true;
     execdata.m_tapleaf_hash = leaf_pubkey.first;
-    return creator.Checker().CheckPQSignature(sig_to_check, pubkey, algo, hash_type, SigVersion::P2MR, execdata);
+    return creator.Checker().CheckPQSignature(sig_to_check, pubkey, algo, hash_type, SigVersion::P2MR, execdata, slhdsa_fips205);
 }
 
-void CanonicalizeP2MRPartialSigs(PartiallySignedTransaction& out, const std::vector<PartiallySignedTransaction>& psbtxs)
+void CanonicalizeP2MRPartialSigs(PartiallySignedTransaction& out, const std::vector<PartiallySignedTransaction>& psbtxs, const bool slhdsa_fips205)
 {
     const PrecomputedTransactionData txdata = PrecomputePSBTData(out);
     for (size_t input_index = 0; input_index < out.inputs.size(); ++input_index) {
@@ -87,7 +88,7 @@ void CanonicalizeP2MRPartialSigs(PartiallySignedTransaction& out, const std::vec
                 const auto& in = psbt.inputs.at(input_index);
                 const auto it = in.m_p2mr_pq_sigs.find(leaf_pubkey);
                 if (it == in.m_p2mr_pq_sigs.end()) continue;
-                if (!IsValidP2MRPartialSigForInput(out, input_index, leaf_pubkey, it->second, txdata)) continue;
+                if (!IsValidP2MRPartialSigForInput(out, input_index, leaf_pubkey, it->second, txdata, slhdsa_fips205)) continue;
 
                 if (!have_best || std::lexicographical_compare(it->second.begin(), it->second.end(),
                                                                best_sig.begin(), best_sig.end())) {
@@ -721,7 +722,7 @@ bool FinalizeAndExtractPSBT(PartiallySignedTransaction& psbtx, CMutableTransacti
     return true;
 }
 
-bool CombinePSBTs(PartiallySignedTransaction& out, const std::vector<PartiallySignedTransaction>& psbtxs)
+bool CombinePSBTs(PartiallySignedTransaction& out, const std::vector<PartiallySignedTransaction>& psbtxs, const bool slhdsa_fips205)
 {
     out = psbtxs[0]; // Copy the first one
 
@@ -731,7 +732,7 @@ bool CombinePSBTs(PartiallySignedTransaction& out, const std::vector<PartiallySi
             return false;
         }
     }
-    CanonicalizeP2MRPartialSigs(out, psbtxs);
+    CanonicalizeP2MRPartialSigs(out, psbtxs, slhdsa_fips205);
     return true;
 }
 

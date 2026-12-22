@@ -1781,7 +1781,7 @@ static RPCHelpMan combinepsbt()
     }
 
     PartiallySignedTransaction merged_psbt;
-    if (!CombinePSBTs(merged_psbt, psbtxs)) {
+    if (!CombinePSBTs(merged_psbt, psbtxs, SlhdsaFips205ForNextBlock(request.context))) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "PSBTs not compatible (different transactions)");
     }
 
