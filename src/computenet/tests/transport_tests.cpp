@@ -191,6 +191,21 @@ int main()
         auto record_count = [&] { return service->Execute("getcomputenetstatus", UniValue(UniValue::VOBJ), {})["records"].getInt<std::uint64_t>(); };
         WaitFor([&] { return record_count() == 3; }, "private mandate was not durably accepted");
         Check(core.Status(p2p::Service::ComputeNet).sessions == 1, "actual enrolled encrypted input admits one Core session");
+        {
+            // A sender cannot see a refused frame. A burst above the byte budget
+            // of an authenticated connection has to wait, not disappear.
+            const auto wire = remote.Seal(mandate, now_ms);
+            const auto rejected = [&] { return transport.Status()["rejected"].getInt<std::uint64_t>(); };
+            const auto ingress = [&] { return core.Status(p2p::Service::ComputeNet).ingress_bytes; };
+            const auto refused_before = rejected(), ingress_before = ingress();
+            Check(wire.size() * 7 > 65536, "burst exceeds the per-connection byte budget");
+            for (int i = 0; i < 7; ++i) Check(transport.Receive(1, "cnprivate", wire), "burst frame of an authenticated peer is queued");
+            WaitFor([&] { return ingress() == ingress_before + wire.size() * 7; }, "burst frame of an authenticated peer was not processed");
+            Check(rejected() == refused_before, "no burst frame was refused");
+            int waiting = 0; while (waiting < 20 && transport.Receive(1, "cnprivate", wire)) ++waiting;
+            Check(waiting >= 7 && waiting < 20, "frames waiting for the byte budget stay bounded");
+            // The queue is still full here. The quote below must not wait for all of it.
+        }
         Check(transport.Receive(2, "cnoffer", cn::EncodeEnvelope(remote_offer)), "third-party signed public relay queued");
         WaitFor([&] { for (const auto& offer : service->Offers(64).records) if (offer.sender == remote_id) return true; return false; }, "public offer was not imported");
         Check(record_count() == 3, "remote public discovery cannot consume economic journal capacity");

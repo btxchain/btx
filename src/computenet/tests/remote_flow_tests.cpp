@@ -156,13 +156,13 @@ struct Relay {
     void Step(){
         for(auto& frame:requester.transport->Drain(1,2)){Observe(frame,"requester_to_provider");to_supplier.push_back(std::move(frame));}
         for(auto& frame:supplier.transport->Drain(1,2)){Observe(frame,"provider_to_requester");to_requester.push_back(std::move(frame));}
-        // A frame delayed by a finite per-peer quota remains in this harness's
-        // wire queue. It is not decrypted, modified or imported out of band.
+        // A node reads each frame once and ignores the result, so a refused
+        // frame is gone. Offering it again here would hide such a loss.
         if(!to_supplier.empty()){
-            const auto& frame=to_supplier.front();if(supplier.transport->Receive(1,frame.command,frame.payload))to_supplier.pop_front();
+            const auto& frame=to_supplier.front();(void)supplier.transport->Receive(1,frame.command,frame.payload);to_supplier.pop_front();
         }
         if(!to_requester.empty()){
-            const auto& frame=to_requester.front();if(requester.transport->Receive(1,frame.command,frame.payload))to_requester.pop_front();
+            const auto& frame=to_requester.front();(void)requester.transport->Receive(1,frame.command,frame.payload);to_requester.pop_front();
         }
         std::this_thread::sleep_for(10ms);
     }
