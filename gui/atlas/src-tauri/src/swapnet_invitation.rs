@@ -58,12 +58,13 @@ pub fn enqueue(uri: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn atlas_take_swapnet_invites() -> Vec<String> {
+pub fn atlas_take_swapnet_invites(window: tauri::WebviewWindow) -> Result<Vec<String>, atlas_core::Error> {
+    crate::commands::authorize(&window)?;
     // The frontend receives untrusted text, not a verified provider or capability.
-    match inbox().lock() {
+    Ok(match inbox().lock() {
         Ok(mut pending) => std::mem::take(&mut *pending),
         Err(_) => Vec::new(),
-    }
+    })
 }
 
 #[cfg(test)]
