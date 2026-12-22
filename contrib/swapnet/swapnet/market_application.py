@@ -347,7 +347,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             rkey=body.get('identity')
             if name=='reference':
                 if not all(type(body.get(field)) is str for field in ('identity','sell_asset','buy_asset')):continue
-                rkey=reference_cursor(body)
+                rkey=body['identity']+'\n'+body['sell_asset']+'\n'+body['buy_asset']
             if rkey!=key:continue
             # Temporarily remove only this exact sequence so ingest can verify
             # and restore it. Keep every other replay barrier in place.
