@@ -603,6 +603,15 @@ class Buyer:
         self._submit("cancel")
         return self._summary("cancel", {"payment_confirmed": False})
 
+    def reconnect(self, peer: int) -> dict[str, Any]:
+        """Continue the journaled purchase over a new connection to the same provider."""
+        if self.route != "remote":
+            raise TermsRejected("local route has no peer")
+        PurchaseTerms(**{**self.terms, "peer_id": peer})
+        self._status()
+        self._set_peer(peer)
+        return self._summary("reconnect", {"peer_id": peer, "payment_confirmed": False})
+
     def show(self) -> dict[str, Any]:
         records = self._journal.data.get("records")
         persisted = sorted(name for name, value in records.items() if isinstance(value, dict) and value.get("envelope_hex")) if isinstance(records, dict) else []
@@ -638,8 +647,16 @@ class Buyer:
             self._journal.data["terms"] = incoming
             self._journal.flush()
             return
-        if current != incoming:
+        if {**current, "peer_id": None} != {**incoming, "peer_id": None}:
             raise TermsRejected("the journal already holds a different purchase")
+        if current != incoming:
+            self._set_peer(terms.peer_id)
+
+    def _set_peer(self, peer: int | None) -> None:
+        # The peer id names one live connection of the local node, not the
+        # provider. The terms and every signed record keep the provider identity.
+        self._journal.data["terms"]["peer_id"] = peer
+        self._journal.flush()
 
     def _status(self) -> dict[str, Any]:
         status = self._client.status()
@@ -975,6 +992,8 @@ class Buyer:
         return self._check_remote(self._client.send_record(envelope, self._peer()), record)
 
     def _check_remote(self, result: Mapping[str, Any], record: Mapping[str, Any]) -> dict[str, Any]:
+        if result.get("queued") is False:
+            raise BuyerError("the node did not queue the record for this peer id; after a new connection run reconnect with its peer id, then repeat this command")
         if result.get("queued") is not True or result.get("delivery_confirmed") is not False:
             raise BuyerError("remote submission only records a local queue")
         if result.get("record_id") != record.get("record_id"):

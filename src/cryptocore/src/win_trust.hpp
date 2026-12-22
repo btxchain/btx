@@ -16,6 +16,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <iterator>
 #include <string>
@@ -69,7 +70,17 @@ inline bool outsider_write(PACL dacl) {
             mask = allow->Mask;
         } else if (type == ACCESS_ALLOWED_OBJECT_ACE_TYPE) {
             auto* allow = static_cast<ACCESS_ALLOWED_OBJECT_ACE*>(ace);
-            sid = reinterpret_cast<PSID>(&allow->SidStart);
+            // SID offset depends on Flags. With Flags 0 neither GUID is
+            // present, so SidStart is the wrong address and a write grant
+            // to Everyone would be missed.
+            const auto* bytes = static_cast<const unsigned char*>(ace);
+            const DWORD ace_size = static_cast<ACE_HEADER*>(ace)->AceSize;
+            DWORD sid_off = static_cast<DWORD>(offsetof(ACCESS_ALLOWED_OBJECT_ACE, ObjectType));
+            if (allow->Flags & ACE_OBJECT_TYPE_PRESENT) sid_off += sizeof(GUID);
+            if (allow->Flags & ACE_INHERITED_OBJECT_TYPE_PRESENT) sid_off += sizeof(GUID);
+            if (ace_size < sid_off + 8) return true;
+            sid = reinterpret_cast<PSID>(const_cast<unsigned char*>(bytes) + sid_off);
+            if (!IsValidSid(sid)) return true;
             mask = allow->Mask;
         } else {
             continue;

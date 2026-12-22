@@ -114,7 +114,6 @@ bool NativeObjectAbsent(const UniValue& error) {
 // An empty allowlist admits both.
 bool SwapNetAllowlistAdmits(const std::string& identity_hex) {
     auto& book = btx::commercial::Book::Instance();
-    if (book.Allowlist(btx::p2p::Service::SwapNet).empty()) return true;
     const bool hex64 = identity_hex.size() == 64 && std::all_of(identity_hex.begin(), identity_hex.end(), [](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });

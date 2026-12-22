@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/license/mit/.
 
 #include <bitcoin-build-config.h>
+#include <crypto/common.h>
 #include <modelnet/bounty.h>
 #include <modelnet/catalog.h>
 #include <primitives/transaction.h>
@@ -4053,6 +4054,51 @@ BOOST_AUTO_TEST_CASE(peer_ext_search_lists_a_published_bounty_record)
     BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
     BOOST_CHECK(nresp.body.find(bounty_id) == std::string::npos);
     GlobalSafety().ResetForTests();
+}
+
+// The feed RPCs re-read the whole search index into the feed, and a bounty's
+// record became a MODEL_PUBLISHED event: getmodelfeed listed the bounty as a
+// model, on the publisher and, once the record travels, on its peers.
+BOOST_AUTO_TEST_CASE(model_feed_leaves_out_bounty_records)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "model-feed-without-bounties";
+    const fs::path model = dir / "feed-model-src";
+    fs::create_directories(model);
+    const std::string hdr = "{\"__metadata__\":{\"case\":\"feed-model-next-to-bounty\"}}";
+    std::vector<unsigned char> st(8 + hdr.size());
+    WriteLE64(st.data(), hdr.size());
+    std::copy(hdr.begin(), hdr.end(), st.begin() + 8);
+    {
+        std::ofstream f(model / "feed.safetensors", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    ModelCatalog cat{dir, 1 << 20};
+    UniValue result;
+    std::string code, err;
+    UniValue hostp(UniValue::VARR);
+    hostp.push_back(fs::PathToString(model));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("hostmodel", hostp), result, code, err), code + " " + err);
+    const std::string model_id = result["model_id"].get_str();
+    UniValue draftp(UniValue::VARR);
+    draftp.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("createbountydraft", draftp), result, code, err), code + " " + err);
+    UniValue pub(UniValue::VOBJ);
+    pub.pushKV("draft_id", result["draft_id"].get_str());
+    UniValue pubp(UniValue::VARR);
+    pubp.push_back(pub);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("publishbounty", pubp), result, code, err), code + " " + err);
+    const std::string bounty_id = result["bounty_id"].get_str();
+
+    UniValue q(UniValue::VOBJ);
+    q.pushKV("scope", "LOCAL");
+    q.pushKV("limit", 100);
+    UniValue feedp(UniValue::VARR);
+    feedp.push_back(q);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("getmodelfeed", feedp), result, code, err), code + " " + err);
+    const std::string feed = result.write();
+    BOOST_CHECK(feed.find(model_id) != std::string::npos);
+    BOOST_CHECK(feed.find(bounty_id) == std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

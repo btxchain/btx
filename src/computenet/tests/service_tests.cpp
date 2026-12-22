@@ -188,25 +188,56 @@ struct Suite {
         RecoverDurablePrefix(lid);if(keep){std::ofstream out(directory/"native_service_evidence.json");out<<evidence.write(2)<<'\n';}
         std::cout<<"{\"suite\":\"computenet_service_native\",\"status\":\"PASS\",\"active_ms\":"<<active<<",\"usage_receipts\":"<<sequence<<",\"lost_ack_retry_verified\":true,\"physical_stop_confirmed\":true,\"restart_verified\":true,\"recovery_prefix_model_verified\":true,\"obligations\":1,\"funded_payment\":false,\"cryptocore_mode\":\"public_test\"}\n";
     }
-    void VerifyCancelOnDrainOrRevoke(bool use_revoke){
-        auto policy=Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",10000},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
+    struct StartedJob{Id lease{};Envelope mandate;};
+    // Starts one job that needs far more CPU time than its lease allows.
+    StartedJob StartJob(const std::string& name,std::uint64_t seed,std::uint64_t active_ms){
+        const auto ceiling=std::to_string(active_ms);
+        auto policy=Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",active_ms},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
         const auto installed=Call("setcomputenetpolicy",policy,owner_caller);
         auto published=Call("publishcomputenetoffer",Object({}),owner_caller);auto offer=FromJson(published);
-        worker::CpuWorkload workload;workload.dimension=64;workload.iterations=250000;workload.seed=use_revoke?91:92;
+        worker::CpuWorkload workload;workload.dimension=64;workload.iterations=250000;workload.seed=seed;
         const auto input=worker::InputDigest(*provider,workload);
-        auto quote_json=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",10000},{"slots",1},{"max_atoms","10000"},{"artifact_digest",config.worker_sha256},{"input_digest",input}}));
+        auto quote_json=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",active_ms},{"slots",1},{"max_atoms",ceiling},{"artifact_digest",config.worker_sha256},{"input_digest",input}}));
         auto quote=FromJson(quote_json);const auto qid=crypto->RecordId(quote);
-        const auto lid=Named(use_revoke?"revoke-active-lease":"drain-active-lease");
-        const auto attempt=Named(use_revoke?"revoke-active-attempt":"drain-active-attempt");
-        const auto job=Named(use_revoke?"revoke-active-job":"drain-active-job");
-        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms","10000"},{"max_atoms","10000"},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
+        const auto lid=Named(name+"-lease"),attempt=Named(name+"-attempt"),job=Named(name+"-job");
+        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms",ceiling},{"max_atoms",ceiling},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
         auto reservation=Sign(Kind::Reservation,{{"attempt_id",Hex(attempt)},{"idempotency_key",Hex(lid)},{"lease_id",Hex(lid)},{"mandate_id",Hex(crypto->RecordId(mandate))},{"quote_id",Hex(qid)}},buyer);
         Call("reservecomputenetlease",Object({{"mandate_hex",Hex(EncodeEnvelope(mandate))},{"reservation_hex",Hex(EncodeEnvelope(reservation))}}));
-        auto fields=Fields{{"artifact_digest",config.worker_sha256},{"attempt_id",Hex(attempt)},{"data_class","PUBLIC"},{"input_digest",input},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"max_output_bytes","4096"},{"policy_digest",installed["policy_digest"].get_str()},{"quote_id",Hex(qid)},{"runtime_profile",worker::CPU_ENGINE},{"workload_dimension","64"},{"workload_iterations","250000"},{"workload_seed",use_revoke?"91":"92"}};
+        auto fields=Fields{{"artifact_digest",config.worker_sha256},{"attempt_id",Hex(attempt)},{"data_class","PUBLIC"},{"input_digest",input},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"max_output_bytes","4096"},{"policy_digest",installed["policy_digest"].get_str()},{"quote_id",Hex(qid)},{"runtime_profile",worker::CPU_ENGINE},{"workload_dimension","64"},{"workload_iterations","250000"},{"workload_seed",std::to_string(seed)}};
         Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(Sign(Kind::Job,fields,buyer)))}}));
         Envelope ready;bool found=false;for(const auto& e:Receipts(lid))if(e.kind==Kind::Ready){ready=e;found=true;}Check(found,"readiness receipt exists");
         auto start=Sign(Kind::Start,{{"attempt_id",Hex(attempt)},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"meter_epoch",Field(ready.fields,"meter_epoch")},{"ready_id",Hex(crypto->RecordId(ready))}},buyer);
         Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(start))}}));
+        return {lid,mandate};
+    }
+    void VerifyCrashBeforeStopObservation(){
+        const auto lid=StartJob("active-limit",93,300).lease;
+        const auto settle=[&]{
+            UniValue lease;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+            do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(10));}while(std::chrono::steady_clock::now()<deadline);
+            return lease;
+        };
+        const auto faults=[&]{std::size_t count=0;for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault){Check(Field(e.fields,"fault_code")=="ACTIVE_LIMIT_REACHED","lease ends at its active limit");++count;}return count;};
+        Check(settle()["state"].get_str()=="CLOSED"&&faults()==1,"job at its active limit signs one fault and closes");
+        service->Stop();service.reset();
+        // The signed stop and the physical stop observation are two durable
+        // writes. Drop the second one, as a crash between them would.
+        std::ifstream input(config.ledger.journal_path,std::ios::binary);const Bytes journal((std::istreambuf_iterator<char>(input)),{});input.close();
+        std::size_t last=0;
+        for(std::size_t next=8+3*32;next<journal.size();){
+            last=next;std::uint64_t length=0;for(unsigned i=0;i<4;++i)length=(length<<8)|journal[next+i];
+            next+=4+8+32+length+32;
+        }
+        Check(last>0&&journal[last+4+8+32]==3,"physical stop observation is the last ledger entry");
+        std::filesystem::resize_file(config.ledger.journal_path,last);
+        service=std::make_unique<Service>(crypto,config);
+        const auto lease=settle();const auto status=Call("getcomputenetstatus",Object({}));
+        Check(status["status"].get_str()=="READY",(std::string("harvest after restart failed: ")+status.write()).c_str());
+        Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool()&&faults()==1,"restart closes the stopped lease without a second fault");
+        service->Stop();
+    }
+    void VerifyCancelOnDrainOrRevoke(bool use_revoke){
+        const auto [lid,mandate]=use_revoke?StartJob("revoke-active",91,10000):StartJob("drain-active",92,10000);
         if(use_revoke){
             auto revoke=Sign(Kind::Revoke,{{"mandate_id",Hex(crypto->RecordId(mandate))},{"revocation_epoch","1"}},owner);
             Call("importcomputenetrecord",Object({{"envelope_hex",Hex(EncodeEnvelope(revoke))}}),owner_caller);
@@ -233,6 +264,7 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
         Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
         Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
         Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
+        Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
 #endif

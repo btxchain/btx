@@ -1260,8 +1260,23 @@ def take_flag(name):
     return ""
 
 bool_chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest", "-shieldedv2dev")
-truthy_values = {"1", "true"}
-falsy_values = {"0", "false"}
+
+def interpret_bool(value):
+    # Match btxd InterpretBool: empty is true; otherwise LocaleIndependentAtoi != 0.
+    if value == "":
+        return True
+    i = 0
+    if i < len(value) and value[i] in "+-":
+        i += 1
+    start = i
+    while i < len(value) and value[i].isdigit():
+        i += 1
+    if start == i:
+        return False
+    try:
+        return int(value[:i]) != 0
+    except ValueError:
+        return False
 
 chain_flag = ""
 for i, token in enumerate(tokens[1:], start=1):
@@ -1277,9 +1292,13 @@ for i, token in enumerate(tokens[1:], start=1):
     if "=" in norm:
         name, val = norm.split("=", 1)
         if name in bool_chain_flags:
-            if val.lower() in truthy_values:
+            if interpret_bool(val):
                 chain_flag = name
-                break
+            else:
+                # Keep a false override such as -testnet4=0 so restart does not
+                # fall back to a true value in the config file.
+                chain_flag = f"{name}={val}"
+            break
     elif norm in bool_chain_flags:
         chain_flag = norm
         break
@@ -1303,10 +1322,10 @@ while i < len(tokens):
     tok = normalize_flag_name(tokens[i])
     name, sep, val = tok.partition("=")
     if name in bool_chain_flags:
-        if not sep or val.lower() in truthy_values or val.lower() in falsy_values:
-            consumed[i] = True
-            i += 1
-            continue
+        # Any -regtest=VALUE is a bool flag, matching InterpretBool.
+        consumed[i] = True
+        i += 1
+        continue
     if name in consumed_value_flags:
         consumed[i] = True
         if not sep and i + 1 < len(tokens):

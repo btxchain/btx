@@ -2344,6 +2344,12 @@ bool QueryExtPeer(Pq1Context& pq, const fs::path& pinfile, const std::string& en
     sess.pinfile = pinfile;
     sess.handshake_ms = SEARCH_PEER_TIMEOUT_MS;
     sess.io_ms = SEARCH_PEER_TIMEOUT_MS;
+    // The search and feed fan-out refuses loopback targets like any other
+    // outbound dial. Functional tests run every helper on 127.0.0.1, so no
+    // test ever reached a peer's ext/search or ext/feed reply. Allow loopback
+    // on regtest only; other chains, and a helper started without a chain,
+    // keep refusing it.
+    sess.allow_loopback = g_native_network == "regtest";
     if (!sess.Connect(pq, host, port, err)) {
         timed_out = true;
         return false;
@@ -3049,10 +3055,15 @@ bool FeedHidesModel(const Digest48& model_id, const ModelSearchRecord& rec)
 //! notes only records it does not hold yet.
 void AfterIndexPut(const ModelSearchRecord& rec, int64_t now_ms, bool new_observation = true)
 {
-    if (new_observation) {
-        g_feed.NoteSearchRecord(rec, now_ms);
-    } else {
-        g_feed.RefreshSearchRecord(rec, now_ms);
+    // A bounty's search record shares the index with models but is not one.
+    // The feed would note it as MODEL_PUBLISHED and list the bounty in
+    // getmodelfeed; bounties are found with searchbounties instead.
+    if (rec.object_kind != "BOUNTY") {
+        if (new_observation) {
+            g_feed.NoteSearchRecord(rec, now_ms);
+        } else {
+            g_feed.RefreshSearchRecord(rec, now_ms);
+        }
     }
     {
         std::lock_guard<std::recursive_mutex> lock(g_campaign_mu);
@@ -3329,10 +3340,10 @@ bool CheckFreeGrantEntitlement(const ModelCatalog& cat, const NativeRequest& req
     return true;
 }
 
-//! After the upload slot is held, CheckFreeGrantEntitlement records the grant
-//! use before the bytes are read. A request that then fails (a missing piece,
-//! a 429 throttle, a bad subpiece) must not spend the grant: unless the
-//! response is a 200, take the use back.
+//! CheckFreeGrantEntitlement records the grant use once the upload slot is
+//! held. A request that then fails (a missing piece of a whole file, a bad
+//! subpiece) must not spend the grant: unless the response is a 200, take the
+//! use back.
 class FreeGrantUseGuard
 {
     const ModelCatalog& m_cat;
@@ -3649,25 +3660,6 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                                        /*record_use=*/false)) {
             return true;
         }
-        const uint64_t known_size =
-            file_index < entry.core.files.size() ? entry.core.files[file_index].size : 0;
-        const uint64_t piece_off = uint64_t{piece_index} * PIECE_SIZE;
-        const uint64_t admit_bytes =
-            known_size > piece_off ? std::min<uint64_t>(PIECE_SIZE, known_size - piece_off) : PIECE_SIZE;
-        std::string upload_err;
-        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
-                                                     admit_bytes, upload_err);
-        if (!upload_lease) {
-            resp.status = 429;
-            resp.body = JsonError("UPLOAD_SCHEDULER", upload_err.empty() ? "upload slots full" : upload_err);
-            resp.headers.emplace_back("Retry-After", "1");
-            return true;
-        }
-        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
-                                       /*record_use=*/true)) {
-            return true;
-        }
-        const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, piece_index, /*whole_file=*/false, resp};
         std::vector<unsigned char> bytes;
         std::vector<Digest48> proof;
         uint64_t file_size = 0;
@@ -3682,6 +3674,24 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.headers.emplace_back("Retry-After", "1");
             return true;
         }
+        // The pacing above can wait for seconds. Take the slot after it: a request
+        // waiting for upload budget must not hold one of its peer's few slots, or
+        // the peer's other pieces get a 429 instead of a slower reply. The grant
+        // use is recorded last, so that no 429 spends it.
+        std::string upload_err;
+        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
+                                                     bytes.size(), upload_err);
+        if (!upload_lease) {
+            resp.status = 429;
+            resp.body = JsonError("UPLOAD_SCHEDULER", upload_err.empty() ? "upload slots full" : upload_err);
+            resp.headers.emplace_back("Retry-After", "1");
+            return true;
+        }
+        if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
+                                       /*record_use=*/true)) {
+            return true;
+        }
+        const FreeGrantUseGuard grant_use{cat, gbody, entry, file_index, piece_index, /*whole_file=*/false, resp};
         std::string proof_csv;
         for (size_t i = 0; i < proof.size(); ++i) {
             if (i) proof_csv += ",";

@@ -800,21 +800,21 @@ def verify_offer(rpc: Rpc, bundle: dict, min_conf: int = RECOMMENDED_MIN_CONF,
             if not isinstance(att, dict):
                 raise ValueError("attestation must be an object")
             challenge = att.get("challenge")
-            address = att.get("address")
+            att_address = att.get("address")
             signature = att.get("signature")
             if not (isinstance(challenge, str) and challenge and
-                    isinstance(address, str) and address and
+                    isinstance(att_address, str) and att_address and
                     isinstance(signature, str) and signature):
                 raise ValueError("attestation challenge, address, and signature must be non-empty strings")
             msg = attestation_message(terms, challenge)
-            address_bound = (address == terms.get("seller_address") ==
+            address_bound = (att_address == terms.get("seller_address") ==
                              expected_attest_address)
             challenge_bound = (expected_challenge is None or
                                challenge == expected_challenge)
-            signature_ok = bool(rpc("verifymessage", address, signature, msg))
+            signature_ok = bool(rpc("verifymessage", att_address, signature, msg))
             att_ok = address_bound and challenge_bound and signature_ok
             check("attestation", att_ok,
-                  f"address={address} refund_address={expected_attest_address} "
+                  f"address={att_address} refund_address={expected_attest_address} "
                   f"address_bound={address_bound} challenge_bound={challenge_bound} "
                   f"signature_valid={signature_ok}")
         except Exception as e:  # noqa: BLE001

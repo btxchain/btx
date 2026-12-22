@@ -549,6 +549,12 @@ if __name__ == "__main__":
 
     # A tip dated ahead of the local clock must not move "now" later.
     def _rpc_future_tip(method: str, *_params):
+        if method == "getblockchaininfo":
+            return {
+                "initialblockdownload": False,
+                "blocks": 1_000_000,
+                "headers": 1_000_000,
+            }
         if method == "getblockcount":
             return 1_000_000
         if method == "getblockhash":

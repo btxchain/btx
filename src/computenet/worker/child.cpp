@@ -150,7 +150,7 @@ int Run() {
     const std::uint64_t maximum_ns=request.max_active_ms*1'000'000ULL;
     const auto wall_deadline=started+request.max_wall_ms*1'000'000ULL;
     auto next_report=started+static_cast<std::uint64_t>(interval)*1'000'000ULL;
-    std::uint64_t total_cpu_ns=0,checksum=0,xor_sum=0;
+    std::uint64_t total_cpu_ns=0,reported_cpu_ns=0,reported_at=started,checksum=0,xor_sum=0;
     ChildFault ending=ChildFault::NONE;
     if(cpu_origin==0){ending=ChildFault::CLOCK_FAILURE;}
     for(std::uint64_t iteration=0;ending==ChildFault::NONE&&iteration<request.workload.iterations;++iteration){
@@ -178,10 +178,14 @@ int Run() {
         // A coarse process-CPU tick can be larger than one iteration. Keep the
         // cumulative sample, and never bill more than one pinned core's wall time.
         total_cpu_ns=std::min(cpu_after-cpu_origin, after-started);
-        message.active_ns=std::min(total_cpu_ns,maximum_ns);message.end_ns=after;message.iterations=iteration+1;
+        // RLIMIT_CPU makes Linux advance this clock only on the scheduler tick,
+        // so the CPU used before a report can arrive after it. The ledger
+        // refuses a receipt with more CPU time than its own window.
+        message.active_ns=std::min({total_cpu_ns,maximum_ns,reported_cpu_ns+(after-reported_at)});message.end_ns=after;message.iterations=iteration+1;
         if(after>=next_report){
             message.kind=ChildKind::USAGE;++message.sequence;
             if(!Send(message))_exit(79);
+            reported_cpu_ns=message.active_ns;reported_at=after;
             next_report=after+static_cast<std::uint64_t>(interval)*1'000'000ULL;
         }
     }

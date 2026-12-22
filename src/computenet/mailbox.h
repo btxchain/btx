@@ -49,7 +49,14 @@ public:
     bool AnswersOutgoing(const Envelope& envelope) const;
     std::uint64_t NextSequence() const;
     static constexpr std::size_t MAX_RECORDS{8192};
+    // From one provider, outside the leases reserved with it. Each local quote
+    // request adds room for its answer.
     static constexpr std::size_t MAX_RECORDS_PER_PROVIDER{256};
+    // Per reserved lease. Usage may exceed one receipt per quoted interval by
+    // this many, which covers the worker's ten extra seconds of wall time and
+    // its final sample. The other lease records have the same room of their own,
+    // so metering cannot keep out the result, fault or stop.
+    static constexpr std::size_t LEASE_RECORD_MARGIN{32};
     static constexpr std::uint64_t MAX_JOURNAL_BYTES{128ULL * 1024 * 1024};
 private:
     struct State;
@@ -68,6 +75,7 @@ private:
     ApplyResult StoreTo(State& state, const Envelope& envelope, bool outgoing,
                         std::uint64_t now_ms, bool replay);
     void ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const;
+    void CheckProviderQuota(const State& state, const Envelope& envelope) const;
     friend struct HistoryWalk;
 };
 } // namespace computenet

@@ -235,7 +235,7 @@ class PublicMarket:
             source = 'unattributed'
         fingerprint = digest(DOMAIN+'/RECORD',envelope)
         readmit = False
-        with self.store.transaction(durable=False) as db:
+        with self.store.transaction(durable=local) as db:
             old = db.execute('SELECT sequence,record_hash FROM sn_public_sequences WHERE provider=? AND offer_id=?',key).fetchone()
             if old:
                 require(body['sequence'] >= old[0], 'OFFER_REPLAY', 'Older public offer revision')

@@ -121,7 +121,7 @@ class SwarmNode:
         result=await self.raft.handle(peer,method,payload)
         return web.Response(body=encode(result),content_type="application/json")
     def access(self,actor,realm,write=False):
-        roles={"trainer","evaluator","admin"} if write else {"worker","trainer","evaluator","admin"}
+        roles={"worker","trainer","evaluator","admin"}
         self.state.member(self.db.db,realm,actor,roles)
     async def manifest_get(self,request):
         actor=self.transport.auth(request);realm=request.match_info["realm"];self.access(actor,realm)

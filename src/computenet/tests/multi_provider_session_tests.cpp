@@ -187,7 +187,8 @@ struct Relay {
         else if(frame.command=="cnoffer"){
             Check(!toward_provider&&cn::DecodeEnvelope(frame.payload).sender==provider,"offer delivered on its own leg");
         }
-        if(!dest.transport->Receive(peer,frame.command,frame.payload))return;
+        // A node reads each frame once and ignores the result. Do not offer it again.
+        if(!dest.transport->Receive(peer,frame.command,frame.payload)){queue.pop_front();return;}
         if(toward_provider&&frame.command=="cnprivate"){if(provider==provider_a.identity)++private_into_a;else ++private_into_b;}
         queue.pop_front();
     }

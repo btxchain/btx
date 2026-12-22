@@ -192,7 +192,7 @@ void Service::ConfigureWorkerLocked() {
     options.state_directory = m_config.worker_directory; options.network_genesis = Hex(m_config.ledger.genesis);
     options.provider_id = Hex(m_config.ledger.provider_identity); options.profile_id = policy.profile; options.policy_digest = Hex(policy.digest);
     options.hosting_enabled = true; options.maximum_jobs = policy.capacity_slots; options.maximum_active_ms = policy.max_active_ms;
-    options.meter_interval_ms = 1000;
+    options.meter_interval_ms = METER_INTERVAL_MS;
     m_worker = std::make_unique<worker::WorkerController>(*m_crypto->Provider(), options, m_config.admission_gate);
     if (m_worker->RecoveryRequired()) return;
     m_qualification = m_worker->Qualify();
@@ -721,7 +721,10 @@ void Service::HarvestLocked() {
                 Sign(Kind::Result, lease.requester, std::move(fields), MAX_ACTIVE_MS);
             } else if (event.kind == worker::EventKind::RESULT && lease.state == LeaseState::Paused && !lease.recovery_required && IsZero(lease.result_id)) {
                 break;
-            } else if (event.kind == worker::EventKind::FAULT && lease.state != LeaseState::Closed && lease.state != LeaseState::Interrupted) {
+            } else if (event.kind == worker::EventKind::FAULT && lease.state != LeaseState::Closed && lease.state != LeaseState::Interrupted &&
+                       lease.state != LeaseState::StopAttested) {
+                // A restart reads the events again. After a signed stop only the
+                // physical stop observation is still missing.
                 const bool active_limit = event.fault_code == "ACTIVE_LIMIT_REACHED";
                 if (active_limit || !PauseWallFault(job_id, lease, event.fault_code)) {
                     auto fields = LeaseFields(lease); fields["fault_code"] = event.fault_code.empty() ? "WORKER_FAILED" : event.fault_code; fields["last_receipt_id"] = Hex(lease.last_receipt_id);

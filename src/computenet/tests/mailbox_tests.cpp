@@ -79,13 +79,69 @@ struct Fixture {
         for (const auto& record : mailbox->List(outgoing, 64).records) if (record.kind == kind) ++count;
         return count;
     }
-    Envelope Usage(std::uint64_t sequence, const Id& previous, std::uint64_t begin_ns, std::uint64_t end_ns, std::uint64_t active_ms)
+    Envelope Usage(std::uint64_t sequence, const Id& previous, std::uint64_t begin_ns, std::uint64_t end_ns, std::uint64_t active_ms,
+                   std::uint64_t record_sequence = 0)
     {
         return Make(Kind::Usage, {{"attempt_id", Hex(attempt)}, {"cumulative_active_ms", std::to_string(active_ms)},
             {"cumulative_charge_atoms", "0"}, {"evidence_digest", Hex(Named("evidence"))}, {"job_id", Hex(job)},
             {"lease_id", Hex(lease)}, {"meter_epoch", Hex(epoch)}, {"prev_receipt_id", Hex(previous)},
             {"profile_id", "btx-cpu-matmul-v1"}, {"quote_id", Hex(quote)}, {"receipt_sequence", std::to_string(sequence)},
-            {"window_end_ns", std::to_string(end_ns)}, {"window_start_ns", std::to_string(begin_ns)}}, remote, local_id, sequence);
+            {"window_end_ns", std::to_string(end_ns)}, {"window_start_ns", std::to_string(begin_ns)}}, remote, local_id,
+            record_sequence ? record_sequence : sequence);
+    }
+    std::uint64_t remote_sequence{0};
+    // Quote request, matching quote and reservation for one lease of this length.
+    void Reserve(const std::string& name, std::uint64_t active_ms)
+    {
+        lease = Named(name);
+        auto request = Outgoing(mailbox->NextSequence());
+        request.fields["max_active_ms"] = std::to_string(active_ms); crypto->Sign(request, local);
+        mailbox->Store(request, true, now);
+        auto answer = Incoming(++remote_sequence);
+        answer.fields["max_active_ms"] = std::to_string(active_ms); answer.fields["request_id"] = Hex(Rid(request));
+        crypto->Sign(answer, remote); mailbox->Store(answer, false, now); quote = Rid(answer);
+        mailbox->Store(Make(Kind::Reservation, {{"attempt_id", Hex(attempt)}, {"idempotency_key", Hex(lease)}, {"lease_id", Hex(lease)},
+            {"mandate_id", Hex(Named("mandate"))}, {"quote_id", Hex(quote)}}, local, remote_id, mailbox->NextSequence()), true, now);
+    }
+    // Chained receipts, one per metered second. Returns the last receipt id.
+    Id Meter(std::uint64_t count, std::uint64_t after = 0, Id previous = Id{})
+    {
+        constexpr std::uint64_t second_ns{1000000000};
+        for (auto sequence = after + 1; sequence <= after + count; ++sequence) {
+            const auto usage = Usage(sequence, previous, (sequence - 1) * second_ns, sequence * second_ns, sequence * 1000, ++remote_sequence);
+            mailbox->Store(usage, false, now); previous = Rid(usage);
+        }
+        return previous;
+    }
+    Envelope Result()
+    {
+        const auto output = Named("output");
+        return Make(Kind::Result, {{"attempt_id", Hex(attempt)}, {"evidence_digest", Hex(Named("evidence"))}, {"job_id", Hex(job)},
+            {"lease_id", Hex(lease)}, {"output_digest", Hex(crypto->Hash(output))}, {"output_hex", Hex(output)},
+            {"output_size_bytes", "32"}, {"result_class", "BATCH_CPU"}}, remote, local_id, ++remote_sequence);
+    }
+    Envelope Stop(const Id& last_receipt, std::uint64_t active_ms)
+    {
+        return Make(Kind::Stop, {{"attempt_id", Hex(attempt)}, {"final_active_ms", std::to_string(active_ms)}, {"job_id", Hex(job)},
+            {"last_receipt_id", Hex(last_receipt)}, {"lease_id", Hex(lease)}, {"process_terminated", "true"},
+            {"reason", "SUPERVISOR_REAPED"}, {"sandbox_disposed", "true"}}, remote, local_id, ++remote_sequence);
+    }
+    // Adds one incoming record to a closed journal, as a build without the
+    // per-provider quota would have written it.
+    void AppendIncoming(const Envelope& record, std::uint64_t journal_sequence)
+    {
+        std::ifstream input(path, std::ios::binary);
+        const Bytes journal((std::istreambuf_iterator<char>(input)), {});
+        input.close();
+        Bytes entry; const auto wire = EncodeEnvelope(record);
+        const auto put = [&entry](std::uint64_t value, unsigned width) { while (width--) entry.push_back(value >> (width * 8)); };
+        put(wire.size() + 9, 4); put(journal_sequence, 8);
+        entry.insert(entry.end(), journal.end() - 32, journal.end());
+        put(0, 1); put(now, 8); entry.insert(entry.end(), wire.begin(), wire.end());
+        const auto digest = crypto->Hash(entry); entry.insert(entry.end(), digest.begin(), digest.end());
+        std::ofstream output(path, std::ios::binary | std::ios::app);
+        output.write(reinterpret_cast<const char*>(entry.data()), entry.size()); output.close();
+        Check(static_cast<bool>(output), "append journal fixture");
     }
     Envelope HistoryRequest(const Id& cursor, std::uint64_t page_limit, std::uint64_t sequence)
     {
@@ -350,6 +406,74 @@ void CrossProviderUsageIsolation()
     Check(after_restart.records.size() == 1 && f.Rid(after_restart.records[0]) == f.Rid(u1),
           "ReceiptHistory stays healthy across restart");
 }
+void LongLeaseReachesResultAndStop()
+{
+    Fixture f; f.Reserve("one-hour-lease", 3600000);
+    constexpr std::uint64_t receipts{300};
+    const auto last = f.Meter(receipts);
+    const auto result = f.Result(), stop = f.Stop(last, receipts * 1000);
+    f.mailbox->Store(result, false, f.now); f.mailbox->Store(stop, false, f.now);
+    Id cursor{}; std::uint64_t retained{0}; std::vector<Id> tail;
+    for (;;) {
+        const auto page = f.mailbox->ReceiptHistory(f.lease, f.attempt, f.local_id, cursor, MAX_HISTORY_PAGE_SIZE);
+        retained += page.records.size(); tail.clear();
+        for (const auto& record : page.records) tail.push_back(f.Rid(record));
+        if (page.complete) break;
+        cursor = page.next_cursor;
+    }
+    Check(retained == receipts && tail.back() == last, "every receipt of a long lease stays in the history");
+    const auto request = f.HistoryRequest(cursor, MAX_HISTORY_PAGE_SIZE, f.mailbox->NextSequence());
+    f.mailbox->Store(request, true, f.now);
+    const auto page = f.HistoryPage(request, tail, true, ++f.remote_sequence);
+    f.mailbox->Store(page, false, f.now);
+    f.mailbox.reset(); f.Open();
+    for (const auto& id : {last, f.Rid(result), f.Rid(stop), f.Rid(page)})
+        Check(f.mailbox->Get(id).has_value(), "final usage, result, stop and history page survive restart");
+    Check(f.mailbox->Store(stop, false, f.now).duplicate, "stop retry after restart is a duplicate");
+}
+void RepeatedLeasesKeepWorking()
+{
+    Fixture f; constexpr std::uint64_t leases{25}, receipts{8};
+    Id stop_id{};
+    for (std::uint64_t number = 1; number <= leases; ++number) {
+        f.Reserve("lease-" + std::to_string(number), receipts * 1000);
+        const auto last = f.Meter(receipts);
+        const auto stop = f.Stop(last, receipts * 1000); stop_id = f.Rid(stop);
+        f.mailbox->Store(f.Result(), false, f.now); f.mailbox->Store(stop, false, f.now);
+    }
+    Check(f.mailbox->Get(stop_id).has_value(), "many short leases with one provider all reach their stop");
+}
+void LeaseQuotaFollowsTheReservation()
+{
+    Fixture f; f.Reserve("two-second-lease", 2000);
+    // Two quoted seconds plus the fixed margin of 32 receipts.
+    constexpr std::uint64_t allowed{34};
+    const auto last = f.Meter(allowed);
+    const auto bytes = std::filesystem::file_size(f.path);
+    Refuses(ErrorCode::ResourceExhausted, [&] { f.Meter(1, allowed, last); });
+    Check(std::filesystem::file_size(f.path) == bytes, "usage beyond the reserved time is not journaled");
+    // A provider that used up its receipts can still close the lease, but it
+    // cannot repeat closing records without limit.
+    f.mailbox->Store(f.Result(), false, f.now);
+    for (unsigned i = 1; i < 32; ++i) f.mailbox->Store(f.Stop(last, allowed * 1000), false, f.now);
+    Refuses(ErrorCode::ResourceExhausted, [&] { f.mailbox->Store(f.Stop(last, allowed * 1000), false, f.now); });
+    f.Reserve("next-lease", 2000);
+    const auto next = f.Meter(1); const auto stop = f.Stop(next, 1000);
+    f.mailbox->Store(stop, false, f.now);
+    Check(f.mailbox->Get(f.Rid(stop)).has_value(), "a full lease does not use the room of the next lease");
+}
+void UnsolicitedProviderStaysBounded()
+{
+    Fixture f; constexpr std::uint64_t limit{256};
+    for (std::uint64_t i = 1; i <= limit; ++i) f.mailbox->Store(f.Incoming(i), false, f.now);
+    const auto bytes = std::filesystem::file_size(f.path);
+    const auto refused = f.Incoming(limit + 1);
+    Refuses(ErrorCode::ResourceExhausted, [&] { f.mailbox->Store(refused, false, f.now); });
+    Check(std::filesystem::file_size(f.path) == bytes, "refused record is not journaled");
+    f.mailbox.reset(); f.AppendIncoming(refused, limit + 1); f.Open();
+    Check(f.mailbox->Get(f.Rid(refused)).has_value(), "a journal above the provider quota still opens");
+    Refuses(ErrorCode::ResourceExhausted, [&] { f.mailbox->Store(f.Incoming(limit + 2), false, f.now); });
+}
 } // namespace
 int main()
 {
@@ -365,7 +489,11 @@ int main()
         {"history_page_gap_refused", HistoryGapRefused},
         {"history_page_overlap_refused", HistoryOverlapRefused},
         {"bounded_private_history_page", BoundedPrivateHistoryPage},
-        {"cross_provider_usage_isolation", CrossProviderUsageIsolation}};
+        {"cross_provider_usage_isolation", CrossProviderUsageIsolation},
+        {"long_lease_reaches_result_and_stop", LongLeaseReachesResultAndStop},
+        {"repeated_leases_keep_working", RepeatedLeasesKeepWorking},
+        {"lease_quota_follows_the_reservation", LeaseQuotaFollowsTheReservation},
+        {"unsolicited_provider_stays_bounded", UnsolicitedProviderStaysBounded}};
     unsigned failed{0};
     for (const auto& [name, function] : tests) try { function(); std::cout << "PASS " << name << '\n'; }
         catch (const std::exception& error) { ++failed; std::cout << "FAIL " << name << ": " << error.what() << '\n'; }

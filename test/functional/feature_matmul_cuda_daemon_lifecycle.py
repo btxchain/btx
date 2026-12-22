@@ -20,6 +20,7 @@ Canonical CUDA-host invocation (explicit config avoids multi-build auto-select):
 import json
 import os
 import platform
+import re
 import signal
 import subprocess
 import time
@@ -55,8 +56,6 @@ class MatMulCudaDaemonLifecycleTest(BitcoinTestFramework):
             "-regtest",
             f"-datadir={datadir}",
             f"-rpcport={port}",
-            "-rpcuser=daemon_cuda_test",
-            "-rpcpassword=daemon_cuda_test_password",
             "-rpcwait",
             f"-rpcwaittimeout={timeout}",
             *args,
@@ -103,6 +102,44 @@ class MatMulCudaDaemonLifecycleTest(BitcoinTestFramework):
             "getmininginfo.backend_runtime missing cuda_successes counter"
         )
 
+    @staticmethod
+    def _consensus_service_expected(rc, scheduler, workspace_required):
+        """Whether a strict-device node must advertise MATMUL_CONSENSUS.
+
+        Follows InitializeMatMulRCReadinessPostDaemon in init.cpp. A device is
+        admitted by a matching reviewed golden, or, when no reviewed row exists
+        for its class, by byte-exact self-qualification (outcome
+        missing_golden). An admitted device must be fully ready, and its episode
+        workspace must fit. The number of registered providers is a result of
+        that gate, so the caller compares it instead of using it here.
+        """
+        canary = rc["production_canary"]
+        admitted = (canary["outcome"], canary["admission_path"]) in (
+            ("passed", "reviewed_golden"),
+            ("missing_golden", "self_qualification"),
+        )
+        if canary["passed"] != admitted:
+            raise AssertionError(
+                f"canary passed={canary['passed']} contradicts outcome="
+                f"{canary['outcome']} admission_path={canary['admission_path']}"
+            )
+        if admitted:
+            assert_equal(canary["exact_manifest_match"], canary["outcome"] == "passed")
+            for flag in ("self_qualified", "production_eligible"):
+                if not rc[flag]:
+                    raise AssertionError(f"admitted device is not {flag}")
+        assert_equal(rc["activation_ready"], admitted)
+        return admitted and 0 < workspace_required <= int(scheduler["workspace_capacity_bytes"])
+
+    def _workspace_required(self, datadir):
+        """The episode workspace from the startup log; no RPC reports it."""
+        log = (datadir / "regtest" / "debug.log").read_text(encoding="utf-8")
+        found = re.findall(
+            r"MatMul RC execution policy: .* workspace_required=(\d+) ", log
+        )
+        assert_equal(len(found), 1)
+        return int(found[0])
+
     def _run_mode(self, mode, index):
         datadir = Path(self.options.tmpdir) / mode
         datadir.mkdir(parents=True)
@@ -112,8 +149,6 @@ class MatMulCudaDaemonLifecycleTest(BitcoinTestFramework):
             "-regtest",
             f"-datadir={datadir}",
             f"-rpcport={port}",
-            "-rpcuser=daemon_cuda_test",
-            "-rpcpassword=daemon_cuda_test_password",
             "-server=1",
             "-listen=0",
             "-miningminoutboundpeers=0",
@@ -184,15 +219,25 @@ class MatMulCudaDaemonLifecycleTest(BitcoinTestFramework):
                 )
             network = json.loads(self._cli(datadir, port, "getnetworkinfo"))
             services = network["localservicesnames"]
-            if canary["outcome"] == "passed":
-                if "MATMUL_CONSENSUS" not in services:
+            workspace_required = self._workspace_required(datadir)
+            scheduler = br["rc_accelerator_scheduler"]
+            expected = self._consensus_service_expected(rc, scheduler, workspace_required)
+            self.log.info(
+                f"{mode}: canary {canary['outcome']} ({canary['admission_path']}), "
+                f"workspace {workspace_required} of {scheduler['workspace_capacity_bytes']}, "
+                f"consensus service expected: {expected}"
+            )
+            health = rc["provider_health"]
+            assert_equal(health["validator_readiness_lost"], False)
+            registered = int(health["registered_alternate_providers"]) > 0
+            for what, seen in (
+                ("register its provider", registered),
+                ("advertise the consensus service", "MATMUL_CONSENSUS" in services),
+            ):
+                if seen != expected:
                     raise AssertionError(
-                        f"{mode}: passed strict canary did not publish consensus service"
+                        f"{mode}: node must {'' if expected else 'not '}{what}"
                     )
-            elif "MATMUL_CONSENSUS" in services:
-                raise AssertionError(
-                    f"{mode}: fail-closed canary advertised consensus service"
-                )
             if "MATMUL_ATTESTATION_ARCHIVE" in services:
                 raise AssertionError(
                     f"{mode}: archive service advertised without a configured signer"
@@ -324,10 +369,9 @@ class MatMulCudaDaemonLifecycleTest(BitcoinTestFramework):
         for observed in observations[1:]:
             assert_equal(observed, expected)
 
-        # The committed launch-candidate manifest is deliberately empty. Once
-        # reviewed production goldens exist, the same final binary must rerun
-        # this test with a passed canary before the separate two-daemon RC-boundary
-        # campaign can be accepted as activation evidence.
+        # A device class without a reviewed golden is admitted by
+        # self-qualification. The two-daemon RC-boundary campaign needs a run
+        # with a passed canary before it counts as activation evidence.
         if os.environ.get("BTX_REQUIRE_CUDA_DAEMON_CANARY_PASS") == "1":
             assert_equal(expected["canary"], "passed")
 

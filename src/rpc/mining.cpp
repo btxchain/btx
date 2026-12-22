@@ -2794,8 +2794,10 @@ static UniValue BuildMatMulChallengeResponse(
                                     : static_cast<uint64_t>(consensus.nMatMulNoiseRank));
     matmul.pushKV("q", challenge_v4 ? static_cast<uint64_t>(matmul::int8_field::kFieldPrime)
                                     : static_cast<uint64_t>(consensus.nMatMulFieldModulus));
-    matmul.pushKV("min_dimension", static_cast<uint64_t>(consensus.nMatMulMinDimension));
-    matmul.pushKV("max_dimension", static_cast<uint64_t>(consensus.nMatMulMaxDimension));
+    matmul.pushKV("min_dimension", challenge_v4 ? static_cast<uint64_t>(consensus.nMatMulV4MinDimension)
+                                                : static_cast<uint64_t>(consensus.nMatMulMinDimension));
+    matmul.pushKV("max_dimension", challenge_v4 ? static_cast<uint64_t>(consensus.nMatMulV4MaxDimension)
+                                                : static_cast<uint64_t>(consensus.nMatMulMaxDimension));
     matmul.pushKV("seed_a", challenge_header.seed_a.GetHex());
     matmul.pushKV("seed_b", challenge_header.seed_b.GetHex());
     // Audit finding A (RPC): advertise the committed-operand encoding profile so
@@ -4337,8 +4339,11 @@ static UniValue BuildMatMulServiceChallengeResponse(
     const int64_t expires_at = issued_at + expires_in_s;
     const int64_t target_solve_time_ms = static_cast<int64_t>(std::llround(
         difficulty_resolution.resolved_solve_time_s * 1000.0));
-    const int64_t validation_overhead_ms = static_cast<int64_t>(std::llround(validation_overhead_s * 1000.0));
-    const int64_t propagation_overhead_ms = static_cast<int64_t>(std::llround(propagation_overhead_s * 1000.0));
+    // Redeem already refuses an overhead outside [0, 31536000]. Apply the same
+    // bound when the challenge is issued, so a caller cannot mint a challenge
+    // that redeem will later reject.
+    const int64_t validation_overhead_ms = CheckedSecondsToMs(validation_overhead_s, "validation_overhead_s");
+    const int64_t propagation_overhead_ms = CheckedSecondsToMs(propagation_overhead_s, "propagation_overhead_s");
     const uint256 challenge_id = ComputeMatMulServiceChallengeId(
         chain_name,
         binding_hash,
@@ -4434,8 +4439,10 @@ static UniValue BuildMatMulServiceChallengeResponse(
     matmul.pushKV("b", issue_b);
     matmul.pushKV("r", issue_r);
     matmul.pushKV("q", issue_q);
-    matmul.pushKV("min_dimension", static_cast<uint64_t>(consensus.nMatMulMinDimension));
-    matmul.pushKV("max_dimension", static_cast<uint64_t>(consensus.nMatMulMaxDimension));
+    matmul.pushKV("min_dimension", issue_v4 ? static_cast<uint64_t>(consensus.nMatMulV4MinDimension)
+                                            : static_cast<uint64_t>(consensus.nMatMulMinDimension));
+    matmul.pushKV("max_dimension", issue_v4 ? static_cast<uint64_t>(consensus.nMatMulV4MaxDimension)
+                                            : static_cast<uint64_t>(consensus.nMatMulMaxDimension));
     matmul.pushKV("seed_a", challenge_header.seed_a.GetHex());
     matmul.pushKV("seed_b", challenge_header.seed_b.GetHex());
     // Audit finding A (RPC): advertise the committed-operand encoding profile

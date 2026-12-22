@@ -128,9 +128,12 @@ void serve_connection(std::shared_ptr<Gateway> gateway,int socket,std::atomic<in
 #endif
     bool handshake_slot=handshakes!=nullptr;
     try{
-        TlsChannel channel(gateway->context,gateway->trust,gateway->expected_peer(),str(gateway->config,"network"),native,true,std::chrono::seconds(30));channel.handshake();
+        TlsChannel channel(gateway->context,gateway->trust,gateway->expected_peer(),str(gateway->config,"network"),native,true,std::chrono::seconds(30));
+        // Read the current publication before the enrollment check, so a rotated
+        // or renewed credential works on its first connection. Reloading is not
+        // cheap, so it waits until TLS has verified the peer certificate.
+        channel.handshake([&]{gateway->reload();return gateway->expected_peer();});
         if(handshake_slot){--(*handshakes);handshake_slot=false;}
-        gateway->reload();
         for(int i=0;i<32&&!stopped;++i){gateway->reload();channel.check_authorized();auto request=channel.receive();gateway->reload();channel.check_authorized();auto reply=local_call(gateway->config,request,channel.evidence());gateway->reload();channel.check_authorized();channel.send(reply);}
     }catch(const std::exception&){/* Close without revealing provider/policy details to unauthenticated peers. */}
     if(handshake_slot)--(*handshakes);

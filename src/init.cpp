@@ -3114,15 +3114,20 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     if (chainparams.GetChainType() == ChainType::MAIN &&
         node::matmul_trusted::HasLocalSigner()) {
         const auto local_pk{node::matmul_trusted::LocalSigner()};
-        const auto pin{node::matmul_trusted::TrustedSigners()};
+        const auto local_pq{node::matmul_trusted::LocalPqSigner()};
         const bool signer_in_pin{
-            local_pk.has_value() &&
-            std::find(pin.begin(), pin.end(), *local_pk) != pin.end()};
+            (local_pk.has_value() &&
+             node::matmul_trusted::IsAuthoritySigner(*local_pk)) ||
+            (local_pq.has_value() &&
+             node::matmul_trusted::IsAuthorityPqSigner(*local_pq))};
+        const size_t n_signers{
+            node::matmul_trusted::TrustedSigners().size() +
+            node::matmul_trusted::TrustedPqSigners().size()};
         if (node::matmul_trusted::CollocatedSignerPinIsHijackAmplifier(
                 node::matmul_trusted::IsTrustedMirror(),
                 /*has_local_signer=*/true,
                 signer_in_pin,
-                pin.size(),
+                n_signers,
                 node::matmul_trusted::Threshold())) {
             InitWarning(_("This node's attestation signing key is also a pin member in a single-key or trusted-mirror topology. A stolen keyfile hijacks SignAuthoritative and, on a trusted mirror, ExactReplay skip. Prefer a distinct M=2 pin from the miner WIF."));
         }

@@ -26,7 +26,8 @@ from urllib.parse import quote
 EIGHT_PLACES = Decimal("0.00000001")
 ZERO = Decimal("0")
 DEFAULT_FEE = Decimal("0.00010000")
-DEFAULT_BLOCK_MAX_WEIGHT = 4_000_000
+WITNESS_SCALE_FACTOR = 1
+DEFAULT_BLOCK_MAX_WEIGHT = 24_000_000
 DEFAULT_BLOCK_MAX_SIGOPS = 480_000
 BUNDLE_FORMAT = "btx-shielded-transfer-bundle/1"
 SIMULATION_FORMAT = "btx-shielded-transfer-simulation/1"
@@ -667,7 +668,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "required_mempool_fee": amount_str(decimal_from_value(funded["required_mempool_fee"])),
                     "fee_authoritative": funded["fee_authoritative"],
                     "estimated_vsize": int(funded["estimated_vsize"]),
-                    "estimated_weight": int(funded["estimated_vsize"]) * 4,
+                    "estimated_weight": int(funded["estimated_vsize"]) * WITNESS_SCALE_FACTOR,
                     "estimated_sigop_cost": int(funded["estimated_sigop_cost"]),
                     "transparent_inputs": int(funded["transparent_inputs"]),
                     "preview": {

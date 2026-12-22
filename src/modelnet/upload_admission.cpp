@@ -44,7 +44,6 @@ bool LowerHex64(const std::string& text)
 bool ModelNetAllowlistAdmits(const std::string& identity)
 {
     auto& book = btx::commercial::Book::Instance();
-    if (book.Allowlist(btx::p2p::Service::ModelNet).empty()) return true;
     bool admitted = false;
     if (LowerHex64(identity)) {
         try {

@@ -6,6 +6,8 @@ On an integrated node, SwapNet starts with the node in **taker** mode on a new j
 
 Atlas is a native client of the node. A browser preview cannot connect to RPC or execute a trade. Native actions use Atlas's prepare/review/execute path. A valid signature establishes who authored terms, not that the price is attractive or that the provider's entire business is solvent.
 
+Atlas talks to the local node over JSON-RPC. `btx-cli` and the node JSON-RPC path can carry a 24 MB `submitblock` request and reply. The node still refuses a request body above 64 MiB. Atlas keeps its own request and reply budgets. Atlas itself does not change consensus. Atlas asks the operator to choose a verified, complete local model before a question is sent to that model. The choice is local. It does not spend, and it is not remote inference.
+
 ## First launch
 
 1. Start the integrated `btxd` using its ordinary network configuration and open BTX Atlas. Select the correct local node and network. Do not point a real wallet at an unqualified candidate build.

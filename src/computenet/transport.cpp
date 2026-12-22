@@ -57,22 +57,38 @@ void Transport::PeerClosed(std::int64_t peer) {
 bool Transport::Receive(std::int64_t peer, std::string command, Bytes bytes) {
     std::lock_guard lock(m_mutex); auto found = m_peers.find(peer);
     if (m_stop || !KnownCommand(command) || found == m_peers.end() || bytes.empty() || bytes.size() > MAX_WIRE_BYTES ||
-        found->second.inbound.size() >= 8 || m_total_inbound + bytes.size() > 2 * 1024 * 1024 ||
-        !ChargeLocked(found->second, bytes.size(), false)) { ++m_rejected; return false; }
+        found->second.inbound.size() >= 8 || m_total_inbound + bytes.size() > 2 * 1024 * 1024) { ++m_rejected; return false; }
+    // The sender has no acknowledgment and does not repeat a frame. A frame from
+    // an authenticated peer therefore waits in its bounded queue until the byte
+    // budget covers it, as Drain does. An unauthenticated peer gets no queue credit.
+    const bool authenticated = !found->second.session.empty();
+    if (authenticated ? found->second.inbound_bytes + bytes.size() > MAX_PEER_INBOUND_BYTES
+                      : !ChargeLocked(found->second, bytes.size(), false)) { ++m_rejected; return false; }
     found->second.inbound_bytes += bytes.size(); m_total_inbound += bytes.size();
     // Private cancellation is still opaque here; fairness is per admitted peer.
     // At most one frame per peer is processed per round, never an unbounded batch.
-    found->second.inbound.push_back({std::move(command), std::move(bytes)}); m_wake.notify_one(); return true;
+    found->second.inbound.push_back({{std::move(command), std::move(bytes)}, !authenticated});
+    m_inbound_blocked = false; m_wake.notify_one(); return true;
 }
 std::vector<WireFrame> Transport::Drain(std::int64_t peer, std::size_t maximum) {
     std::lock_guard lock(m_mutex); std::vector<WireFrame> output; auto found = m_peers.find(peer);
     if (found == m_peers.end() || m_stop) return output;
-    while (!found->second.outbound.empty() && output.size() < std::min<std::size_t>(maximum, 2)) {
-        auto& frame = found->second.outbound.front();
-        if (!ChargeLocked(found->second, frame.payload.size(), true)) break;
-        found->second.outbound_bytes -= frame.payload.size(); output.push_back(std::move(frame)); found->second.outbound.pop_front();
+    auto& state = found->second;
+    while (!state.outbound.empty() && output.size() < std::min<std::size_t>(maximum, 2)) {
+        if (state.inbound_waiting && state.outbound_last) break;
+        auto& frame = state.outbound.front();
+        if (!ChargeLocked(state, frame.payload.size(), true)) { state.outbound_waiting = true; break; }
+        state.outbound_waiting = false; state.outbound_last = true;
+        state.outbound_bytes -= frame.payload.size(); output.push_back(std::move(frame)); state.outbound.pop_front();
     }
     return output;
+}
+bool Transport::AdmitInboundLocked(Peer& peer) {
+    auto& next = peer.inbound.front();
+    if (next.charged) return true;
+    if (peer.outbound_waiting && !peer.outbound_last) return false;
+    if (!ChargeLocked(peer, next.frame.payload.size(), false)) { peer.inbound_waiting = true; return false; }
+    peer.inbound_waiting = false; peer.outbound_last = false; return true;
 }
 void Transport::Outbound(std::int64_t peer, WireFrame frame) {
     std::lock_guard lock(m_mutex); auto found = m_peers.find(peer); if (found == m_peers.end() || m_stop) return;
@@ -185,19 +201,21 @@ void Transport::Pump() noexcept {
         std::optional<std::pair<std::int64_t, WireFrame>> received; std::optional<Pending> pending;
         {
             std::unique_lock lock(m_mutex);
-            m_wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_stop || m_total_inbound || !m_pending.empty(); });
+            m_wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_stop || (m_total_inbound && !m_inbound_blocked) || !m_pending.empty(); });
             if (m_stop) return;
             if (!m_pending.empty()) { pending = std::move(m_pending.front()); m_pending.pop_front(); }
             auto found = m_peers.upper_bound(m_last_peer);
             for (std::size_t n = 0; n < m_peers.size(); ++n) {
                 if (found == m_peers.end()) found = m_peers.begin();
-                if (!found->second.inbound.empty()) {
-                    auto frame = std::move(found->second.inbound.front()); found->second.inbound.pop_front();
+                if (!found->second.inbound.empty() && AdmitInboundLocked(found->second)) {
+                    auto frame = std::move(found->second.inbound.front().frame); found->second.inbound.pop_front();
                     found->second.inbound_bytes -= frame.payload.size(); m_total_inbound -= frame.payload.size(); m_last_peer = found->first;
                     received = std::make_pair(found->first, std::move(frame)); break;
                 }
                 ++found;
             }
+            // Every queued frame waits for budget: retry after the wait, not at once.
+            m_inbound_blocked = m_total_inbound && !received;
         }
         try { if (received) Process(received->first, received->second); }
         catch (...) { std::lock_guard lock(m_mutex); ++m_rejected; }

@@ -322,16 +322,40 @@ class Journal:
         """Bounded keyset rotation over eligible rows, not a display/history page."""
         integer(limit,lo=1,hi=4)
         stages = "stage IN ('complete','refunded')" if terminal else "stage NOT IN ('complete','refunded','cancelled','rejected')"
-        with self.store.lock:
-            rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (after,limit)).fetchall()
-            if after and len(rows)<limit:
-                rows+=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id<=? ORDER BY id LIMIT ?', (after,limit-len(rows))).fetchall()
         loaded=[]
-        for r in rows:
-            try:loaded.append((r[0],r[1],local_load(r[2])))
-            except (TypeError,ValueError,json.JSONDecodeError):
-                # A corrupt body must not hide the rest of this scan.
-                continue
+        seen=set()
+        last=after
+        wrapped=not after
+        with self.store.lock:
+            while len(loaded)<limit:
+                if not wrapped:
+                    rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (last,limit)).fetchall()
+                    if not rows:
+                        wrapped=True
+                        last=''
+                        continue
+                else:
+                    if after:
+                        rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? AND id<=? ORDER BY id LIMIT ?', (last,after,limit)).fetchall()
+                    else:
+                        rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (last,limit)).fetchall()
+                    if not rows:
+                        break
+                progressed=False
+                for r in rows:
+                    if r[0] in seen:
+                        continue
+                    seen.add(r[0])
+                    last=r[0]
+                    progressed=True
+                    try:loaded.append((r[0],r[1],local_load(r[2])))
+                    except (TypeError,ValueError,json.JSONDecodeError):
+                        # A corrupt body must not hide later rows or stall the cursor.
+                        continue
+                    if len(loaded)>=limit:
+                        break
+                if not progressed:
+                    break
         return loaded
     def active_asset_in_use(self, asset):
         # Reorgs can reopen terminal rows beyond the new-session active cap.

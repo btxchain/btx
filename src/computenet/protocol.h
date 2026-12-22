@@ -23,6 +23,8 @@ inline constexpr std::size_t MAX_FRAME_BYTES{32 * 1024};
 inline constexpr std::size_t MAX_FIELDS{40};
 inline constexpr std::size_t MAX_FIELD_BYTES{512};
 inline constexpr std::uint64_t MAX_ACTIVE_MS{7ULL * 24 * 3600 * 1000};
+// A provider signs at most one usage receipt per interval, and one final receipt.
+inline constexpr std::uint32_t METER_INTERVAL_MS{1000};
 inline constexpr std::uint64_t MAX_ATOMS{21000000ULL * 100000000ULL};
 
 enum class ErrorCode {

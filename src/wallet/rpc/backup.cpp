@@ -3557,6 +3557,7 @@ RPCHelpMan importwalletbundle()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
+    EnsureSafeRpcFilesystemPath(request.params[0].get_str(), "importwalletbundle bundle_file");
     BtxWalletBundle bundle = ReadBtxWalletBundleFile(fs::u8path(request.params[0].get_str()));
     const bool rescan = request.params[1].isNull() ? true : request.params[1].get_bool();
     try {
@@ -3918,7 +3919,7 @@ RPCHelpMan restorewalletbundle()
 
     bilingual_str error;
     std::vector<bilingual_str> warnings;
-    const std::shared_ptr<CWallet> wallet = CreateWallet(context, wallet_name, load_on_start, options, status, error, warnings);
+    std::shared_ptr<CWallet> wallet = CreateWallet(context, wallet_name, load_on_start, options, status, error, warnings);
     HandleWalletError(wallet, status, error);
 
     bool relock{false};
@@ -3938,6 +3939,12 @@ RPCHelpMan restorewalletbundle()
     } catch (...) {
         if (relock) wallet->Lock();
         if (!bundle.master_seed.empty()) memory_cleanse(bundle.master_seed.data(), bundle.master_seed.size());
+        if (wallet) {
+            std::vector<bilingual_str> cleanup_warnings;
+            if (RemoveWallet(context, wallet, /*load_on_start=*/false, cleanup_warnings)) {
+                WaitForDeleteWallet(std::move(wallet));
+            }
+        }
         throw;
     }
 },

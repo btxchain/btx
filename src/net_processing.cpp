@@ -1036,7 +1036,7 @@ struct Peer {
     /** Whether this peer relays txs via wtxid */
     std::atomic<bool> m_wtxid_relay{false};
     /** Whether this peer explicitly negotiated bounded block chunk relay. */
-    bool m_supports_block_chunks GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
+    std::atomic<bool> m_supports_block_chunks{false};
     /** The feerate in the most recent BIP133 `feefilter` message sent to the peer.
      *  It is *not* a p2p protocol violation for the peer to send us
      *  transactions with a lower fee rate than this. See BIP133. */
@@ -1888,7 +1888,8 @@ private:
      * txs, the peer should not be punished. See BIP 152.
      */
     void MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationState& state,
-                                 bool via_compact_block, const std::string& message = "")
+                                 bool via_compact_block, const std::string& message = "",
+                                 bool provisional_rc_compact = false)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
 
     /** Maybe disconnect a peer and discourage future connections from its address.
@@ -2254,7 +2255,7 @@ private:
     bool SendChunkedBlock(CNode& node, const Peer& peer,
                           const uint256& block_hash,
                           std::vector<uint8_t> bytes)
-        EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_block_chunk_mutex);
     std::optional<uint256> DropInboundBlockChunks(NodeId peer_id)
         EXCLUSIVE_LOCKS_REQUIRED(!m_block_chunk_mutex);
     void DropOutboundBlockChunks(NodeId peer_id)
@@ -9469,7 +9470,8 @@ static const char* MatMulPunishmentToString(MatMulPhase2Punishment punishment)
 }
 
 void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationState& state,
-                                              bool via_compact_block, const std::string& message)
+                                              bool via_compact_block, const std::string& message,
+                                              bool provisional_rc_compact)
 {
     const Consensus::Params& consensus_params = m_chainparams.GetConsensus();
     if (consensus_params.fMatMulPOW && IsMatMulPhase1Failure(state)) {
@@ -9482,6 +9484,11 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
     }
 
     if (consensus_params.fMatMulPOW && IsMatMulPhase2Failure(state)) {
+        if (provisional_rc_compact) {
+            LogDebug(BCLog::NET, "peer=%d: ignoring Phase-2 failure for provisional RC compact block (%s)\n",
+                     nodeid, state.GetRejectReason());
+            return;
+        }
         PeerRef peer = GetPeerRef(nodeid);
         if (!peer) {
             HandleDoSPunishment(m_connman, nodeid, MATMUL_PHASE2_BAN_MISBEHAVIOR, "matmul block");
@@ -10444,14 +10451,19 @@ void PeerManagerImpl::BlockChecked(const CBlock& block, const BlockValidationSta
     if (state.IsInvalid() &&
         it != mapBlockSource.end() &&
         State(it->second.first)) {
-            bool via_compact_block{!it->second.second};
+            const bool from_compact_block{!it->second.second};
+            bool via_compact_block{from_compact_block};
             if (!via_compact_block &&
                 state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
                 const auto archive_it{m_archive_body_sources.find(hash)};
                 via_compact_block = archive_it != m_archive_body_sources.end() &&
                                     archive_it->second == it->second.first;
             }
-            MaybePunishNodeForBlock(/*nodeid=*/ it->second.first, state, via_compact_block);
+            const CBlockIndex* pindex{m_chainman.m_blockman.LookupBlockIndex(hash)};
+            const bool provisional_rc_compact{
+                from_compact_block && pindex != nullptr &&
+                m_chainparams.GetConsensus().IsMatMulRCFamilyActive(pindex->nHeight)};
+            MaybePunishNodeForBlock(/*nodeid=*/ it->second.first, state, via_compact_block, /*message=*/"", provisional_rc_compact);
     }
     // BLOCK_MUTATED is not a permanent header failure. matrix_c_data and
     // other body-only fields are outside the header hash, so an honest
@@ -10938,7 +10950,14 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
         // as the network format matches the format on disk
         std::vector<uint8_t> block_data;
         if (!m_chainman.m_blockman.ReadRawBlock(block_data, block_pos, /*lowprio=*/true)) {
-            if (WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex))) {
+            bool pruned{false};
+            if (try_cs_main) {
+                TRY_LOCK(m_chainman.GetMutex(), lock);
+                if (lock) pruned = m_chainman.m_blockman.IsBlockPruned(*pindex);
+            } else {
+                pruned = WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex));
+            }
+            if (pruned) {
                 LogDebug(BCLog::NET, "Block was pruned before it could be read, %s\n", pfrom.DisconnectMsg(fLogIPs));
             } else {
                 LogError("Cannot load block from disk, %s\n", pfrom.DisconnectMsg(fLogIPs));
@@ -10949,7 +10968,7 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
         }
         if (block_data.size() > max_sendable) {
             const size_t block_size{block_data.size()};
-            if (hold_g_msgproc && SendChunkedBlock(pfrom, peer, pindex->GetBlockHash(),
+            if (SendChunkedBlock(pfrom, peer, pindex->GetBlockHash(),
                                  std::move(block_data))) {
                 return GetBlockDataOutcome::Done;
             }
@@ -10962,7 +10981,14 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
         // Send block from disk
         std::shared_ptr<CBlock> pblockRead = std::make_shared<CBlock>();
         if (!m_chainman.m_blockman.ReadBlock(*pblockRead, block_pos, /*expected_hash=*/ inv.hash, /*lowprio=*/true)) {
-            if (WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex))) {
+            bool pruned{false};
+            if (try_cs_main) {
+                TRY_LOCK(m_chainman.GetMutex(), lock);
+                if (lock) pruned = m_chainman.m_blockman.IsBlockPruned(*pindex);
+            } else {
+                pruned = WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex));
+            }
+            if (pruned) {
                 LogDebug(BCLog::NET, "Block was pruned before it could be read, %s\n", pfrom.DisconnectMsg(fLogIPs));
             } else {
                 LogError("Cannot load block from disk, %s\n", pfrom.DisconnectMsg(fLogIPs));
@@ -10979,7 +11005,7 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
             // having a sub-24MB bound, so V1 peers pay nothing new.
             if (max_sendable < MAX_BLOCK_MESSAGE_LENGTH &&
                 ::GetSerializeSize(TX_NO_WITNESS_WITH_SHIELDED(*pblock)) > max_sendable) {
-                if (hold_g_msgproc && send_chunked_serialized(
+                if (send_chunked_serialized(
                         TX_NO_WITNESS_WITH_SHIELDED(*pblock))) {
                     return GetBlockDataOutcome::Done;
                 }
@@ -10990,7 +11016,7 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
         } else if (inv.IsMsgWitnessBlk()) {
             if (max_sendable < MAX_BLOCK_MESSAGE_LENGTH &&
                 ::GetSerializeSize(TX_WITH_WITNESS(*pblock)) > max_sendable) {
-                if (hold_g_msgproc && send_chunked_serialized(TX_WITH_WITNESS(*pblock))) {
+                if (send_chunked_serialized(TX_WITH_WITNESS(*pblock))) {
                     return GetBlockDataOutcome::Done;
                 }
                 send_oversize_notfound(::GetSerializeSize(TX_WITH_WITNESS(*pblock)));
@@ -11052,7 +11078,7 @@ PeerManagerImpl::GetBlockDataOutcome PeerManagerImpl::ProcessGetBlockData(
                     ::GetSerializeSize(TX_WITH_WITNESS(*pblock)) <= max_sendable};
                 if (full_block_fits) {
                     MakeAndPushMessage(pfrom, NetMsgType::BLOCK, TX_WITH_WITNESS(*pblock));
-                } else if (hold_g_msgproc && send_chunked_serialized(TX_WITH_WITNESS(*pblock))) {
+                } else if (send_chunked_serialized(TX_WITH_WITNESS(*pblock))) {
                     return GetBlockDataOutcome::Done;
                 } else if (hold_g_msgproc && !requires_product_payload) {
                     CBlockHeaderAndShortTxIDs cmpctblock{*pblock, m_rng.rand64()};
@@ -21598,7 +21624,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             Misbehaving(*peer, "getutxomanif trailing data");
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
         if (!m_attested_snapshot_p2p.AdmitManifestRequest(
                 pfrom.GetId(), now)) {
             LogDebug(BCLog::NET,
@@ -21692,7 +21719,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             Misbehaving(*peer, "getutxochunk trailing data");
             return;
         }
-        const auto now{GetTime<std::chrono::microseconds>()};
+        const auto now{std::chrono::duration_cast<std::chrono::microseconds>(
+            MockableSteadyClock::now().time_since_epoch())};
         if (!m_attested_snapshot_p2p.AdmitChunkRequest(
                 pfrom.GetId(), now)) {
             LogDebug(BCLog::NET,
@@ -22420,7 +22448,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // an honest co-netgroup attestor banned.
             return;
         }
-        peer->m_matmul_protocol_ignored = 0;
 
         std::vector<matmul::trusted::ExactReplayAttestation>
             received;
@@ -22442,6 +22469,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // node-wide relay allowance: valid public attestations are replayable
         // by anyone.
         bool wake_block_fetch{false};
+        bool accepted_attestation{false};
         // One GETHEADERS per unknown attested hash: duplicates inside this
         // vector and later messages from this peer must not reset the
         // send/answer clocks. A new hash may still bypass the window.
@@ -22614,6 +22642,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 }
                 wake_block_fetch = !header_failed;
             }
+            if (result == matmul::trusted::AddResult::Accepted ||
+                result == matmul::trusted::AddResult::Duplicate ||
+                result == matmul::trusted::AddResult::Heard) {
+                accepted_attestation = true;
+            }
             if (result ==
                 matmul::trusted::AddResult::Accepted) {
                 relay.push_back(attestation);
@@ -22713,6 +22746,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     m_matmul_verify_worker->NotifyQuorumReady(hash);
                 }
             }
+        }
+        // Clear hammer strikes only after at least one attestation is stored
+        // or already known. An invalid or unknown-hash message must not wipe
+        // strikes earned by earlier GETMMATTEST / MMATREFUTE refusals.
+        if (accepted_attestation) {
+            peer->m_matmul_protocol_ignored = 0;
         }
         // Attestation acceptance / quorum can newly unlock tip-extending bodies
         // (or make previously known roots selectable). Wake message processing
@@ -22835,7 +22874,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // the MMATTEST handler above.
             return;
         }
-        peer->m_matmul_protocol_ignored = 0;
 
         std::vector<matmul::trusted::ExactReplayPqAttestation> received;
         received.reserve(count);
@@ -22855,6 +22893,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         std::vector<matmul::trusted::ExactReplayPqAttestation> relay;
         bool wake_block_fetch{false};
+        bool accepted_attestation{false};
         for (const auto& attestation : received) {
             const uint256 hash{attestation.statement.block_hash};
             int32_t expected_height{-1};
@@ -22930,6 +22969,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 }
                 wake_block_fetch = !header_failed;
             }
+            if (result == matmul::trusted::AddResult::Accepted ||
+                result == matmul::trusted::AddResult::Duplicate ||
+                result == matmul::trusted::AddResult::Heard) {
+                accepted_attestation = true;
+            }
             if (result == matmul::trusted::AddResult::Accepted) {
                 relay.push_back(attestation);
                 wake_block_fetch = true;
@@ -22972,6 +23016,11 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                     m_matmul_verify_worker->NotifyQuorumReady(hash);
                 }
             }
+        }
+        // Same rule as MMATTEST: only a stored or already-known attestation
+        // clears hammer strikes.
+        if (accepted_attestation) {
+            peer->m_matmul_protocol_ignored = 0;
         }
         if (wake_block_fetch) {
             m_connman.WakeMessageHandler();

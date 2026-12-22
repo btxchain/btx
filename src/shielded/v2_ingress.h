@@ -249,14 +249,11 @@ struct V2IngressWitnessHeader
     {
         detail::UnserializeVersion(s, version, "V2IngressWitnessHeader::Unserialize invalid version");
         ::Unserialize(s, statement);
-        const uint64_t leaf_count = detail::UnserializeBoundedCompactSize(
+        detail::UnserializeBoundedVector(
             s,
+            ingress_leaves,
             MAX_BATCH_LEAVES,
             "V2IngressWitnessHeader::Unserialize oversized ingress_leaves");
-        ingress_leaves.assign(leaf_count, {});
-        for (V2IngressLeafInput& leaf : ingress_leaves) {
-            ::Unserialize(s, leaf);
-        }
         bool has_settlement_witness{false};
         ::Unserialize(s, has_settlement_witness);
         if (has_settlement_witness) {

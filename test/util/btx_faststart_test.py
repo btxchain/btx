@@ -644,7 +644,7 @@ class BTXFaststartTest(unittest.TestCase):
         cases = (
             ("attach-stalled", True, 1, ["readiness"], "initial"),
             ("initial-stalled", False, 1, ["readiness"], "initial"),
-            ("launch-stalled", False, 1, ["readiness", "launch", "readiness"], "startup"),
+            ("launch-stalled", False, 1, ["readiness", "launch", "readiness", "stop"], "startup"),
             ("attach-ready", True, 0, ["readiness", "load", "chainstates", "chainstates"], None),
             ("launch-ready-after-retry", False, 4,
              ["readiness", "launch", "readiness", "readiness", "load", "chainstates", "chainstates"], None),
@@ -687,6 +687,8 @@ class BTXFaststartTest(unittest.TestCase):
                     "elif 'getchainstates' in sys.argv:\n"
                     "    event('chainstates')\n"
                     "    print('{\"chainstates\": [{\"validated\": true}]}')\n"
+                    "elif 'stop' in sys.argv:\n"
+                    "    event('stop')\n"
                     "else: sys.exit(66)\n"
                 )
                 fixture.chmod(0o700)
@@ -1060,9 +1062,14 @@ class BTXFaststartTest(unittest.TestCase):
             url_resolved, _, _, _ = self.module.snapshot_from_args(url_args)
             self.assertEqual(url_resolved, "https://example.invalid/releases/v0.34.9/snapshot.dat")
 
-    def test_main_stops_self_started_daemon_on_loadtxoutset_failure(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = pathlib.Path(tmpdir).resolve()
+    def run_main_that_launches_daemon(self, error, *, rpc_results=None, stop_results=(), stderr=None):
+        """Run main() with no node up yet, ending in error; return its btx-cli calls and stderr.
+
+        rpc_results feeds rpc_json(); without it the wait for RPC raises error.
+        stop_results holds the exit code or exception of each "btx-cli stop".
+        """
+        with contextlib.ExitStack() as resources:
+            root = pathlib.Path(resources.enter_context(tempfile.TemporaryDirectory())).resolve()
             source = root / "snapshot.dat"
             source.write_bytes(b"snapshot fixture")
             manifest = root / "manifest.json"
@@ -1071,30 +1078,85 @@ class BTXFaststartTest(unittest.TestCase):
                 "filename": source.name,
                 "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
             }))
-            cli_calls = []
+            clock = [0.0]
 
-            def fake_run(cmd, **_kwargs):
-                cli_calls.append(list(cmd))
-                return mock.Mock(returncode=1)
+            def fake_sleep(seconds):
+                clock[0] += seconds
 
-            def fake_rpc_json(_cmd, method, *_params, **_kwargs):
-                if method == "loadtxoutset":
-                    raise RuntimeError("simulated loadtxoutset failure")
-                return {}
-
-            with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run), \
-                 mock.patch.object(self.module, "run_quiet") as launch, \
-                 mock.patch.object(self.module, "wait_for_rpc_ready"), \
-                 mock.patch.object(self.module, "rpc_json", side_effect=fake_rpc_json), \
-                 contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaisesRegex(RuntimeError, "simulated loadtxoutset failure"):
-                    self.module.main([
-                        "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
-                        f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
-                    ])
-
+            run = resources.enter_context(mock.patch.object(self.module.subprocess, "run", side_effect=[
+                result if isinstance(result, BaseException) else mock.Mock(returncode=result)
+                for result in (1, *stop_results)
+            ]))
+            launch = resources.enter_context(mock.patch.object(self.module, "run_quiet"))
+            resources.enter_context(mock.patch.object(
+                self.module, "wait_for_rpc_ready", side_effect=error if rpc_results is None else None))
+            resources.enter_context(mock.patch.object(self.module, "rpc_json", side_effect=rpc_results))
+            resources.enter_context(mock.patch.object(self.module.time, "sleep", fake_sleep))
+            resources.enter_context(mock.patch.object(self.module.time, "monotonic", lambda: clock[0]))
+            resources.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stderr = resources.enter_context(contextlib.redirect_stderr(stderr or io.StringIO()))
+            with self.assertRaises(type(error)) as caught:
+                self.module.main([
+                    "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                    "--daemon-arg=-rpcpassword=not-for-logs",
+                    f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                ])
+            self.assertIs(caught.exception, error)
             launch.assert_called_once()
-            self.assertEqual([cmd[-1] for cmd in cli_calls], ["getblockcount", "stop"])
+            return [call.args[0][-1] for call in run.call_args_list], stderr.getvalue()
+
+    def test_main_stops_self_started_daemon_on_loadtxoutset_failure(self):
+        error = RuntimeError("simulated loadtxoutset failure")
+        calls, stderr = self.run_main_that_launches_daemon(error, rpc_results=[error], stop_results=[0])
+        self.assertEqual(calls, ["getblockcount", "stop"])
+        self.assertIn("stopping the btxd started by this script", stderr)
+        self.assertIn("btxd accepted the stop request", stderr)
+        self.assertNotIn("still be running", stderr)
+
+    def test_main_stops_self_started_daemon_when_stderr_is_closed(self):
+        class ClosedStderr(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError
+
+        error = KeyboardInterrupt()
+        calls, _ = self.run_main_that_launches_daemon(
+            error, rpc_results=[error], stop_results=[0], stderr=ClosedStderr())
+        self.assertEqual(calls, ["getblockcount", "stop"])
+
+    def test_main_leaves_bootstrapped_daemon_running_when_monitor_ends(self):
+        for error in (KeyboardInterrupt(), RuntimeError("simulated getchainstates failure")):
+            with self.subTest(error=type(error).__name__):
+                # Replies to loadtxoutset, to the snapshot check, and to the monitor's first poll.
+                calls, stderr = self.run_main_that_launches_daemon(error, rpc_results=[{}, {}, error])
+                self.assertEqual(calls, ["getblockcount"])
+                self.assertEqual(stderr, "")
+
+    def test_main_retries_stop_while_self_started_daemon_warms_up(self):
+        # btx-cli exits with 1 before the RPC server is up, and with 28 during warm-up.
+        calls, stderr = self.run_main_that_launches_daemon(
+            TimeoutError("simulated slow start"), stop_results=[1, 28, 28, 0])
+        self.assertEqual(calls, ["getblockcount", "stop", "stop", "stop", "stop"])
+        self.assertIn("btxd accepted the stop request", stderr)
+        self.assertNotIn("still be running", stderr)
+
+    def test_main_reports_self_started_daemon_that_was_not_stopped(self):
+        attempts = 1000
+        cases = (
+            ("warm-up outlasts the deadline", [28] * attempts),
+            ("no RPC reply", [1] * attempts),
+            ("stop hangs", [self.module.subprocess.TimeoutExpired("btx-cli", 1)]),
+            ("second Ctrl-C", [28, KeyboardInterrupt()]),
+        )
+        for name, stop_results in cases:
+            with self.subTest(case=name):
+                calls, stderr = self.run_main_that_launches_daemon(
+                    TimeoutError("simulated slow start"), stop_results=stop_results)
+                self.assertLess(calls.count("stop"), attempts)
+                self.assertIn("may still be running", stderr)
+                self.assertRegex(stderr, r"stop it with: btx-cli -datadir=.* stop\n")
+                self.assertIn("-rpcpassword=<password>", stderr)
+                self.assertNotIn("not-for-logs", stderr)
+                self.assertNotIn("accepted the stop request", stderr)
 
     def test_main_does_not_stop_preexisting_daemon_on_loadtxoutset_failure(self):
         with tempfile.TemporaryDirectory() as tmpdir:

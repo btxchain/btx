@@ -2573,9 +2573,11 @@ void CShieldedWallet::ScanBlock(const CBlock& block, int height)
                 note_it->second.is_spent = true;
                 note_it->second.spent_height = height;
                 m_spent_nullifiers.insert(nullifier);
+                m_pending_spends.erase(nullifier);
             }
             tx_view.spends.push_back(std::move(spend_view));
         }
+        m_mempool_spend_index.erase(txid);
         if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
             auto note_it = FindNoteByRecoveryExitSpend(m_notes, *recovery_spend);
             ShieldedTxViewSpend spend_view;
@@ -3117,6 +3119,7 @@ void CShieldedWallet::Rescan(int start_height)
     m_account_leaf_commitments.clear();
     m_mempool_notes.clear();
     m_mempool_note_index.clear();
+    m_mempool_spend_index.clear();
     m_pending_spends.clear();
     m_inflight_spends.clear();
     m_tx_view_cache.clear();
@@ -5807,22 +5810,30 @@ std::optional<CMutableTransaction> CShieldedWallet::BuildRecoveryExitTransaction
     }
 
     // 5. Obtain the note's merkle witness and serialize it as the membership proof.
+    const uint256 current_root = m_tree.Root();
     const shielded::ShieldedMerkleWitness* membership_witness{nullptr};
     if (auto recovery_witness_it = m_recovery_exit_witness_cache.find(stranded_coin.commitment);
         recovery_witness_it != m_recovery_exit_witness_cache.end()) {
-        membership_witness = &recovery_witness_it->second;
+        if (recovery_witness_it->second.Verify(stranded_coin.commitment, current_root)) {
+            membership_witness = &recovery_witness_it->second;
+        } else {
+            m_recovery_exit_witness_cache.erase(recovery_witness_it);
+        }
     }
     if (membership_witness == nullptr) {
         std::string reconstruct_error;
         const size_t reconstructed = ReconstructMissingRecoveryExitWitnesses(fee, &reconstruct_error);
         (void)reconstructed;
         if (auto recovery_witness_it = m_recovery_exit_witness_cache.find(stranded_coin.commitment);
-            recovery_witness_it != m_recovery_exit_witness_cache.end()) {
+            recovery_witness_it != m_recovery_exit_witness_cache.end() &&
+            recovery_witness_it->second.Verify(stranded_coin.commitment, current_root)) {
             membership_witness = &recovery_witness_it->second;
         }
     }
     if (membership_witness == nullptr) {
-        if (auto witness_it = m_witnesses.find(stranded_coin.commitment); witness_it != m_witnesses.end()) {
+        if (auto witness_it = m_witnesses.find(stranded_coin.commitment);
+            witness_it != m_witnesses.end() &&
+            witness_it->second.Verify(stranded_coin.commitment, current_root)) {
             membership_witness = &witness_it->second;
         }
     }
@@ -7327,6 +7338,9 @@ void CShieldedWallet::UpdateWitnesses(const uint256& new_commitment)
 {
     AssertLockHeld(cs_shielded);
     for (auto& [_, witness] : m_witnesses) {
+        witness.IncrementalUpdate(new_commitment);
+    }
+    for (auto& [_, witness] : m_recovery_exit_witness_cache) {
         witness.IncrementalUpdate(new_commitment);
     }
 }

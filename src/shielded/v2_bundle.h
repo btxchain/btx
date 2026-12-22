@@ -1038,16 +1038,8 @@ struct IngressBatchPayload
         detail::UnserializeVersion(s, version, "IngressBatchPayload::Unserialize invalid version");
         ::Unserialize(s, spend_anchor);
         ::Unserialize(s, account_registry_anchor);
-        const uint64_t spend_count = detail::UnserializeBoundedCompactSize(s, MAX_BATCH_NULLIFIERS, "IngressBatchPayload::Unserialize oversized consumed_spends");
-        consumed_spends.assign(spend_count, {});
-        for (ConsumedAccountLeafSpend& spend : consumed_spends) {
-            ::Unserialize(s, spend);
-        }
-        const uint64_t leaf_count = detail::UnserializeBoundedCompactSize(s, MAX_BATCH_LEAVES, "IngressBatchPayload::Unserialize oversized ingress_leaves");
-        ingress_leaves.assign(leaf_count, {});
-        for (BatchLeaf& leaf : ingress_leaves) {
-            ::Unserialize(s, leaf);
-        }
+        detail::UnserializeBoundedVector(s, consumed_spends, MAX_BATCH_NULLIFIERS, "IngressBatchPayload::Unserialize oversized consumed_spends");
+        detail::UnserializeBoundedVector(s, ingress_leaves, MAX_BATCH_LEAVES, "IngressBatchPayload::Unserialize oversized ingress_leaves");
         ::Unserialize(s, settlement_binding_digest);
         detail::UnserializeEnum(s,
                                 reserve_output_encoding,
@@ -1114,11 +1106,12 @@ struct EgressBatchPayload
         ::Unserialize(s, settlement_anchor);
         ::Unserialize(s, output_binding_digest);
         const uint64_t output_count = detail::UnserializeBoundedCompactSize(s, MAX_EGRESS_OUTPUTS, "EgressBatchPayload::Unserialize oversized outputs");
-        outputs.assign(output_count, {});
-        for (size_t output_index = 0; output_index < outputs.size(); ++output_index) {
-            outputs[output_index].UnserializeEgressOutput(s,
-                                                          output_binding_digest,
-                                                          static_cast<uint32_t>(output_index));
+        outputs.clear();
+        for (uint64_t output_index = 0; output_index < output_count; ++output_index) {
+            outputs.emplace_back();
+            outputs.back().UnserializeEgressOutput(s,
+                                                   output_binding_digest,
+                                                   static_cast<uint32_t>(output_index));
         }
         ::Unserialize(s, allow_transparent_unwrap);
         ::Unserialize(s, settlement_binding_digest);
@@ -1485,61 +1478,26 @@ struct GenericOpaquePayloadEnvelope
         detail::UnserializeEnum(s, reserve_output_encoding, IsValidReserveOutputEncoding, "GenericOpaquePayloadEnvelope::Unserialize invalid reserve_output_encoding");
         ::Unserialize(s, allow_transparent_unwrap);
         ::Unserialize(s, has_netting_manifest);
-        const uint64_t spend_count = detail::UnserializeBoundedCompactSize(s, MAX_GENERIC_SPENDS, "GenericOpaquePayloadEnvelope::Unserialize oversized spends");
-        spends.assign(spend_count, {});
-        for (auto& spend : spends) {
-            ::Unserialize(s, spend);
-        }
-        const uint64_t output_count = detail::UnserializeBoundedCompactSize(s, MAX_GENERIC_OUTPUTS, "GenericOpaquePayloadEnvelope::Unserialize oversized outputs");
-        outputs.assign(output_count, {});
-        for (auto& output : outputs) {
-            ::Unserialize(s, output);
-        }
-        const uint64_t control_count = detail::UnserializeBoundedCompactSize(
+        detail::UnserializeBoundedVector(s, spends, MAX_GENERIC_SPENDS, "GenericOpaquePayloadEnvelope::Unserialize oversized spends");
+        detail::UnserializeBoundedVector(s, outputs, MAX_GENERIC_OUTPUTS, "GenericOpaquePayloadEnvelope::Unserialize oversized outputs");
+        detail::UnserializeBoundedVector(
             s,
+            lifecycle_controls,
             MAX_ADDRESS_LIFECYCLE_CONTROLS,
             "GenericOpaquePayloadEnvelope::Unserialize oversized lifecycle_controls");
-        lifecycle_controls.assign(control_count, {});
-        for (auto& control : lifecycle_controls) {
-            ::Unserialize(s, control);
-        }
         ::Unserialize(s, value_balance);
         ::Unserialize(s, fee);
-        const uint64_t leaf_count = detail::UnserializeBoundedCompactSize(s, MAX_BATCH_LEAVES, "GenericOpaquePayloadEnvelope::Unserialize oversized ingress_leaves");
-        ingress_leaves.assign(leaf_count, {});
-        for (auto& leaf : ingress_leaves) {
-            ::Unserialize(s, leaf);
-        }
-        const uint64_t delta_count = detail::UnserializeBoundedCompactSize(s, MAX_REBALANCE_DOMAINS, "GenericOpaquePayloadEnvelope::Unserialize oversized reserve_deltas");
-        reserve_deltas.assign(delta_count, {});
-        for (auto& delta : reserve_deltas) {
-            ::Unserialize(s, delta);
-        }
+        detail::UnserializeBoundedVector(s, ingress_leaves, MAX_BATCH_LEAVES, "GenericOpaquePayloadEnvelope::Unserialize oversized ingress_leaves");
+        detail::UnserializeBoundedVector(s, reserve_deltas, MAX_REBALANCE_DOMAINS, "GenericOpaquePayloadEnvelope::Unserialize oversized reserve_deltas");
         if (has_netting_manifest) {
             ::Unserialize(s, netting_manifest);
         } else {
             netting_manifest = NettingManifest{};
         }
-        const uint64_t claim_count = detail::UnserializeBoundedCompactSize(s, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized imported_claim_ids");
-        imported_claim_ids.assign(claim_count, {});
-        for (auto& id : imported_claim_ids) {
-            ::Unserialize(s, id);
-        }
-        const uint64_t adapter_count = detail::UnserializeBoundedCompactSize(s, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized imported_adapter_ids");
-        imported_adapter_ids.assign(adapter_count, {});
-        for (auto& id : imported_adapter_ids) {
-            ::Unserialize(s, id);
-        }
-        const uint64_t receipt_count = detail::UnserializeBoundedCompactSize(s, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized proof_receipt_ids");
-        proof_receipt_ids.assign(receipt_count, {});
-        for (auto& id : proof_receipt_ids) {
-            ::Unserialize(s, id);
-        }
-        const uint64_t digest_count = detail::UnserializeBoundedCompactSize(s, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized batch_statement_digests");
-        batch_statement_digests.assign(digest_count, {});
-        for (auto& digest : batch_statement_digests) {
-            ::Unserialize(s, digest);
-        }
+        detail::UnserializeBoundedVector(s, imported_claim_ids, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized imported_claim_ids");
+        detail::UnserializeBoundedVector(s, imported_adapter_ids, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized imported_adapter_ids");
+        detail::UnserializeBoundedVector(s, proof_receipt_ids, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized proof_receipt_ids");
+        detail::UnserializeBoundedVector(s, batch_statement_digests, MAX_SETTLEMENT_REFS, "GenericOpaquePayloadEnvelope::Unserialize oversized batch_statement_digests");
     }
 };
 

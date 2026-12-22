@@ -16,3 +16,12 @@ replay state are not inferred from these local observations. See
 [attestation availability and recovery](../attestation-refusal-recovery.md) for
 signer and mirror diagnostics and the #1302 correction. All recovery writes
 remain operator-reviewed native operations.
+
+Atlas talks to the local node over JSON-RPC. `btx-cli` and the node JSON-RPC
+path can carry a 24 MB `submitblock` request and reply. The node still refuses
+a request body above 64 MiB. Atlas keeps its own request and reply budgets.
+Atlas itself does not change consensus.
+
+Atlas asks the operator to choose a verified, complete local model before a
+question is sent to that model. The choice is local. It does not spend, and it
+is not remote inference.

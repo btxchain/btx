@@ -7,7 +7,9 @@ owner-signed mandate is supplied. It then reserves with the original operation
 id, submits one ``btx-cpu-matmul-v1`` job, requires READY, signs Start, reads
 the result and usage, and accepts that one cumulative receipt. Cancel uses the
 same lease and attempt. Discovery does not spend. A lost local quote is not
-requested again. Signed bytes are journaled before submission.
+requested again. Signed bytes are journaled before submission. A remote peer id
+names one connection; after a new connection, ``reconnect --peer`` continues
+the same purchase with the original signed bytes.
 
 This program does not start btxd. Point it at a numeric loopback endpoint only
 when an operator has already started the node.
@@ -79,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     accept.add_argument("--expect-output", required=True, help="64 lowercase hex characters of the pinned output")
     cancel = commands.add_parser("cancel", parents=[rpc, signing], help="cancel the original lease and attempt")
     cancel.add_argument("--reason", required=True)
+    reconnect = commands.add_parser("reconnect", parents=[rpc], help="continue a remote purchase over a new connection to the same provider")
+    reconnect.add_argument("--peer", type=int, required=True, help="peer id of the new connection")
     commands.add_parser("show", help="print journal ids without an RPC call").add_argument("--journal", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -128,6 +132,8 @@ def _run(args: argparse.Namespace) -> dict:
         if re.fullmatch(r"[0-9a-f]{64}", args.expect_output) is None:
             raise ValueError("pinned output must be 64 lowercase hex characters")
         return buyer.accept(bytes.fromhex(args.expect_output))
+    if args.command == "reconnect":
+        return buyer.reconnect(args.peer)
     if args.command == "cancel":
         return buyer.cancel(args.reason)
     raise ValueError("unknown buyer command")

@@ -5,6 +5,7 @@
 #ifndef BTX_NODE_ATTESTED_UTXO_SNAPSHOT_H
 #define BTX_NODE_ATTESTED_UTXO_SNAPSHOT_H
 
+#include <kernel/cs_main.h>
 #include <matmul/trusted_utxo_snapshot_attestation.h>
 #include <span.h>
 #include <streams.h>
