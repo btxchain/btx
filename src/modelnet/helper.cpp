@@ -12864,7 +12864,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                             Digest48 hr = pieces_root;
                             if (fetch_one(xs, file_index, i, size, pieces_root, raw, proof, hs, hr, xerr)) {
                                 extra_ok.fetch_add(1);
-                                leaves[i] = ChunkLeaf(i, raw);
+                                {
+                                    std::lock_guard<std::mutex> lock(committed_mu);
+                                    leaves[i] = ChunkLeaf(i, raw);
+                                }
                                 const std::string winner = eh + ":" + std::to_string(eport);
                                 observe_peer_fetch(winner, true, raw.size(), {});
                                 note_ok(static_cast<uint32_t>(i), raw.size(), winner);
@@ -12971,7 +12974,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                         if (!fail.exchange(true)) err = "piece thread exception";
                         return;
                     }
-                    leaves[i] = ChunkLeaf(i, raw);
+                    {
+                        std::lock_guard<std::mutex> lock(committed_mu);
+                        leaves[i] = ChunkLeaf(i, raw);
+                    }
                     note_ok(static_cast<uint32_t>(i), raw.size(), host + ":" + std::to_string(port));
                     note_piece_progress(static_cast<uint32_t>(i));
                     done_bytes.fetch_add(raw.size());
@@ -13082,7 +13088,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                             Digest48 hr = pieces_root;
                             if (fetch_one(xs, file_index, i, size, pieces_root, raw, proof, hs, hr, xerr)) {
                                 extra_ok.fetch_add(1);
-                                leaves[i] = ChunkLeaf(i, raw);
+                                {
+                                    std::lock_guard<std::mutex> lock(committed_mu);
+                                    leaves[i] = ChunkLeaf(i, raw);
+                                }
                                 const std::string winner = eh + ":" + std::to_string(eport);
                                 observe_peer_fetch(winner, true, raw.size(), {});
                                 note_ok(i, raw.size(), winner);
@@ -13635,13 +13644,18 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                             .count() >= PQ1_RELAY_SPLICE_MS) {
                         break;
                     }
+                    const bool tls_pending = SSL_pending(ssl) > 0;
                     pollfd pf[2]{};
                     pf[0].fd = cfd;
                     pf[0].events = POLLIN;
                     pf[1].fd = dfd;
                     pf[1].events = POLLIN;
-                    const int pr = poll(pf, 2, 1000);
-                    if (pr <= 0) break;
+                    const int pr = poll(pf, 2, tls_pending ? 0 : 1000);
+                    if (pr < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (pr == 0 && !tls_pending) continue;
                     unsigned char buf[16384];
                     // Claim before each read: all connections and both directions share the budget.
                     auto forward = [&](bool from_client) {
@@ -13667,17 +13681,54 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                         }
                         const int n = from_client ? SSL_read(ssl, buf, static_cast<int>(granted))
                                                   : ::recv(dfd, buf, static_cast<size_t>(granted), 0);
-                        const int sent = n <= 0 ? 0 : (from_client ? ::send(dfd, buf, n, 0)
-                                                                 : SSL_write(ssl, buf, n));
+                        if (n <= 0) {
+                            bool retryable = false;
+                            if (from_client) {
+                                const int ssl_err = SSL_get_error(ssl, n);
+                                retryable = (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE);
+                            } else {
+                                retryable = (n < 0 && (errno == EAGAIN || errno == EINTR));
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+                                (void)g_swarm.relays.FinishForwardBytes(
+                                    nresp.splice_reservation_id, granted, 0, ConnNowMs());
+                            }
+                            return retryable;
+                        }
+                        size_t total_sent = 0;
+                        bool write_ok = true;
+                        if (from_client) {
+                            while (total_sent < static_cast<size_t>(n)) {
+                                const ssize_t w = ::send(dfd, buf + total_sent, static_cast<size_t>(n) - total_sent, 0);
+                                if (w > 0) {
+                                    total_sent += static_cast<size_t>(w);
+                                    continue;
+                                }
+                                if (w < 0 && errno == EINTR) continue;
+                                if (w < 0 && errno == EAGAIN) {
+                                    pollfd wf{};
+                                    wf.fd = dfd;
+                                    wf.events = POLLOUT;
+                                    if (poll(&wf, 1, 2000) > 0 && (wf.revents & POLLOUT)) continue;
+                                }
+                                write_ok = false;
+                                break;
+                            }
+                        } else {
+                            std::string write_err;
+                            write_ok = SslWriteAll(ssl, cfd, std::string(reinterpret_cast<const char*>(buf), static_cast<size_t>(n)), 2000, stop, write_err);
+                            if (write_ok) total_sent = static_cast<size_t>(n);
+                        }
                         {
                             std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
                             (void)g_swarm.relays.FinishForwardBytes(
                                 nresp.splice_reservation_id, granted,
-                                sent > 0 ? static_cast<uint64_t>(sent) : 0, ConnNowMs());
+                                static_cast<uint64_t>(total_sent), ConnNowMs());
                         }
-                        return n > 0 && sent == n;
+                        return write_ok && total_sent == static_cast<size_t>(n);
                     };
-                    if ((pf[0].revents & POLLIN) && !forward(true)) break;
+                    if ((tls_pending || (pf[0].revents & POLLIN)) && !forward(true)) break;
                     if ((pf[1].revents & POLLIN) && !forward(false)) break;
                 }
                 close(dfd);
