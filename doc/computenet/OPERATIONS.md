@@ -69,7 +69,7 @@ The packaged native regtest receipts exercise both the disabled and unavailable-
 7. Inspect cumulative usage and result evidence. Sign `acceptance` only for the exact verified receipt and authorized cumulative amount. Inspect obligations separately from any later settlement integration.
 8. Confirm the worker's physical stop and final signed meter. A state label such as DRAINING or a receipt without local reaping evidence does not free capacity.
 
-The buyer coordinator is `contrib/computenet/examples/buyer.py`. It journals one pinned `btx-cpu-matmul-v1` purchase and does not spend. The example consumer in `contrib/computenet/examples/consumer.py` inspects status, catalogs, scoped leases/receipts and settlement, and can submit an already approved canonical record. It never acquires a mandate or starts a job on its own. Driving that buyer across two full daemon TCP endpoints, including loss and restart, is still open.
+The buyer coordinator is `contrib/computenet/examples/buyer.py`. It journals one pinned `btx-cpu-matmul-v1` purchase and does not spend. On the remote route the peer id names one connection of the local node. After a new connection, run `buyer.py reconnect --peer <new id>` and repeat the interrupted command; the original signed bytes are sent again. The example consumer in `contrib/computenet/examples/consumer.py` inspects status, catalogs, scoped leases/receipts and settlement, and can submit an already approved canonical record. It never acquires a mandate or starts a job on its own. Driving that buyer across two full daemon TCP endpoints, including loss and restart, is still open.
 
 ## Owner drain and ordinary stop
 

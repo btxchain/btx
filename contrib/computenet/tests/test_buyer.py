@@ -5,6 +5,7 @@ No btxd process is started. A live daemon run was not done.
 """
 
 import copy
+import dataclasses
 import hashlib
 import importlib.util
 import io
@@ -21,6 +22,7 @@ from buyer import (
     PUBLIC_PROFILE,
     ZERO_ID,
     Buyer,
+    BuyerError,
     Journal,
     MandateRequired,
     NotObserved,
@@ -326,7 +328,8 @@ class Node:
         if found is None:
             raise AssertionError("remote send happened before the signed bytes were journaled")
         if request["peer_id"] != self.peer:
-            raise AssertionError("peer changed")
+            # The native node stores the record but has no such connection.
+            return {"record_id": found["record_id"], "duplicate": False, "queued": False, "delivery_confirmed": False}
         kind = found.get("signing_request", {}).get("kind")
         if self.reply and kind == "quote_request":
             self.inbox.append(self.quote_view)
@@ -610,6 +613,43 @@ class BuyerFlowTests(unittest.TestCase):
         self.assertNotIn(Method.IMPORT_RECORD, world.node.calls)
         self.assertNotIn(Method.SETTLEMENT, world.node.calls)
         self.assertIn(Method.SEND_RECORD, world.node.calls)
+
+    def test_remote_purchase_continues_with_the_peer_id_of_a_new_connection(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        world.buyer.request_quote(world.terms)
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.buyer.observe_ready()
+        world.node.peer = 8
+        with self.assertRaisesRegex(BuyerError, "run reconnect"):
+            world.buyer.sign_start()
+        signed = world.node.saved()["records"]["start"]["envelope_hex"]
+        for peer in (-1, True, None, 1 << 63):
+            with self.subTest(peer=peer), self.assertRaises(ValueError):
+                world.buyer.reconnect(peer)
+        self.assertEqual(world.node.saved()["terms"]["peer_id"], 7)
+        self.assertEqual(world.buyer.reconnect(8)["peer_id"], 8)
+        world.buyer.sign_start()
+        self.assertEqual(world.node.saved()["records"]["start"]["envelope_hex"], signed)
+        self.assertEqual(sum(1 for item in world.signer.calls if item["kind"] == "start"), 1)
+        world.buyer.read_result()
+        world.buyer.accept(OUTPUT)
+
+    def test_quote_accepts_a_new_peer_id_but_no_other_term(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        world.buyer.request_quote(world.terms)
+        world.buyer.request_quote(dataclasses.replace(world.terms, peer_id=8))
+        self.assertEqual(world.node.saved()["terms"]["peer_id"], 8)
+        with self.assertRaisesRegex(TermsRejected, "different purchase"):
+            world.buyer.request_quote(dataclasses.replace(world.terms, peer_id=9, max_atoms=1001))
+        self.assertEqual(world.node.saved()["terms"]["peer_id"], 8)
+
+    def test_local_route_has_no_connection_to_replace(self):
+        self.world.buyer.request_quote(self.world.terms)
+        with self.assertRaises(TermsRejected):
+            self.world.buyer.reconnect(8)
 
     def test_journal_refuses_a_symlink_and_a_public_file(self):
         directory = Path(self.world.directory.name)
