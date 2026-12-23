@@ -13,7 +13,7 @@ import statistics
 import time
 from .assets import Asset
 from .adapters import BTXAdapter,BitcoinAdapter,UtxoLock,create_funded_psbt,to_atoms,coin_string
-from .bitcoin import Transaction,build_spend,sign_digest,TxInput,TxOutput,parse_htlc_script
+from .bitcoin import Transaction,build_spend,sign_digest,TxInput,TxOutput,parse_htlc_script,spend_fields
 from .canonical import atoms,hex32,integer,hashlock,digest
 from .errors import require,SwapError
 from .machine import LegObservation
@@ -417,25 +417,53 @@ class UTXODriver:
                 if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
                     return tx
         return None
+    def _spender_tx(self,txid,blockhash=None):
+        # A standard claim padded with many outputs can exceed the 4 MiB RPC cap
+        # in verbose form. The embedded bridge reports that as NATIVE_RPC, an
+        # external node as RPC_RESPONSE_LIMIT. The hex of any standard
+        # transaction fits, so read that and parse inputs and witnesses here.
+        args=(txid,True,blockhash) if blockhash else (txid,True)
+        try:
+            tx=self.rpc('getrawtransaction',*args)
+            if isinstance(tx,dict) and isinstance(tx.get('vin'),list) and isinstance(tx.get('txid'),str):return tx
+        except SwapError as err:
+            if err.code not in ('RPC_RESPONSE_LIMIT','NATIVE_RPC'):
+                if blockhash:raise
+                tx=self._read_tx(txid)
+                if isinstance(tx,dict) and isinstance(tx.get('vin'),list):return tx
+                raise
+        raw=None
+        if not blockhash:
+            for caller in (getattr(self,'wallet',None),getattr(self,'watch',None)):
+                if not caller:continue
+                try:w=caller('gettransaction',txid,True)
+                except SwapError:continue
+                if isinstance(w,dict) and isinstance(w.get('hex'),str):
+                    raw=w['hex'];blockhash=w.get('blockhash') or blockhash;break
+        if raw is None:
+            rawargs=(txid,False,blockhash) if blockhash else (txid,False)
+            raw=self.rpc('getrawtransaction',*rawargs)
+        require(isinstance(raw,str),'CHAIN_RESPONSE','Spending transaction hex is unavailable')
+        fields=spend_fields(bytes.fromhex(raw))
+        tx={'txid':txid,'vin':fields['vin'],'locktime':fields['locktime']}
+        if blockhash:tx['blockhash']=blockhash
+        return tx
     def _spending(self,ref,terms,funding_height):
         key='spend:'+self.asset.id+':'+ref['txid']+':'+str(ref['vout'])
         cached=self.journal.setting(key,{})
         if not isinstance(cached,dict):cached={}
         if cached.get('txid'):
             try:
-                tx=self._read_tx(cached['txid'])
+                tx=self._spender_tx(cached['txid'])
                 if tx.get('blockhash'):
-                    h=self.rpc('getblockheader',tx['blockhash'])
-                    if h.get('confirmations',0)>0:return tx
+                    if self.rpc('getblockheader',tx['blockhash']).get('confirmations',0)>0:return tx
                 elif self.rpc('getmempoolentry',cached['txid']):return tx
             except SwapError:pass
             cached={}
         try:
             rows=self.rpc('gettxspendingprevout',[{'txid':ref['txid'],'vout':ref['vout']}])
             if isinstance(rows,list) and rows and isinstance(rows[0],dict) and rows[0].get('spendingtxid'):
-                tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
-                require(isinstance(tx,dict) and isinstance(tx.get('vin'),list) and isinstance(tx.get('txid'),str),
-                        'CHAIN_RESPONSE','Spending transaction is unavailable')
+                tx=self._spender_tx(rows[0]['spendingtxid'])
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
         # Wallet history from the funding block, before one block of full
@@ -462,7 +490,9 @@ class UTXODriver:
             try:
                 listed=self.rpc('getblock',blockhash,2)
             except SwapError as err:
-                if err.code!='RPC_RESPONSE_LIMIT':raise
+                # NATIVE_RPC is also how the embedded bridge reports an oversized
+                # result. If the node really failed, the next read raises again.
+                if err.code not in ('RPC_RESPONSE_LIMIT','NATIVE_RPC'):raise
                 tx_index=0
                 listed=None
         else:
@@ -477,8 +507,7 @@ class UTXODriver:
             end_index=min(len(txids),tx_index+64)
             for txid in txids[tx_index:end_index]:
                 require(isinstance(txid,str),'CHAIN_RESPONSE','Invalid block txid entry')
-                tx=self.rpc('getrawtransaction',txid,True,blockhash)
-                require(isinstance(tx,dict),'CHAIN_RESPONSE','Block transaction is unavailable')
+                tx=self._spender_tx(txid,blockhash)
                 vins=tx.get('vin')
                 require(isinstance(vins,list),'CHAIN_RESPONSE','Block transaction inputs are unavailable')
                 if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):

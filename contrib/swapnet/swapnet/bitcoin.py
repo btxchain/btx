@@ -152,6 +152,28 @@ class Transaction:
         require(r.pos==len(raw),'TX_TRAILING','Trailing transaction bytes')
         return result
 
+def spend_fields(raw):
+    """Read only the inputs, witnesses and locktime of a serialized transaction.
+    Unlike Transaction.decode this applies no output-count or size cap, so a
+    standard, relayable spend padded with many outputs (whose verbose JSON would
+    exceed the 4 MiB RPC cap) can still be inspected for the HTLC preimage. It
+    never signs or re-encodes, so the Bitcoin-only warning above does not apply."""
+    require(type(raw) is bytes,'TX_SIZE','Invalid transaction bytes')
+    r=Reader(raw);r.integer(4)  # version
+    n=r.compact();witnessed=False
+    if n==0:
+        require(r.integer(1)==1,'TX_FLAGS','Unknown witness flags');witnessed=True;n=r.compact()
+    inputs=[]
+    for _ in range(n):
+        txid=r.take(32)[::-1].hex();vout=r.integer(4);r.vector();r.integer(4)
+        inputs.append({'txid':txid,'vout':vout,'txinwitness':[]})
+    for _ in range(r.compact()):
+        r.integer(8);r.vector()  # output value and script, skipped
+    if witnessed:
+        for entry in inputs:
+            entry['txinwitness']=[r.vector().hex() for _ in range(r.compact())]
+    return {'vin':inputs,'locktime':r.integer(4)}
+
 def sign_digest(private_key,digest32):
     from cryptography.hazmat.primitives.asymmetric import ec,utils
     from cryptography.hazmat.primitives import hashes
