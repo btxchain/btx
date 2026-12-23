@@ -623,6 +623,7 @@ BASE_SCRIPTS = [
     'feature_modelnet_firstrun.py',
     'feature_modelnet_listen.py',
     'feature_modelnet_listen_sockets.py',
+    'feature_modelnet_loaded_model_eviction.py',
     'feature_modelbind_privacy.py',
     'feature_modelnet_events.py',
     'feature_modelnet_proxy.py',

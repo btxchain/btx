@@ -512,34 +512,47 @@ bool PidAlive(WorkerPid pid)
 #endif
 }
 
-void StopResidentLocked(const std::string& key)
+// Returns whether there was an entry.
+bool StopResidentLocked(const std::string& key)
 {
 #ifdef _WIN32
     // Windows cannot create a resident worker through these runners.
-    g_resident.erase(key);
+    return g_resident.erase(key) != 0;
 #else
     auto it = g_resident.find(key);
-    if (it == g_resident.end()) return;
+    if (it == g_resident.end()) return false;
     const pid_t pid = it->second.pid;
     g_resident.erase(it);
-    if (pid <= 0) return;
+    if (pid <= 0) return true;
     ::kill(pid, SIGTERM);
     for (int i = 0; i < 50; ++i) {
         int st = 0;
-        if (waitpid(pid, &st, WNOHANG) == pid) return;
+        if (waitpid(pid, &st, WNOHANG) == pid) return true;
         usleep(100000);
     }
     ::kill(pid, SIGKILL);
     int st = 0;
     waitpid(pid, &st, 0);
+    return true;
 #endif
 }
 
-void StopResident(const std::string& key)
+// A loaded model stays in use until its worker is stopped, so that eviction
+// and removemodel keep its checkout and unloadmodel still finds it.
+void StopResident(ModelCatalog& cat, const Digest48& artifact)
 {
     std::lock_guard<std::mutex> lock(g_resident_mu);
-    StopResidentLocked(key);
+    if (StopResidentLocked(artifact.Hex())) cat.EndTransfer(artifact);
 }
+
+struct ArtifactInUse {
+    ModelCatalog& cat;
+    const Digest48 artifact;
+    ArtifactInUse(ModelCatalog& c, const Digest48& a) : cat(c), artifact(a) { cat.BeginTransfer(artifact); }
+    ~ArtifactInUse() { cat.EndTransfer(artifact); }
+    ArtifactInUse(const ArtifactInUse&) = delete;
+    ArtifactInUse& operator=(const ArtifactInUse&) = delete;
+};
 
 bool MaybeRunInferCmd(const fs::path& checkout, UniValue& result, std::string& err)
 {
@@ -8345,7 +8358,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (cat.TransferActive(id)) {
             err_code = "IN_USE";
-            err = "model is in use; cancel its download or wait for the transfer to finish";
+            err = "model is in use; cancel its download, unload it, or wait for the transfer to finish";
             return false;
         }
         Digest48 artifact;
@@ -10771,6 +10784,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err = "incomplete replica cannot be loaded";
             return false;
         }
+        const ArtifactInUse in_use{cat, e.artifact_id};
         const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
@@ -10846,7 +10860,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (loaded.exists("device_name") && loaded["device_name"].isStr()) rec.device_name = loaded["device_name"].get_str();
             {
                 std::lock_guard<std::mutex> lock(g_resident_mu);
-                StopResidentLocked(rkey);
+                if (!StopResidentLocked(rkey)) cat.BeginTransfer(e.artifact_id);
                 g_resident[rkey] = rec;
             }
             result.pushKV("device_loaded", true);
@@ -10881,7 +10895,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "NOT_FOUND";
             return false;
         }
-        StopResident(e.artifact_id.Hex());
+        StopResident(cat, e.artifact_id);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", e.model_id.Hex());
         result.pushKV("unloaded", true);
@@ -10957,6 +10971,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (max_new < 1) max_new = 1;
         if (max_new > 512) max_new = 512;
+        const ArtifactInUse in_use{cat, e.artifact_id};
         const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
@@ -10983,7 +10998,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             result.pushKV("next_actions", NextActionsArray({"getmodelhostprofile"}));
             return false;
         }
-        StopResident(e.artifact_id.Hex());
+        StopResident(cat, e.artifact_id);
         UniValue gen;
         const std::string adapter = PickGenerateAdapter(art, host);
         if (!adapter.empty()) {
