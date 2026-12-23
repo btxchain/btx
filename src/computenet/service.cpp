@@ -3,6 +3,7 @@
 #include <commercial/book.h>
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <map>
 #include <set>
 #ifdef __linux__
@@ -154,8 +155,20 @@ UniValue LeaseJson(const Lease& lease) {
     result.pushKV("last_receipt_id", Hex(lease.last_receipt_id)); result.pushKV("result_id", Hex(lease.result_id));
     return result;
 }
+// The first start creates the ledger before the mailbox. A mailbox without a ledger
+// means the ledger was lost, so do not start over with an empty one.
+static LedgerConfig RefuseLostLedger(const LedgerConfig& config) {
+    const auto has_data = [](const std::string& path) {
+        std::error_code error;
+        const auto bytes = std::filesystem::file_size(path, error);
+        return !error && bytes > 0;
+    };
+    Require(has_data(config.journal_path) || !has_data(config.journal_path + ".mailbox"), ErrorCode::RecoveryRequired,
+            "ledger is missing or empty although its mailbox exists; restore the ledger");
+    return config;
+}
 Service::Service(std::shared_ptr<CryptoContext> crypto, ServiceConfig config)
-    : m_crypto(std::move(crypto)), m_config(std::move(config)), m_ledger(m_crypto, m_config.ledger),
+    : m_crypto(std::move(crypto)), m_config(std::move(config)), m_ledger(m_crypto, RefuseLostLedger(m_config.ledger)),
       m_mailbox(m_crypto, m_config.ledger.genesis, m_config.ledger.provider_identity, m_config.ledger.journal_path + ".mailbox") {
     Require(static_cast<bool>(m_config.sign), ErrorCode::CryptoCoreUnavailable, "dedicated CryptoCore signing authority required");
     std::string cursor;

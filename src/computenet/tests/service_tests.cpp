@@ -73,6 +73,24 @@ struct Suite {
     UniValue Import(const Envelope& e){return Call("importcomputenetrecord",Object({{"envelope_hex",Hex(EncodeEnvelope(e))}}));}
     Envelope FromJson(const UniValue& v){auto e=DecodeEnvelope(ParseHex(v["envelope_hex"].get_str(),MAX_FRAME_BYTES));crypto->Verify(e,genesis,EpochMs(),true);Check(Hex(crypto->RecordId(e))==v["record_id"].get_str(),"returned record ID independently verified");return e;}
     std::vector<Envelope> Receipts(const Id& lid){std::vector<Envelope> out;std::string cursor;do{UniValue q=Object({{"lease_id",Hex(lid)},{"limit",64}});if(!cursor.empty())q.pushKV("cursor",cursor);auto page=Call("listcomputenetreceipts",q);for(const auto& row:page["records"].getValues())out.push_back(FromJson(row));cursor=page["next_cursor"].get_str();}while(!cursor.empty());return out;}
+    void VerifyLostLedger(){
+        Call("setcomputenetpolicy",Object({{"hosting_enabled",false},{"draining",false},{"capacity_slots",0},{"per_requester_slots",1},{"max_active_ms",60000},{"price_atoms_per_hour","1000"},{"region","kept"}}),owner_caller);
+        const auto stored=Call("getcomputenetpolicy",Object({}),owner_caller).write();
+        const std::filesystem::path ledger=config.ledger.journal_path,saved=directory/"saved";
+        const auto start=[&]{service.reset();service=std::make_unique<Service>(crypto,config);};
+        for(const bool removed:{false,true}){
+            service.reset();std::filesystem::rename(ledger,saved);
+            if(!removed){std::ofstream(ledger).close();chmod(ledger.c_str(),0600);}
+            bool refused=false;
+            try{start();}catch(const Error& e){refused=e.code()==ErrorCode::RecoveryRequired;}
+            Check(refused,"a lost ledger is refused while its mailbox exists");
+            Check(removed?!std::filesystem::exists(ledger):std::filesystem::file_size(ledger)==0,"a refused start creates no new ledger");
+            std::filesystem::rename(saved,ledger);start();
+            Check(Call("getcomputenetpolicy",Object({}),owner_caller).write()==stored,"the restored ledger opens unchanged");
+        }
+        // Without either file this is a first start.
+        service.reset();std::filesystem::remove(ledger);std::filesystem::remove(config.ledger.journal_path+".mailbox");start();
+    }
     void VerifyLostAckRetry(const Envelope& mandate,const Envelope& reservation,const Id& lid){
         // The first ACK was committed while no recipient emitter was installed.
         // Model only that lost response, then capture the exact retry delivery.
@@ -262,6 +280,7 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
 #else
     try{
         Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
+        Suite ledger_suite(argv[1],"");ledger_suite.VerifyLostLedger();
         Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
         Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
         Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
