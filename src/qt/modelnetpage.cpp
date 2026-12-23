@@ -68,11 +68,37 @@ QString HumanBytes(int64_t bytes)
     return QString::number(gb, 'f', 2) + QStringLiteral(" GiB");
 }
 
+int64_t SafeUniInt64(const UniValue& obj, const char* key, int64_t fallback = 0)
+{
+    if (!obj.isObject() || !obj.exists(key) || !obj[key].isNum()) return fallback;
+    try {
+        return obj[key].getInt<int64_t>();
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
+int SafeUniInt(const UniValue& obj, const char* key, int fallback = 0)
+{
+    if (!obj.isObject() || !obj.exists(key) || !obj[key].isNum()) return fallback;
+    try {
+        return obj[key].getInt<int>();
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
+bool SafeUniBool(const UniValue& obj, const char* key, bool fallback = false)
+{
+    if (!obj.isObject() || !obj.exists(key) || !obj[key].isBool()) return fallback;
+    return obj[key].get_bool();
+}
+
 int64_t ModelByteSize(const UniValue& model)
 {
-    if (model.exists("size_bytes")) return model["size_bytes"].getInt<int64_t>();
-    if (model.exists("bytes")) return model["bytes"].getInt<int>();
-    if (model.exists("size")) return model["size"].getInt<int>();
+    if (model.exists("size_bytes") && model["size_bytes"].isNum()) return SafeUniInt64(model, "size_bytes", -1);
+    if (model.exists("bytes") && model["bytes"].isNum()) return SafeUniInt64(model, "bytes", -1);
+    if (model.exists("size") && model["size"].isNum()) return SafeUniInt64(model, "size", -1);
     return -1;
 }
 
@@ -104,19 +130,19 @@ QString ModelDisplayName(const UniValue& model)
 QString ProvidersLine(const UniValue& model)
 {
     if (const UniValue* av = NestedAvailability(model)) {
-        const int total = av->exists("providers_total") ? (*av)["providers_total"].getInt<int>() : 0;
-        const int complete = av->exists("providers_complete") ? (*av)["providers_complete"].getInt<int>() : 0;
-        const int partial = av->exists("providers_partial") ? (*av)["providers_partial"].getInt<int>() : 0;
+        const int total = SafeUniInt(*av, "providers_total", 0);
+        const int complete = SafeUniInt(*av, "providers_complete", 0);
+        const int partial = SafeUniInt(*av, "providers_partial", 0);
         return QObject::tr("providers %1 (complete %2, partial %3)").arg(total).arg(complete).arg(partial);
     }
-    if (model.exists("providers_total")) {
-        const int total = model["providers_total"].getInt<int>();
-        const int complete = model.exists("providers_complete") ? model["providers_complete"].getInt<int>() : 0;
-        const int partial = model.exists("providers_partial") ? model["providers_partial"].getInt<int>() : 0;
+    if (model.exists("providers_total") && model["providers_total"].isNum()) {
+        const int total = SafeUniInt(model, "providers_total", 0);
+        const int complete = SafeUniInt(model, "providers_complete", 0);
+        const int partial = SafeUniInt(model, "providers_partial", 0);
         return QObject::tr("providers %1 (complete %2, partial %3)").arg(total).arg(complete).arg(partial);
     }
-    if (model.exists("observed_sources")) {
-        return QObject::tr("observed_sources %1").arg(model["observed_sources"].getInt<int>());
+    if (model.exists("observed_sources") && model["observed_sources"].isNum()) {
+        return QObject::tr("observed_sources %1").arg(SafeUniInt(model, "observed_sources", 0));
     }
     return QStringLiteral("—");
 }
@@ -127,9 +153,9 @@ QString AvailabilityLine(const UniValue& model)
         if (av->exists("class") && (*av)["class"].isStr()) {
             return QString::fromStdString((*av)["class"].get_str());
         }
-        if (av->exists("reconstructable")) {
-            const bool recon = (*av)["reconstructable"].get_bool();
-            const bool fragile = av->exists("fragile") && (*av)["fragile"].get_bool();
+        if (av->exists("reconstructable") && (*av)["reconstructable"].isBool()) {
+            const bool recon = SafeUniBool(*av, "reconstructable", false);
+            const bool fragile = SafeUniBool(*av, "fragile", false);
             if (fragile) return QStringLiteral("fragile");
             return recon ? QStringLiteral("reconstructable") : QStringLiteral("partial");
         }
@@ -140,8 +166,8 @@ QString AvailabilityLine(const UniValue& model)
     if (model.exists("availability") && model["availability"].isStr()) {
         return QString::fromStdString(model["availability"].get_str());
     }
-    if (model.exists("complete")) {
-        return model["complete"].get_bool() ? QStringLiteral("complete") : QStringLiteral("partial");
+    if (model.exists("complete") && model["complete"].isBool()) {
+        return SafeUniBool(model, "complete", false) ? QStringLiteral("complete") : QStringLiteral("partial");
     }
     return QStringLiteral("—");
 }
@@ -166,12 +192,9 @@ QString PublisherLine(const UniValue& model)
 
 bool ModelMatchesFormatFilter(const UniValue& model, const std::string& filter)
 {
+    if (filter.empty()) return true;
     const QString fmt = FormatProfileLabel(model);
-    if (filter == "GGUF") return fmt.compare(QStringLiteral("GGUF"), Qt::CaseInsensitive) == 0;
-    if (filter == "SafeTensors") {
-        return fmt.compare(QStringLiteral("SafeTensors"), Qt::CaseInsensitive) == 0;
-    }
-    return true;
+    return fmt.compare(QString::fromStdString(filter), Qt::CaseInsensitive) == 0;
 }
 
 bool ModelMatchesNeedle(const UniValue& model, const QString& needle_lower)
@@ -1678,7 +1701,7 @@ void ModelNetPage::renderModelCards(const UniValue& models, const UniValue* meta
     }
 }
 
-void ModelNetPage::renderSearchResponse(const UniValue& result)
+void ModelNetPage::renderSearchResponse(const UniValue& result, bool start_poll)
 {
     UniValue models(UniValue::VARR);
     if (result.exists("results") && result["results"].isArray()) {
@@ -1700,39 +1723,43 @@ void ModelNetPage::renderSearchResponse(const UniValue& result)
     if (fmt || !needle.isEmpty()) {
         models = FilterModelsArray(models, needle, fmt);
     }
-    if (result.exists("results_returned")) {
-        m_last_results_returned = result["results_returned"].getInt<int>();
+    if (result.exists("results_returned") && result["results_returned"].isNum()) {
+        m_last_results_returned = SafeUniInt(result, "results_returned", 0);
     } else {
         m_last_results_returned = static_cast<int>(models.isArray() ? models.getValues().size() : 0);
     }
     renderModelCards(models, &result);
 
-    if (result.exists("query_id") && result["query_id"].isStr()) {
-        pollSearchStatus(result["query_id"].get_str(), 0);
+    if (start_poll && result.exists("query_id") && result["query_id"].isStr()) {
+        pollSearchStatus(result["query_id"].get_str(), 0, m_search_generation);
     }
 }
 
-void ModelNetPage::pollSearchStatus(const std::string& query_id, int attempt)
+void ModelNetPage::pollSearchStatus(const std::string& query_id, int attempt, uint64_t generation)
 {
-    if (attempt >= 12 || query_id.empty() || m_last_search_method.empty()) return;
+    if (generation != m_search_generation || attempt >= 12 || query_id.empty() || m_last_search_method.empty()) return;
     UniValue params(UniValue::VARR);
     params.push_back(query_id);
     const auto status = tryRpc("getsearchstatus", params);
-    if (!status) return;
+    if (!status || generation != m_search_generation) return;
 
-    const std::string state = status->exists("state") ? (*status)["state"].get_str() : std::string{};
-    const int returned = status->exists("results_returned") ? (*status)["results_returned"].getInt<int>() : 0;
+    const std::string state = (status->exists("state") && (*status)["state"].isStr())
+                                  ? (*status)["state"].get_str()
+                                  : std::string{};
+    const int returned = SafeUniInt(*status, "results_returned", 0);
     const bool more_results = returned > m_last_results_returned;
 
     if (more_results) {
         const auto refreshed = tryRpc(m_last_search_method, m_last_search_params);
-        if (refreshed) {
-            renderSearchResponse(*refreshed);
+        if (refreshed && generation == m_search_generation) {
+            renderSearchResponse(*refreshed, /*start_poll=*/false);
         }
     }
 
-    if (state == "RUNNING") {
-        QTimer::singleShot(600, this, [this, query_id, attempt]() { pollSearchStatus(query_id, attempt + 1); });
+    if (state == "RUNNING" && generation == m_search_generation) {
+        QTimer::singleShot(600, this, [this, query_id, attempt, generation]() {
+            pollSearchStatus(query_id, attempt + 1, generation);
+        });
     }
 }
 
@@ -1770,6 +1797,7 @@ void ModelNetPage::onSearchTextChanged(const QString& text)
 void ModelNetPage::runModelSearch()
 {
 #ifdef ENABLE_MODELNET
+    ++m_search_generation;
     if (!m_client_model) {
         ui->modelsOutput->setPlainText(
             tr("Node RPC is not connected. Connect the wallet to a node, or use btx-cli searchmodels."));
