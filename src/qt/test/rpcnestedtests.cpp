@@ -127,6 +127,14 @@ void RPCNestedTests::rpcNestedTests()
     QVERIFY(filtered == "help(backupwalletbundlearchive(…))");
     RPCConsole::RPCParseCommandLine(nullptr, result, "help importdescriptors", false, &filtered);
     QVERIFY(filtered == "help importdescriptors");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "createmodelrelease rel1 " + std::string(64, 'b'), false, &filtered);
+    QVERIFY(filtered == "createmodelrelease(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "claimmodelrelease rel1 " + std::string(64, 'c'), false, &filtered);
+    QVERIFY(filtered == "claimmodelrelease(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "buildmodelhtlcclaim txid 0 " + std::string(64, 'd'), false, &filtered);
+    QVERIFY(filtered == "buildmodelhtlcclaim(…)");
+    RPCConsole::RPCParseCommandLine(nullptr, result, "finalizepsbt psbtbase64 true '[\"" + std::string(64, 'e') + "\"]'", false, &filtered);
+    QVERIFY(filtered == "finalizepsbt(…)");
 
     RPCConsole::RPCExecuteCommandLine(m_node, result, "rpcNestedTest");
     QVERIFY(result == "[]");

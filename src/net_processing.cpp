@@ -14,6 +14,7 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <deploymentstatus.h>
 #include <hash.h>
@@ -19073,6 +19074,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (result == node::BlockChunkAddResult::ACCEPTED) return;
 
         DropInboundBlockChunks(pfrom.GetId());
+        // Manifest validation already caps total_size at MAX_BLOCK_SERIALIZED_SIZE.
+        // Recheck the assembled bytes so a future manifest bug cannot hand a
+        // larger body to the block decoder.
+        if (completed.size() > MAX_BLOCK_SERIALIZED_SIZE) {
+            WITH_LOCK(cs_main, RemoveBlockRequest(expected_hash,
+                                                  pfrom.GetId()));
+            Misbehaving(*peer, "blkchunk payload exceeds maximum serialized block size");
+            return;
+        }
         // Preflight exactly once so the manifest's requested identity is
         // bound to the decoded block before entering ordinary admission. A
         // syntactically bad payload or a valid block Y under manifest X cannot
@@ -23254,6 +23264,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         vRecv >> TX_WITH_WITNESS(*pblock);
         if (!vRecv.empty()) {
             Misbehaving(*peer, strprintf("trailing data after block = %u bytes", vRecv.size()));
+            return;
+        }
+        // The transport already caps a block message at MAX_BLOCK_MESSAGE_LENGTH.
+        // Reject again on the decoded serialized size so a body above the
+        // consensus ceiling cannot enter admission if those limits ever diverge.
+        if (payload_bytes > MAX_BLOCK_SERIALIZED_SIZE ||
+            ::GetSerializeSize(TX_WITH_WITNESS(*pblock)) > MAX_BLOCK_SERIALIZED_SIZE) {
+            Misbehaving(*peer, "block exceeds maximum serialized block size");
+            WITH_LOCK(cs_main, RemoveBlockRequest(pblock->GetHash(), pfrom.GetId()));
             return;
         }
         pfrom.nRecvBlockMessages.fetch_add(1, std::memory_order_relaxed);

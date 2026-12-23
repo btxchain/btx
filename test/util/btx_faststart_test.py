@@ -467,6 +467,33 @@ class BTXFaststartTest(unittest.TestCase):
         self.assertEqual(recorded_requests[1][0], asset_url)
         self.assertEqual(recorded_requests[1][1].get("accept"), self.module.GITHUB_BINARY_ACCEPT)
 
+    def test_redirect_to_another_host_drops_authorization(self):
+        handler = self.module._StripAuthOnHostChange()
+        request = self.module.urllib.request.Request(
+            "https://api.github.com/repos/example/btx/releases/assets/2",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        redirected = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://objects.githubusercontent.com/example/snapshot.dat",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertIsNone(redirected.get_header("Authorization"))
+
+        same_host = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com/repos/example/btx/releases/assets/3",
+        )
+        self.assertEqual(same_host.get_header("Authorization"), "Bearer test-token")
+
     def test_download_snapshot_falls_back_to_curl_for_github_asset_disconnect(self):
         token = "ghp_argv_must_not_show_this"
         original_open_url = self.module.open_url
@@ -797,14 +824,26 @@ class BTXFaststartTest(unittest.TestCase):
             previous_bytes = b"old snapshot"
             source.write_bytes(source_bytes)
             source_digest = hashlib.sha256(source_bytes).hexdigest()
-            for expected_digest in (source_digest, None):
-                with self.subTest(expected_digest=expected_digest):
-                    destination.write_bytes(previous_bytes)
-                    self.assertEqual(
-                        self.module.download_snapshot(source.as_uri(), destination, expected_digest),
-                        destination,
-                    )
-                    self.assertEqual(destination.read_bytes(), source_bytes)
+            destination.write_bytes(previous_bytes)
+            self.assertEqual(
+                self.module.download_snapshot(source.as_uri(), destination, source_digest),
+                destination,
+            )
+            self.assertEqual(destination.read_bytes(), source_bytes)
+
+            destination.write_bytes(previous_bytes)
+            with self.assertRaisesRegex(ValueError, "Snapshot SHA256 is required"):
+                self.module.download_snapshot(source.as_uri(), destination, None)
+            self.assertEqual(destination.read_bytes(), previous_bytes)
+
+            destination.write_bytes(previous_bytes)
+            self.assertEqual(
+                self.module.download_snapshot(
+                    source.as_uri(), destination, None, allow_missing_sha256=True
+                ),
+                destination,
+            )
+            self.assertEqual(destination.read_bytes(), source_bytes)
 
             destination.write_bytes(previous_bytes)
             with self.assertRaisesRegex(ValueError, "Snapshot SHA256 mismatch"):
@@ -840,7 +879,7 @@ class BTXFaststartTest(unittest.TestCase):
                 )
                 self.module.require_snapshot_sha256 = lambda *args, **kwargs: None
                 self.module.download_snapshot = (
-                    lambda _url, destination, _sha256: destination.write_text("snapshot", encoding="utf-8")
+                    lambda _url, destination, _sha256, **_kwargs: destination.write_text("snapshot", encoding="utf-8")
                 )
                 self.module.wait_for_snapshot_header = lambda *args, **kwargs: None
                 self.module.snapshot_superseded_by_active_chain = lambda *args, **kwargs: True
@@ -968,7 +1007,7 @@ class BTXFaststartTest(unittest.TestCase):
                 )
                 self.module.require_snapshot_sha256 = lambda *args, **kwargs: None
                 self.module.download_snapshot = (
-                    lambda _url, destination, _sha256: destination.write_text("snapshot", encoding="utf-8")
+                    lambda _url, destination, _sha256, **_kwargs: destination.write_text("snapshot", encoding="utf-8")
                 )
                 self.module.wait_for_snapshot_header = lambda *args, **kwargs: None
                 self.module.snapshot_superseded_by_active_chain = mock.Mock(side_effect=[False, True])

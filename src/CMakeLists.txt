@@ -554,8 +554,11 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
-option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ON)
-option(WITH_COMPUTENET "Build CryptoCore-backed ComputeNet (runtime discovery and hosting remain opt-in)" ON)
+# CryptoCore needs OpenSSL 3.5. A monetary-only tree (WITH_MODELNET=OFF) still
+# builds with an older distribution OpenSSL, so it leaves CryptoCore out unless
+# asked. ComputeNet needs CryptoCore and follows it.
+option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ${WITH_MODELNET})
+option(WITH_COMPUTENET "Build CryptoCore-backed ComputeNet (runtime discovery and hosting remain opt-in)" ${BTX_WITH_CRYPTOCORE})
 if(WITH_COMPUTENET AND NOT BTX_WITH_CRYPTOCORE)
   message(FATAL_ERROR "WITH_COMPUTENET requires BTX_WITH_CRYPTOCORE=ON; set both OFF for a legacy optional-services build")
 endif()

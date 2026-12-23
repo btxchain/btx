@@ -290,6 +290,12 @@ static RPCHelpMan verifytxoutproof()
                 if (pindex->nTx != merkleBlock.txn.GetNumTransactions()) {
                     return res;
                 }
+                // The witness tree is a second partial merkle tree. Its
+                // transaction count must match the block the same way.
+                if (verify_witness && merkleBlock.m_wtxid_tree.GetNumTransactions() != 0 &&
+                    pindex->nTx != merkleBlock.m_wtxid_tree.GetNumTransactions()) {
+                    return res;
+                }
 
                 if (verify_witness) {
                     res.pushKV("blockheight", pindex->nHeight);

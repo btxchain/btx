@@ -83,7 +83,18 @@ bool SpendKeyForbidden(const std::string& k)
 
 int64_t NumOrZero(const UniValue& v)
 {
-    if (v.isNum()) return v.getInt<int64_t>();
+    if (v.isNum()) {
+        try {
+            return v.getInt<int64_t>();
+        } catch (const std::exception&) {
+            // Non-integer or out-of-range numeric value (e.g. 1.5); treat non-zero as non-zero.
+            const std::string& raw = v.getValStr();
+            for (char c : raw) {
+                if (c >= '1' && c <= '9') return 1;
+            }
+            return 0;
+        }
+    }
     if (v.isStr()) {
         const char* s = v.get_str().c_str();
         char* end = nullptr;
@@ -401,9 +412,15 @@ bool CallCapabilityUnix(const std::string& socket_path, const std::string& metho
     req.pushKV("method", method);
     req.pushKV("params", params);
     const std::string wire = req.write() + "\n";
-    if (::send(fd, wire.data(), wire.size(), 0) < 0) {
-        err = MakeCapabilityError(kErrHelperDown, "unix write", method);
-        return false;
+    size_t sent = 0;
+    while (sent < wire.size()) {
+        const ssize_t n = ::send(fd, wire.data() + sent, wire.size() - sent, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            err = MakeCapabilityError(kErrHelperDown, "unix write", method);
+            return false;
+        }
+        sent += static_cast<size_t>(n);
     }
     ::shutdown(fd, SHUT_WR);
     const std::string raw = RecvLine(fd);

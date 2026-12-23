@@ -79,13 +79,16 @@ UniValue SetAllowlist(btx::p2p::Service service, const UniValue& request)
 UniValue GetAllowlist(btx::p2p::Service service, const UniValue& request)
 {
     RejectUnknown(request, {});
+    const bool available = btx::commercial::Book::Instance().StorageAvailable();
     const auto stored = btx::commercial::Book::Instance().Allowlist(service);
     UniValue identities(UniValue::VARR);
     for (const auto& id : stored) identities.push_back(btx::commercial::Hex(id));
     UniValue result(UniValue::VOBJ);
     result.pushKV("service", btx::p2p::Name(service));
     result.pushKV("identities", identities);
-    result.pushKV("open", stored.empty());
+    // While the book file is unusable nobody is admitted, so the list is not open.
+    result.pushKV("open", available && stored.empty());
+    result.pushKV("storage_available", available);
     return result;
 }
 
@@ -116,6 +119,8 @@ UniValue GetReputation(const UniValue& request)
         result.pushKV("statement_completed", statement->completed);
         result.pushKV("statement_faulted", statement->faulted);
         result.pushKV("statement_cancelled", statement->cancelled);
+        result.pushKV("statement_signer", btx::commercial::Hex(statement->signer));
+        result.pushKV("statement_observed_through_ms", std::to_string(statement->observed_through_ms));
     }
     return result;
 }
@@ -183,7 +188,10 @@ UniValue ImportEnvelope(const UniValue& request, computenet::Kind kind, const ch
             statement.faulted = Count32(envelope.fields, "faulted");
             statement.cancelled = Count32(envelope.fields, "cancelled");
             statement.observed_through_ms = computenet::Number(envelope.fields, "observed_through_ms");
-            btx::commercial::Book::Instance().RememberStatement(statement);
+            const bool stored = btx::commercial::Book::Instance().RememberStatement(statement);
+            UniValue result = ParsedFields(envelope);
+            result.pushKV("stored", stored);
+            return result;
         }
         return ParsedFields(envelope);
     } catch (const computenet::Error& error) {

@@ -9,6 +9,7 @@
 #include <modelnet/upload_scheduler_drr.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <mutex>
 
 namespace modelnet {
@@ -19,6 +20,8 @@ namespace {
 // therefore does not invert the RPC -> upload lock order.
 std::mutex g_upload_mu;
 UploadSchedulerDrr g_upload_scheduler;
+std::mutex g_book_mu;
+std::filesystem::path g_book_path;
 
 ModelUploadState StateLocked()
 {
@@ -30,6 +33,12 @@ ModelUploadState StateLocked()
             g_upload_scheduler.AccountedCount(HostAccountingClass::NATIVE_P2P)};
 }
 
+std::filesystem::path BookPath()
+{
+    std::lock_guard<std::mutex> lock(g_book_mu);
+    return g_book_path;
+}
+
 bool LowerHex64(const std::string& text)
 {
     if (text.size() != 64) return false;
@@ -39,11 +48,20 @@ bool LowerHex64(const std::string& text)
     return true;
 }
 
+} // namespace
+
+void SetModelUploadBook(const std::string& path)
+{
+    std::lock_guard<std::mutex> lock(g_book_mu);
+    g_book_path = path;
+}
+
 // An empty ModelNet allowlist keeps today's admission. A listed book admits a
 // 64-lowercase-hex identity, or a bound operator name.
 bool ModelNetAllowlistAdmits(const std::string& identity)
 {
     auto& book = btx::commercial::Book::Instance();
+    if (const auto path = BookPath(); !path.empty()) book.Follow(path);
     bool admitted = false;
     if (LowerHex64(identity)) {
         try {
@@ -61,8 +79,6 @@ bool ModelNetAllowlistAdmits(const std::string& identity)
     }
     return admitted;
 }
-
-} // namespace
 
 bool TryAdmitModelUpload(const std::string& identity, const std::string& netgroup, uint64_t bytes,
                          uint64_t& request_id, std::string& err)

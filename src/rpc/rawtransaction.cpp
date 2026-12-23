@@ -39,6 +39,7 @@
 #include <script/sign.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
+#include <shielded/bundle.h>
 #include <shielded/smile2/ct_proof.h>
 #include <uint256.h>
 #include <undo.h>
@@ -224,7 +225,7 @@ static std::vector<RPCArg> CreateTxDoc()
                         {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction id"},
                         {"vout", RPCArg::Type::NUM, RPCArg::Optional::NO, "The output number"},
                         {"sequence", RPCArg::Type::NUM, RPCArg::DefaultHint{"depends on the value of the 'replaceable' and 'locktime' arguments"}, "The sequence number"},
-                        {"p2mr_leaf", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "P2MR leaf script hex, or a leaf index. createpsbt rejects both, because it has no descriptor to find the control block a PSBT needs to carry the leaf; select the leaf with utxoupdatepsbt, descriptorprocesspsbt or walletprocesspsbt instead. walletcreatefundedpsbt resolves an index against the wallet descriptor.", RPCArgOptions{.skip_type_check = true}},
+                        {"p2mr_leaf", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "P2MR leaf script hex, or a leaf index. createrawtransaction and createpsbt reject both, because they have no descriptor to resolve or carry the leaf control block; select the leaf with utxoupdatepsbt, descriptorprocesspsbt or walletprocesspsbt instead. walletcreatefundedpsbt resolves an index against the wallet descriptor.", RPCArgOptions{.skip_type_check = true}},
                     },
                 },
             },
@@ -592,6 +593,9 @@ static RPCHelpMan createrawtransaction()
         rbf = request.params[3].get_bool();
     }
     CMutableTransaction rawTx = ConstructTransaction(request.params[0], request.params[1], request.params[2], rbf);
+    if (!ParseInputsP2MRLeaves(request.params[0]).empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "createrawtransaction cannot store a p2mr_leaf selection without the output descriptor; select the leaf with utxoupdatepsbt, descriptorprocesspsbt or walletprocesspsbt");
+    }
 
     return EncodeHexTx(CTransaction(rawTx));
 },
@@ -1736,8 +1740,15 @@ static RPCHelpMan decodepsbt()
         }
     }
     result.pushKV("outputs", std::move(outputs));
+    CAmount shielded_value_balance = 0;
+    if (psbtx.tx->HasShieldedBundle()) {
+        shielded_value_balance = GetShieldedTxValueBalance(psbtx.tx->GetShieldedBundle());
+        if (shielded_value_balance < -MAX_MONEY || shielded_value_balance > MAX_MONEY) {
+            have_all_utxos = false;
+        }
+    }
     if (have_all_utxos) {
-        result.pushKV("fee", ValueFromAmount(total_in - output_value));
+        result.pushKV("fee", ValueFromAmount(total_in + shielded_value_balance - output_value));
     }
 
     return result;
@@ -2107,6 +2118,9 @@ static RPCHelpMan joinpsbts()
         std::string error;
         if (!DecodeBase64PSBT(psbtx, txs[i].get_str(), error)) {
             throw JSONRPCError(RPC_DESERIALIZATION_ERROR, strprintf("TX decode failed %s", error));
+        }
+        if (psbtx.tx->HasShieldedBundle()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot join PSBTs containing shielded bundles");
         }
         psbtxs.push_back(psbtx);
         // Choose the highest version number

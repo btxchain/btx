@@ -108,7 +108,9 @@ cmake --build build --target btx-modeld btx-modelcheck btx-open
    For a bundle, run the launcher next to the packaged `btx-modeld` with the
    bundle's default paths.
 
-2. Monetary-only (works with distro OpenSSL 3.0.x):
+2. Monetary-only (works with distro OpenSSL 3.0.x). CryptoCore and ComputeNet
+   need OpenSSL 3.5+ too, so this tree leaves them out unless you pass
+   `-DBTX_WITH_CRYPTOCORE=ON`:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DWITH_MODELNET=OFF

@@ -7745,7 +7745,13 @@ void AppendBridgePsbtRelayFeeAnalysis(UniValue& out,
 {
     std::vector<TransparentShieldingUTXO> coins;
     LOCK(wallet.cs_wallet);
+    std::set<uint256> trusted_parents;
     for (const auto& [txid, wtx] : wallet.mapWallet) {
+        if (wtx.isAbandoned()) continue;
+        const int depth = wallet.GetTxDepthInMainChain(wtx);
+        if (depth < 0) continue;
+        if (depth == 0 && !wtx.InMempool()) continue;
+        if (!CachedTxIsTrusted(wallet, wtx, trusted_parents)) continue;
         if (wtx.IsCoinBase() && wallet.GetTxBlocksToMaturity(wtx) > 0) continue;
         if (coinbase_only && !wtx.IsCoinBase()) continue;
         for (uint32_t n = 0; n < wtx.tx->vout.size(); ++n) {
@@ -10099,12 +10105,12 @@ RPCHelpMan z_recoverstrandednote()
                             }
                             fee = next_fee;
                         }
+                        if (!built_tx) {
+                            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery transaction");
+                        }
                     } catch (...) {
                         release_reservations();
                         throw;
-                    }
-                    if (!built_tx) {
-                        throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery transaction");
                     }
                     return built_tx;
                 },
@@ -10361,12 +10367,12 @@ RPCHelpMan z_sweeptotransparent()
                                     }
                                     tx_fee = next_fee;
                                 }
+                                if (!built_tx) {
+                                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery-exit transaction");
+                                }
                             } catch (...) {
                                 release_reservations();
                                 throw;
-                            }
-                            if (!built_tx) {
-                                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery-exit transaction");
                             }
                             return built_tx;
                         },

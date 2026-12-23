@@ -392,6 +392,42 @@ class BuyerFlowTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 cpu_input_digest(1, value if value != 0 else 16, value if value == 0 else 1)
 
+    def test_remote_purchase_reads_past_the_records_of_earlier_purchases(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        earlier = []
+        for number in range(1200):
+            view = copy.deepcopy(world.node.usage_view)
+            view["record_id"] = f"{number + 1:064x}"
+            view["envelope_hex"] = f"{number + 1:064x}"
+            view["fields"]["lease_id"] = hid(0x51)
+            earlier.append(view)
+        listed = world.node.list_messages
+        world.node.verified = 0
+        verify = world.node.verify
+
+        def paged(request):
+            records = earlier + listed(request)["records"]
+            start = int(request.get("cursor") or "0", 16)
+            page = records[start:start + request["limit"]]
+            following = start + len(page)
+            return {"records": page, "next_cursor": f"{following:064x}" if following < len(records) else "",
+                    "complete": False, "evidence_only": True, "payment_confirmed": False}
+
+        def counted(request):
+            world.node.verified += 1
+            return verify(request)
+
+        world.node.list_messages, world.node.verify = paged, counted
+        world.buyer.request_quote(world.terms)
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.buyer.observe_ready()
+        world.buyer.sign_start()
+        world.buyer.read_result()
+        world.buyer.accept(OUTPUT)
+        self.assertLess(world.node.verified, 100)
+
     def test_discover_does_not_spend_or_create_a_journal(self):
         page = self.world.buyer.discover(PageRequest(16))
         self.assertFalse(page["complete"])
@@ -579,6 +615,18 @@ class BuyerFlowTests(unittest.TestCase):
         with self.assertRaises(TermsRejected):
             self.world.buyer.read_result()
 
+    def test_sequence_passes_the_records_of_another_purchase(self):
+        world = World("remote")
+        self.addCleanup(world.close)
+        world.buyer.request_quote(world.terms)
+        world.node.status_view["next_local_sequence"] = "40"
+        world.buyer.reserve(MANDATE_HEX)
+        world.buyer.submit_job()
+        world.node.status_view["next_local_sequence"] = "60"
+        world.buyer.observe_ready()
+        world.buyer.sign_start()
+        self.assertEqual([call["sequence"] for call in world.signer.calls], [1, 40, 41, 60])
+
     def test_cancel_uses_the_original_operation(self):
         self.world.buyer.request_quote(self.world.terms)
         self.world.buyer.reserve(MANDATE_HEX)
@@ -591,6 +639,37 @@ class BuyerFlowTests(unittest.TestCase):
         with self.assertRaises(TermsRejected):
             self.world.buyer.cancel("OTHER")
         self.assertEqual(sum(1 for item in self.world.signer.calls if item["kind"] == "cancel"), 1)
+
+    def test_cancel_and_acceptance_can_be_sent_again_after_the_quote_expires(self):
+        quote_ttl = 300_000
+        for kind, method in (("cancel", Method.CANCEL_JOB), ("acceptance", Method.IMPORT_RECORD)):
+            with self.subTest(kind=kind):
+                world = World()
+                self.addCleanup(world.close)
+                now = [NOW]
+                world.buyer._clock = lambda now=now: now[0]
+                world.node.quote_view["expires_ms"] = NOW + quote_ttl
+                world.buyer.request_quote(world.terms)
+                world.buyer.reserve(MANDATE_HEX)
+                if kind == "cancel":
+                    send = lambda: world.buyer.cancel("OWNER_CANCEL")
+                else:
+                    world.buyer.submit_job()
+                    world.buyer.observe_ready()
+                    world.buyer.sign_start()
+                    world.buyer.read_result()
+                    send = lambda: world.buyer.accept(OUTPUT)
+                now[0] = NOW + quote_ttl - 2000
+                world.node.fail_once.add(method)
+                with self.assertRaises(TransportError):
+                    send()
+                now[0] += 30_000
+                send()
+                signed = [item for item in world.signer.calls if item["kind"] == kind]
+                self.assertEqual(len(signed), 1)
+                self.assertEqual(signed[0]["expires_ms"], signed[0]["created_ms"] + world.terms.validity_ms)
+                reservation = next(item for item in world.signer.calls if item["kind"] == "reservation")
+                self.assertEqual(reservation["expires_ms"], NOW + quote_ttl)
 
     def test_remote_mailbox_flow_does_not_claim_delivery_or_payment(self):
         world = World("remote")

@@ -101,7 +101,7 @@ class DirectoryReferenceTests(unittest.TestCase):
             {'sell_atoms': UNIT, 'buy_atoms': '50'}]), 50)
         self.assertIsNone(representative_rate([{'sell_atoms': '1', 'buy_atoms': '5'}]))
         self.assertEqual(reference_cursor(record('a', '100')['body']),
-                         'a\n' + sell + '\n' + buy)
+                         'a|' + sell + '|' + buy)
         second = book.live(NOW, after=reference_cursor(record('a', '100')['body']))
         self.assertNotIn('a', [row['body']['identity'] for row in second])
         capped = ReferenceBook()

@@ -150,9 +150,10 @@ class BlobStore:
         encoded=encode(m,4*1024*1024).decode()
         with self.db.tx() as c:
             row=c.execute("SELECT manifest,verified FROM artifact WHERE realm=? AND digest=?",(realm,m["artifact"])).fetchone()
-            if row is not None and row[1]:
+            if row is not None:
                 require(row[0]==encoded,"MANIFEST_CONFLICT")
-                return
+                if row[1]:
+                    return
         missing=self.missing(realm,m)
         verified=0
         if not missing:
@@ -164,9 +165,10 @@ class BlobStore:
             verified=1
         with self.db.tx() as c:
             row=c.execute("SELECT manifest,verified FROM artifact WHERE realm=? AND digest=?",(realm,m["artifact"])).fetchone()
-            if row is not None and row[1]:
+            if row is not None:
                 require(row[0]==encoded,"MANIFEST_CONFLICT")
-                return
+                if row[1]:
+                    return
             c.execute("INSERT OR REPLACE INTO artifact VALUES(?,?,?,?)",(realm,m["artifact"],encoded,verified))
     def missing(self,realm,m):
         return [p for p in m["pieces"] if not self.db.db.execute("SELECT 1 FROM piece WHERE realm=? AND digest=?",(realm,p["digest"])).fetchone()]

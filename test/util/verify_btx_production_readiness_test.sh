@@ -14,13 +14,16 @@ trap cleanup EXIT
 ARTIFACT="${TMP_DIR}/report.json"
 LOG_DIR="${TMP_DIR}/logs"
 
+BUILD_DIR="${BTX_BUILD_DIR:-${ROOT_DIR}/build-btx}"
+
 "${SCRIPT}" \
-  --build-dir "${ROOT_DIR}/build-btx" \
+  --build-dir "${BUILD_DIR}" \
   --artifact "${ARTIFACT}" \
   --log-dir "${LOG_DIR}" \
   --skip-m7-external-kawpow \
   --skip-launch-blockers \
-  --skip-parallel-gate
+  --skip-parallel-gate \
+  "$@"
 
 test -f "${ARTIFACT}"
 python3 - <<'PY' "${ARTIFACT}"

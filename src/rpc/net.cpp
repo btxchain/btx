@@ -907,21 +907,22 @@ static RPCHelpMan refreshminingpeermesh()
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Error: v2transport requested but not enabled (see -v2transport)");
     }
 
-    std::set<std::string> nodes;
+    std::map<std::string, bool> nodes;
     if (include_defaults) {
-        const auto mesh = node::GetMiningChainGuardOptions(node).peer_mesh;
-        nodes.insert(mesh.begin(), mesh.end());
+        for (const auto& peer : node::GetMiningChainGuardOptions(node).peer_mesh) {
+            nodes.emplace(peer, use_v2transport);
+        }
     }
     if (include_added) {
         for (const AddedNodeInfo& info : connman.GetAddedNodeInfo(/*include_connected=*/false)) {
-            nodes.insert(info.m_params.m_added_node);
+            nodes[info.m_params.m_added_node] = info.m_params.m_use_v2transport;
         }
     }
 
     UniValue attempted_nodes(UniValue::VARR);
-    for (const auto& peer : nodes) {
+    for (const auto& [peer, peer_v2transport] : nodes) {
         CAddress addr;
-        connman.OpenNetworkConnection(addr, /*fCountFailure=*/false, /*grant_outbound=*/{}, peer.c_str(), ConnectionType::MANUAL, use_v2transport);
+        connman.OpenNetworkConnection(addr, /*fCountFailure=*/false, /*grant_outbound=*/{}, peer.c_str(), ConnectionType::MANUAL, peer_v2transport);
         attempted_nodes.push_back(peer);
     }
 
@@ -1345,11 +1346,15 @@ static RPCHelpMan getnodeaddresses()
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Network not recognized: %s", request.params[1].get_str()));
     }
 
-    // returns a shuffled list of CAddress
-    const std::vector<CAddress> vAddr{connman.GetAddresses(count, /*max_pct=*/0, network)};
+    // returns a shuffled list of CAddress; fetch unfiltered so hidden/attestor filtering
+    // does not starve the caller below the requested count.
+    const std::vector<CAddress> vAddr{connman.GetAddresses(/*max_addresses=*/0, /*max_pct=*/0, network)};
     UniValue ret(UniValue::VARR);
 
     for (const CAddress& addr : vAddr) {
+        if (count > 0 && ret.size() >= static_cast<size_t>(count)) {
+            break;
+        }
         const uint64_t services{static_cast<uint64_t>(addr.nServices)};
         if (node::discovery_relay::ServicesLookLikeServingGpuAttestor(services) ||
             node::discovery_relay::IsHiddenNetAddr(addr)) {

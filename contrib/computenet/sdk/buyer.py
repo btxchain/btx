@@ -48,7 +48,8 @@ OUTPUT_BYTES = 32
 PRIVATE_VALIDITY_MAX_MS = 23 * 60 * 60 * 1000
 JOURNAL_VERSION = 1
 JOURNAL_BYTES = 1 << 20
-MAX_PAGES = 8
+# The node mailbox holds at most 8192 records and a page holds 64.
+MAX_PAGES = 128
 SIGNER_KINDS = frozenset({"quote_request", "reservation", "job", "start", "acceptance", "cancel"})
 PROVIDER_KINDS = frozenset({
     "offer", "quote", "lease_ack", "ready", "usage", "fault", "stop", "result", "capability",
@@ -1015,7 +1016,7 @@ class Buyer:
             return
         if record.get("signing_request"):
             raise OutcomeUnknown(name)
-        created, expires = self._expiry()
+        created, expires = self._expiry(kind)
         sequence = self._allocate_sequence()
         request = {
             "genesis": self.terms["network_genesis"],
@@ -1060,19 +1061,22 @@ class Buyer:
         return {"envelope_hex": envelope.envelope_hex, "record_id": record_id}
 
     def _allocate_sequence(self) -> int:
-        current = self._journal.data.get("next_sequence")
-        if current is None:
-            status = self._status()
-            current = _decimal(status.get("next_local_sequence"), "next_local_sequence", 1, (1 << 64) - 1)
-        else:
-            current = _decimal(current, "next_sequence", 1, (1 << 64) - 1)
+        # Another purchase of this identity may have used later numbers since the
+        # last step, and the provider refuses a number that does not advance.
+        current = _decimal(self._status().get("next_local_sequence"), "next_local_sequence", 1, (1 << 64) - 1)
+        saved = self._journal.data.get("next_sequence")
+        if saved is not None:
+            current = max(current, _decimal(saved, "next_sequence", 1, (1 << 64) - 1))
         self._journal.data["next_sequence"] = current + 1
         return current
 
-    def _expiry(self) -> tuple[int, int]:
+    def _expiry(self, kind: str) -> tuple[int, int]:
         created = self._now()
         expires = created + int(self.terms["validity_ms"])
-        for name in ("quote", "mandate"):
+        # A cancellation or an acceptance refers to a lease that already exists. It
+        # is signed once and may be sent again after the quote has expired.
+        bounds = () if kind in ("cancel", "acceptance") else ("quote", "mandate")
+        for name in bounds:
             record = self._journal.data["records"].get(name)
             if isinstance(record, dict) and record.get("envelope_hex"):
                 view = self._reverify(name)
@@ -1145,7 +1149,8 @@ class Buyer:
             source = "inbox"
         matches: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for view in self._collect(source):
+        lease_id = self._operation_ids()["lease_id"] if kind != "quote" else None
+        for view in self._collect(source, kind, lease_id):
             if view.get("kind") != kind:
                 continue
             record_id = str(view.get("record_id", ""))
@@ -1159,7 +1164,7 @@ class Buyer:
                 continue
         return matches
 
-    def _collect(self, source: str) -> list[dict[str, Any]]:
+    def _collect(self, source: str, kind: str, lease_id: str | None) -> list[dict[str, Any]]:
         cursor = ""
         seen_cursors: set[str] = set()
         found: list[dict[str, Any]] = []
@@ -1183,6 +1188,12 @@ class Buyer:
                 raise ProtocolError("evidence page is a list")
             for record in records:
                 if not isinstance(record, dict) or not isinstance(record.get("envelope_hex"), str):
+                    continue
+                # The inbox also holds earlier purchases. Verify only records that can match.
+                fields = record.get("fields")
+                if record.get("kind", kind) != kind:
+                    continue
+                if lease_id is not None and isinstance(fields, dict) and fields.get("lease_id", lease_id) != lease_id:
                     continue
                 try:
                     verified = self._verify(record["envelope_hex"])

@@ -24,6 +24,13 @@ struct Policy {
     // Native worker qualification is a separate local admission gate in service.
     bool private_workloads_allowed{false};
 };
+// Journal room, counted in entries of the size of a usage receipt with its
+// ML-DSA-87 key and signature (about 8.3 KiB). A new lease needs room for its
+// records without the metering. The metering of a lease ends while every open
+// lease still has room for its closing records.
+inline constexpr std::uint64_t JOURNAL_ENTRY_BYTES{8704};
+inline constexpr std::uint64_t LEASE_START_ENTRIES{12};
+inline constexpr std::uint64_t LEASE_CLOSING_ENTRIES{4};
 struct LedgerConfig {
     Id genesis{};
     Id provider_identity{};
@@ -52,6 +59,9 @@ struct Lease {
     bool process_stop_observed{false};
     bool no_execution_confirmed{false};
     Id result_id{};
+    // First Fault or Cancel of this lease. A Cancel after a result or an accepted
+    // charge does not set it. Journal replay restores it.
+    std::optional<Kind> ended_by{};
 };
 // Signed local control notes. These are not protocol envelope kinds and cannot
 // become a wallet transaction. Pause/resume fence one existing hold. A payout
@@ -115,6 +125,7 @@ public:
     void SetPolicy(const Policy& policy);
     Policy GetPolicy() const;
     std::uint64_t NextSequence(const Id& sender) const;
+    bool HasMeterRoom() const;
     std::uint64_t OwnerEpoch() const;
     // Clock expiry releases only reservations that have never admitted a job.
     std::size_t ExpireReservations(std::uint64_t now_ms);
@@ -158,6 +169,8 @@ private:
     Id m_journal_hash{};
     bool m_fenced{false};
     void OpenAndReplay();
+    std::uint64_t JournalLimit(bool safety) const;
+    bool HasRoom(const State& state, std::uint64_t entries_per_lease, std::uint64_t new_leases) const;
     void Append(std::uint8_t type, std::span<const std::uint8_t> payload, bool safety = false);
     ApplyResult ApplyTo(State& state, const Envelope& envelope, std::uint64_t now_ms, bool replay);
     void Check() const;

@@ -175,6 +175,17 @@ static void NeutralizeUnconnectedHeaders(ChainstateManager& chainman)
     chainman.m_best_claimed_header = tip;
 }
 
+// Freezes the steady clock, which the attestation buckets refill from.
+struct FrozenSteadyClock {
+    FrozenSteadyClock()
+    {
+        MockableSteadyClock::SetMockTime(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                MockableSteadyClock::now().time_since_epoch()));
+    }
+    ~FrozenSteadyClock() { MockableSteadyClock::ClearMockTime(); }
+};
+
 static void ResetSharedPeermanFixture(node::NodeContext& node)
 {
     NeutralizeUnconnectedHeaders(*Assert(node.chainman));
@@ -8975,6 +8986,7 @@ BOOST_AUTO_TEST_CASE(duplicate_header_no_progress_flood_disconnects_inbound_peer
 BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);
+    FrozenSteadyClock steady_clock;
 
     node::matmul_trusted::ResetForTest();
     ResetSharedPeermanFixture(m_node);
@@ -9066,7 +9078,8 @@ BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
         BOOST_CHECK(!m_node.chainman->ActiveChain().Contains(child_index));
     }
 
-    // More probes than the 16-token burst. Frozen mock time ⇒ no refill.
+    // More probes than the 16-token burst. The frozen steady clock keeps the
+    // bucket from refilling.
     for (int i = 0; i < 20; ++i) {
         observer.fPauseSend = false;
         BOOST_REQUIRE(connman.ReceiveMsgFrom(
@@ -10296,6 +10309,7 @@ BOOST_AUTO_TEST_CASE(utxomanifest_oversized_is_rejected_before_parse)
 BOOST_AUTO_TEST_CASE(mmattest_shared_netgroup_budget_miss_spares_honest_peer)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);
+    FrozenSteadyClock steady_clock;
 
     node::matmul_trusted::ResetForTest();
     ResetSharedPeermanFixture(m_node);
@@ -10322,7 +10336,7 @@ BOOST_AUTO_TEST_CASE(mmattest_shared_netgroup_budget_miss_spares_honest_peer)
     const CBlockIndex* tip{
         WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
     BOOST_REQUIRE(tip != nullptr);
-    // Mock time is frozen for the whole case so no token bucket refills: the
+    // Both clocks are frozen for the whole case so no token bucket refills: the
     // drained per-netgroup budget stays drained while the honest peer sends.
     SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
     peerman.SetBestBlock(tip->nHeight,
@@ -15446,19 +15460,9 @@ private:
     std::vector<std::unique_ptr<CNode>> m_nodes;
 };
 
-// Also freezes the steady clock, which the attestation buckets refill from.
 struct HeardServeStoreReset {
-    HeardServeStoreReset()
-    {
-        MockableSteadyClock::SetMockTime(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                MockableSteadyClock::now().time_since_epoch()));
-    }
-    ~HeardServeStoreReset()
-    {
-        MockableSteadyClock::ClearMockTime();
-        node::matmul_trusted::ResetForTest();
-    }
+    FrozenSteadyClock steady_clock;
+    ~HeardServeStoreReset() { node::matmul_trusted::ResetForTest(); }
 };
 
 void AdvanceHeardServeClocks(std::chrono::seconds interval)

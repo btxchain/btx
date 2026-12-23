@@ -8,6 +8,7 @@
 #include <common/system.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <core_io.h>
 #include <interfaces/mining.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <key.h>
@@ -460,6 +461,7 @@ BOOST_AUTO_TEST_CASE(getblocktemplate_includes_matmul_params)
     const auto capacity = tmpl.find_value("block_capacity").get_obj();
     BOOST_CHECK_EQUAL(capacity.find_value("max_block_weight").getInt<int64_t>(), static_cast<int64_t>(MAX_BLOCK_WEIGHT));
     BOOST_CHECK_EQUAL(capacity.find_value("max_block_serialized_size").getInt<int64_t>(), static_cast<int64_t>(MAX_BLOCK_SERIALIZED_SIZE));
+    BOOST_CHECK_EQUAL(capacity.find_value("rpc_max_block_serialized_size").getInt<int64_t>(), static_cast<int64_t>(MAX_BLOCK_SERIALIZED_SIZE));
     BOOST_CHECK_EQUAL(capacity.find_value("max_block_sigops_cost").getInt<int64_t>(), static_cast<int64_t>(MAX_BLOCK_SIGOPS_COST));
     BOOST_CHECK_EQUAL(capacity.find_value("witness_scale_factor").getInt<int>(), WITNESS_SCALE_FACTOR);
     BOOST_CHECK_EQUAL(capacity.find_value("policy_block_max_weight").getInt<int64_t>(), static_cast<int64_t>(node::BlockAssembler::Options{}.nBlockMaxWeight));
@@ -977,6 +979,9 @@ BOOST_AUTO_TEST_CASE(submitblock_rejects_oversized_hex_before_decode)
         [](const std::runtime_error& e) {
             return RuntimeErrorContains(e, "exceeds maximum serialized block size");
         });
+
+    CBlock decoded;
+    BOOST_CHECK(!DecodeHexBlk(decoded, oversized_hex));
 }
 
 // TEST: mining_reject_tampered

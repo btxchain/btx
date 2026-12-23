@@ -2965,7 +2965,7 @@ bool DescriptorScriptPubKeyMan::HavePrivateKeys() const
 bool DescriptorScriptPubKeyMan::HaveCryptedKeys() const
 {
     LOCK(cs_desc_man);
-    return !m_map_crypted_keys.empty();
+    return !m_map_crypted_keys.empty() || m_crypted_pq_seed.has_value() || m_crypted_pq_seed_map.has_value();
 }
 
 std::optional<int64_t> DescriptorScriptPubKeyMan::GetOldestKeyPoolTime() const

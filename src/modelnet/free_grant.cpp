@@ -538,24 +538,39 @@ bool LoadOrCreateServiceIdentity(const fs::path& helper_dir,
                                 std::string& err)
 {
     std::lock_guard<std::mutex> lock(g_grant_store_mu);
+    const fs::path id_path = helper_dir / "grant_identity.json";
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(id_path, ec);
+    if (ec) {
+        err = "cannot stat grant_identity.json: " + ec.message();
+        return false;
+    }
     UniValue store;
-    ReadObj(helper_dir / "grant_identity.json", store);
-    if (store.exists("pk_hex") && store.exists("sk_hex")) {
+    const bool loaded = ReadObj(id_path, store);
+    if (exists) {
+        if (!loaded || !store.isObject() || !store.exists("pk_hex") || !store.exists("sk_hex") ||
+            !store["pk_hex"].isStr() || !store["sk_hex"].isStr()) {
+            err = "existing grant_identity.json is unreadable or corrupt; refusing to overwrite";
+            return false;
+        }
         auto pkb = TryParseHex<unsigned char>(store["pk_hex"].get_str());
         auto skb = TryParseHex<unsigned char>(store["sk_hex"].get_str());
-        if (pkb && skb) {
-            pk = *pkb;
-            sk = *skb;
-            signer_id = ServiceSignerId(pk);
-            return true;
+        if (!pkb || !skb) {
+            err = "existing grant_identity.json contains invalid key hex; refusing to overwrite";
+            return false;
         }
+        pk = *pkb;
+        sk = *skb;
+        signer_id = ServiceSignerId(pk);
+        return true;
     }
     if (!GenerateMlDsa44(pk, sk, err)) return false;
     signer_id = ServiceSignerId(pk);
+    store = UniValue(UniValue::VOBJ);
     store.pushKV("pk_hex", HexStr(pk));
     store.pushKV("sk_hex", HexStr(sk));
     store.pushKV("signer_id", signer_id.Hex());
-    return WriteObj(helper_dir / "grant_identity.json", store, err);
+    return WriteObj(id_path, store, err);
 }
 
 } // namespace modelnet

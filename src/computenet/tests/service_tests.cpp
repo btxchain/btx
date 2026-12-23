@@ -1,10 +1,13 @@
 // Copyright (c) 2026 The BTX developers. MIT software license.
 // Real local service -> sealed native worker -> signed receipts -> obligation.
 // PublicTest is explicit. This test does not claim two hosts or funded payment.
+#include <commercial/book.h>
 #include <computenet/service.h>
 #include <computenet/worker/controller.h>
 #include <btx/cryptocore/provider.hpp>
+#include <atomic>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,7 +16,20 @@
 #ifndef _WIN32
 #include <sched.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
+// Replaces the C library function in this test process only, so that a test can
+// set the system clock back. The worker is a separate program and is not affected.
+static std::atomic<long> g_clock_step_seconds{0};
+extern "C" int clock_gettime(clockid_t id,timespec* out) noexcept
+{
+    const auto result=syscall(SYS_clock_gettime,id,out);
+    if(result==0&&id==CLOCK_REALTIME)out->tv_sec+=g_clock_step_seconds.load();
+    return static_cast<int>(result);
+}
 #endif
 using namespace computenet;
 namespace cc=btx::cryptocore;
@@ -73,6 +89,24 @@ struct Suite {
     UniValue Import(const Envelope& e){return Call("importcomputenetrecord",Object({{"envelope_hex",Hex(EncodeEnvelope(e))}}));}
     Envelope FromJson(const UniValue& v){auto e=DecodeEnvelope(ParseHex(v["envelope_hex"].get_str(),MAX_FRAME_BYTES));crypto->Verify(e,genesis,EpochMs(),true);Check(Hex(crypto->RecordId(e))==v["record_id"].get_str(),"returned record ID independently verified");return e;}
     std::vector<Envelope> Receipts(const Id& lid){std::vector<Envelope> out;std::string cursor;do{UniValue q=Object({{"lease_id",Hex(lid)},{"limit",64}});if(!cursor.empty())q.pushKV("cursor",cursor);auto page=Call("listcomputenetreceipts",q);for(const auto& row:page["records"].getValues())out.push_back(FromJson(row));cursor=page["next_cursor"].get_str();}while(!cursor.empty());return out;}
+    void VerifyLostLedger(){
+        Call("setcomputenetpolicy",Object({{"hosting_enabled",false},{"draining",false},{"capacity_slots",0},{"per_requester_slots",1},{"max_active_ms",60000},{"price_atoms_per_hour","1000"},{"region","kept"}}),owner_caller);
+        const auto stored=Call("getcomputenetpolicy",Object({}),owner_caller).write();
+        const std::filesystem::path ledger=config.ledger.journal_path,saved=directory/"saved";
+        const auto start=[&]{service.reset();service=std::make_unique<Service>(crypto,config);};
+        for(const bool removed:{false,true}){
+            service.reset();std::filesystem::rename(ledger,saved);
+            if(!removed){std::ofstream(ledger).close();chmod(ledger.c_str(),0600);}
+            bool refused=false;
+            try{start();}catch(const Error& e){refused=e.code()==ErrorCode::RecoveryRequired;}
+            Check(refused,"a lost ledger is refused while its mailbox exists");
+            Check(removed?!std::filesystem::exists(ledger):std::filesystem::file_size(ledger)==0,"a refused start creates no new ledger");
+            std::filesystem::rename(saved,ledger);start();
+            Check(Call("getcomputenetpolicy",Object({}),owner_caller).write()==stored,"the restored ledger opens unchanged");
+        }
+        // Without either file this is a first start.
+        service.reset();std::filesystem::remove(ledger);std::filesystem::remove(config.ledger.journal_path+".mailbox");start();
+    }
     void VerifyLostAckRetry(const Envelope& mandate,const Envelope& reservation,const Id& lid){
         // The first ACK was committed while no recipient emitter was installed.
         // Model only that lost response, then capture the exact retry delivery.
@@ -166,7 +200,11 @@ struct Suite {
         auto health=Call("getcomputenetstatus",Object({}));Check(health["status"].get_str()=="READY",(std::string("service failure: ")+health.write()).c_str());Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool(),"actual worker terminated and durable lease closed");Check(lease["active_ms"].getInt<std::uint64_t>()>0&&lease["active_ms"].getInt<std::uint64_t>()<=2000,"real bounded active CPU time recorded");
         auto receipts=Receipts(lid);Envelope latest;std::uint64_t sequence=0;bool result=false,stop=false;UniValue records(UniValue::VARR);for(const auto& e:receipts){records.push_back(EnvelopeJson(*crypto,e));if(e.kind==Kind::Usage&&Number(e.fields,"receipt_sequence")>sequence){sequence=Number(e.fields,"receipt_sequence");latest=e;}if(e.kind==Kind::Result){result=true;const auto output=ParseHex(Field(e.fields,"output_hex"),32);Check(output.size()==32&&crypto->Hash(output)==IdField(e.fields,"output_digest"),"actual public output bytes authenticate against immutable digest");}if(e.kind==Kind::Stop)stop=true;}Check(sequence>0&&result&&stop,"signed usage result stop chain present");
         auto before=Call("getcomputenetsettlementstatus",Object({{"lease_id",Hex(lid)}}));Check(before["obligations"].empty()&&!before["payment_confirmed"].get_bool(),"provider usage alone not customer acceptance or payment");
+        // Number the acceptance the way the buyer SDK does, from the status.
+        const auto next_sequence=[&]{return ParseUnsigned(Call("getcomputenetstatus",Object({}))["next_local_sequence"].get_str(),UINT64_MAX);};
+        sequences[buyer_id]=next_sequence()-1;
         auto acceptance=Sign(Kind::Acceptance,{{"accepted_active_ms",Field(latest.fields,"cumulative_active_ms")},{"accepted_charge_atoms",Field(latest.fields,"cumulative_charge_atoms")},{"attempt_id",Hex(attempt)},{"lease_id",Hex(lid)},{"receipt_id",Hex(crypto->RecordId(latest))}},buyer);auto accepted=Import(acceptance);auto settlement=Call("getcomputenetsettlementstatus",Object({{"lease_id",Hex(lid)}}));Check(settlement["obligations"].size()==1&&settlement["obligations"][0]["amount_atoms"].get_str()==Field(latest.fields,"cumulative_charge_atoms")&&settlement["obligations"][0]["status"].get_str()=="ACCRUED_UNSETTLED"&&!settlement["payment_confirmed"].get_bool()&&!settlement["withdrawable"].get_bool(),"exact accepted obligation without payment claim");
+        Check(next_sequence()>acceptance.sequence,"the next sequence passes the records of the calling principal");
         const auto receipt_id=crypto->RecordId(latest);const auto acceptance_id=ParseId(accepted["record_id"].get_str());const auto amount=ParseUnsigned(Field(latest.fields,"cumulative_charge_atoms"),MAX_ATOMS);const auto idem=Named("service-payout-once");
         auto payout=SignControl(NoteKind::Payout,owner,provider_id,lid,attempt,receipt_id,acceptance_id,owner_id,provider_id,idem,amount);
         Refuses(ErrorCode::SpendNotAuthorized,[&]{Call("paycomputenetobligation",Object({{"note_hex",Hex(EncodeControlNote(payout))}}));});
@@ -190,17 +228,17 @@ struct Suite {
     }
     struct StartedJob{Id lease{};Envelope mandate;};
     // Starts one job that needs far more CPU time than its lease allows.
-    StartedJob StartJob(const std::string& name,std::uint64_t seed,std::uint64_t active_ms){
+    StartedJob StartJob(const std::string& name,std::uint64_t seed,std::uint64_t active_ms,const std::string& epoch="0",bool keep_policy=false){
         const auto ceiling=std::to_string(active_ms);
         auto policy=Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",active_ms},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
-        const auto installed=Call("setcomputenetpolicy",policy,owner_caller);
+        const auto installed=keep_policy?Call("getcomputenetpolicy",Object({}),owner_caller):Call("setcomputenetpolicy",policy,owner_caller);
         auto published=Call("publishcomputenetoffer",Object({}),owner_caller);auto offer=FromJson(published);
         worker::CpuWorkload workload;workload.dimension=64;workload.iterations=250000;workload.seed=seed;
         const auto input=worker::InputDigest(*provider,workload);
         auto quote_json=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",active_ms},{"slots",1},{"max_atoms",ceiling},{"artifact_digest",config.worker_sha256},{"input_digest",input}}));
         auto quote=FromJson(quote_json);const auto qid=crypto->RecordId(quote);
         const auto lid=Named(name+"-lease"),attempt=Named(name+"-attempt"),job=Named(name+"-job");
-        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms",ceiling},{"max_atoms",ceiling},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
+        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms",ceiling},{"max_atoms",ceiling},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch",epoch},{"slots","1"}},owner);
         auto reservation=Sign(Kind::Reservation,{{"attempt_id",Hex(attempt)},{"idempotency_key",Hex(lid)},{"lease_id",Hex(lid)},{"mandate_id",Hex(crypto->RecordId(mandate))},{"quote_id",Hex(qid)}},buyer);
         Call("reservecomputenetlease",Object({{"mandate_hex",Hex(EncodeEnvelope(mandate))},{"reservation_hex",Hex(EncodeEnvelope(reservation))}}));
         auto fields=Fields{{"artifact_digest",config.worker_sha256},{"attempt_id",Hex(attempt)},{"data_class","PUBLIC"},{"input_digest",input},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"max_output_bytes","4096"},{"policy_digest",installed["policy_digest"].get_str()},{"quote_id",Hex(qid)},{"runtime_profile",worker::CPU_ENGINE},{"workload_dimension","64"},{"workload_iterations","250000"},{"workload_seed",std::to_string(seed)}};
@@ -210,6 +248,24 @@ struct Suite {
         Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(start))}}));
         return {lid,mandate};
     }
+#ifdef __linux__
+    void VerifyClockSetBack(){
+        const auto lid=StartJob("clock-set-back",94,4000).lease;
+        const auto usage=[&]{std::size_t count=0;for(const auto& e:Receipts(lid))if(e.kind==Kind::Usage)++count;return count;};
+        const auto wait=[](const auto& done){const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);while(!done()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));};
+        const auto status=[&]{return Call("getcomputenetstatus",Object({}));};
+        const auto state=[&]{return Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}))["state"].get_str();};
+        wait([&]{return usage()>0;});Check(usage()>0,"running job signs usage");
+        g_clock_step_seconds=-5;
+        wait([&]{return state()=="CLOSED";});
+        const auto health=status();Check(health["status"].get_str()=="READY",(std::string("small clock step stopped the service: ")+health.write()).c_str());
+        std::string faults;for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault)faults+=Field(e.fields,"fault_code");
+        Check(state()=="CLOSED"&&faults=="ACTIVE_LIMIT_REACHED","job runs to its own limit across a small clock step");
+        g_clock_step_seconds=-300;
+        Refuses(ErrorCode::ClockRollback,[&]{Call("publishcomputenetoffer",Object({}),owner_caller);});
+        g_clock_step_seconds=0;service->Stop();
+    }
+#endif
     void VerifyCrashBeforeStopObservation(){
         const auto lid=StartJob("active-limit",93,300).lease;
         const auto settle=[&]{
@@ -236,6 +292,22 @@ struct Suite {
         Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool()&&faults()==1,"restart closes the stopped lease without a second fault");
         service->Stop();
     }
+    // The journal has room to start a job, but not for all its usage receipts.
+    void VerifyFullJournalEndsOneJob(){
+        service->Stop();service.reset();config.ledger.max_journal_bytes=160*1024;service=std::make_unique<Service>(crypto,config);
+        const auto lid=StartJob("full-journal",97,20000).lease;UniValue lease;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(50));}while(std::chrono::steady_clock::now()<deadline);
+        const auto status=Call("getcomputenetstatus",Object({}));
+        Check(status["status"].get_str()=="READY",(std::string("a full journal must not fence the service: ")+status.write()).c_str());
+        const auto active=lease["active_ms"].getInt<std::uint64_t>();
+        Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool()&&active>0&&active<20000,"a full journal closes the running lease");
+        std::size_t faults=0;for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault&&Field(e.fields,"fault_code")=="RESOURCE_EXHAUSTED")++faults;
+        Check(faults==1,"the lease names the full journal once");
+        service->Stop();service.reset();service=std::make_unique<Service>(crypto,config);
+        Check(Call("getcomputenetstatus",Object({}))["status"].get_str()=="READY","the service restarts beside a full journal");
+        service->Stop();
+    }
     void VerifyCancelOnDrainOrRevoke(bool use_revoke){
         const auto [lid,mandate]=use_revoke?StartJob("revoke-active",91,10000):StartJob("drain-active",92,10000);
         if(use_revoke){
@@ -252,7 +324,84 @@ struct Suite {
         bool emitted_result=false;
         for(const auto& e:Receipts(lid))if(e.kind==Kind::Result)emitted_result=true;
         Check(!emitted_result,use_revoke?"cancelled worker after Kind::Revoke must not emit RESULT":"cancelled worker after OWNER_DRAIN must not emit RESULT");
+        if(use_revoke){
+            // Nobody changed the policy and the service still offers hosting. A lease
+            // with a mandate of the new epoch has to run, one of the old epoch must not.
+            Check(Call("getcomputenetstatus",Object({}))["hosting_enabled"].get_bool(),"hosting stays enabled after a revocation");
+            Refuses(ErrorCode::SpendNotAuthorized,[&]{StartJob("old-epoch",95,300,"0",true);});
+            const auto next=StartJob("new-epoch",96,300,"1",true).lease;
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(next)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<end);
+            Check(lease["state"].get_str()=="CLOSED"&&lease["active_ms"].getInt<std::uint64_t>()>0,"a job under the new epoch runs after a revocation");
+        }
         service->Stop();
+    }
+    // A policy the ledger refuses must leave the qualified worker in place.
+    void VerifyRefusedPolicyKeepsWorker(){
+        const auto policy=[](const char* region,std::uint64_t per_requester){return Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",per_requester},{"max_active_ms",2000},{"price_atoms_per_hour","3600000"},{"region",region}});};
+        Call("setcomputenetpolicy",policy("LOCAL_QUALIFICATION",1),owner_caller);
+        const auto before=Call("getcomputenetpolicy",Object({}),owner_caller).write();
+        Refuses(ErrorCode::InvalidArgument,[&]{Call("setcomputenetpolicy",policy("NOT A TOKEN",1),owner_caller);});
+        Refuses(ErrorCode::InvalidArgument,[&]{Call("setcomputenetpolicy",policy("LOCAL_QUALIFICATION",0),owner_caller);});
+        Check(Call("getcomputenetpolicy",Object({}),owner_caller).write()==before,"refused policy leaves the installed policy");
+        const auto offer=FromJson(Call("publishcomputenetoffer",Object({}),owner_caller));
+        worker::CpuWorkload workload;workload.dimension=64;workload.iterations=600;workload.seed=42;
+        const auto quote=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",2000},{"slots",1},{"max_atoms","2000"},{"artifact_digest",config.worker_sha256},{"input_digest",worker::InputDigest(*provider,workload)}}));
+        Check(quote["kind"].get_str()=="quote","hosting still quotes after a refused policy");
+        service->Stop();
+    }
+    // Reserves one lease and leaves it before its job.
+    std::pair<Id,Id> ReserveOnly(const std::string& name,const Envelope& quote){
+        const auto qid=crypto->RecordId(quote),lid=Named(name+"-lease"),attempt=Named(name+"-attempt");
+        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms","300"},{"max_atoms","300"},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
+        auto reservation=Sign(Kind::Reservation,{{"attempt_id",Hex(attempt)},{"idempotency_key",Hex(lid)},{"lease_id",Hex(lid)},{"mandate_id",Hex(crypto->RecordId(mandate))},{"quote_id",Hex(qid)}},buyer);
+        if(service)Call("reservecomputenetlease",Object({{"mandate_hex",Hex(EncodeEnvelope(mandate))},{"reservation_hex",Hex(EncodeEnvelope(reservation))}}));
+        else{Ledger ledger(crypto,config.ledger);ledger.Apply(quote,EpochMs());ledger.Apply(mandate,EpochMs());ledger.Apply(reservation,EpochMs());}
+        return {lid,attempt};
+    }
+    // The book counts each lease once per process. A second process rebuilds
+    // the counters from the journal and must reach the same numbers.
+    void VerifyOutcomeAfterRestart(){
+        namespace bc=btx::commercial;
+        const auto counts=[&]{const auto r=bc::Book::Instance().Get(btx::p2p::Service::ComputeNet,buyer_id);return std::array<std::uint32_t,3>{r.completed,r.faulted,r.cancelled};};
+        service->Stop();service.reset();
+        Check(counts()==std::array<std::uint32_t,3>{},"no outcome before the first lease");
+        int fds[2];Check(pipe(fds)==0,"outcome pipe");
+        const auto child=fork();Check(child>=0,"first provider process");
+        if(child==0){
+            std::array<std::uint32_t,3> live{};int code=1;
+            try{
+                service=std::make_unique<Service>(crypto,config);
+                const auto lid=StartJob("outcome-limit",94,300).lease;
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+                UniValue lease;
+                do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(10));}while(std::chrono::steady_clock::now()<deadline);
+                Check(lease["state"].get_str()=="CLOSED","limited job closes");
+                const auto offer=FromJson(Call("publishcomputenetoffer",Object({}),owner_caller));
+                worker::CpuWorkload workload;workload.dimension=64;workload.iterations=600;workload.seed=95;
+                auto quote=FromJson(Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",300},{"slots",1},{"max_atoms","300"},{"artifact_digest",config.worker_sha256},{"input_digest",worker::InputDigest(*provider,workload)}})));
+                const auto [cancelled,attempt]=ReserveOnly("outcome-cancel",quote);
+                Import(Sign(Kind::Cancel,{{"attempt_id",Hex(attempt)},{"lease_id",Hex(cancelled)},{"reason","BUYER_CANCEL"}},buyer));
+                service->Stop();service.reset();
+                // The same terms with a deadline this test can wait for.
+                quote.created_ms=EpochMs();quote.sequence+=1000;quote.fields["ready_deadline_ms"]=std::to_string(quote.created_ms+1500);quote.expires_ms=quote.created_ms+1500;crypto->Sign(quote,*provider_key);
+                const auto expired=ReserveOnly("outcome-expire",quote).first;
+                service=std::make_unique<Service>(crypto,config);
+                Check(Call("getcomputenetlease",Object({{"lease_id",Hex(expired)}}))["state"].get_str()=="HELD","reservation is still held");
+                do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(expired)}}));if(lease["state"].get_str()=="EXPIRED")break;std::this_thread::sleep_for(std::chrono::milliseconds(10));}while(std::chrono::steady_clock::now()<deadline);
+                Check(lease["state"].get_str()=="EXPIRED","reservation expires");
+                service->Stop();service.reset();live=counts();
+                code=write(fds[1],live.data(),sizeof(live))==static_cast<ssize_t>(sizeof(live))?0:1;
+            }catch(const std::exception& e){std::cerr<<"FAIL first provider process: "<<e.what()<<'\n';}
+            _exit(code);
+        }
+        close(fds[1]);std::array<std::uint32_t,3> live{};
+        const auto got=read(fds[0],live.data(),sizeof(live));close(fds[0]);
+        int status=0;Check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&got==static_cast<ssize_t>(sizeof(live)),"first provider process finished");
+        Check(live==std::array<std::uint32_t,3>{0,1,2},("live counters: completed "+std::to_string(live[0])+", faulted "+std::to_string(live[1])+", cancelled "+std::to_string(live[2])).c_str());
+        service=std::make_unique<Service>(crypto,config);
+        const auto rebuilt=counts();service->Stop();
+        Check(rebuilt==live,("rebuilt counters differ: completed "+std::to_string(rebuilt[0])+", faulted "+std::to_string(rebuilt[1])+", cancelled "+std::to_string(rebuilt[2])).c_str());
     }
 };
 } // namespace
@@ -262,9 +411,14 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
 #else
     try{
         Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
+        Suite ledger_suite(argv[1],"");ledger_suite.VerifyLostLedger();
         Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
+        Suite full_suite(argv[1],"");full_suite.VerifyFullJournalEndsOneJob();
         Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
+        Suite clock_suite(argv[1],"");clock_suite.VerifyClockSetBack();
         Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
+        Suite policy_suite(argv[1],"");policy_suite.VerifyRefusedPolicyKeepsWorker();
+        Suite outcome_suite(argv[1],"");outcome_suite.VerifyOutcomeAfterRestart();
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
 #endif

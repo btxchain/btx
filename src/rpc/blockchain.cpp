@@ -1764,7 +1764,7 @@ static RPCHelpMan scriptthreadsinfo()
 {
     ChainstateManager& chainman = EnsureAnyChainman(request.context);
     UniValue ret(UniValue::VOBJ);
-    size_t thread_count{chainman.m_script_check_queue_enabled ? chainman.GetCheckQueue().ThreadCount() : 0};
+    const size_t thread_count{WITH_LOCK(::cs_main, return chainman.m_script_check_queue_enabled) ? chainman.GetCheckQueue().ThreadCount() : 0};
     ret.pushKV("enabled", (bool)thread_count);
     ret.pushKV("num_script_check_threads", (int64_t)thread_count + 1);
     return ret;
@@ -4690,6 +4690,10 @@ static RPCHelpMan dumptxoutsetattested()
         fs::remove(tmppath);
         fs::remove(tmppath + ".coins");
         throw JSONRPCError(RPC_MISC_ERROR, e.what());
+    } catch (...) {
+        fs::remove(tmppath);
+        fs::remove(tmppath + ".coins");
+        throw;
     }
     if (!RenameOver(tmppath, path)) {
         fs::remove(tmppath);
@@ -5361,6 +5365,10 @@ static RPCHelpMan fetchattestedutxosnapshot()
         fclose(out);
         fs::remove(tmppath);
         throw JSONRPCError(RPC_MISC_ERROR, e.what());
+    } catch (...) {
+        fclose(out);
+        fs::remove(tmppath);
+        throw;
     }
     const bool committed{FileCommit(out)};
     const int close_result{fclose(out)};
@@ -5523,12 +5531,12 @@ static RPCHelpMan getblockfileinfo()
             },
             RPCExamples{ HelpExampleCli("getblockfileinfo", "0") },
             [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
-                NodeContext& node = EnsureAnyNodeContext(request.context);
+                ChainstateManager& chainman = EnsureAnyChainman(request.context);
 
                 int block_num = request.params[0].getInt<int>();
                 if (block_num < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid block number");
 
-                CBlockFileInfo* info = node.chainman->m_blockman.GetBlockFileInfo(block_num);
+                const auto info = chainman.m_blockman.GetBlockFileInfoCopy(block_num);
                 if (!info) throw JSONRPCError(RPC_INVALID_PARAMETER, "block file not found");
 
                 UniValue result(UniValue::VOBJ);

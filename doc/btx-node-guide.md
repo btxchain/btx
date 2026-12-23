@@ -139,7 +139,7 @@ branch, use the files in `contrib/prebuilt/windows/`.
 | `BUILD_BENCH` | OFF | Build benchmark binary |
 | `ENABLE_WALLET` | ON | Enable wallet support |
 | `WITH_SQLITE` | auto | SQLite wallet backend |
-| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`. |
+| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`, which also leaves out CryptoCore and ComputeNet. |
 
 ### Platform-Specific Guides
 

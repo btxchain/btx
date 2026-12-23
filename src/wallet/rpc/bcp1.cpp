@@ -309,9 +309,11 @@ std::string P2MRAddressFromWalletTree(Span<const unsigned char> ml, Span<const u
 
 CTxDestination WatchOmnibus(const CWallet& wallet);
 
-void AttachWalletP2MR(const CWallet& wallet, bcp1::Package& pkg)
+void AttachWalletP2MR(const CWallet& wallet, bcp1::Package& pkg,
+                      std::optional<PQAlgorithm> preferred_algo = std::nullopt)
 {
     AssertLockHeld(wallet.cs_wallet);
+    const bool prefer_slh = preferred_algo && *preferred_algo == PQAlgorithm::SLH_DSA_128S;
     for (bcp1::Input& in : pkg.inputs) {
         if (in.p2mr) continue;
         for (ScriptPubKeyMan* man : wallet.GetScriptPubKeyMans(in.script_pub_key)) {
@@ -355,8 +357,9 @@ void AttachWalletP2MR(const CWallet& wallet, bcp1::Package& pkg)
                     slh_control = &*controls.begin();
                 }
             }
-            const std::vector<unsigned char>* leaf = ml_leaf ? ml_leaf : slh_leaf;
-            const std::vector<unsigned char>* control = ml_leaf ? ml_control : slh_control;
+            const bool use_slh = prefer_slh ? (slh_leaf != nullptr) : (ml_leaf == nullptr && slh_leaf != nullptr);
+            const std::vector<unsigned char>* leaf = use_slh ? slh_leaf : ml_leaf;
+            const std::vector<unsigned char>* control = use_slh ? slh_control : ml_control;
             if (!leaf || !control) {
                 for (const auto& [script, controls] : spenddata.scripts) {
                     if (script.empty() || controls.empty()) continue;
@@ -371,7 +374,13 @@ void AttachWalletP2MR(const CWallet& wallet, bcp1::Package& pkg)
             spend.control_block = *control;
             spend.leaf_version = spend.control_block[0];
             in.p2mr = std::move(spend);
-            if (!ml_pub.empty()) {
+            if (use_slh && !slh_pub.empty()) {
+                in.pubkey = slh_pub;
+                in.algo = slh_algo;
+            } else if (!use_slh && !ml_pub.empty()) {
+                in.pubkey = ml_pub;
+                in.algo = ml_algo;
+            } else if (!ml_pub.empty()) {
                 in.pubkey = ml_pub;
                 in.algo = ml_algo;
             } else if (!slh_pub.empty()) {
@@ -465,7 +474,7 @@ UniValue FundedPackage(CWallet& wallet, const std::vector<CRecipient>& recipient
             throw JSONRPCError(RPC_WALLET_ERROR, error.empty() ? "unsigned package" : error);
         }
     }
-    AttachWalletP2MR(wallet, pkg);
+    AttachWalletP2MR(wallet, pkg, wallet.PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo));
     if (!bcp1::FillCanonicalDigests(pkg, error)) {
         throw JSONRPCError(RPC_WALLET_ERROR, error.empty() ? "canonical P2MR digest" : error);
     }

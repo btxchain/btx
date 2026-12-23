@@ -153,6 +153,8 @@ struct HelperConfig {
     std::string pwc_chain;
     /** Absolute qualification registry shared with btxd. Empty fails closed when redeemed work is required. */
     std::string qualification_file;
+    /** btxd's commercial book. Its ModelNet allowlist decides who may download. */
+    std::string commercial_book;
 };
 
 bool ParseHttpRequest(const std::string& raw, NativeRequest& req, std::string& err);

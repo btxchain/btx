@@ -776,7 +776,7 @@ bool ModelCatalog::RemoveModel(const Digest48& model_id, Digest48& artifact_out,
     }
     const Digest48 artifact = it->artifact_id;
     if (m_active_artifacts.count(artifact)) {
-        err = "model is in use; cancel its download or wait for the transfer to finish";
+        err = "model is in use; cancel its download, unload it, or wait for the transfer to finish";
         return false;
     }
     const auto sharing = std::count_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {

@@ -503,6 +503,17 @@ static void EnforceBlockHexSizeLimit(std::string_view hexdata, std::string_view 
     }
 }
 
+static void EnforceDecodedBlockSizeLimit(const CBlock& block)
+{
+    const uint64_t serialized_block_size = ::GetSerializeSize(TX_WITH_WITNESS(block));
+    if (serialized_block_size > MAX_BLOCK_SERIALIZED_SIZE) {
+        throw JSONRPCError(
+            RPC_INVALID_PARAMETER,
+            strprintf("block exceeds maximum serialized block size of %u bytes",
+                      static_cast<unsigned>(MAX_BLOCK_SERIALIZED_SIZE)));
+    }
+}
+
 struct IntervalHealthStats {
     size_t count{0};
     double mean_interval_s{0.0};
@@ -6005,6 +6016,7 @@ static bool GenerateBlock(ChainstateManager& chainman, CBlock&& block, uint64_t&
     cleanup_watcher();
 
     block_out = std::make_shared<const CBlock>(std::move(block));
+    EnforceDecodedBlockSizeLimit(*block_out);
     LogDebug(BCLog::MINING, "GenerateBlock: mining completed, block hash=%s, process_new_block=%s\n",
              block_out->GetHash().GetHex(), process_new_block ? "true" : "false");
 
@@ -6302,6 +6314,7 @@ static RPCHelpMan generateblock()
         // Add transactions
         block.vtx.insert(block.vtx.end(), txs.begin(), txs.end());
         RegenerateCommitments(block, chainman);
+        EnforceDecodedBlockSizeLimit(block);
 
         CBlockIndex* pindex_prev{chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock)};
         if (!pindex_prev) {
@@ -9559,7 +9572,7 @@ static RPCHelpMan getblocktemplate()
                     {RPCResult::Type::NUM, "max_protocol_message_length", "maximum length in bytes of an ordinary (non-block-bearing) P2P protocol message"},
                     {RPCResult::Type::NUM, "relay_serialized_limit", "maximum serialized size in bytes of a block-bearing P2P message (block/blocktxn); a fully assembled block must fit within this to be relayable"},
                     {RPCResult::Type::NUM, "rpc_max_body_size", "maximum HTTP JSON-RPC request body size in bytes; a hex-encoded block in submitblock plus JSON envelope must fit within this limit"},
-                    {RPCResult::Type::NUM, "rpc_max_block_serialized_size", "largest serialized block in bytes that submitblock can carry in one HTTP JSON-RPC request: (rpc_max_body_size minus the JSON envelope) / 2"},
+                    {RPCResult::Type::NUM, "rpc_max_block_serialized_size", "largest serialized block in bytes that submitblock accepts; this is the consensus ceiling of 24000000. The HTTP body limit is larger so a hex-encoded block of this size still fits"},
                     {RPCResult::Type::NUM, "matmul_proof_reserved_bytes", "bytes reserved in the block for the mandatory in-block MatMul v4 product-sketch payload (subtract from max_block_serialized_size for the effective transaction budget); 0 at segregated-proof heights (sketch relayed off-body) and non-v4 heights"},
                     {RPCResult::Type::NUM, "max_block_sigops_cost", "consensus maximum block sigops cost"},
                     {RPCResult::Type::NUM, "default_block_max_weight", "default block template weight target"},
@@ -9722,6 +9735,7 @@ static RPCHelpMan getblocktemplate()
             CBlock block;
             if (!DecodeHexBlk(block, proposal_hex))
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
+            EnforceDecodedBlockSizeLimit(block);
 
             uint256 hash = block.GetHash();
             const CBlockIndex* pindex = chainman.m_blockman.LookupBlockIndex(hash);
@@ -10179,11 +10193,13 @@ static UniValue TemplateToJSON(
     block_capacity.pushKV("rpc_max_body_size", static_cast<int64_t>(DEFAULT_HTTP_MAX_BODY_SIZE));
     // Hex encoding doubles the serialized block. Reserve the JSON-RPC envelope
     // so a pool can compare the assembled block against what submitblock carries.
+    // The advertised accept limit is the consensus ceiling, not the larger HTTP
+    // hex capacity. submitblock refuses anything above 24,000,000 bytes.
     static_assert(DEFAULT_HTTP_MAX_BODY_SIZE > DEFAULT_HTTP_JSONRPC_ENVELOPE_SIZE);
     static_assert((DEFAULT_HTTP_MAX_BODY_SIZE - DEFAULT_HTTP_JSONRPC_ENVELOPE_SIZE) / 2 >= static_cast<size_t>(MAX_BLOCK_SERIALIZED_SIZE),
                   "submitblock HTTP body must carry a consensus max-size serialized block");
     block_capacity.pushKV("rpc_max_block_serialized_size",
-                          static_cast<int64_t>((DEFAULT_HTTP_MAX_BODY_SIZE - DEFAULT_HTTP_JSONRPC_ENVELOPE_SIZE) / 2));
+                          static_cast<int64_t>(MAX_BLOCK_SERIALIZED_SIZE));
     // Adversarial finding L1: at legacy IN-BLOCK MatMul v4 heights the solved
     // block MUST carry a mandatory ~8 MiB product-sketch payload (BlockAssembler
     // reserves exactly this before tx selection), so the effective transaction
@@ -10373,6 +10389,7 @@ static RPCHelpMan submitblock()
     if (!DecodeHexBlk(block, block_hex)) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
     }
+    EnforceDecodedBlockSizeLimit(block);
 
     ChainstateManager& chainman = EnsureAnyChainman(request.context);
     {
@@ -10382,6 +10399,7 @@ static RPCHelpMan submitblock()
             chainman.UpdateUncommittedBlockStructures(block, pindex);
         }
     }
+    EnforceDecodedBlockSizeLimit(block);
 
     bool new_block;
     auto sc = std::make_shared<submitblock_StateCatcher>(block.GetHash());

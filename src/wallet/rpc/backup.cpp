@@ -279,7 +279,9 @@ static void EnsureFreshDirectory(const fs::path& path)
 //! close are all checked, and a short file is removed.
 static void WriteWholeFile(const fs::path& path, Span<const unsigned char> data)
 {
-    FILE* file = fsbridge::fopen(path, "wb");
+    // Exclusive create: a destination that appears after the freshness check
+    // must not be overwritten, and the seed file is owner-only from the first byte.
+    FILE* file = fsbridge::fopen(path, "wbx");
     if (file == nullptr) {
         throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Failed to open %s for writing", fs::PathToString(path)));
     }
@@ -861,12 +863,10 @@ public:
 
         try {
             m_wallet.TopUpKeyPool();
-            if (m_wallet.m_shielded_wallet) {
-                // cs_wallet before cs_shielded, as everywhere else: rehydration
-                // calls IsLocked() and GetMasterSeed(), which take cs_wallet.
-                LOCK2(m_wallet.cs_wallet, m_wallet.m_shielded_wallet->cs_shielded);
-                m_wallet.m_shielded_wallet->MaybeRehydrateSpendingKeys();
-            }
+            // As walletpassphrase does: loading the shielded state clears the
+            // mempool tracking, so the mempool has to be read again. A later
+            // unlock finds the keys loaded and would not do it.
+            WITH_LOCK(m_wallet.cs_wallet, m_wallet.RehydrateShieldedStateAfterUnlock());
         } catch (...) {
             m_wallet.Lock();
             throw;

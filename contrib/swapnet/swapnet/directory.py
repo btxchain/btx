@@ -148,7 +148,7 @@ def _prune_marks(watermarks, now):
             del watermarks[key]
 
 def reference_cursor(body):
-    return body['identity'] + '\n' + body['sell_asset'] + '\n' + body['buy_asset']
+    return body['identity'] + '|' + body['sell_asset'] + '|' + body['buy_asset']
 
 def _signed_body(envelope, network, now, domain, fields, verify):
     exact_fields(envelope, {'body', 'signature'})
@@ -156,7 +156,7 @@ def _signed_body(envelope, network, now, domain, fields, verify):
     exact_fields(body, fields)
     require(type(body['version']) is int and body['version'] == 1, 'VERSION', 'Unsupported directory version')
     require(body['network'] == network, 'NETWORK', 'Directory belongs to a different network')
-    require(type(body['identity']) is str and 1 <= len(body['identity']) <= 256 and '\n' not in body['identity'],
+    require(type(body['identity']) is str and 1 <= len(body['identity']) <= 256 and '\n' not in body['identity'] and '|' not in body['identity'],
             'IDENTITY', 'Invalid directory identity')
     integer(body['sequence'], lo=1)
     integer(body['issued_at'])

@@ -34,11 +34,17 @@ Example:
 EOF
 }
 
-CLI="${BTX_CLI:-bitcoin-cli}"
+if [[ -n "${BTX_CLI:-}" ]]; then
+  CLI="${BTX_CLI}"
+elif command -v btx-cli >/dev/null 2>&1; then
+  CLI="btx-cli"
+else
+  CLI="bitcoin-cli"
+fi
 CLI_ARGS=()
 if [[ -n "${BTX_CLI_ARGS:-}" ]]; then
-  # shellcheck disable=SC2206
-  CLI_ARGS=(${BTX_CLI_ARGS})
+  # Split on whitespace without pathname glob expansion.
+  read -r -a CLI_ARGS <<< "${BTX_CLI_ARGS}"
 fi
 
 COORDINATOR=""
@@ -47,23 +53,35 @@ LABEL="pq-team-safe"
 ALGORITHMS_CSV=""
 SORT_KEYS=true
 
+require_opt_arg() {
+  if (( $# < 2 )); then
+    echo "error: option $1 requires a value" >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --coordinator)
-      COORDINATOR="${2:-}"
+      require_opt_arg "$@"
+      COORDINATOR="$2"
       shift 2
       ;;
     --threshold)
-      THRESHOLD="${2:-}"
+      require_opt_arg "$@"
+      THRESHOLD="$2"
       shift 2
       ;;
     --label)
-      LABEL="${2:-}"
+      require_opt_arg "$@"
+      LABEL="$2"
       shift 2
       ;;
     --algorithms)
-      ALGORITHMS_CSV="${2:-}"
+      require_opt_arg "$@"
+      ALGORITHMS_CSV="$2"
       shift 2
       ;;
     --no-sort)
@@ -73,6 +91,13 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       usage
       exit 0
+      ;;
+    --)
+      shift
+      while [[ $# -gt 0 ]]; do
+        POSITIONAL+=("$1")
+        shift
+      done
       ;;
     --*)
       echo "error: unknown option: $1" >&2
@@ -98,7 +123,8 @@ if ! [[ "${THRESHOLD}" =~ ^[0-9]+$ ]]; then
   echo "error: --threshold must be a positive integer" >&2
   exit 1
 fi
-if (( THRESHOLD < 1 )); then
+THRESHOLD_INT=$((10#${THRESHOLD}))
+if (( THRESHOLD_INT < 1 )); then
   echo "error: --threshold must be >= 1" >&2
   exit 1
 fi
@@ -106,8 +132,18 @@ if (( ${#POSITIONAL[@]} < 2 )); then
   echo "error: at least two signer wallets are required" >&2
   exit 1
 fi
-if (( THRESHOLD > ${#POSITIONAL[@]} )); then
+if (( THRESHOLD_INT > ${#POSITIONAL[@]} )); then
   echo "error: threshold cannot exceed signer count" >&2
+  exit 1
+fi
+THRESHOLD="${THRESHOLD_INT}"
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "error: jq is required on PATH" >&2
+  exit 1
+fi
+if ! command -v "${CLI}" >/dev/null 2>&1; then
+  echo "error: CLI binary not found: ${CLI}" >&2
   exit 1
 fi
 

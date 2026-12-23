@@ -28,8 +28,9 @@ cmake -S . -B build-public -DBTX_WITH_CRYPTOCORE=OFF
 cmake --build build-public --parallel 4
 ```
 
-CryptoCore off does not imply turning off the wallet, ModelNet, or other
-features. Earlier Linux runs with CryptoCore off passed isolated daemon
+CryptoCore off also turns ComputeNet off, because ComputeNet needs it. It does
+not imply turning off the wallet, ModelNet, or other features. A monetary-only
+tree (`-DWITH_MODELNET=OFF`) leaves CryptoCore out unless it is set to `ON`. Earlier Linux runs with CryptoCore off passed isolated daemon
 RPC start/query/stop checks and rejected an explicit approved-service request
 without fallback. That remains the evidence for the off configuration. A
 default-on build must still reject a protected request whose config is missing,

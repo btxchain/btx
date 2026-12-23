@@ -59,7 +59,8 @@ class NativeIdentity:
             require(type(signature) is str and signature.startswith('BTXCCPUB1:'),
                     'PUBLIC_SIGNATURE','Public CryptoCore signer returned an invalid profile')
             return signature
-        return self.wallet('signmessage',self.address(),message)
+        return self.wallet_sign(message)
+    def wallet_sign(self,message):return self.wallet('signmessage',self.address(),message)
     def verify(self,address,signature,message):
         try:
             if self.private and self.private_financial_message(message):
@@ -124,9 +125,10 @@ class Application:
         self.cryptocore_mode=cryptocore_mode if type(cryptocore_mode) is str and cryptocore_mode in {'PUBLIC_TEST','APPROVED'} else None
         self.cryptocore_network_sha384=cryptocore_network_sha384 if type(cryptocore_network_sha384) is str and len(cryptocore_network_sha384)==96 and all(c in '0123456789abcdef' for c in cryptocore_network_sha384) else None
         self.service=Service(store,network,identity.verify,clock=self.now,enqueue=lambda *args:None)
-        self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy,
+        self.coordinator=Coordinator(self.journal,self.authority,drivers,identity,vault,self.emit,clock=self.now,policy=policy,sign=self._sign_for,
                                      route_guard=self.private_transport.require_settlement if self.private_transport else None)
         self.maker=None;self._last_advertisement=0;self._last_maintenance=0
+        self._incoming_signature=None  # Of the packet that is being answered.
     def note_packet_error(self,code,message):
         self.packet_errors+=1
         self.recent_packet_errors.append({'code':str(code),'message':str(message)[:160]})
@@ -134,7 +136,7 @@ class Application:
     def _identity(self):return self.identity.peek() if hasattr(self.identity,'peek') else self.identity.address()
     def _maker(self):
         if self.maker is None:
-            self.maker=Maker(self.store,self.network,self.identity.address(),lambda addr,msg:self.identity.sign(msg),self.identity.verify)
+            self.maker=Maker(self.store,self.network,self.identity.address(),lambda addr,msg:self._sign_for(msg,self._incoming_signature),self.identity.verify)
         return self.maker
     def markets(self):return self.journal.setting('markets',[])
     # Only the native market application has a trusted peer-group mapping.
@@ -143,10 +145,11 @@ class Application:
         # A live next hop stays until it expires. A replay delivered by another
         # peer must not replace it and black-hole later messages.
         current=self.routes.get(identity)
-        if current and current[1]>self.now() and current[0]!=peer:return
+        if current and current[1]>self.now() and current[0]!=peer:return True
         if identity not in self.routes and len(self.routes)>=8192:
             oldest=min(self.routes,key=lambda k:self.routes[k][1]);self.routes.pop(oldest)
         self.routes[identity]=(peer,expires)
+        return True
     def _remember(self,key,expires):
         now=self.now()
         for k,v in list(self.relay_seen.items()):
@@ -163,6 +166,20 @@ class Application:
         if ad and ad['body']['expires_at']>self.now():self.send(peer,'swprov',dumps(ad).decode())
     def peer_disconnected(self,peer):
         self.peers.discard(peer);self.routes={k:v for k,v in self.routes.items() if v[0]!=peer}
+    def _sign_for(self,message,counterpart_signature):
+        # A peer before 0.34.19 signs with its wallet and cannot verify BTXCCPUB1.
+        # Every version verifies the wallet signature, so answer such a peer with one.
+        if (self.cryptocore_active and not self.private_transport and type(counterpart_signature) is str
+                and not counterpart_signature.startswith('BTXCC')):
+            return self.identity.wallet_sign(message)
+        return self.identity.sign(message)
+    def _counterpart_signature(self,sid):
+        # The signed quote fixes the format for its whole swap, also after a restart.
+        try:quote=self.journal.load(sid)[1].get('quote') or {}
+        except SwapError as error:
+            if error.code!='NOT_FOUND':raise
+            return self._incoming_signature
+        return quote.get('signature')
     def emit(self,recipient,kind,sid,payload):
         require(kind in PACKET_COMMANDS,'MESSAGE_KIND','Unknown packet kind');hex32(sid)
         if self.private_transport and getattr(self.identity,'offline_recovery',False):
@@ -185,7 +202,7 @@ class Application:
         now=self.now();sender=self.identity.address()
         body={'version':2,'network':self.network,'sender':sender,'recipient':recipient,'kind':kind,'swap_id':sid,
               'sequence':self.journal.next_sequence(sender),'issued_at':now,'expires_at':now+600,'payload':payload}
-        signature=self.identity.sign('BTX/SWAPNET/ENVELOPE/2:'+digest('BTX/SWAPNET/ENVELOPE/2',body))
+        signature=self._sign_for('BTX/SWAPNET/ENVELOPE/2:'+digest('BTX/SWAPNET/ENVELOPE/2',body),self._counterpart_signature(sid))
         packet={'body':body,'signature':signature}
         return self.journal.enqueue(recipient,PACKET_COMMANDS[kind],packet,now)
     def _validate_packet(self,packet,command):
@@ -238,31 +255,39 @@ class Application:
             return
         wrapper=loads(raw);exact_fields(wrapper,{'packet','hops'});hops=integer(wrapper['hops'],hi=4)
         packet=wrapper['packet'];b=self._validate_packet(packet,command)
-        self._learn_route(b['sender'],peer,b['expires_at'])
+        admitted=self._learn_route(b['sender'],peer,b['expires_at'])
         mid=digest('BTX/SWAPNET/PACKET/2',packet)
         mine=b['recipient']==self._identity() or b['recipient']=='*'
         if b['sender']==self._identity():return
         if not mine:
             if hops and self._remember(mid,b['expires_at']):self._route(b['recipient'],command,packet,hops-1,peer)
             return
-        if b['kind']=='ack':
-            exact_fields(b['payload'],{'message_id'});self.journal.ack(b['payload']['message_id'],b['sender']);return
-        seen=self.journal.seen(mid,b['expires_at'],self.now(),sender=b['sender'],broadcast=b['recipient']=='*')
-        # Admission can survive an interrupted negotiation handler before its
-        # response is queued. Only completion permits skipping it; replay uses
-        # the handler's saved financial intent and existing recovery guards.
-        needs_completion=b['kind'] in ('proposal','agreement','commit')
-        if needs_completion:seen=self.journal.commit_completed(mid)
-        if not seen:
-            try:
-                acted=self._process(b)
-                if needs_completion:self.journal.complete_commit(mid)
-                if b['recipient']=='*' and b['kind']=='rfq' and not acted:
-                    self.journal.forget_message(mid)
-            except Exception:
-                self.journal.forget_message(mid);raise
-        if b['recipient']!='*':self.emit(b['sender'],'ack',b['swap_id'],{'message_id':mid})
-        if b['recipient']=='*' and hops and self._remember(mid,b['expires_at']):self._route('*',command,packet,hops-1,peer)
+        # New quotes and proposals need a listed counterparty. A swap that is
+        # already under way still completes or refunds.
+        if admitted is False and b['kind'] in ('rfq','quote','proposal'):
+            return
+        self._incoming_signature=packet['signature']
+        try:
+            if b['kind']=='ack':
+                exact_fields(b['payload'],{'message_id'});self.journal.ack(b['payload']['message_id'],b['sender']);return
+            seen=self.journal.seen(mid,b['expires_at'],self.now(),sender=b['sender'],broadcast=b['recipient']=='*')
+            # Admission can survive an interrupted negotiation handler before its
+            # response is queued. Only completion permits skipping it; replay uses
+            # the handler's saved financial intent and existing recovery guards.
+            needs_completion=b['kind'] in ('proposal','agreement','commit')
+            if needs_completion:seen=self.journal.commit_completed(mid)
+            if not seen:
+                try:
+                    acted=self._process(b)
+                    if needs_completion:self.journal.complete_commit(mid)
+                    if b['recipient']=='*' and b['kind']=='rfq' and not acted:
+                        self.journal.forget_message(mid)
+                except Exception:
+                    self.journal.forget_message(mid);raise
+            if b['recipient']!='*':self.emit(b['sender'],'ack',b['swap_id'],{'message_id':mid})
+            if b['recipient']=='*' and hops and self._remember(mid,b['expires_at']):self._route('*',command,packet,hops-1,peer)
+        finally:
+            self._incoming_signature=None
     def _process(self,b):
         kind,p,sid,sender=b['kind'],b['payload'],b['swap_id'],b['sender']
         if kind=='rfq':

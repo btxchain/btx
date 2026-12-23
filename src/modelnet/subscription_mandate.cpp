@@ -124,7 +124,12 @@ bool ReadAtoms(const UniValue& o, const char* key, int64_t& n, std::string& err,
     }
     if (o[key].isStr()) return CanonicalAtoms(o[key].get_str(), n, err);
     if (o[key].isNum()) {
-        n = o[key].getInt<int64_t>();
+        try {
+            n = o[key].getInt<int64_t>();
+        } catch (const std::exception&) {
+            err = std::string("invalid ") + key;
+            return false;
+        }
         if (n < 0 || n > MAX_MONEY_ATOMS) {
             err = "MoneyRange";
             return false;
@@ -142,7 +147,12 @@ bool ReadCount(const UniValue& o, const char* key, int64_t& n, std::string& err)
         return false;
     }
     if (o[key].isNum()) {
-        n = o[key].getInt<int64_t>();
+        try {
+            n = o[key].getInt<int64_t>();
+        } catch (const std::exception&) {
+            err = std::string("invalid ") + key;
+            return false;
+        }
         return true;
     }
     if (o[key].isStr()) {
@@ -1333,8 +1343,13 @@ bool SubscriptionStore::Dispatch(const std::string& method, const UniValue& para
         if (it == m_budgets.end()) return fail("NOT_FOUND", "mandate");
         int limit = 50;
         if (a.exists("limit")) {
-            if (a["limit"].isNum()) limit = a["limit"].getInt<int>();
-            else if (a["limit"].isStr()) {
+            if (a["limit"].isNum()) {
+                try {
+                    limit = a["limit"].getInt<int>();
+                } catch (const std::exception&) {
+                    return fail("INVALID_PARAMETER", "limit");
+                }
+            } else if (a["limit"].isStr()) {
                 try {
                     limit = std::stoi(a["limit"].get_str());
                 } catch (...) {

@@ -191,11 +191,22 @@ void Ledger::OpenAndReplay()
     for(auto& [id,lease]:m_state->leases)if(Occupies(lease)&&!IsZero(lease.job_id))lease.recovery_required=true;
 #endif
 }
+std::uint64_t Ledger::JournalLimit(bool safety) const
+{
+    const std::uint64_t safety_reserve=safety?0:std::min<std::uint64_t>(m_config.max_journal_bytes/8,2ULL*1024*1024);
+    return m_config.max_journal_bytes>safety_reserve?m_config.max_journal_bytes-safety_reserve:m_config.max_journal_bytes;
+}
+bool Ledger::HasRoom(const State& state,std::uint64_t entries_per_lease,std::uint64_t new_leases) const
+{
+    auto leases=new_leases;for(const auto& [id,l]:state.leases)if(Occupies(l))++leases;
+    const auto limit=JournalLimit(false);
+    return m_journal_size<=limit&&leases*entries_per_lease<=(limit-m_journal_size)/JOURNAL_ENTRY_BYTES;
+}
+bool Ledger::HasMeterRoom() const {std::lock_guard lock(m_mutex);return HasRoom(*m_state,LEASE_CLOSING_ENTRIES,0);}
 void Ledger::Append(std::uint8_t type,std::span<const std::uint8_t> payload,bool safety)
 {
     Check();Require(payload.size()<=MAX_FRAME_BYTES+8,ErrorCode::FrameTooLarge,"journal payload too large");Bytes record;U32(record,payload.size()+1);U64(record,m_journal_sequence+1);AddId(record,m_journal_hash);record.push_back(type);record.insert(record.end(),payload.begin(),payload.end());auto hash=m_crypto->Hash(record);AddId(record,hash);
-    const std::uint64_t safety_reserve=safety?0:std::min<std::uint64_t>(m_config.max_journal_bytes/8,2ULL*1024*1024);
-    const std::uint64_t limit=m_config.max_journal_bytes>safety_reserve?m_config.max_journal_bytes-safety_reserve:m_config.max_journal_bytes;
+    const std::uint64_t limit=JournalLimit(safety);
     Require(m_journal_size<=limit&&record.size()<=limit-m_journal_size,ErrorCode::ResourceExhausted,"journal quota reached; drain and archive with retained highwaters");
 #ifdef _WIN32
     Refuse(ErrorCode::SandboxUnavailable,"journal platform unsupported");
@@ -216,10 +227,11 @@ std::uint64_t Ledger::NextSequence(const Id& sender) const {std::lock_guard lock
 std::uint64_t Ledger::OwnerEpoch() const {std::lock_guard lock(m_mutex);return m_state->owner_epoch;}
 std::size_t Ledger::ExpireReservations(std::uint64_t now_ms)
 {
-    std::lock_guard lock(m_mutex);Check();Require(now_ms>=m_state->last_now_ms,ErrorCode::ClockRollback,"expiry clock moved behind committed time");
+    std::lock_guard lock(m_mutex);Check();
     std::vector<Id> expired;
     for(const auto& [id,l]:m_state->leases)if((l.state==LeaseState::Held||l.state==LeaseState::Acknowledged)&&IsZero(l.job_id)&&now_ms>=l.deadline_ms)expired.push_back(id);
     if(expired.empty())return 0;
+    Require(now_ms>=m_state->last_now_ms,ErrorCode::ClockRollback,"expiry clock moved behind committed time");
     Bytes payload;U64(payload,now_ms);Append(4,payload,true);
     for(const auto& id:expired){auto& lease=m_state->leases.at(id);lease.state=LeaseState::Expired;lease.recovery_required=false;}
     m_state->last_now_ms=now_ms;return expired.size();
@@ -229,7 +241,8 @@ std::optional<Lease> Ledger::FindJob(const Id& job) const {std::lock_guard lock(
 ApplyResult Ledger::Apply(const Envelope& envelope,std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyTo(next,envelope,now_ms,false);if(result.duplicate)return result;
-    const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop;
+    // A fault ends a lease and is written once, so it may use the reserve too.
+    const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop||envelope.kind==Kind::Fault;
     Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body,safety);*m_state=std::move(next);return result;
 }
 ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool replay)
@@ -310,6 +323,7 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         Require(IdField(q.fields,"policy_digest")==s.policy.digest,ErrorCode::PolicyChanged,"operator policy changed since quote");
         std::uint64_t occupied=0,buyer=0;for(const auto& [key,l]:s.leases)if(Occupies(l)){Require(!l.recovery_required,ErrorCode::RecoveryRequired,"existing worker state needs physical reconciliation");occupied+=l.slots;if(l.requester==e.sender)buyer+=l.slots;}
         const auto slots=Number(q.fields,"slots");Require(slots<=s.policy.capacity_slots&&occupied<=s.policy.capacity_slots-slots&&slots<=s.policy.per_requester_slots&&buyer<=s.policy.per_requester_slots-slots,ErrorCode::ResourceExhausted,"atomic provider/requester capacity exhausted");
+        Require(replay||HasRoom(s,LEASE_START_ENTRIES,1),ErrorCode::ResourceExhausted,"journal has no room for another lease; drain and archive with retained highwaters");
         Lease l;l.id=lid;l.quote_id=qid;l.mandate_id=mid;l.requester=e.sender;l.provider=m_config.provider_identity;l.attempt_id=attempt;l.artifact_digest=IdField(q.fields,"artifact_digest");l.policy_digest=IdField(q.fields,"policy_digest");l.profile=Field(q.fields,"profile_id");l.slots=slots;l.max_active_ms=Number(q.fields,"max_active_ms");l.max_atoms=Number(q.fields,"max_atoms");l.price_atoms_per_hour=Number(q.fields,"price_atoms_per_hour");l.deadline_ms=Number(q.fields,"ready_deadline_ms");l.mandate_expires_ms=mandate.expires_ms;
         s.leases.emplace(lid,l);s.reservations.emplace(idem,id);s.quote_leases.emplace(qid,lid);s.mandate_leases.emplace(mid,lid);
     }else if(e.kind==Kind::CommercialTerms){
@@ -362,8 +376,9 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
             Require(amount==Number(receipt.fields,"cumulative_charge_atoms")&&active==Number(receipt.fields,"cumulative_active_ms")&&amount>=l.accepted_atoms&&active>=l.accepted_ms&&amount<=l.charged_atoms,ErrorCode::MeterReplay,"acceptance must match exact nondecreasing usage");
             const auto delta=amount-l.accepted_atoms;if(delta){std::uint64_t total=delta;for(const auto& [key,existing_obligation]:s.obligations){Require(existing_obligation.amount_atoms<=UINT64_MAX-total,ErrorCode::ResourceExhausted,"aggregate liability exceeds accounting width");total+=existing_obligation.amount_atoms;}Bytes binding{'B','T','X','/','C','N','/','O','b','l','i','g','a','t','i','o','n','/','v','1'};AddId(binding,id);Obligation ob;ob.id=m_crypto->Hash(binding);ob.lease_id=lid;ob.quote_id=l.quote_id;ob.acceptance_id=id;ob.receipt_id=rid;ob.payer=record(l.mandate_id,Kind::Mandate).sender;ob.beneficiary=l.provider;ob.amount_atoms=delta;s.obligations.emplace(ob.id,ob);}l.accepted_ms=active;l.accepted_atoms=amount;
         }else if(e.kind==Kind::Cancel){
+            if(!l.ended_by&&l.accepted_atoms==0&&IsZero(l.result_id))l.ended_by=Kind::Cancel;
             if(l.state==LeaseState::Held||l.state==LeaseState::Acknowledged){l.state=LeaseState::Closed;l.no_execution_confirmed=true;l.recovery_required=false;}else if(Occupies(l)&&l.state!=LeaseState::StopAttested){l.state=LeaseState::Draining;l.cancel_ms=now_ms;}
-        }else if(e.kind==Kind::Fault){Require(Occupies(l)&&(replay||l.state!=LeaseState::StopAttested),ErrorCode::InvalidState,"closed, expired or stop-attested lease cannot fault");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id,ErrorCode::ReceiptGap,"fault missing latest meter receipt");l.state=LeaseState::Interrupted;}
+        }else if(e.kind==Kind::Fault){Require(Occupies(l)&&(replay||l.state!=LeaseState::StopAttested),ErrorCode::InvalidState,"closed, expired or stop-attested lease cannot fault");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id,ErrorCode::ReceiptGap,"fault missing latest meter receipt");l.state=LeaseState::Interrupted;if(!l.ended_by)l.ended_by=Kind::Fault;}
         else if(e.kind==Kind::Stop){
             Require(Occupies(l),ErrorCode::InvalidState,"lease already closed or expired");Require(IdField(f,"last_receipt_id",true)==l.last_receipt_id&&Number(f,"final_active_ms")==l.active_ms,ErrorCode::ReceiptGap,"stop must bind last recorded usage without new charge");Require(Field(f,"process_terminated")=="true"&&Field(f,"sandbox_disposed")=="true",ErrorCode::InvalidState,"stop attestation is incomplete");l.state=LeaseState::StopAttested;
         }else if(e.kind==Kind::Result){

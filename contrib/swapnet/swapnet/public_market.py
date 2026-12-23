@@ -441,7 +441,8 @@ class PublicMarket:
                                         AND offer_id=sn_public_slots.offer_id AND sequence=sn_public_slots.sequence)''',
                        (slot_id,rfq_id,requester,now,provider,now))
 
-    def bind_quote(self, slot_id: str, quote: Quote, now: int) -> None:
+    def bind_quote(self, slot_id: str, quote: Quote, now: int) -> bool:
+        """Return whether this call made the binding; a retry finds it in place."""
         with self.store.transaction() as db:
             row=db.execute('SELECT state,quote_id,sell_asset,buy_asset,sell_atoms,buy_atoms,maker_fee_atoms FROM sn_public_slots WHERE slot_id=?',(slot_id,)).fetchone()
             require(row and row[0] in ('allocating','quoted'),'OFFER_ALLOCATION','Allocation is unavailable')
@@ -450,6 +451,14 @@ class PublicMarket:
                     'OFFER_BINDING','Executable quote differs from reserved offer')
             db.execute("UPDATE sn_public_slots SET state='quoted',quote_id=?,nonce=?,expires=? WHERE slot_id=?",
                        (quote.id,quote.nonce,quote.expires_at,slot_id))
+            return row[1] is None
+
+    def unbind_quote(self, slot_id: str, quote_id: str, offer_expires: int) -> None:
+        """Undo a binding whose quote was refused before it was sent."""
+        with self.store.transaction() as db:
+            db.execute("UPDATE sn_public_slots SET state='allocating',quote_id=NULL,nonce=NULL,expires=? "
+                       "WHERE slot_id=? AND quote_id=? AND state='quoted' AND reservation_id IS NULL",
+                       (offer_expires,slot_id,quote_id))
 
     def policy_for_slot(self, slot_id: str) -> dict:
         with self.store.lock:

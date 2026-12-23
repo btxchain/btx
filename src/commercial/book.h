@@ -55,6 +55,13 @@ public:
     // Load allowlists, bindings, and price from this file. Missing file starts
     // empty. Later mutations replace the file. Unsafe paths throw std::runtime_error.
     void SetStorage(const std::filesystem::path& file);
+    // For a process that reads the book of another one, such as btx-modeld: load
+    // the file when it changed since the last call and never write it. A missing
+    // file is an empty book. A file that cannot be used admits nobody.
+    void Follow(const std::filesystem::path& file) noexcept;
+    // False after a failed SetStorage. The book then admits nobody, and
+    // changes and Export throw std::runtime_error until SetStorage succeeds.
+    bool StorageAvailable() const;
     void SetAllowlist(btx::p2p::Service service, std::vector<Id> identities);
     std::vector<Id> Allowlist(btx::p2p::Service service) const;
     bool Admits(btx::p2p::Service service, const Id& identity) const;
@@ -78,7 +85,9 @@ public:
     // lease id, including a journal replay after restart inside one process, does not add again.
     bool NoteLease(btx::p2p::Service service, const Id& lease, const Id& identity, Outcome outcome);
     Reputation Get(btx::p2p::Service service, const Id& identity) const;
-    void RememberStatement(const Statement& statement);
+    // Stores one statement per subject and service. An older statement of the
+    // same signer never replaces its newer one; returns false in that case.
+    bool RememberStatement(const Statement& statement);
     std::optional<Statement> LatestStatement(btx::p2p::Service service, const Id& subject) const;
 private:
     Book() = default;

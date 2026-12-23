@@ -35,12 +35,12 @@ Successful results have `protocol_version: 1`. Monetary values are decimal atom 
 `src/rpc/commercial.cpp` registers these additional local owner methods. Their request objects stay in that file. This index does not restate them. `automatic_spend_atoms` stays `"0"`. None of them spend.
 
 - `setcomputenetallowlist` — replace the ComputeNet allowlist. An empty list still admits.
-- `setmodelnetallowlist` — replace the ModelNet allowlist. An empty list still admits.
-- `setswapnetallowlist` — replace the SwapNet allowlist. A non-BTX unit requires that operator on this list.
+- `setmodelnetallowlist` — replace the ModelNet allowlist. An empty list still admits. The model helper admits a download by the accepted socket address or its transport pin: bind that address to a listed identity with `bindswapnetoperator`. `X-BTX-From` is not used for this check. A change applies to the next piece, without a restart. A helper that btxd does not start (`-modelrpcsocket`) needs `-modelcommercialbook=<datadir>/commercial/book.txt`.
+- `setswapnetallowlist` — replace the SwapNet allowlist. An empty list still admits. A set list refuses a new quote or proposal from an unlisted counterparty. A swap that is already under way still completes or refunds. A non-BTX unit requires that operator on this list.
 - `bindswapnetoperator` — bind an operator name to an identity.
 - `setcommercialprice` — store the off-chain unit price. The native meter stays BTX atoms.
 - `exportcommercialbook` — export allowlists, bindings, price, and reputation evidence.
-- `importcommercialbook` — adopt an exported book. Imported reputation is evidence and does not change local Observe counters.
+- `importcommercialbook` — adopt an exported book. Imported reputation is evidence and does not change local Observe counters. An older statement never replaces a newer one of the same signer; `importreputationstatement` returns `stored: false` for it.
 
 Page limits are 1 through 64, default 32. Omit an initial cursor; a present cursor must be an exact nonempty record ID. The returned `next_cursor` is the last included record when another page remains. A missing next cursor describes only this node's current observation. `complete: false` is not a network failure and must not be rewritten to “all providers.”
 
@@ -58,7 +58,7 @@ A lease view reports its lease/quote/mandate/job/attempt IDs, the provider ident
 
 `sendcomputenetrecord` returns `record_id`, `duplicate`, `queued` and `delivery_confirmed: false`. Queueing does not prove remote acceptance. Retain the original record bytes and IDs, read the local outbox after timeout, then reconcile the exact private reply. Never create a replacement lease or payment merely because a response was lost. The explicit `peer_id` is a local BTX connection identifier, not an authenticated identity by itself; encryption uses the locally enrolled recipient key, and only the fresh two-challenge private handshake establishes an authenticated route.
 
-The node exposes `next_local_sequence` across its economic ledger and durable outbox. The signer/owner must coordinate sequence allocation and retain the resulting original signed record. Reading a next sequence is not a lock or a spending grant; concurrent signers need a single local authority coordinator and must handle conflicts without mutating previously authorized records.
+The node exposes `next_local_sequence` across its economic ledger and durable outbox. In the ledger it counts the records of the node identity and of the identity that `-computenetprincipal` binds to the RPC user. The signer/owner must coordinate sequence allocation and retain the resulting original signed record. Reading a next sequence is not a lock or a spending grant; concurrent signers need a single local authority coordinator and must handle conflicts without mutating previously authorized records.
 
 ## CLI and local SDK examples
 

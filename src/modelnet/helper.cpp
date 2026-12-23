@@ -512,34 +512,47 @@ bool PidAlive(WorkerPid pid)
 #endif
 }
 
-void StopResidentLocked(const std::string& key)
+// Returns whether there was an entry.
+bool StopResidentLocked(const std::string& key)
 {
 #ifdef _WIN32
     // Windows cannot create a resident worker through these runners.
-    g_resident.erase(key);
+    return g_resident.erase(key) != 0;
 #else
     auto it = g_resident.find(key);
-    if (it == g_resident.end()) return;
+    if (it == g_resident.end()) return false;
     const pid_t pid = it->second.pid;
     g_resident.erase(it);
-    if (pid <= 0) return;
+    if (pid <= 0) return true;
     ::kill(pid, SIGTERM);
     for (int i = 0; i < 50; ++i) {
         int st = 0;
-        if (waitpid(pid, &st, WNOHANG) == pid) return;
+        if (waitpid(pid, &st, WNOHANG) == pid) return true;
         usleep(100000);
     }
     ::kill(pid, SIGKILL);
     int st = 0;
     waitpid(pid, &st, 0);
+    return true;
 #endif
 }
 
-void StopResident(const std::string& key)
+// A loaded model stays in use until its worker is stopped, so that eviction
+// and removemodel keep its checkout and unloadmodel still finds it.
+void StopResident(ModelCatalog& cat, const Digest48& artifact)
 {
     std::lock_guard<std::mutex> lock(g_resident_mu);
-    StopResidentLocked(key);
+    if (StopResidentLocked(artifact.Hex())) cat.EndTransfer(artifact);
 }
+
+struct ArtifactInUse {
+    ModelCatalog& cat;
+    const Digest48 artifact;
+    ArtifactInUse(ModelCatalog& c, const Digest48& a) : cat(c), artifact(a) { cat.BeginTransfer(artifact); }
+    ~ArtifactInUse() { cat.EndTransfer(artifact); }
+    ArtifactInUse(const ArtifactInUse&) = delete;
+    ArtifactInUse& operator=(const ArtifactInUse&) = delete;
+};
 
 bool MaybeRunInferCmd(const fs::path& checkout, UniValue& result, std::string& err)
 {
@@ -3148,6 +3161,14 @@ std::string OriginRatePeer(const NativeRequest& req)
     return from.empty() ? "pq1-peer" : from;
 }
 
+// Allowlist admission uses the accepted socket or its transport pin. A peer
+// chooses X-BTX-From, so that header is not an identity for this check.
+std::string ModelNetAllowlistPeer(const NativeRequest& req)
+{
+    if (!req.peer_addr.empty()) return req.peer_addr;
+    return req.transport_pin;
+}
+
 std::string OriginRateNetgroup(const NativeRequest& req)
 {
     if (!req.peer_netgroup.empty()) return req.peer_netgroup;
@@ -3655,6 +3676,11 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.body = JsonError("NOT_FOUND", "not seeded");
             return true;
         }
+        if (!ModelNetAllowlistAdmits(ModelNetAllowlistPeer(req))) {
+            resp.status = 403;
+            resp.body = JsonError("ALLOWLIST", "identity is outside the ModelNet allowlist");
+            return true;
+        }
         UniValue gbody;
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
                                        /*record_use=*/false)) {
@@ -3679,7 +3705,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         // the peer's other pieces get a 429 instead of a slower reply. The grant
         // use is recorded last, so that no 429 spends it.
         std::string upload_err;
-        auto upload_lease = ModelUploadLease::Acquire(OriginRatePeer(req), OriginRateNetgroup(req),
+        auto upload_lease = ModelUploadLease::Acquire(ModelNetAllowlistPeer(req), OriginRateNetgroup(req),
                                                      bytes.size(), upload_err);
         if (!upload_lease) {
             resp.status = 429;
@@ -3812,13 +3838,18 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             return true;
         }
         const uint32_t n_pieces = file_size == 0 ? 1u : static_cast<uint32_t>((file_size + PIECE_SIZE - 1) / PIECE_SIZE);
+        if (!ModelNetAllowlistAdmits(ModelNetAllowlistPeer(req))) {
+            resp.status = 403;
+            resp.body = JsonError("ALLOWLIST", "identity is outside the ModelNet allowlist");
+            return true;
+        }
         UniValue gbody;
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp,
                                        /*record_use=*/false)) {
             return true;
         }
         std::shared_ptr<ModelUploadLease> upload_lease;
-        std::string peer = OriginRatePeer(req);
+        std::string peer = ModelNetAllowlistPeer(req);
         std::string ng = OriginRateNetgroup(req);
         if (file_size != 0) {
             std::string serr;
@@ -8345,7 +8376,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (cat.TransferActive(id)) {
             err_code = "IN_USE";
-            err = "model is in use; cancel its download or wait for the transfer to finish";
+            err = "model is in use; cancel its download, unload it, or wait for the transfer to finish";
             return false;
         }
         Digest48 artifact;
@@ -10771,6 +10802,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err = "incomplete replica cannot be loaded";
             return false;
         }
+        const ArtifactInUse in_use{cat, e.artifact_id};
         const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
@@ -10846,7 +10878,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (loaded.exists("device_name") && loaded["device_name"].isStr()) rec.device_name = loaded["device_name"].get_str();
             {
                 std::lock_guard<std::mutex> lock(g_resident_mu);
-                StopResidentLocked(rkey);
+                if (!StopResidentLocked(rkey)) cat.BeginTransfer(e.artifact_id);
                 g_resident[rkey] = rec;
             }
             result.pushKV("device_loaded", true);
@@ -10881,7 +10913,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "NOT_FOUND";
             return false;
         }
-        StopResident(e.artifact_id.Hex());
+        StopResident(cat, e.artifact_id);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", e.model_id.Hex());
         result.pushKV("unloaded", true);
@@ -10957,6 +10989,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         if (max_new < 1) max_new = 1;
         if (max_new > 512) max_new = 512;
+        const ArtifactInUse in_use{cat, e.artifact_id};
         const fs::path checkout = cat.CheckoutDir(e.artifact_id);
         if (!cat.MaterializeCheckout(id, checkout, err)) {
             err_code = "IO";
@@ -10983,7 +11016,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             result.pushKV("next_actions", NextActionsArray({"getmodelhostprofile"}));
             return false;
         }
-        StopResident(e.artifact_id.Hex());
+        StopResident(cat, e.artifact_id);
         UniValue gen;
         const std::string adapter = PickGenerateAdapter(art, host);
         if (!adapter.empty()) {
@@ -12864,7 +12897,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                             Digest48 hr = pieces_root;
                             if (fetch_one(xs, file_index, i, size, pieces_root, raw, proof, hs, hr, xerr)) {
                                 extra_ok.fetch_add(1);
-                                leaves[i] = ChunkLeaf(i, raw);
+                                {
+                                    std::lock_guard<std::mutex> lock(committed_mu);
+                                    leaves[i] = ChunkLeaf(i, raw);
+                                }
                                 const std::string winner = eh + ":" + std::to_string(eport);
                                 observe_peer_fetch(winner, true, raw.size(), {});
                                 note_ok(static_cast<uint32_t>(i), raw.size(), winner);
@@ -12971,7 +13007,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                         if (!fail.exchange(true)) err = "piece thread exception";
                         return;
                     }
-                    leaves[i] = ChunkLeaf(i, raw);
+                    {
+                        std::lock_guard<std::mutex> lock(committed_mu);
+                        leaves[i] = ChunkLeaf(i, raw);
+                    }
                     note_ok(static_cast<uint32_t>(i), raw.size(), host + ":" + std::to_string(port));
                     note_piece_progress(static_cast<uint32_t>(i));
                     done_bytes.fetch_add(raw.size());
@@ -13082,7 +13121,10 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                             Digest48 hr = pieces_root;
                             if (fetch_one(xs, file_index, i, size, pieces_root, raw, proof, hs, hr, xerr)) {
                                 extra_ok.fetch_add(1);
-                                leaves[i] = ChunkLeaf(i, raw);
+                                {
+                                    std::lock_guard<std::mutex> lock(committed_mu);
+                                    leaves[i] = ChunkLeaf(i, raw);
+                                }
                                 const std::string winner = eh + ":" + std::to_string(eport);
                                 observe_peer_fetch(winner, true, raw.size(), {});
                                 note_ok(i, raw.size(), winner);
@@ -13635,13 +13677,18 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                             .count() >= PQ1_RELAY_SPLICE_MS) {
                         break;
                     }
+                    const bool tls_pending = SSL_pending(ssl) > 0;
                     pollfd pf[2]{};
                     pf[0].fd = cfd;
                     pf[0].events = POLLIN;
                     pf[1].fd = dfd;
                     pf[1].events = POLLIN;
-                    const int pr = poll(pf, 2, 1000);
-                    if (pr <= 0) break;
+                    const int pr = poll(pf, 2, tls_pending ? 0 : 1000);
+                    if (pr < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (pr == 0 && !tls_pending) continue;
                     unsigned char buf[16384];
                     // Claim before each read: all connections and both directions share the budget.
                     auto forward = [&](bool from_client) {
@@ -13667,17 +13714,54 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                         }
                         const int n = from_client ? SSL_read(ssl, buf, static_cast<int>(granted))
                                                   : ::recv(dfd, buf, static_cast<size_t>(granted), 0);
-                        const int sent = n <= 0 ? 0 : (from_client ? ::send(dfd, buf, n, 0)
-                                                                 : SSL_write(ssl, buf, n));
+                        if (n <= 0) {
+                            bool retryable = false;
+                            if (from_client) {
+                                const int ssl_err = SSL_get_error(ssl, n);
+                                retryable = (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE);
+                            } else {
+                                retryable = (n < 0 && (errno == EAGAIN || errno == EINTR));
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+                                (void)g_swarm.relays.FinishForwardBytes(
+                                    nresp.splice_reservation_id, granted, 0, ConnNowMs());
+                            }
+                            return retryable;
+                        }
+                        size_t total_sent = 0;
+                        bool write_ok = true;
+                        if (from_client) {
+                            while (total_sent < static_cast<size_t>(n)) {
+                                const ssize_t w = ::send(dfd, buf + total_sent, static_cast<size_t>(n) - total_sent, 0);
+                                if (w > 0) {
+                                    total_sent += static_cast<size_t>(w);
+                                    continue;
+                                }
+                                if (w < 0 && errno == EINTR) continue;
+                                if (w < 0 && errno == EAGAIN) {
+                                    pollfd wf{};
+                                    wf.fd = dfd;
+                                    wf.events = POLLOUT;
+                                    if (poll(&wf, 1, 2000) > 0 && (wf.revents & POLLOUT)) continue;
+                                }
+                                write_ok = false;
+                                break;
+                            }
+                        } else {
+                            std::string write_err;
+                            write_ok = SslWriteAll(ssl, cfd, std::string(reinterpret_cast<const char*>(buf), static_cast<size_t>(n)), 2000, stop, write_err);
+                            if (write_ok) total_sent = static_cast<size_t>(n);
+                        }
                         {
                             std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
                             (void)g_swarm.relays.FinishForwardBytes(
                                 nresp.splice_reservation_id, granted,
-                                sent > 0 ? static_cast<uint64_t>(sent) : 0, ConnNowMs());
+                                static_cast<uint64_t>(total_sent), ConnNowMs());
                         }
-                        return n > 0 && sent == n;
+                        return write_ok && total_sent == static_cast<size_t>(n);
                     };
-                    if ((pf[0].revents & POLLIN) && !forward(true)) break;
+                    if ((tls_pending || (pf[0].revents & POLLIN)) && !forward(true)) break;
                     if ((pf[1].revents & POLLIN) && !forward(false)) break;
                 }
                 close(dfd);
@@ -14155,6 +14239,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
 #endif
     SetPwcChain(cfg.pwc_chain);
     SetPwcQualificationRegistryPath(cfg.qualification_file);
+    SetModelUploadBook(cfg.commercial_book);
     std::signal(SIGPIPE, SIG_IGN);
     std::atomic<bool> local_stop{false};
     if (!stop) stop = &local_stop;

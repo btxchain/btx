@@ -9,7 +9,7 @@ import json
 import urllib.parse
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, str_to_b64str
+from test_framework.util import assert_equal, assert_raises_rpc_error, str_to_b64str
 
 HTTP_MAX_BODY = 64 * 1024 * 1024
 PREVIOUS_HTTP_BODY = 32 * 1024 * 1024
@@ -25,7 +25,8 @@ class SubmitBlockHttpBodyTest(BitcoinTestFramework):
         node = self.nodes[0]
         tmpl = node.getblocktemplate({"rules": ["segwit"]})
         assert_equal(tmpl["block_capacity"]["rpc_max_body_size"], HTTP_MAX_BODY)
-        assert tmpl["block_capacity"]["rpc_max_block_serialized_size"] >= MAX_BLOCK_SERIALIZED_SIZE
+        assert_equal(tmpl["block_capacity"]["rpc_max_block_serialized_size"], MAX_BLOCK_SERIALIZED_SIZE)
+        assert_equal(tmpl["block_capacity"]["max_block_serialized_size"], MAX_BLOCK_SERIALIZED_SIZE)
 
         # Body larger than 32 MiB and at most 64 MiB must reach RPC.
         # submitblock of this hex returns a JSON-RPC error; HTTP 413 is a failure.
@@ -54,6 +55,15 @@ class SubmitBlockHttpBodyTest(BitcoinTestFramework):
         )
         parsed = json.loads(payload)
         assert "error" in parsed or "result" in parsed, payload[:200]
+
+        # One byte over the consensus ceiling must be refused even though the
+        # HTTP body is well under 64 MiB.
+        assert_raises_rpc_error(
+            -8,
+            "hexdata exceeds maximum serialized block size of 24000000 bytes",
+            node.submitblock,
+            "00" * (MAX_BLOCK_SERIALIZED_SIZE + 1),
+        )
 
 
 if __name__ == "__main__":

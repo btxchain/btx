@@ -1730,10 +1730,25 @@ RPCHelpMan send()
             // Clear tx.vout since it is not meant to be used now that we are passing outputs directly.
             // This sets us up for a future PR to completely remove tx from the function signature in favor of passing inputs directly
             rawTx.vout.clear();
-            auto txr = FundTransaction(*pwallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/false);
+            const bool lock_unspents{options.exists("lock_unspents") ? options["lock_unspents"].get_bool() : false};
+            UniValue fund_options = options;
+            if (lock_unspents) {
+                fund_options.pushKV("lock_unspents", false);
+            }
+            auto txr = FundTransaction(*pwallet, rawTx, recipients, fund_options, coin_control, /*override_min_fee=*/false);
 
             CMutableTransaction tx = CMutableTransaction(*txr.tx);
-            return FinishTransaction(pwallet, options, tx, coin_control.m_preferred_pq_signing_algo);
+            UniValue res = FinishTransaction(pwallet, options, tx, coin_control.m_preferred_pq_signing_algo);
+            if (lock_unspents) {
+                LOCK(pwallet->cs_wallet);
+                for (const CTxIn& txin : tx.vin) {
+                    // CommitTransaction already releases locks for spent inputs.
+                    if (!pwallet->IsSpent(txin.prevout)) {
+                        pwallet->LockCoin(txin.prevout);
+                    }
+                }
+            }
+            return res;
         }
     };
 }
@@ -2037,13 +2052,17 @@ RPCHelpMan sendall()
             }
 
             const bool lock_unspents{options.exists("lock_unspents") ? options["lock_unspents"].get_bool() : false};
+            UniValue res = FinishTransaction(pwallet, options, rawTx, coin_control.m_preferred_pq_signing_algo);
             if (lock_unspents) {
+                LOCK(pwallet->cs_wallet);
                 for (const CTxIn& txin : rawTx.vin) {
-                    pwallet->LockCoin(txin.prevout);
+                    // CommitTransaction already releases locks for spent inputs.
+                    if (!pwallet->IsSpent(txin.prevout)) {
+                        pwallet->LockCoin(txin.prevout);
+                    }
                 }
             }
-
-            return FinishTransaction(pwallet, options, rawTx, coin_control.m_preferred_pq_signing_algo);
+            return res;
         }
     };
 }

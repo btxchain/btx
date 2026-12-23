@@ -259,7 +259,7 @@ export function walletView(app,{tab}={}){
  function manageSection(){
   return el('div',{},createWalletPanel(),el('section',{class:'panel'},el('h2',{},'Manage'),note('Migration, backup, and encryption are native wallet operations and are not a completed qualification.'),el('div',{class:'row'},
    button('Close wallet',()=>operationDialog(app,'unloadwallet',[selectedWallet()])),
-   button('Back up wallet',()=>operationDialog(app,'backupwallet')),
+   button('Back up wallet',()=>dialog('Back up wallet',el('div',{class:'surface-stack'},note('Private key and wallet-file export are disabled in Atlas by policy (KEY_EXPORT_DENIED).'),note('Use the encrypted CLI backup tool (scripts/wallet_secure_backup.py or backupwalletbundlearchive) from a local shell to create an encrypted wallet backup.','warning')))),
    button('Encrypt wallet',()=>operationDialog(app,'encryptwallet')),
    button('Change passphrase',()=>operationDialog(app,'walletpassphrasechange')),
    button('Migrate wallet',()=>operationDialog(app,'migratewallet',[selectedWallet()])),

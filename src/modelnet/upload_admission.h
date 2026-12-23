@@ -33,6 +33,12 @@ struct ModelUploadState {
  *  Keys come from the accepted socket (or its transport pin in local callers). */
 bool TryAdmitModelUpload(const std::string& identity, const std::string& netgroup, uint64_t bytes,
                          uint64_t& request_id, std::string& err);
+/** The commercial book of the btxd that owns this helper. Its ModelNet
+ *  allowlist is read again whenever the file changed. Empty: no allowlist. */
+void SetModelUploadBook(const std::string& path);
+/** False when a ModelNet allowlist is set and does not list this peer. Such a
+ *  refusal is final, so callers answer 403 and not the 429 of a full slot. */
+bool ModelNetAllowlistAdmits(const std::string& identity);
 void ReleaseModelUpload(uint64_t request_id);
 size_t ModelUploadTrackedPeerKeys();
 ModelUploadState GetModelUploadState();

@@ -529,7 +529,10 @@ class UTXODriver:
         if not seek_spend:
             return Report(LegObservation(conflicting=True,observed_at=now),clock,None,blockhash)
         spending=self._spending(ref,terms,fund_height)
-        if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        if not spending:
+            if conf==0:
+                return Report(LegObservation(observed_at=now),clock,None,'')
+            return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now,spend_pending=True),clock,None,blockhash)
         require(isinstance(spending,dict),'CHAIN_RESPONSE','Spending transaction is unavailable')
         vins=spending.get('vin')
         require(isinstance(vins,list),'CHAIN_RESPONSE','Spending inputs are unavailable')

@@ -117,6 +117,25 @@ def github_api_headers(token: str, *, accept: str) -> dict[str, str]:
     }
 
 
+class _StripAuthOnHostChange(urllib.request.HTTPRedirectHandler):
+    """A GitHub token stays on the host that was asked. A redirect to another host drops it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_host = urllib.parse.urlparse(req.full_url).hostname
+        new_host = urllib.parse.urlparse(newurl).hostname
+        if old_host != new_host:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+# Keep urlopen as the call site so existing tests can replace it. The opener
+# still drops Authorization when a redirect leaves the host that was asked.
+urllib.request.install_opener(urllib.request.build_opener(_StripAuthOnHostChange))
+
+
 def open_url(source: str, *, headers: dict[str, str] | None = None):
     if headers:
         return urllib.request.urlopen(urllib.request.Request(source, headers=headers))
@@ -469,7 +488,9 @@ def reject_unsafe_snapshot_filename(filename: str) -> str:
     return filename
 
 
-def download_snapshot(url: str, destination: Path, expected_sha256: str | None) -> Path:
+def download_snapshot(url: str, destination: Path, expected_sha256: str | None, *, allow_missing_sha256: bool = False) -> Path:
+    if not expected_sha256 and not allow_missing_sha256:
+        raise ValueError(f"Snapshot SHA256 is required for {url}")
     reject_unsafe_snapshot_filename(destination.name)
     if any(part == ".." for part in destination.parts):
         raise ValueError(
@@ -963,7 +984,12 @@ def main(argv: list[str]) -> int:
             )
             verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
 
-        download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
+        download_snapshot(
+            snapshot_url,
+            snapshot_path,
+            snapshot_sha256,
+            allow_missing_sha256=args.allow_missing_snapshot_sha256,
+        )
 
         if args.snapshot_url:
             wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)

@@ -72,14 +72,14 @@ private:
     void refreshTransfersAndShares();
     void refreshLocalCatalogCache();
     void clearResultsList();
-    void renderSearchResponse(const UniValue& result);
+    void renderSearchResponse(const UniValue& result, bool start_poll = true);
     void renderModelCards(const UniValue& models, const UniValue* meta);
     void renderLocalTypeahead(const QString& needle);
     void updateCoverageLabel(int result_count, const UniValue* meta);
     std::string currentSortKey() const;
     std::optional<std::string> currentFormatFilter() const;
     QString modelFullUri(const UniValue& model) const;
-    void pollSearchStatus(const std::string& query_id, int attempt);
+    void pollSearchStatus(const std::string& query_id, int attempt, uint64_t generation);
     void showModelPlan(const QString& full_uri);
     void showModelDetails(const QString& full_uri);
     void showFundPlan(const QString& release_id);
@@ -111,6 +111,7 @@ private:
     std::string m_last_search_method;
     int m_last_results_returned{0};
     int64_t m_feed_sequence{0};
+    uint64_t m_search_generation{0};
 };
 
 #endif // BITCOIN_QT_MODELNETPAGE_H

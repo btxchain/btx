@@ -25,6 +25,7 @@
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <common/args.h>
+#include <common/signmessage.h>
 #include <crypto/hex_base.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -254,6 +255,13 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
             // this internal bridge does not go through that table.
             node.wallet_loader->assignContextHACK(r.context);
             result=bridge(r);
+        } else if (method=="verifymessage") {
+            // SwapNet checks stored directory records while btxd starts, when
+            // the RPC table still refuses every call (RPC warmup). A signature
+            // check needs neither the chain nor a wallet, so do it directly.
+            if (r.params.size()!=3 || !r.params[0].isStr() || !r.params[1].isStr() || !r.params[2].isStr())
+                throw std::runtime_error("Invalid verifymessage request");
+            result=UniValue(MessageVerify(r.params[0].get_str(),r.params[1].get_str(),r.params[2].get_str())==MessageVerificationResult::OK);
         } else result=tableRPC.execute(r);
     } catch (const UniValue& error) {
         if (NativeObjectAbsent(error)) throw NativeAbsent();
@@ -327,6 +335,26 @@ private:
         if (!durable) throw std::runtime_error("public identity permissions");
 #endif
     }
+    // Publish a complete file under its final name, or no file at all.
+    static void write_published(const std::filesystem::path& path, btx::cryptocore::ByteView bytes) {
+        auto staged = path;
+        staged += ".new";
+        std::error_code ec;
+        std::filesystem::remove(staged, ec);
+        try {
+            write_new(staged, bytes);
+            std::filesystem::rename(staged, path);
+        } catch (...) {
+            std::filesystem::remove(staged, ec);
+            throw;
+        }
+#if !defined(_WIN32)
+        const int dir = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const bool durable = dir >= 0 && ::fsync(dir) == 0;
+        if (dir >= 0) ::close(dir);
+        if (!durable) throw std::runtime_error("public identity store");
+#endif
+    }
     static btx::cryptocore::Bytes read_owned(const std::filesystem::path& path, std::size_t exact) {
 #if defined(_WIN32)
         HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -369,7 +397,9 @@ private:
         const bool kek_exists = std::filesystem::exists(kek_path);
         const bool seal_exists = std::filesystem::exists(seal_path);
         const auto aad = btx::cryptocore::bytes_of(std::string_view("BTX/SWAPNET/PUBLIC-IDENTITY/1"));
-        if (!kek_exists && !seal_exists) {
+        // key.seal is published last. Without it there is no key to recover, so a
+        // kek left by an interrupted first start is replaced.
+        if (!seal_exists) {
             auto kek = provider_->random(32);
             auto generated = provider_->generate_key(btx::cryptocore::Algorithm::MlDsa44);
             auto priv = provider_->export_private_der(generated);
@@ -380,12 +410,12 @@ private:
             packed.insert(packed.end(), box.nonce.begin(), box.nonce.end());
             packed.insert(packed.end(), box.tag.begin(), box.tag.end());
             packed.insert(packed.end(), box.ciphertext.begin(), box.ciphertext.end());
-            write_new(kek_path, kek);
-            write_new(seal_path, packed);
+            write_published(kek_path, kek);
+            write_published(seal_path, packed);
             key_ = std::move(generated);
             return;
         }
-        if (!kek_exists || !seal_exists) throw std::runtime_error("public identity store");
+        if (!kek_exists) throw std::runtime_error("public identity store");
         auto kek_bytes = read_owned(kek_path, 32);
         auto packed = read_owned_bounded(seal_path);
         if (packed.size() < 37 || std::string(packed.begin(), packed.begin()+8) != "BTXPUBK1") throw std::runtime_error("public identity store");
