@@ -863,7 +863,9 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             if b['recipient']!=self._identity():
                 if wrapper['hops'] and self._remember(mid,b['expires_at']):self._route(b['recipient'],command,p,wrapper['hops']-1,peer)
                 return
-            self._receive_public_request(b)
+            self._incoming_signature=p['signature']
+            try:self._receive_public_request(b)
+            finally:self._incoming_signature=None
             return
         self._incoming_envelope=None
         if command in {'swquote','swterms'}:
@@ -972,7 +974,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                   'sequence':self.journal.next_sequence('public-rfq:'+self.identity.address()),
                   'issued_at':now,'expires_at':rfq['expires_at'],'request_id':rid,
                   'payload':{'offer_id':offer['offer_id'],'sequence':offer['sequence'],'tier':request['tier'],'rfq':rfq}}
-            packet={'body':body,'signature':self.identity.sign(REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,body))}
+            packet={'body':body,'signature':self._sign_for(REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,body),request['offer']['signature'])}
             # Directed routes are tried before bounded relay. The original RFQ
             # id remains stable so retries cannot allocate additional capacity.
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]

@@ -20,8 +20,9 @@ from .terms import Agreement,LegTerms
 TERMINAL={'complete','refunded','cancelled','rejected'}
 
 class Coordinator:
-    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None):
+    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None,sign=None):
         self.journal,self.authority,self.drivers,self.identity,self.vault,self.emit=journal,authority,drivers,identity,vault,emit
+        self._sign=sign or (lambda message,counterpart_signature:self.identity.sign(message))
         self.now=clock or (lambda:int(time.time()));self.policy=policy or SafetyPolicy();self._cursor='';self._terminal_cursor=''
         self._terminal_due=0;self._retry={};self.route_guard=route_guard
     def _driver(self,asset):
@@ -233,7 +234,7 @@ class Coordinator:
         agr=Agreement(q.network,q.id,sender,me,hex32(p['nonce']),la,lb)
         require(atoms(lb.max_claim_fee_atoms)<=atoms(q.max_receive_network_fee_atoms),'FEE_CAP','Claim fee changed')
         a.watch_terms(la,ak);b.watch_terms(lb,bk)
-        sig=self.identity.sign(agr.signing_message)
+        sig=self._sign(agr.signing_message,p['quote']['signature'])
         s={'principal':ctx.name,'wallet':ctx.wallet,'peer':sender,'role':'responder','stage':'offered',
            'quote_id':q.id,'quote':p['quote'],'proposal':p,
            'keys':{'refund':bk,'claim':ak},'max_local_fee_atoms':maxfee,'agreement':asdict(agr),'agreement_id':agr.id,
@@ -265,7 +266,7 @@ class Coordinator:
         a.verify_terms(la);b.verify_terms(lb)
         self.policy.validate_deadlines(Deadline(la.lock_domain,la.lock_value),Deadline(lb.lock_domain,lb.lock_value),a.clock(),b.clock(),self.now())
         require(self.identity.verify(sender,body['responder_signature'],agr.signing_message),'BAD_SIGNATURE','Maker agreement signature invalid')
-        sigs={'initiator':self.identity.sign(agr.signing_message),'responder':body['responder_signature']}
+        sigs={'initiator':self._sign(agr.signing_message,s['quote']['signature']),'responder':body['responder_signature']}
         agr.verify(q,sigs,self.identity.verify)
         a.watch_terms(la,s['keys']['refund']);b.watch_terms(lb,s['keys']['claim'])
         s.update(agreement=asdict(agr),agreement_id=agr.id,signatures=sigs,stage='committed',updated_at=self.now())
