@@ -348,9 +348,9 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
         if (lease && !IsZero(lease->job_id) && lease->state != LeaseState::Closed) m_worker->Cancel(Hex(lease->job_id));
     } else if (envelope.kind == Kind::Revoke && m_worker) {
         // Revocation fences new commitments in the ledger and physically stops
-        // any current work under the revoked owner epoch.
+        // any current work under the revoked owner epoch. The worker stays open:
+        // the ledger admits only jobs with a mandate of the new epoch.
         CancelActiveWorkers(m_ledger, m_worker.get());
-        m_worker->Drain();
     }
     if (applied.duplicate && !IsZero(applied.lease_id)) ReplayEvidenceLocked(applied.lease_id);
     return applied;

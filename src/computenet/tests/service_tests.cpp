@@ -190,17 +190,17 @@ struct Suite {
     }
     struct StartedJob{Id lease{};Envelope mandate;};
     // Starts one job that needs far more CPU time than its lease allows.
-    StartedJob StartJob(const std::string& name,std::uint64_t seed,std::uint64_t active_ms){
+    StartedJob StartJob(const std::string& name,std::uint64_t seed,std::uint64_t active_ms,const std::string& epoch="0",bool keep_policy=false){
         const auto ceiling=std::to_string(active_ms);
         auto policy=Object({{"hosting_enabled",true},{"draining",false},{"capacity_slots",1},{"per_requester_slots",1},{"max_active_ms",active_ms},{"price_atoms_per_hour","3600000"},{"region","LOCAL_QUALIFICATION"}});
-        const auto installed=Call("setcomputenetpolicy",policy,owner_caller);
+        const auto installed=keep_policy?Call("getcomputenetpolicy",Object({}),owner_caller):Call("setcomputenetpolicy",policy,owner_caller);
         auto published=Call("publishcomputenetoffer",Object({}),owner_caller);auto offer=FromJson(published);
         worker::CpuWorkload workload;workload.dimension=64;workload.iterations=250000;workload.seed=seed;
         const auto input=worker::InputDigest(*provider,workload);
         auto quote_json=Call("quotecomputenetlease",Object({{"offer_id",Hex(crypto->RecordId(offer))},{"requester_identity",Hex(buyer_id)},{"max_active_ms",active_ms},{"slots",1},{"max_atoms",ceiling},{"artifact_digest",config.worker_sha256},{"input_digest",input}}));
         auto quote=FromJson(quote_json);const auto qid=crypto->RecordId(quote);
         const auto lid=Named(name+"-lease"),attempt=Named(name+"-attempt"),job=Named(name+"-job");
-        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms",ceiling},{"max_atoms",ceiling},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch","0"},{"slots","1"}},owner);
+        auto mandate=Sign(Kind::Mandate,{{"asset","BTX"},{"max_active_ms",ceiling},{"max_atoms",ceiling},{"provider_identity",Hex(provider_id)},{"quote_id",Hex(qid)},{"requester_identity",Hex(buyer_id)},{"revocation_epoch",epoch},{"slots","1"}},owner);
         auto reservation=Sign(Kind::Reservation,{{"attempt_id",Hex(attempt)},{"idempotency_key",Hex(lid)},{"lease_id",Hex(lid)},{"mandate_id",Hex(crypto->RecordId(mandate))},{"quote_id",Hex(qid)}},buyer);
         Call("reservecomputenetlease",Object({{"mandate_hex",Hex(EncodeEnvelope(mandate))},{"reservation_hex",Hex(EncodeEnvelope(reservation))}}));
         auto fields=Fields{{"artifact_digest",config.worker_sha256},{"attempt_id",Hex(attempt)},{"data_class","PUBLIC"},{"input_digest",input},{"job_id",Hex(job)},{"lease_id",Hex(lid)},{"max_output_bytes","4096"},{"policy_digest",installed["policy_digest"].get_str()},{"quote_id",Hex(qid)},{"runtime_profile",worker::CPU_ENGINE},{"workload_dimension","64"},{"workload_iterations","250000"},{"workload_seed",std::to_string(seed)}};
@@ -252,6 +252,16 @@ struct Suite {
         bool emitted_result=false;
         for(const auto& e:Receipts(lid))if(e.kind==Kind::Result)emitted_result=true;
         Check(!emitted_result,use_revoke?"cancelled worker after Kind::Revoke must not emit RESULT":"cancelled worker after OWNER_DRAIN must not emit RESULT");
+        if(use_revoke){
+            // Nobody changed the policy and the service still offers hosting. A lease
+            // with a mandate of the new epoch has to run, one of the old epoch must not.
+            Check(Call("getcomputenetstatus",Object({}))["hosting_enabled"].get_bool(),"hosting stays enabled after a revocation");
+            Refuses(ErrorCode::SpendNotAuthorized,[&]{StartJob("old-epoch",95,300,"0",true);});
+            const auto next=StartJob("new-epoch",96,300,"1",true).lease;
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(next)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<end);
+            Check(lease["state"].get_str()=="CLOSED"&&lease["active_ms"].getInt<std::uint64_t>()>0,"a job under the new epoch runs after a revocation");
+        }
         service->Stop();
     }
 };
