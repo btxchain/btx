@@ -861,12 +861,10 @@ public:
 
         try {
             m_wallet.TopUpKeyPool();
-            if (m_wallet.m_shielded_wallet) {
-                // cs_wallet before cs_shielded, as everywhere else: rehydration
-                // calls IsLocked() and GetMasterSeed(), which take cs_wallet.
-                LOCK2(m_wallet.cs_wallet, m_wallet.m_shielded_wallet->cs_shielded);
-                m_wallet.m_shielded_wallet->MaybeRehydrateSpendingKeys();
-            }
+            // As walletpassphrase does: loading the shielded state clears the
+            // mempool tracking, so the mempool has to be read again. A later
+            // unlock finds the keys loaded and would not do it.
+            WITH_LOCK(m_wallet.cs_wallet, m_wallet.RehydrateShieldedStateAfterUnlock());
         } catch (...) {
             m_wallet.Lock();
             throw;
