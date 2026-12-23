@@ -168,10 +168,7 @@ Service::Service(std::shared_ptr<CryptoContext> crypto, ServiceConfig config)
         cursor = page.next_cursor;
     } while (!cursor.empty());
     for (const auto& lease : m_ledger.GetLeases()) {
-        const bool finished = lease.accepted_atoms > 0 || !IsZero(lease.result_id);
-        if (lease.state == LeaseState::Closed && finished) NoteCommercialOutcomeLocked(lease.id, false, Kind::Stop);
-        else if (lease.state == LeaseState::Interrupted) NoteCommercialOutcomeLocked(lease.id, true, Kind::Fault);
-        else if ((lease.state == LeaseState::Closed || lease.state == LeaseState::Expired) && !finished) NoteCommercialOutcomeLocked(lease.id, true, Kind::Cancel);
+        NoteCommercialOutcomeLocked(lease.id);
     }
     try { ConfigureWorkerLocked(); }
     catch (const std::exception&) { m_failure = "SANDBOX_QUALIFICATION_FAILED"; }
@@ -216,7 +213,7 @@ Envelope Service::Sign(Kind kind, const Id& recipient, Fields fields, std::uint6
     envelope.fields = std::move(fields); m_config.sign(envelope);
     Require(envelope.sender == m_config.ledger.provider_identity, ErrorCode::WrongRole, "provider signing identity changed");
     const auto applied = m_ledger.Apply(envelope, EpochMs());
-    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id, true, envelope.kind);
+    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id);
     if (envelope.kind == Kind::Offer || envelope.kind == Kind::Capability) m_public_catalog[envelope.sender] = envelope;
     // Emitter only queues immutable envelopes. It must never synchronously call
     // transport Receive/Seal or this service while their admission locks are held.
@@ -299,7 +296,7 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
         job.max_wall_ms = lease->max_active_ms + 10000; job.confidential_payload = Field(fields, "data_class") != "PUBLIC";
     }
     const auto applied = m_ledger.Apply(envelope, EpochMs());
-    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id, true, envelope.kind);
+    if (!applied.duplicate) NoteCommercialOutcomeLocked(applied.lease_id);
     if (envelope.kind == Kind::QuoteRequest) {
         if (auto prior = m_ledger.FindQuoteForRequest(applied.record_id)) {
             if (m_emit) m_emit(*prior);
@@ -355,14 +352,15 @@ ApplyResult Service::ApplyLocked(const Envelope& envelope) {
     if (applied.duplicate && !IsZero(applied.lease_id)) ReplayEvidenceLocked(applied.lease_id);
     return applied;
 }
-void Service::NoteCommercialOutcomeLocked(const Id& lease_id, bool record_kind, Kind kind) {
+void Service::NoteCommercialOutcomeLocked(const Id& lease_id) {
     if (IsZero(lease_id) || m_commercial_noted.count(lease_id)) return;
     const auto lease = m_ledger.GetLease(lease_id);
     if (!lease || IsZero(lease->requester)) return;
     const bool finished = lease->accepted_atoms > 0 || !IsZero(lease->result_id);
     btx::commercial::Outcome outcome;
-    if (record_kind && kind == Kind::Fault) outcome = btx::commercial::Outcome::Faulted;
-    else if (record_kind && kind == Kind::Cancel && !finished) outcome = btx::commercial::Outcome::Cancelled;
+    // Use ledger state only, so a rebuild from the journal counts the same.
+    if (lease->ended_by == Kind::Fault) outcome = btx::commercial::Outcome::Faulted;
+    else if (lease->ended_by == Kind::Cancel || lease->state == LeaseState::Expired) outcome = btx::commercial::Outcome::Cancelled;
     else if (lease->state == LeaseState::Closed && finished) outcome = btx::commercial::Outcome::Completed;
     else return;
     m_commercial_noted.insert(lease_id);
@@ -522,8 +520,10 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
             CancelActiveWorkers(m_ledger, m_worker.get());
             if (m_worker) m_worker->Drain();
         } else {
+            // SetPolicy validates first. A refused policy keeps the current worker.
+            m_ledger.SetPolicy(policy);
             if (m_worker) { m_worker->Shutdown(); m_worker.reset(); }
-            m_ledger.SetPolicy(policy); ConfigureWorkerLocked();
+            ConfigureWorkerLocked();
         }
         result = PolicyJson(m_ledger.GetPolicy());
     } else if (method == "publishcomputenetoffer") { StrictObject(request, {}); RequireOwner(caller); result = EnvelopeJson(*m_crypto, Publish()); }
@@ -735,7 +735,7 @@ void Service::HarvestLocked() {
                 fields["process_terminated"] = "true"; fields["sandbox_disposed"] = "true"; fields["reason"] = "SUPERVISOR_REAPED";
                 const auto stop = Sign(Kind::Stop, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 m_ledger.ObservePhysicalStop(lease.id, lease.attempt_id, m_crypto->RecordId(stop));
-                NoteCommercialOutcomeLocked(lease.id, false, Kind::Stop);
+                NoteCommercialOutcomeLocked(lease.id);
             }
             m_harvested[job_id] = event.sequence;
         }
@@ -747,6 +747,7 @@ void Service::Monitor() noexcept {
         try {
             const auto now = EpochMs(); m_ledger.ExpireReservations(now);
             for (const auto& lease : m_ledger.GetLeases()) {
+                if (lease.state == LeaseState::Expired) NoteCommercialOutcomeLocked(lease.id);
                 const bool started = lease.state == LeaseState::Running || lease.state == LeaseState::Paused;
                 const bool executable = started || lease.state == LeaseState::Ready || lease.state == LeaseState::JobAdmitted;
                 const bool expired = now >= lease.mandate_expires_ms || (!started && now >= lease.deadline_ms);

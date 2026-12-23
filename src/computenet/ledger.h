@@ -52,6 +52,9 @@ struct Lease {
     bool process_stop_observed{false};
     bool no_execution_confirmed{false};
     Id result_id{};
+    // First Fault or Cancel of this lease. A Cancel after a result or an accepted
+    // charge does not set it. Journal replay restores it.
+    std::optional<Kind> ended_by{};
 };
 // Signed local control notes. These are not protocol envelope kinds and cannot
 // become a wallet transaction. Pause/resume fence one existing hold. A payout

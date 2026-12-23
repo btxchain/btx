@@ -77,8 +77,8 @@ private:
     Envelope Publish();
     Envelope Quote(const UniValue& request, const Id& request_id = {});
     ApplyResult ApplyLocked(const Envelope& envelope);
-    // record_kind is false when a local observation closed the lease without a new envelope.
-    void NoteCommercialOutcomeLocked(const Id& lease_id, bool record_kind, Kind kind);
+    // Counts a lease once, when the ledger shows how it ended.
+    void NoteCommercialOutcomeLocked(const Id& lease_id);
     void ReplayEvidenceLocked(const Id& lease_id);
     void HarvestLocked();
     void Monitor() noexcept;
