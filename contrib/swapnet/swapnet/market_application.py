@@ -46,8 +46,25 @@ OFFER_PAGE_MAX_PAGES = 256
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
 READINESS_PAIR_LIMIT = 100
 DIRECTORY_GC_BATCH = 256
+# Eight BTXCCPUB1 records do not fit one 64 KiB frame, so a directory page is
+# bounded by bytes as well as by count. The largest record is about 19 KB.
+DIRECTORY_PAGE_BYTES = 60000
+DIRECTORY_RECORD_BYTES = 20000
+# A full page spends about half of a peer's inbound burst, which refills at one
+# token per second. The next page is asked for after that refill.
+DIRECTORY_FOLLOW_DELAY = 10
 DIRECTORY_RELAY_LIMIT = 4096
 DIRECTORY_RELAY_INTERVAL = 30
+
+def _directory_page(envelopes):
+    """Return the leading records that fit one directory frame, at most eight."""
+    page,size=[],0
+    for envelope in envelopes[:8]:
+        size+=len(dumps(envelope))+1
+        if size>DIRECTORY_PAGE_BYTES:break
+        page.append(envelope)
+    return page
+
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,note_candidate=None,peer_group=None,
@@ -58,7 +75,7 @@ class Application(BaseApplication):
         self.directory_url=https_contact(directory_url) if directory_url else ''
         self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
         self._verify_budget=VerificationBudget()
-        self._directory_follow={};self._reference_follow={}
+        self._directory_follow={};self._reference_follow={};self._directory_next={}
         self._directory_pulls={};self._directory_pending={};self._directory_relay_at={}
         self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
@@ -482,15 +499,18 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         now=self.now()
         self._directory_relay_at={slot:stamp for slot,stamp in self._directory_relay_at.items()
                                   if now<stamp+DIRECTORY_RELAY_INTERVAL}
-        batches={'swdir':[],'swref':[]}
+        batches={'swdir':[],'swref':[]};full=set()
         done=[]
         pending=sorted(self._directory_pending.items(),key=lambda item:item[1][2])
         for slot,(envelope,expires,earliest) in pending:
             if expires<=now:
                 done.append(slot);continue
             if earliest>now:continue
-            if len(batches[slot[0]])>=8:continue
-            batches[slot[0]].append(envelope)
+            if slot[0] in full:continue
+            page=batches[slot[0]]+[envelope]
+            if len(_directory_page(page))<len(page):
+                full.add(slot[0]);continue
+            batches[slot[0]]=page
             done.append(slot)
         for slot in done:
             row=self._directory_pending.pop(slot,None)
@@ -512,7 +532,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             require(type(after) is str and len(after)<=580,'CURSOR','Invalid directory cursor')
             book=self.directory_book if command=='swdget' else self.reference_book
             reply='swdir' if command=='swdget' else 'swref'
-            envelopes=book.live(self.now(),after=after)
+            envelopes=_directory_page(book.live(self.now(),after=after))
             if envelopes:self.send(peer,reply,dumps({'version':1,'envelopes':envelopes}).decode())
             return
         exact_fields(payload,{'version','envelopes'})
@@ -537,13 +557,23 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             self._queue_directory_relay(command,accepted_tail,envelope,body['expires_at'])
         if not fresh and last and accepted_tail is None:raise last
         self._flush_directory_relays()
-        if len(payload['envelopes'])==8 and type(accepted_tail) is str and accepted_tail:
+        # A page cut by its byte bound has fewer than eight records but still has a
+        # successor. Forty records per connection is the bound either way.
+        full=len(payload['envelopes'])==8 or len(raw)>DIRECTORY_PAGE_BYTES-DIRECTORY_RECORD_BYTES
+        if full and type(accepted_tail) is str and accepted_tail:
             follows=self._directory_follow if command=='swdir' else self._reference_follow
-            seen=follows.get(peer,0)
-            if seen<4:
-                follows[peer]=seen+1
+            seen=follows.get(peer,0)+len(payload['envelopes'])
+            if seen<40:
+                follows[peer]=seen
                 ask='swdget' if command=='swdir' else 'swrget'
-                self.send(peer,ask,dumps({'version':1,'after':accepted_tail}).decode())
+                self._directory_next[peer,ask]=(self.now()+DIRECTORY_FOLLOW_DELAY,
+                                                dumps({'version':1,'after':accepted_tail}).decode())
+
+    def _send_due_directory_pulls(self,now):
+        for (peer,ask),(due,raw) in list(self._directory_next.items()):
+            if due<=now:
+                del self._directory_next[peer,ask]
+                self.send(peer,ask,raw)
 
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
@@ -720,6 +750,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
+        for ask in ('swdget','swrget'):self._directory_next.pop((peer,ask),None)
         self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None);self._peer_groups.pop(peer,None)
         for command in ('swdget','swrget'):self._directory_pulls.pop((peer,command),None)
         for identity in list(self.alternatives):
@@ -1024,6 +1055,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 self._next_offer_refresh = now + 60
             self._send_due_offer_pages(now)
         self._refresh_own_directory()
+        self._send_due_directory_pulls(now)
         self._flush_directory_relays()
 
     def rpc_acceptswapquote(self,ctx,quote_id,mandate_id,max_local_fee_atoms,refund_fee_atoms=None,claim_fee_atoms=None):
