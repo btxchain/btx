@@ -3655,6 +3655,11 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             resp.body = JsonError("NOT_FOUND", "not seeded");
             return true;
         }
+        if (!ModelNetAllowlistAdmits(OriginRatePeer(req))) {
+            resp.status = 403;
+            resp.body = JsonError("ALLOWLIST", "identity is outside the ModelNet allowlist");
+            return true;
+        }
         UniValue gbody;
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, piece_index, /*whole_file=*/false, 0, gbody, resp,
                                        /*record_use=*/false)) {
@@ -3812,6 +3817,11 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             return true;
         }
         const uint32_t n_pieces = file_size == 0 ? 1u : static_cast<uint32_t>((file_size + PIECE_SIZE - 1) / PIECE_SIZE);
+        if (!ModelNetAllowlistAdmits(OriginRatePeer(req))) {
+            resp.status = 403;
+            resp.body = JsonError("ALLOWLIST", "identity is outside the ModelNet allowlist");
+            return true;
+        }
         UniValue gbody;
         if (!CheckFreeGrantEntitlement(cat, req, entry, file_index, 0, /*whole_file=*/true, n_pieces, gbody, resp,
                                        /*record_use=*/false)) {
@@ -14155,6 +14165,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
 #endif
     SetPwcChain(cfg.pwc_chain);
     SetPwcQualificationRegistryPath(cfg.qualification_file);
+    SetModelUploadBook(cfg.commercial_book);
     std::signal(SIGPIPE, SIG_IGN);
     std::atomic<bool> local_stop{false};
     if (!stop) stop = &local_stop;

@@ -66,6 +66,7 @@ struct Book::State {
     Price price;
     std::filesystem::path storage;
     bool storage_unavailable{false};
+    std::string followed; // version of the file that Follow loaded last
     std::map<Subject, Reputation> reputation;
     std::map<Subject, Statement> statements;
     std::map<Subject, bool> noted_leases;
@@ -205,6 +206,30 @@ std::string ReadBook(const std::filesystem::path& path)
     in.read(bytes.data(), static_cast<std::streamsize>(n));
     if (!in) throw std::runtime_error("commercial book read failed");
     return bytes;
+#endif
+}
+
+// Changes whenever SaveBook replaces the file. Empty when there is no file.
+std::string FileVersion(const std::filesystem::path& path)
+{
+#ifndef _WIN32
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) {
+        if (errno == ENOENT) return {};
+        throw std::runtime_error("commercial book path is unsafe");
+    }
+#ifdef __APPLE__
+    const auto& changed = st.st_ctimespec;
+#else
+    const auto& changed = st.st_ctim;
+#endif
+    return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" + std::to_string(st.st_size) + ":" +
+           std::to_string(changed.tv_sec) + ":" + std::to_string(changed.tv_nsec);
+#else
+    std::error_code ec;
+    if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::not_found) return {};
+    const auto written = std::filesystem::last_write_time(path);
+    return std::to_string(written.time_since_epoch().count()) + ":" + std::to_string(std::filesystem::file_size(path));
 #endif
 }
 
@@ -525,6 +550,23 @@ void Book::SetStorage(const std::filesystem::path& file)
         std::lock_guard<std::mutex> lock(mutex_);
         Mutable().storage_unavailable = true;
         throw;
+    }
+}
+
+void Book::Follow(const std::filesystem::path& file) noexcept
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& state = Mutable();
+    try {
+        RefuseUnsafeBookPath(file);
+        const std::string version = FileVersion(file);
+        if (version == state.followed && !state.storage_unavailable) return;
+        LoadBook(version.empty() ? SerializeBook(decltype(state.allowlists){}, decltype(state.bindings){}, Price{}) : ReadBook(file),
+                 state.allowlists, state.bindings, state.price);
+        state.followed = version;
+        state.storage_unavailable = false;
+    } catch (...) {
+        state.storage_unavailable = true;
     }
 }
 

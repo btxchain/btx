@@ -3099,6 +3099,13 @@ static bool OfferAttestedUTXOSnapshotAtStartup(NodeContext& node,
     return true;
 }
 
+// The book refuses symlinks. Resolve the datadir first: the operator may keep
+// it behind one, and only the book's own path has to be strict.
+static fs::path CommercialBookPath(const ArgsManager& args)
+{
+    return fs::canonical(args.GetDataDirNet()) / "commercial" / "book.txt";
+}
+
 bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 {
     const ArgsManager& args = *Assert(node.args);
@@ -4542,6 +4549,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             }
             hcfg.qualification_file = fs::PathToString(qpath);
         }
+        hcfg.commercial_book = fs::PathToString(CommercialBookPath(args));
         hcfg.relay = args.GetBoolArg("-modelrelay", false);
         {
             modelnet::HostMode parsed_host = modelnet::HostMode::OFF;
@@ -4686,9 +4694,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     swapnet::InstallWalletBridge();
 #endif
     try {
-        // The book refuses symlinks. Resolve the datadir first: the operator may
-        // keep it behind one, and only the book's own path has to be strict.
-        btx::commercial::Book::Instance().SetStorage(fs::canonical(node.args->GetDataDirNet()) / "commercial" / "book.txt");
+        btx::commercial::Book::Instance().SetStorage(CommercialBookPath(*node.args));
     } catch (const std::exception& error) {
         LogPrintf("Commercial book is unavailable (%s); monetary startup continues\n", error.what());
     } catch (...) {

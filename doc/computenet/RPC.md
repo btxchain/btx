@@ -35,7 +35,7 @@ Successful results have `protocol_version: 1`. Monetary values are decimal atom 
 `src/rpc/commercial.cpp` registers these additional local owner methods. Their request objects stay in that file. This index does not restate them. `automatic_spend_atoms` stays `"0"`. None of them spend.
 
 - `setcomputenetallowlist` — replace the ComputeNet allowlist. An empty list still admits.
-- `setmodelnetallowlist` — replace the ModelNet allowlist. An empty list still admits.
+- `setmodelnetallowlist` — replace the ModelNet allowlist. An empty list still admits. The model helper knows a downloading peer by its IP address: bind that address to a listed identity with `bindswapnetoperator`. A change applies to the next piece, without a restart. A helper that btxd does not start (`-modelrpcsocket`) needs `-modelcommercialbook=<datadir>/commercial/book.txt`.
 - `setswapnetallowlist` — replace the SwapNet allowlist. A non-BTX unit requires that operator on this list.
 - `bindswapnetoperator` — bind an operator name to an identity.
 - `setcommercialprice` — store the off-chain unit price. The native meter stays BTX atoms.

@@ -55,6 +55,10 @@ public:
     // Load allowlists, bindings, and price from this file. Missing file starts
     // empty. Later mutations replace the file. Unsafe paths throw std::runtime_error.
     void SetStorage(const std::filesystem::path& file);
+    // For a process that reads the book of another one, such as btx-modeld: load
+    // the file when it changed since the last call and never write it. A missing
+    // file is an empty book. A file that cannot be used admits nobody.
+    void Follow(const std::filesystem::path& file) noexcept;
     // False after a failed SetStorage. The book then admits nobody, and
     // changes and Export throw std::runtime_error until SetStorage succeeds.
     bool StorageAvailable() const;

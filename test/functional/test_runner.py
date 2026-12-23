@@ -842,6 +842,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_helper_after_kill.py',
     'feature_modelnet_watch_card_retrieve.py',
     'feature_modelnet_release_search_sync.py',
+    'feature_modelnet_allowlist.py',
     'feature_modelnet_peer_fanout.py --descriptors',
     'feature_modelnet_watch_bad_header.py',
     'feature_modelnet_watch_partial_copy.py',
