@@ -117,6 +117,9 @@ struct NativeResponse {
     /** Holds the upload slot until the entire response is sent or abandoned.
      *  Copies share one lease; destroying a copy cannot release another send. */
     std::shared_ptr<ModelUploadLease> upload_lease;
+    /** Holds one relay connection until the splice ends or the response is
+     *  abandoned. A reservation with a counted connection never expires. */
+    std::shared_ptr<void> relay_conn;
 };
 
 struct HelperConfig {

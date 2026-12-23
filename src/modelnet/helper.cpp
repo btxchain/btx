@@ -4043,6 +4043,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             return true;
         }
         RelayReservation rsvp;
+        std::shared_ptr<void> relay_conn;
         {
             std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
             if (!g_swarm.relays.Get(rr.reservation_id, rsvp)) {
@@ -4055,6 +4056,10 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
                 // err already set
             } else {
                 err.clear();
+                relay_conn = std::shared_ptr<void>(nullptr, [id = rr.reservation_id](void*) {
+                    std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+                    g_swarm.relays.CloseConn(id);
+                });
             }
         }
         if (!err.empty()) {
@@ -4065,15 +4070,11 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         std::string host;
         uint16_t port = 0;
         if (!SplitListenBind(rr.endpoint, host, port)) {
-            std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
-            g_swarm.relays.CloseConn(rr.reservation_id);
             resp.status = 400;
             resp.body = JsonError("BAD_ENDPOINT", "host:port");
             return true;
         }
         if (S3HostBlockedAsMetadata(host)) {
-            std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
-            g_swarm.relays.CloseConn(rr.reservation_id);
             resp.status = 403;
             resp.body = JsonError("RELAY_REJECT", "relay dial target blocked");
             return true;
@@ -4089,6 +4090,7 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         resp.splice_host = host;
         resp.splice_port = port;
         resp.splice_reservation_id = rr.reservation_id;
+        resp.relay_conn = std::move(relay_conn);
         return true;
     }
     if (req.path == root + "ext/autonat/probe" && req.method == "POST") {
@@ -13766,9 +13768,9 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                 }
                 close(dfd);
             }
-            if (!nresp.splice_reservation_id.empty()) {
+            nresp.relay_conn.reset();
+            {
                 std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
-                g_swarm.relays.CloseConn(nresp.splice_reservation_id);
                 g_swarm.relays.Expire(ConnNowMs());
             }
             break;
