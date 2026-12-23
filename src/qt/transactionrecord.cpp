@@ -5,8 +5,10 @@
 #include <qt/transactionrecord.h>
 
 #include <chain.h>
+#include <consensus/amount.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
+#include <shielded/bundle.h>
 #include <wallet/types.h>
 
 #include <stdint.h>
@@ -62,7 +64,16 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const interface
             if(mine & ISMINE_WATCH_ONLY) involvesWatchAddress = true;
         }
 
-        CAmount nTxFee = nDebit - wtx.tx->GetValueOut();
+        CAmount shielded_vb = 0;
+        bool valid_shielded_vb = true;
+        if (wtx.tx->HasShieldedBundle()) {
+            shielded_vb = GetShieldedTxValueBalance(wtx.tx->GetShieldedBundle());
+            if (shielded_vb < -MAX_MONEY || shielded_vb > MAX_MONEY) {
+                valid_shielded_vb = false;
+                shielded_vb = 0;
+            }
+        }
+        CAmount nTxFee = valid_shielded_vb ? (nDebit + shielded_vb - wtx.tx->GetValueOut()) : 0;
 
         for(unsigned int i = 0; i < wtx.tx->vout.size(); i++)
         {
@@ -139,6 +150,21 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const interface
 
                 parts.append(sub);
             }
+        }
+
+        if (fAllFromMe && valid_shielded_vb && shielded_vb < 0) {
+            TransactionRecord sub(hash, nTime);
+            sub.idx = wtx.tx->vout.size();
+            sub.involvesWatchAddress = involvesWatchAddress;
+            sub.type = TransactionRecord::SendToOther;
+            sub.address = mapValue["to"];
+            CAmount nValue = -shielded_vb;
+            if (nTxFee > 0) {
+                nValue += nTxFee;
+                nTxFee = 0;
+            }
+            sub.debit = -nValue;
+            parts.append(sub);
         }
     } else {
         //

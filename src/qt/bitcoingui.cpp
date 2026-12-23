@@ -1545,7 +1545,7 @@ void BitcoinGUI::dropEvent(QDropEvent *event)
         for (const QUrl &uri : event->mimeData()->urls())
         {
             const QString s = uri.toString();
-            if (s.startsWith(QLatin1String("btx:"), Qt::CaseInsensitive)) {
+            if (s.startsWith(QLatin1String("btx://"), Qt::CaseInsensitive)) {
                 handleModelResource(s);
                 continue;
             }
