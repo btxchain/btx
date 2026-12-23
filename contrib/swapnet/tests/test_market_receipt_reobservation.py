@@ -146,3 +146,29 @@ def test_cli_receipt_file_refuses_invalid_inputs_before_rpc(tmp_path, monkeypatc
         receipt.write_bytes(value)
         status, output = invoke_market_cli(monkeypatch, capsys, 'receipt-verify', '--receipt-file', str(receipt))
         assert status == 2 and diagnostic in output.err, output.err
+
+
+def test_verify_receipt_rejects_cross_network_quote_and_agreement(pair, completed_receipt_app):
+    from swapnet import market_receipts
+    app, coordinator = completed_receipt_app
+    owner = Principal('alice', True)
+    receipt = app.rpc(owner, 'exportswapreceipt', {'swap_id': pair.sid})
+
+    # Re-wrap the legitimately signed quote + bilateral agreement from NETWORK
+    # inside a receipt claiming a different target chain, re-signed by exporter.
+    other_network = 'ee' * 32
+    assert other_network != NETWORK
+    forged_body = dict(receipt['body'], network=other_network)
+    forged = dict(
+        receipt,
+        body=forged_body,
+        signature=coordinator.identity.sign(market_receipts.message(forged_body)),
+    )
+    other_app = Application(
+        app.store, other_network, coordinator.identity, coordinator.vault,
+        coordinator.drivers, lambda *args: True, clock=pair.time, policy=coordinator.policy,
+    )
+    with pytest.raises(SwapError) as error:
+        other_app.rpc(owner, 'verifyswapreceipt', {'receipt': forged})
+    assert error.value.code == 'NETWORK'
+

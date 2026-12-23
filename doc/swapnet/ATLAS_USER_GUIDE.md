@@ -6,6 +6,8 @@ On an integrated node, SwapNet starts with the node in **taker** mode on a new j
 
 Atlas is a native client of the node. A browser preview cannot connect to RPC or execute a trade. Native actions use Atlas's prepare/review/execute path. A valid signature establishes who authored terms, not that the price is attractive or that the provider's entire business is solvent.
 
+Atlas talks to the local node over JSON-RPC. `btx-cli` and the node JSON-RPC path can carry a 24 MB `submitblock` request and reply. The node still refuses a request body above 64 MiB, and it refuses a serialized block above 24,000,000 bytes. Atlas keeps its own request and reply budgets. Atlas itself does not change consensus. A set SwapNet allowlist refuses a new quote or proposal from an unlisted counterparty. A swap already under way still completes or refunds. Atlas asks the operator to choose a verified, complete local model before a question is sent to that model. The choice is local. It does not spend, and it is not remote inference.
+
 ## First launch
 
 1. Start the integrated `btxd` using its ordinary network configuration and open BTX Atlas. Select the correct local node and network. Do not point a real wallet at an unqualified candidate build.
@@ -66,3 +68,15 @@ With the node running, export encrypted recovery using a long independent passph
 Receipts contain signed terms, relevant public chain references and the exporting node's signed observations. Verification re-reads the configured independent chains. A signed local assertion is not a consensus inclusion proof. For EVM pull payments, observing claimed HTLC credits is not sufficient to attribute every pooled-credit withdrawal to one swap; wallet reconciliation remains explicit.
 
 A signed refusal proves that the signer issued that refusal. A timeout is only a local observation. Identity counts do not measure independently owned businesses. Public offer data is optional; private trade records are not automatically published.
+
+## Quote, renewal, and refund behavior
+
+A saved public quote request keeps its request id when the native queue throws. Quotes still uses that id. You still see the error if the request was never saved.
+
+A standing indicative renewal writes the successor and its standing-row link in one transaction. A failed link does not leave a live unlinked offer.
+
+If a mandate rejects a quote after the row is written, the firm slot, maker inventory, and requester quota are released. No transaction is created.
+
+A responder can refund its own leg when the counterparty client is refused, times out, or has no RPC cookie. The broadcast is that local refund. An ordinary RPC failure does not broadcast that refund.
+
+Public CryptoCore signatures are `BTXCCPUB1`. Private financial messages stay separate. `automatic_spend_atoms` stays `0`. New BTX locks stay ML-DSA-44 inside `mr(htlc_sha256(...), refund(...))`.

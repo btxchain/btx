@@ -17,7 +17,7 @@ from .marketmaker import Market
 from .quote import Quote,SignedQuote
 from .market_lifecycle import Participation
 from .public_market import (PublicMarket,MAX_RECORD,STANDING_TTL,STANDING_MAX_SECONDS,
-                            STANDING_MIN_EXTENSION)
+                            STANDING_MIN_EXTENSION,validate_offer)
 from .store import apply_script
 from . import node_invites,market_receipts
 from .directory import (DirectoryBook, ReferenceBook, VerificationBudget, agreeing_cluster, coin_atoms,
@@ -46,8 +46,25 @@ OFFER_PAGE_MAX_PAGES = 256
 REQUEST_DOMAIN='BTX/SWAPNET/PUBLIC-RFQ/1'
 READINESS_PAIR_LIMIT = 100
 DIRECTORY_GC_BATCH = 256
+# Eight BTXCCPUB1 records do not fit one 64 KiB frame, so a directory page is
+# bounded by bytes as well as by count. The largest record is about 19 KB.
+DIRECTORY_PAGE_BYTES = 60000
+DIRECTORY_RECORD_BYTES = 20000
+# A full page spends about half of a peer's inbound burst, which refills at one
+# token per second. The next page is asked for after that refill.
+DIRECTORY_FOLLOW_DELAY = 10
 DIRECTORY_RELAY_LIMIT = 4096
 DIRECTORY_RELAY_INTERVAL = 30
+
+def _directory_page(envelopes):
+    """Return the leading records that fit one directory frame, at most eight."""
+    page,size=[],0
+    for envelope in envelopes[:8]:
+        size+=len(dumps(envelope))+1
+        if size>DIRECTORY_PAGE_BYTES:break
+        page.append(envelope)
+    return page
+
 
 class Application(BaseApplication):
     def __init__(self,*args,startup_mode=None,connect_peer=None,note_candidate=None,peer_group=None,
@@ -58,7 +75,7 @@ class Application(BaseApplication):
         self.directory_url=https_contact(directory_url) if directory_url else ''
         self.directory_endpoint=dial_endpoint(directory_endpoint) if directory_endpoint else ''
         self._verify_budget=VerificationBudget()
-        self._directory_follow={};self._reference_follow={}
+        self._directory_follow={};self._reference_follow={};self._directory_next={}
         self._directory_pulls={};self._directory_pending={};self._directory_relay_at={}
         self._own_directory=None
         self.participation=Participation(self.journal,startup_mode)
@@ -219,7 +236,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
     def _save_directory_delta(self,name,book,before):
         """Persist the admitted envelope and any watermark left by an eviction.
         Restoring a row later does not dial, relay, or extend its lifetime."""
-        with self.store.transaction() as db:
+        with self.store.transaction(durable=False) as db:
             # Admission also pays down old rows when ticks are delayed. Each
             # call removes a bounded batch and inserts at most one new key.
             self._prune_directory_rows(db,name,self.now())
@@ -347,7 +364,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             rkey=body.get('identity')
             if name=='reference':
                 if not all(type(body.get(field)) is str for field in ('identity','sell_asset','buy_asset')):continue
-                rkey=reference_cursor(body)
+                rkey=body['identity']+'\n'+body['sell_asset']+'\n'+body['buy_asset']
             if rkey!=key:continue
             # Temporarily remove only this exact sequence so ingest can verify
             # and restore it. Keep every other replay barrier in place.
@@ -482,15 +499,18 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         now=self.now()
         self._directory_relay_at={slot:stamp for slot,stamp in self._directory_relay_at.items()
                                   if now<stamp+DIRECTORY_RELAY_INTERVAL}
-        batches={'swdir':[],'swref':[]}
+        batches={'swdir':[],'swref':[]};full=set()
         done=[]
         pending=sorted(self._directory_pending.items(),key=lambda item:item[1][2])
         for slot,(envelope,expires,earliest) in pending:
             if expires<=now:
                 done.append(slot);continue
             if earliest>now:continue
-            if len(batches[slot[0]])>=8:continue
-            batches[slot[0]].append(envelope)
+            if slot[0] in full:continue
+            page=batches[slot[0]]+[envelope]
+            if len(_directory_page(page))<len(page):
+                full.add(slot[0]);continue
+            batches[slot[0]]=page
             done.append(slot)
         for slot in done:
             row=self._directory_pending.pop(slot,None)
@@ -512,7 +532,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             require(type(after) is str and len(after)<=580,'CURSOR','Invalid directory cursor')
             book=self.directory_book if command=='swdget' else self.reference_book
             reply='swdir' if command=='swdget' else 'swref'
-            envelopes=book.live(self.now(),after=after)
+            envelopes=_directory_page(book.live(self.now(),after=after))
             if envelopes:self.send(peer,reply,dumps({'version':1,'envelopes':envelopes}).decode())
             return
         exact_fields(payload,{'version','envelopes'})
@@ -537,13 +557,23 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             self._queue_directory_relay(command,accepted_tail,envelope,body['expires_at'])
         if not fresh and last and accepted_tail is None:raise last
         self._flush_directory_relays()
-        if len(payload['envelopes'])==8 and type(accepted_tail) is str and accepted_tail:
+        # A page cut by its byte bound has fewer than eight records but still has a
+        # successor. Forty records per connection is the bound either way.
+        full=len(payload['envelopes'])==8 or len(raw)>DIRECTORY_PAGE_BYTES-DIRECTORY_RECORD_BYTES
+        if full and type(accepted_tail) is str and accepted_tail:
             follows=self._directory_follow if command=='swdir' else self._reference_follow
-            seen=follows.get(peer,0)
-            if seen<4:
-                follows[peer]=seen+1
+            seen=follows.get(peer,0)+len(payload['envelopes'])
+            if seen<40:
+                follows[peer]=seen
                 ask='swdget' if command=='swdir' else 'swrget'
-                self.send(peer,ask,dumps({'version':1,'after':accepted_tail}).decode())
+                self._directory_next[peer,ask]=(self.now()+DIRECTORY_FOLLOW_DELAY,
+                                                dumps({'version':1,'after':accepted_tail}).decode())
+
+    def _send_due_directory_pulls(self,now):
+        for (peer,ask),(due,raw) in list(self._directory_next.items()):
+            if due<=now:
+                del self._directory_next[peer,ask]
+                self.send(peer,ask,raw)
 
     def rpc_getswapnetworkinfo(self,ctx):
         return {**super().rpc_getswapnetworkinfo(ctx),'participation':self.participation.info(),
@@ -661,8 +691,8 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                     # let the last one run out.
                     self.public.standing_stopped(entry,'RENEW_UNTIL_REACHED' if expires==entry['until'] else 'MARKET_ENDING')
                     continue
-                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now)
-                self.public.standing_renewed(entry,env)
+                env=self.public.publish(policy,entry['sizes'],'indicative',entry['slots'],expires-now,'0',now,
+                                        standing_entry=entry)
                 self._publish_offer(env)
             except SwapError as error:
                 self.public.standing_held(entry,error.code,now)
@@ -720,6 +750,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def peer_disconnected(self,peer):
         super().peer_disconnected(peer);self.market_peers.discard(peer);self.offer_pages.pop(peer,None)
+        for ask in ('swdget','swrget'):self._directory_next.pop((peer,ask),None)
         self._directory_follow.pop(peer,None);self._reference_follow.pop(peer,None);self._peer_groups.pop(peer,None)
         for command in ('swdget','swrget'):self._directory_pulls.pop((peer,command),None)
         for identity in list(self.alternatives):
@@ -728,13 +759,15 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
 
     def _learn_route(self,identity,peer,expires):
         super()._learn_route(identity,peer,expires)
+        admitted=True
         if self.shared_core:
             try:self.shared_core('learn',{'identity':identity,'peer':str(peer),'expires_at':expires})
-            except SwapError:pass  # existing obligations retain bounded native-peer fallback
+            except SwapError:admitted=False  # existing obligations retain bounded native-peer fallback
         if identity not in self.alternatives and len(self.alternatives)>=8192:
             oldest=next(iter(self.alternatives));del self.alternatives[oldest]
         candidates=self.alternatives.setdefault(identity,{})
         if peer in candidates or len(candidates)<4:candidates[peer]=expires
+        return admitted
 
     def _route(self,recipient,command,packet,hops=4,exclude=None):
         if self.private_transport:return super()._route(recipient,command,packet,0,exclude)
@@ -831,7 +864,10 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 b=env['body'];key=b['provider']+'|'+b['offer_id']
                 require(key>last,'PAGE','Page is not strictly ordered');last=key
                 try:
-                    self.public.ingest(env,self.now(),source=self._source_for(peer));self._learn_route(b['provider'],peer,b['expires_at'])
+                    verified=validate_offer(env,self.network,self.now(),self.identity.verify)
+                    if self._learn_route(verified['provider'],peer,verified['expires_at']) is False:
+                        continue
+                    self.public.ingest(env,self.now(),source=self._source_for(peer))
                 except SwapError:
                     continue
             cursor=p['next_cursor']
@@ -844,8 +880,10 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             return
         if command=='swoffer':
             env=loads(raw)
-            added=self.public.ingest(env,self.now(),source=self._source_for(peer));b=env['body']
-            self._learn_route(b['provider'],peer,b['expires_at'])
+            verified=validate_offer(env,self.network,self.now(),self.identity.verify)
+            if self._learn_route(verified['provider'],peer,verified['expires_at']) is False:
+                return
+            added=self.public.ingest(env,self.now(),source=self._source_for(peer))
             if added:self._publish_offer(env,exclude=peer)
             return
         if command=='sworeq':
@@ -856,14 +894,17 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             integer(b['sequence'],lo=1);integer(b['issued_at']);integer(b['expires_at']);hex32(b['request_id'])
             require(b['issued_at']<=self.now()<b['expires_at']<=b['issued_at']+120,'QUOTE_EXPIRED','Public RFQ expired')
             require(type(b['sender']) is str and 0<len(b['sender'])<=256 and type(b['recipient']) is str and 0<len(b['recipient'])<=256,'IDENTITY','Invalid identity')
-            require(type(p['signature']) is str and 0<len(p['signature'])<=16384,'SIGNATURE','Invalid signature')
+            require(type(p['signature']) is str and 0<len(p['signature'])<=32768,'SIGNATURE','Invalid signature')
             require(self.identity.verify(b['sender'],p['signature'],REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,b)) is True,'BAD_SIGNATURE','Public RFQ signature rejected')
-            self._learn_route(b['sender'],peer,b['expires_at'])
+            if self._learn_route(b['sender'],peer,b['expires_at']) is False:
+                return
             mid=digest(REQUEST_DOMAIN+'/PACKET',p)
             if b['recipient']!=self._identity():
                 if wrapper['hops'] and self._remember(mid,b['expires_at']):self._route(b['recipient'],command,p,wrapper['hops']-1,peer)
                 return
-            self._receive_public_request(b)
+            self._incoming_signature=p['signature']
+            try:self._receive_public_request(b)
+            finally:self._incoming_signature=None
             return
         self._incoming_envelope=None
         if command in {'swquote','swterms'}:
@@ -885,6 +926,9 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             else:
                 policies=[x for x in self.markets() if (x['market']['sell_asset'],x['market']['buy_asset'])==(rfq['sell_asset'],rfq['buy_asset'])]
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
+            maker=None
+            signed=None
+            newly_bound=False
             try:
                 self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
                 driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
@@ -892,12 +936,18 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
                 market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
                 signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot,requester_identity=sender)
+                # Bind first: the mandate check credits the offer's own hold only
+                # to the slot that already names this quote.
+                if slot:newly_bound=self.public.bind_quote(slot,signed.quote,self.now())
+                self._quote_within_mandate(policy,signed.quote,sender)
             except SwapError:
+                if newly_bound:
+                    self.public.unbind_quote(slot,signed.quote.id,env['body']['expires_at'])
+                if signed is not None and maker is not None:
+                    maker.release_uncommitted_quote(rid,signed.quote.id)
                 if slot:
                     self.public.release_unquoted(slot,rid,sender,env['body']['provider'],self.now())
                 raise
-            if slot:self.public.bind_quote(slot,signed.quote,self.now())
-            self._quote_within_mandate(policy,signed.quote,sender)
             self.emit(sender,'quote',rid,{'request_id':rid,'quote':signed.as_dict()})
         except SwapError as e:
             self.emit(sender,'decline',rid,{'request_id':rid,'code':e.code,'message':e.message})
@@ -968,21 +1018,30 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                   'sequence':self.journal.next_sequence('public-rfq:'+self.identity.address()),
                   'issued_at':now,'expires_at':rfq['expires_at'],'request_id':rid,
                   'payload':{'offer_id':offer['offer_id'],'sequence':offer['sequence'],'tier':request['tier'],'rfq':rfq}}
-            packet={'body':body,'signature':self.identity.sign(REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,body))}
+            packet={'body':body,'signature':self._sign_for(REQUEST_DOMAIN+':'+digest(REQUEST_DOMAIN,body),request['offer']['signature'])}
             # Directed routes are tried before bounded relay. The original RFQ
             # id remains stable so retries cannot allocate additional capacity.
             candidates=[p for p,e in self.alternatives.get(provider,{}).items() if e>now and p in self.market_peers]
             if self.private_transport:
                 self._route(provider,'sworeq',packet,0)
-            elif candidates and attempt<len(candidates):
-                self.send(candidates[attempt%len(candidates)],'sworeq',dumps({'packet':packet,'hops':4}).decode())
-            elif self.market_peers:
-                peers = sorted(self.market_peers)
-                # After directed attempts, try the next group on each bounded retry.
-                fanout = 8
-                start = (attempt - len(candidates)) * fanout % len(peers)
-                for peer in (peers[start:] + peers[:start])[:fanout]:
-                    self.send(peer,'sworeq',dumps({'packet':packet,'hops':4}).decode())
+            else:
+                targets = []
+                if candidates and attempt < len(candidates):
+                    targets = [candidates[attempt]]
+                elif self.market_peers:
+                    peers = sorted(self.market_peers)
+                    # After directed attempts, try the next group on each bounded retry.
+                    fanout = 8
+                    start = (attempt - len(candidates)) * fanout % len(peers)
+                    targets = (peers[start:] + peers[:start])[:fanout]
+                raw = dumps({'packet':packet,'hops':4}).decode()
+                for peer in targets:
+                    try:
+                        self.send(peer,'sworeq',raw)
+                    except RuntimeError:
+                        # A native queue exception leaves the saved request eligible
+                        # for its usual retry, just like a queue refusal.
+                        continue
             with self.store.transaction() as db:
                 db.execute('UPDATE sn_public_requests SET attempts=attempts+1,next_try=? WHERE request_id=?',(now+min(20,3*(attempt+1)),rid))
 
@@ -1011,6 +1070,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 self._next_offer_refresh = now + 60
             self._send_due_offer_pages(now)
         self._refresh_own_directory()
+        self._send_due_directory_pulls(now)
         self._flush_directory_relays()
 
     def rpc_acceptswapquote(self,ctx,quote_id,mandate_id,max_local_fee_atoms,refund_fee_atoms=None,claim_fee_atoms=None):

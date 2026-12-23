@@ -218,6 +218,10 @@ public:
     //! populates the values.
     virtual void findCoins(std::map<COutPoint, Coin>& coins) = 0;
 
+    //! Look up unspent output information in the confirmed chain UTXO set only
+    //! (ignoring unconfirmed mempool spends). Defaults to findCoins for mocks.
+    virtual void findConfirmedCoins(std::map<COutPoint, Coin>& coins) { findCoins(coins); }
+
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.
     virtual double guessVerificationProgress(const uint256& block_hash) = 0;
@@ -321,6 +325,10 @@ public:
 
     //! Virtual bytes charged per sigop by relay policy (-bytespersigop).
     virtual unsigned int bytesPerSigOp() = 0;
+
+    //! Whether the mempool refuses ML-DSA-44 spends for the next block: from
+    //! the ML-DSA disable height minus the emergency relay window onward.
+    virtual bool isMLDSADisallowedForNextBlock() = 0;
 
     //! Check if any block has been pruned.
     virtual bool havePruned() = 0;

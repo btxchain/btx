@@ -1234,6 +1234,103 @@ BOOST_AUTO_TEST_CASE(unreadable_encrypted_shielded_state_salvages_generated_addr
     }
 }
 
+// A locked encrypted wallet persists only its public tree and scan cursor in
+// plaintext. That record is tree-only; the encrypted full state never is.
+BOOST_AUTO_TEST_CASE(locked_scan_plaintext_state_is_tree_only_record)
+{
+    const auto read_full_state = [&]() {
+        uint256 state_iv;
+        std::vector<unsigned char> encrypted_state;
+        {
+            wallet::WalletBatch batch(wallet.GetDatabase());
+            BOOST_REQUIRE(batch.ReadCryptedShieldedState(state_iv, encrypted_state));
+        }
+        std::vector<unsigned char> full_state;
+        BOOST_REQUIRE(wallet.WithEncryptionKey([&](const wallet::CKeyingMaterial& master_key) {
+            bool was_authenticated{false};
+            return wallet::DecryptAuthenticatedSecret(master_key,
+                                                      encrypted_state,
+                                                      state_iv,
+                                                      full_state,
+                                                      "shieldedstate",
+                                                      &was_authenticated) &&
+                   was_authenticated;
+        }));
+        return full_state;
+    };
+
+    // The generated address alone makes the full state carry a key set.
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(read_full_state()));
+
+    const CTransaction tx =
+        BuildMinimalV2SendTransaction(owned_addr.pk_hash, owned_kem_pk, 29 * COIN / 100, 0xfb);
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(tx));
+    wallet::ShieldedCoin owned_note;
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        shielded_wallet->ScanBlock(block, /*height=*/1);
+        const auto notes = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        owned_note = notes.front();
+    }
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(read_full_state()));
+
+    std::vector<unsigned char> tree_only;
+    BOOST_REQUIRE(wallet.Lock());
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        shielded_wallet->ScanBlock(CBlock{}, /*height=*/2);
+    }
+    {
+        wallet::WalletBatch batch(wallet.GetDatabase());
+        BOOST_REQUIRE(batch.ReadShieldedState(tree_only));
+    }
+    BOOST_REQUIRE(wallet::IsTreeOnlyShieldedStateRecord(tree_only));
+
+    std::vector<unsigned char> future_version = tree_only;
+    future_version[0] = 0xff; // little-endian state version
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(future_version));
+    std::vector<unsigned char> trailing = tree_only;
+    trailing.push_back(0x00);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(trailing));
+    const std::vector<unsigned char> truncated(tree_only.begin(), tree_only.end() - 1);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(truncated));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(Span<const unsigned char>{}));
+
+    // Notes, witnesses and note classes must each be refused on their own, so
+    // add one entry to one list of the real record at a time. In a version 5
+    // record the key set, note and witness lists follow the tree, and the note
+    // class list comes just before the final flag.
+    DataStream fields{tree_only};
+    uint32_t version{0};
+    uint32_t next_spending_index{0};
+    uint32_t next_kem_index{0};
+    int32_t last_scanned_height{0};
+    uint256 last_scanned_hash;
+    shielded::ShieldedMerkleTree tree{shielded::ShieldedMerkleTree::IndexStorageMode::MEMORY_ONLY};
+    fields >> version >> next_spending_index >> next_kem_index >> last_scanned_height >> last_scanned_hash >> tree;
+    BOOST_REQUIRE_EQUAL(version, 5U);
+    const size_t key_sets_at{tree_only.size() - fields.size()};
+    const auto with_entry = [&](size_t list_at, const auto& list) {
+        BOOST_REQUIRE(tree_only.at(list_at) == 0x00); // empty list
+        std::vector<unsigned char> record(tree_only.begin(), tree_only.begin() + list_at);
+        VectorWriter{record, record.size(), list};
+        record.insert(record.end(), tree_only.begin() + list_at + 1, tree_only.end());
+        return record;
+    };
+    BOOST_REQUIRE(tree_only.at(key_sets_at) == 0x00);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(
+        with_entry(key_sets_at + 1, std::vector<wallet::ShieldedCoin>{owned_note})));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(with_entry(
+        key_sets_at + 2,
+        std::vector<std::pair<uint256, shielded::ShieldedMerkleWitness>>{
+            {owned_note.commitment, shielded::ShieldedMerkleWitness{}}})));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(with_entry(
+        tree_only.size() - 2,
+        std::vector<std::pair<uint256, uint8_t>>{{owned_note.nullifier, uint8_t{0}}})));
+}
+
 BOOST_AUTO_TEST_CASE(owned_legacy_note_is_counted_as_spendable_but_cannot_build_ordinary_v2_send)
 {
     constexpr size_t tree_size = 16;

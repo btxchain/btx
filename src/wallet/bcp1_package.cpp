@@ -671,7 +671,8 @@ bool ValidateStructure(const Package& pkg, std::string& error)
             error = ERR_INVALID_P2MR;
             return false;
         }
-        if (in.p2mr->control_block[0] != P2MR_LEAF_VERSION) {
+        if (in.p2mr->control_block[0] != P2MR_LEAF_VERSION ||
+            in.p2mr->leaf_version != P2MR_LEAF_VERSION) {
             error = ERR_INVALID_P2MR;
             return false;
         }
@@ -850,13 +851,32 @@ bool FromPSBT(const PartiallySignedTransaction& psbt, const std::string& network
             spend.leaf_version = pin.m_p2mr_leaf_version;
             in.p2mr = spend;
         }
-        if (!pin.m_p2mr_bip32_paths.empty()) {
-            in.pubkey = pin.m_p2mr_bip32_paths.begin()->first;
-        }
-        if (!pin.m_p2mr_pq_sigs.empty()) {
-            const auto& first = *pin.m_p2mr_pq_sigs.begin();
-            if (in.pubkey.empty()) in.pubkey = first.first.second;
-            in.signature = first.second;
+        PQAlgorithm leaf_algo;
+        std::vector<unsigned char> leaf_pubkey;
+        const bool have_single_leaf_key =
+            in.p2mr &&
+            ExtractP2MRChecksigPubkey(in.p2mr->leaf_script, leaf_algo, leaf_pubkey) &&
+            BuildP2MRScript(leaf_algo, leaf_pubkey) == in.p2mr->leaf_script;
+        if (have_single_leaf_key) {
+            if (pin.m_p2mr_bip32_paths.count(leaf_pubkey)) {
+                in.pubkey = leaf_pubkey;
+            }
+            const uint256 leaf_hash = ComputeP2MRLeafHash(in.p2mr->control_block[0], in.p2mr->leaf_script);
+            const auto sig_it = pin.m_p2mr_pq_sigs.find({leaf_hash, leaf_pubkey});
+            if (sig_it != pin.m_p2mr_pq_sigs.end()) {
+                if (in.pubkey.empty()) in.pubkey = leaf_pubkey;
+                in.signature = sig_it->second;
+            }
+            if (in.pubkey.empty()) in.pubkey = leaf_pubkey;
+        } else {
+            if (!pin.m_p2mr_bip32_paths.empty()) {
+                in.pubkey = pin.m_p2mr_bip32_paths.begin()->first;
+            }
+            if (!pin.m_p2mr_pq_sigs.empty()) {
+                const auto& first = *pin.m_p2mr_pq_sigs.begin();
+                if (in.pubkey.empty()) in.pubkey = first.first.second;
+                in.signature = first.second;
+            }
         }
         if (!in.pubkey.empty()) {
             if (const auto inferred = GetPQAlgorithmByPubKeySize(in.pubkey.size())) in.algo = *inferred;

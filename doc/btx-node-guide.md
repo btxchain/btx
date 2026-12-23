@@ -139,7 +139,7 @@ branch, use the files in `contrib/prebuilt/windows/`.
 | `BUILD_BENCH` | OFF | Build benchmark binary |
 | `ENABLE_WALLET` | ON | Enable wallet support |
 | `WITH_SQLITE` | auto | SQLite wallet backend |
-| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`. |
+| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`, which also leaves out CryptoCore and ComputeNet. |
 
 ### Platform-Specific Guides
 
@@ -323,6 +323,18 @@ btx-cli -rpcwallet=mywallet z_gettotalbalance
 # Send to shielded address
 btx-cli -rpcwallet=mywallet z_sendmany '[{"address":"btxs1...","amount":1.0}]'
 ```
+
+### 0.34.19 send, fee, and PSBT
+
+Inside the existing ML-DSA mempool window (disable height minus 960 blocks), a
+default send signs the SLH-DSA leaf. Outside the window the default stays
+ML-DSA. No shipped network sets a disable height. An explicit preferred
+algorithm is kept.
+
+`bumpfee` counts sigops on an external input. Shielded relay fee size includes
+transparent-input sigops. Block validity is unchanged.
+
+`createpsbt` refuses `p2mr_leaf`. Wallet and descriptor RPCs still apply one.
 
 ### Backup
 

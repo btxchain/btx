@@ -1,0 +1,147 @@
+id	status	evidence_path	notes
+SRC-001	PASS	evidence/git_head.log	Complete checkout pinned to 92c2a3dee5506cc10908a860c32967eec6884a00.
+SRC-002	PASS	evidence/contracts/source_final/source_audit_summary.json	Execution base matches original specification; a newer integration branch must still be reconciled.
+SRC-003	PASS	evidence/contracts/source_final/compatibility_matrix.json	Actual source enumerates nine legacy PWC RPC methods.
+SRC-004	PASS	evidence/contracts/source_final/compatibility_matrix.json	Actual source enumerates 29 legacy compute-economy methods.
+SRC-005	PASS	evidence/contracts/source_final/compatibility_matrix.json	Historical PWC and ModelNet domain strings recorded from baseline source.
+SRC-006	NOT_RUN	evidence/contracts/source_final/source_register.json	Preserved source blobs support review; original signed-byte runtime regression still needs its executed receipt.
+SRC-007	NOT_RUN	test/functional/feature_pay_with_compute.py	Original PWC baseline functional receipt not yet credited at checkpoint.
+SRC-008	NOT_RUN	src/test/compute_economy_tests.cpp	Original unit suites preserved; require actual baseline/candidate runs.
+SRC-009	NOT_RUN	test/functional/feature_modelnet_compute_economy.py	Original native functional regtest requires its own executed receipt.
+SRC-010	NOT_RUN	evidence/contracts/baseline-swapnet-python-installed.log	1082 application tests passed and one skipped; full native functional/funded HTLC gate remains separate.
+SRC-011	PASS	evidence/contracts/source_final/compatibility_matrix.json;src/swapnet/wallet_bridge.cpp	Original typed private HTLC callback/ownership audited; no generic wallet forwarding.
+SRC-012	PASS	evidence/contracts/source_final/source_register.json;evidence/contracts/source_final/old_to_new_surface_map.csv	Actual base blobs, working SHA-256 and ownership map recorded; final package adds complete inventory.
+P2P-001	PASS	evidence/computenet_native_tests_final.log	Native shared-core test preserves SwapNet=1 and ModelNet=2.
+P2P-002	PASS	evidence/computenet_native_tests_final.log;src/shared_p2p/core.h	ComputeNet=3 and explicit known-service mapping exercised.
+P2P-003	PASS	evidence/computenet_native_tests_final.log	Separate catalogs, compute-only corruption fencing and unchanged legacy catalog bytes exercised.
+P2P-004	PASS	evidence/computenet_native_tests_final.log	Native expired catalog high-water and restart replay rejection passed; expired advertisements do not resurrect.
+P2P-005	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Real CryptoCore wrong-genesis and private cross-network substitution refused.
+P2P-006	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Canonical DER identity, signature tampering and unenrolled inner-sender substitution tested.
+P2P-007	PASS	evidence/computenet_native_tests_final.log	Actual encrypted per-connection challenge proof admits Core session; public hello and cross-connection proof replay cannot authenticate.
+P2P-008	PASS	evidence/computenet_native_tests_final.log;src/computenet/private_transport.cpp	Distinct ComputeNet application/service; cross-application substitution refused; no ModelNet IPC credential reuse.
+P2P-009	NOT_RUN	evidence/worker/direct_child.log;evidence/contracts/baseline-shared-p2p-3.log	Missing-token refusal executed; forged inherited token case and blocked legacy filesystem broker are separate gaps.
+P2P-010	PASS	evidence/computenet_native_tests_final.log;evidence/contracts/sdk-tests.log	Native arbitrary wallet-command refusal and finite SDK method/strict native kind boundaries tested.
+P2P-011	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Native pagination bounds and malformed cursor rejection exercised.
+P2P-012	NOT_RUN	src/computenet/transport.cpp	Off-thread finite queues exist; actual monetary-node load/latency priority campaign unrun.
+P2P-013	NOT_RUN	src/computenet/transport.cpp;src/shared_p2p/core.h	Finite quotas exist; adversarial sybil/session/quote flood campaign not executed.
+P2P-014	NOT_RUN	src/net_processing.cpp	Finite unknown-message dispatch implemented; actual mixed-old-peer run remains open.
+OFFER-001	PASS	evidence/computenet_native_tests_final.log;src/computenet/identity.cpp	Dedicated ML-DSA-87 identity/owner role separate from wallet authority.
+OFFER-002	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Default policy and worker refuse hosting without explicit local capacity/authority.
+OFFER-003	PASS	evidence/computenet_native_tests_final.log	Native service publishes installed profile/available capacity only after actual zero-use READY and physical-stop local qualification.
+OFFER-004	PASS	evidence/computenet_native_tests_final.log;contrib/computenet/contracts/native/v1/fields/offer.schema.json	Strict bounded fields and deny-egress fixed profile; no unsupported private/GPU claim.
+OFFER-005	PASS	evidence/computenet_native_tests_final.log	Native expiry filtering and persisted catalog high-water/replay regression passed.
+OFFER-006	PASS	evidence/computenet_native_tests_final.log	Native quote/mandate network/principal/profile/policy bindings exercised.
+OFFER-007	PASS	evidence/computenet_native_tests_final.log	Exact BTX atoms and integer cumulative rate vectors passed.
+OFFER-008	PASS	evidence/computenet_native_tests_final.log	Expiry/policy changes refused and accepted resource terms remain immutable.
+OFFER-009	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Actual concurrent native reservation/controller races reject overcommit.
+OFFER-010	PASS	evidence/native_lost_ack.json;evidence/native_lost_ack.log	Native Service committed the first reservation with no receiver, then exact retry emitted the original ACK bytes/ID with duplicate=true and the same lease; held slots stayed 1, records stayed 5, no new obligations or spend. Response loss was deliberately simulated, not a physical packet-loss campaign.
+OFFER-011	PASS	evidence/computenet_native_tests_final.log	Reserve remains Held with no running clock or payment.
+OFFER-012	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Owner drain/revocation fences new admissions and preserves history.
+WORK-001	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;evidence/worker/diagnostic_final.log	Actual supervised sealed child execution and physical reaping.
+WORK-002	PASS	evidence/worker/diagnostic_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Pinned public CPU ran with independent deterministic output; local PublicTest software scope only.
+WORK-003	BLOCKED	doc/computenet/worker.md;doc/computenet/THREAT_MODEL.md	Fixed seccomp CPU profile is not an OCI container or microVM; broader boundary unimplemented/unqualified.
+WORK-004	PASS	evidence/worker/sandbox_tests.log;src/computenet/worker/controller.cpp	Fresh exec and actual foreign-descriptor/file denials protect fixed worker from wallet/cookie access.
+WORK-005	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;evidence/worker/sandbox_tests.log	Arbitrary program and post-sandbox exec refused; installed binary separately pinned.
+WORK-006	PASS	evidence/computenet_native_tests_final.log	Nine native ModelNet URI/manifest/exported-byte/descriptor adversarial tests passed; this verifies identity and bytes but authorizes no model execution.
+WORK-007	BLOCKED	evidence/worker/controller_tests_stop_race_fix_run3.log	Executable substitution tested; general OCI image admission unsupported, so combined image/runtime gate remains open.
+WORK-008	PASS	evidence/computenet_native_tests_final.log	Real native service and encrypted requester/provider flow binds owner mandate and exact signed Start before actual CPU execution.
+WORK-009	PASS	evidence/worker/sandbox_tests.log	Actual socket/file/descriptor denials enforce fixed-profile deny-egress and no cloud credential access.
+WORK-010	BLOCKED	evidence/worker/controller_tests_stop_race_fix_run3.log;evidence/worker/sandbox_tests.log	CPU/memory/process/disk controls tested; GPU device isolation unavailable and requests refused.
+WORK-011	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log	Actual cancellation/supervisor death/reaping/meter stop passed; child cloning denied.
+WORK-012	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log	Preparation/READY accrue zero; fixed engine has no image pull and requires explicit GO.
+WORK-013	BLOCKED	doc/computenet/SDK.md	No model derivative/checkpoint uploader enabled; general grant-checked release boundary remains future work.
+WORK-014	NOT_RUN	doc/computenet/TESTING.md	One physical host only; same-host native endpoints are not physical two-host evidence.
+METER-001	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;evidence/computenet_native_tests_final.log	Actual zero-before-Start meter and exact Ready/Start binding exercised.
+METER-002	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Owner ceilings and hard active-time limit exercised with no automatic extension.
+METER-003	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Exact lease duration/cost bounds and worker active ceiling enforced.
+METER-004	PASS	evidence/computenet_native_tests_final.log	Real CryptoCore cumulative receipt signatures/sequence/previous ID/epoch checks.
+METER-005	PASS	evidence/computenet_native_tests_final.log	Exact half-up cumulative, partial interval and heartbeat-equivalence vectors passed.
+METER-006	PASS	evidence/computenet_native_tests_final.log	Duplicate usage/acceptance retain original effects without another charge.
+METER-007	PASS	evidence/computenet_native_tests_final.log;doc/computenet/IMPLEMENTATION_GAPS.md	Gaps/overlaps and wrong sequence trigger explicit fail-closed ReceiptGap/replay errors requiring reconciliation. This tests detection and refusal; automatic private-history retrieval is not implemented.
+METER-008	PASS	evidence/computenet_native_tests_final.log	Wrong lease/attempt/profile/meter epoch refused.
+METER-009	BLOCKED	src/computenet/ledger.cpp;doc/computenet/OPERATIONS.md	Unapproved epoch rollover refused; general signed recovery/rollover operation not supplied.
+METER-010	BLOCKED	evidence/computenet_native_tests_final.log;doc/computenet/IMPLEMENTATION_GAPS.md	Interrupted/fault usage refusal is tested, but pause/resume API and paused-time lifecycle are not implemented; the combined paused/interrupted requirement remains open.
+METER-011	PASS	evidence/computenet_native_tests_final.log	Provider fault prevents subsequent active accumulation and downtime charge.
+METER-012	PASS	evidence/computenet_native_tests_final.log	Real service produces signed stop only from trusted actual worker reap; provider assertion alone cannot free capacity.
+METER-013	PASS	evidence/computenet_native_tests_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Actual restart retains meter/accepted debt and fences ambiguous admitted work.
+METER-014	NOT_RUN	evidence/computenet_native_tests_final.log;doc/computenet/IMPLEMENTATION_GAPS.md	Durable exact retry and latest-kind replay tested; full private-history retrieval is unimplemented and complete disconnect/reconnect lease reconciliation has not been exercised.
+PAY-001	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Automatic wallet spend remains zero; accepted records create no wallet authority.
+PAY-002	PASS	src/computenet/ledger.h;src/computenet/modelnet_bridge.h;evidence/worker/sandbox_tests.log	Ledger/model verifier expose no wallet capability; fixed child cannot read unrelated files/descriptors.
+PAY-003	PASS	evidence/computenet_native_tests_final.log	Exact owner/provider/requester/quote/genesis/BTX/cap/expiry checked.
+PAY-004	PASS	evidence/computenet_native_tests_final.log	Amount ceilings and stale revocation epoch rejected; revoked work drains.
+PAY-005	PASS	evidence/computenet_native_tests_final.log	Explicit requester acceptance creates exact durable ACCRUED_UNSETTLED delta.
+PAY-006	PASS	evidence/computenet_native_tests_final.log;src/computenet/ledger.h	Receipt cannot produce a transaction; settlement_qualified remains false.
+PAY-007	BLOCKED	doc/computenet/RPC.md	No qualified native payout coordinator or funded owner-signer payment path implemented.
+PAY-008	PASS	src/computenet/service.cpp;doc/computenet/RPC.md	Current API never labels debt paid/withdrawable; future paid state requires chain proof. Live payout remains unqualified.
+PAY-009	PASS	doc/computenet/SDK.md;doc/computenet/RPC.md	No unconditional fiat liquidity assertion; only exact BTX obligation facts exposed.
+PAY-010	NOT_RUN	evidence/contracts/baseline-swapnet-python-installed.log	Legacy application suite passed; native funded cancellation/recovery requires separate functional evidence.
+PAY-011	BLOCKED	doc/computenet/cursor/03_CONSUMER_SETTLEMENT_RECOVERY.md	No payout implementation exists to qualify ambiguous-response behavior; zero payout capability is not successful settlement testing.
+PAY-012	PASS	src/computenet/ledger.cpp;contrib/computenet/examples/seicurity_allocation.py	No mandatory native Seicurity fee; optional allocation outside core/SDK.
+PAY-013	PASS	evidence/computenet_native_tests_final.log;src/computenet/ledger.h	Exact payer/beneficiary/amount/asset/lease/quote/receipt/acceptance audit debt survives restart.
+SEC-001	PASS	evidence/computenet_native_tests_final.log	Executed deterministic native canonical-codec fuzz smoke: 27611 cases and zero failures. Long-running fuzz/sanitizer qualification remains separate.
+SEC-002	PASS	evidence/computenet_native_tests_final.log;evidence/contracts/sdk-tests.log	Native frame truncation/size bounds and fixed canonical map; SDK JSON-depth tests explicitly fixtures.
+SEC-003	PASS	evidence/computenet_native_tests_final.log;src/computenet/transport.cpp	Only public offer/capability feed; real encrypted private wire does not contain plaintext record.
+SEC-004	BLOCKED	doc/computenet/THREAT_MODEL.md	Fixed engine has no model/cache mounts; broader tenant/container/storage/cache isolation unsupported.
+SEC-005	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;evidence/worker/sandbox_tests.log	Symlink executable/state paths and arbitrary child file/output access refused.
+SEC-006	PASS	evidence/worker/sandbox_tests.log	Actual outbound network syscall denied with no unsandboxed fallback.
+SEC-007	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Unknown/weak ML-DSA marker and private algorithm downgrade refused using real CryptoCore.
+SEC-008	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Role/genesis/recipient/domain/application substitutions exercised.
+SEC-009	PASS	evidence/computenet_native_tests_final.log;src/computenet/identity.cpp	Exact protected enrollment identity and current key guard; no peer-provided trust root or invented attestation.
+SEC-010	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;doc/computenet/THREAT_MODEL.md	Confidential requests refused and flags false; fixed CPU explicitly not confidential computing.
+SEC-011	NOT_RUN	evidence/contracts/sdk-tests.log	SDK errors redact remote content; comprehensive native secret-marker/log capture campaign unrun.
+SEC-012	BLOCKED	doc/computenet/THREAT_MODEL.md	Derivative uploader absent/refused; future release boundary must independently recheck owner grants.
+SEC-013	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;src/computenet/worker/sandbox.cpp	Unsupported runtime/GPU/private requests fail closed; unexecuted OS gates separately open.
+SEC-014	PASS	evidence/worker/controller_tests_stop_race_fix_run3.log;src/computenet/node.cpp	Missing local gate refuses admission; governor revocation stops work; remote fields cannot replace authority callback.
+INT-001	PASS	evidence/computenet_native_build.log;src/computenet/CMakeLists.txt	Native worker target compiled and actual executable exercised.
+INT-002	PASS	evidence/integrated_full_build_final.json;evidence/integrated_full_build_release.json;evidence/integrated_full_build_release.log	Complete Linux Release btxd, btx-cli, btx-computed and signing-tool build/link passed with CryptoCore and ComputeNet ON; final native source was rebuilt and executable hashes recorded.
+INT-003	PASS	evidence/computenet_off_full_build.json;evidence/native_node_compiled_off.json;evidence/native_compiled_off_compatibility.json	Fresh complete Release CryptoCore-ON/ComputeNet-OFF daemon/CLI build and actual regtest smoke passed; all 744 baseline RPC names matched with no ComputeNet methods and clean shutdown. This is bounded build/smoke/registry parity, not the full legacy semantic suites retained under QA-012.
+INT-004	PASS	evidence/native_node_disabled.json;evidence/native_node_unavailable.json	Actual candidate btxd ran fresh regtest over native RPC with ComputeNet disabled, and separately with an unavailable manifest; monetary node stayed usable and shut down cleanly.
+INT-005	NOT_RUN	evidence/contracts/source_final/source_register.json	Source avoids monetary logic changes; whole-node behavioral/performance regression remains separate.
+INT-006	PASS	evidence/native_rpc_compatibility.json;evidence/contracts/source_final/compatibility_matrix.json	Actual native RPC registry grew from 744 to 763 methods, with exactly 19 ComputeNet additions and no removed methods; source audit finds no old-name collisions. Old method semantics require their own regressions.
+INT-007	PASS	doc/computenet/ARCHITECTURE.md;src/computenet/modelnet_bridge.cmake	Fixed CPU does not require ModelNet; verifier optional and model execution explicitly refused.
+INT-008	PASS	evidence/native_peer_nodes_wallet_disabled_release.json;evidence/native_peer_nodes_wallet_disabled_release.log	Two actual final-build btxd processes with disablewallet=1 passed 33 checks for read-only ComputeNet RPC and mutual native TCP authentication; wallet RPCs were absent. Binary hashes match the release build; no hosting or spend occurred.
+INT-009	PASS	evidence/integrated_full_build_final.json;evidence/native_peer_nodes.json	Actual Linux x86_64 Release daemon and CLI executed in fresh regtest; two native processes authenticated over localhost BTX P2P. One physical host; hosted work over TCP and production qualification remain separate.
+INT-010	NOT_RUN	doc/computenet/worker.md	No GPU hardware/device qualification; GPU requests refused.
+INT-011	NOT_RUN	doc/computenet/worker.md	macOS compile/isolation not executed on this Linux host.
+INT-012	NOT_RUN	doc/computenet/worker.md	Windows compile/isolation unexecuted; identity integration refuses unqualified path.
+INT-013	PASS	evidence/computenet_native_tests_final.log;src/computenet/service.cpp	Status/capability getters do not change policy/start worker; no auto-enable Qt control added.
+OPS-001	PASS	doc/computenet/OPERATIONS.md;evidence/computenet_native_tests_final.log	Default-OFF owner policy documented and actual native default tested.
+OPS-002	PASS	evidence/computenet_native_tests_final.log	Executed native service/profile/slot/fresh sandbox readiness health; no hypothetical GPU/private capability advertised.
+OPS-003	PASS	doc/computenet/RPC.md;src/computenet/service.cpp	Discovery/hosting/crypto/recovery/meter/settlement facts separately exposed.
+OPS-004	PASS	doc/computenet/RPC.md;doc/computenet/OPERATIONS.md	Implemented switches/methods documented; proposed gateway/events explicitly not deployed.
+OPS-005	PASS	contrib/computenet/contracts/native/v1/errors.json;doc/computenet/RPC.md;evidence/contracts/sdk-tests.log	Exact generated error registry and no-auto-retry behavior with ID reconciliation.
+OPS-006	PASS	doc/computenet/OPERATIONS.md	Concrete drain/physical and NO_START recovery preserves liabilities; no unsafe force-close instruction.
+OPS-007	PASS	doc/computenet/OPERATIONS.md;doc/computenet/MIGRATION.md	Backup state set, independent authority checkpoint and rollback documented.
+OPS-008	PASS	evidence/computenet_native_tests_final.log;src/computenet/service.cpp	Native pages always incomplete; pagination bounds and expiry filtering exercised.
+OPS-009	PASS	contrib/computenet/sdk/computenet.py;contrib/computenet/examples/consumer.py;evidence/contracts/sdk-tests.log	Runnable typed standard-library consumer; client fixtures not called native execution.
+OPS-010	PASS	evidence/computenet_native_tests_final.log	Generic native requester completed encrypted quote/mandate/lease/CPU/output/acceptance on one host; no Seicurity dependency and no funded payout claim.
+OPS-011	PASS	contrib/computenet/examples/seicurity_allocation.py;evidence/contracts/sdk-tests.log	Optional external cumulative allocation tested; core and generic SDK have no vendor dependency.
+QA-001	NOT_RUN	doc/computenet/TESTING.md	Two separate physical hosts not available in this session.
+QA-002	NOT_RUN	doc/computenet/TESTING.md	Two independent providers plus requester physical campaign unrun.
+QA-003	NOT_RUN	evidence/worker/controller_tests_stop_race_fix_run3.log	Actual supervisor death/restart tested; provider interruption at every lifecycle state incomplete.
+QA-004	NOT_RUN	src/computenet/mailbox.cpp	Actual mailbox restart tested separately; full requester lifecycle crash campaign incomplete.
+QA-005	NOT_RUN	src/computenet/tests/transport_tests.cpp	In-process malformed/replay regressions exist; real packet loss/delay/churn campaign unrun.
+QA-006	NOT_RUN	doc/computenet/TESTING.md	Before/after monetary-node latency/throughput/resource campaign unrun.
+QA-007	NOT_RUN	evidence/computenet_native_tests_final.log	One-hour arithmetic vector is not a full-hour physical timing qualification.
+QA-008	PASS	evidence/worker/diagnostic_final.log;evidence/worker/controller_tests_stop_race_fix_run3.log	Actual native CPU output/digest and independent deterministic result vector passed.
+QA-009	NOT_RUN	doc/computenet/worker.md	No supported GPU hardware job executed; explicitly recorded.
+QA-010	NOT_RUN	doc/computenet/RPC.md	No funded native payout/confirmation executed; explicitly recorded.
+QA-011	PASS	evidence/computenet_native_tests_final.log;evidence/computenet_native_tests_final.log	Real wrong signer/role/network/caps refused; zero wallet spend and no wallet authority.
+QA-012	NOT_RUN	evidence/contracts/baseline-swapnet-python-installed.log	Python SwapNet ran; all old PWC/ModelNet/native SwapNet parity needs final receipts.
+QA-013	NOT_RUN	src/computenet/tests/codec_fuzz.cpp	Native fuzz/sanitizer code present; require executed final jobs.
+QA-014	PASS	evidence/clean_application.json;changeset.patch;CHANGED_FILES.csv	Binary-safe source patch applied to exact recorded base and matched the candidate Git tree; base-prerequisite bundle verified. Final acceptance-only packaging refresh must retain the tested native source tree and be rebound by the delivered external archive verification.
+QA-015	PASS	evidence/clean_application.json;evidence/package_tools_hardened_review.json	Read-only preflight, exact source/index application, committed rollback to exact base and zero runtime-state mutation passed on the actual BTX package; 21 isolated helper security tests also passed.
+QA-016	PASS	evidence/package_preflight.json;provenance/FULL_SOURCE_REGISTER.csv;provenance/COMMAND_LOG_REGISTER.csv;provenance/BINARY_REGISTER.json;provenance/dependency_receipts.json	Candidate package supplied complete source/command/binary/dependency registers; 15553 source hashes and 43 binary hashes independently verified. Registers and final payload hashes are refreshed and bound to the delivered archive by its external verification.
+QA-017	PASS	evidence/clean_application.json;evidence/package_preflight.json	Clean extraction reproduced the candidate ZIP byte-for-byte; exact applied source rebuilt all native components and passed 10 suites with zero failures/skips. No second full-daemon rebuild claimed. Final archive verification must confirm identical native source and reproduce the refreshed archive.
+QA-018	PASS	evidence/package_preflight.json;MANIFEST.json;SHA256SUMS	Every candidate payload hash and ZIP CRC verified, with byte-identical clean repack. The delivered external verification must bind the final refreshed archive, manifest and payload hashes; the internal candidate receipt is not itself a final ZIP hash.
+DOC-001	PASS	doc/computenet/PROTOCOL.md;contrib/computenet/contracts/native/v1/record_catalog.json	Native codec/role/challenge/request/result contracts documented and drift checked.
+DOC-002	PASS	doc/computenet/OPERATIONS.md;doc/computenet/worker.md	Build/identity/policy/start/drain/stop/recovery guide supplied.
+DOC-003	PASS	doc/computenet/RPC.md;contrib/computenet/contracts/native/v1/rpc_catalog.json	Exact RPC objects and event/evidence roles; no invented deployed REST endpoints.
+DOC-004	PASS	doc/computenet/THREAT_MODEL.md	Concrete trust/process/network/finance/recovery threats and remaining scope disclosed.
+DOC-005	PASS	doc/computenet/TESTING.md;evidence/native_transport_tests.json	Real raw receipts retained with initial failures/skips and explicit fixture/host/crypto distinctions.
+DOC-006	PASS	doc/computenet/ARCHITECTURE.md;evidence/contracts/source_final/old_to_new_surface_map.csv	Architecture/state diagrams and actual ownership map supplied.
+DOC-007	PASS	doc/computenet/SDK.md;contrib/computenet/examples/consumer.py	Generic SDK/examples and isolated optional application allocation; no proprietary dependency.
+DOC-008	PASS	contrib/computenet/acceptance/ACCEPTANCE_MATRIX.csv	Every original requirement retained with status/evidence/rationale; coordinator finalizes pending release rows.
+DOC-009	PASS	doc/computenet/RPC.md;doc/computenet/SDK.md	Accepted liability, queued/submitted/confirmed/withdrawable facts distinct; payout unqualified.
+DOC-010	PASS	COPYING;doc/computenet/DEPENDENCIES.md	MIT new source and existing dependencies/provenance documented; no production keys/certificates bundled.
+DOC-011	PASS	evidence/clean_application.json;CHANGED_FILES.csv;evidence/contracts/source_final/source_register.json;doc/computenet/MIGRATION.md	Actual exact-base patch/tree comparison, changed-file inventory, clean application/committed rollback and conditional merge recommendation supplied; reconcile newer target branches separately.

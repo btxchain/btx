@@ -293,7 +293,7 @@ class BTXFaststartTest(unittest.TestCase):
                 class Result:
                     if cmd[-2] == "getblockhash":
                         returncode = 0
-                        stdout = "11" * 32 + "\n"
+                        stdout = "ab" * 32 + "\n"
                     else:
                         returncode = 0
                         stdout = "319\n"
@@ -305,7 +305,7 @@ class BTXFaststartTest(unittest.TestCase):
             self.assertTrue(
                 self.module.snapshot_superseded_by_active_chain(
                     ["btx-cli"],
-                    {"height": 299, "blockhash": "11" * 32},
+                    {"height": 299, "blockhash": "AB" * 32},
                 )
             )
         finally:
@@ -466,6 +466,33 @@ class BTXFaststartTest(unittest.TestCase):
         self.assertEqual(recorded_requests[0][1].get("accept"), self.module.GITHUB_JSON_ACCEPT)
         self.assertEqual(recorded_requests[1][0], asset_url)
         self.assertEqual(recorded_requests[1][1].get("accept"), self.module.GITHUB_BINARY_ACCEPT)
+
+    def test_redirect_to_another_host_drops_authorization(self):
+        handler = self.module._StripAuthOnHostChange()
+        request = self.module.urllib.request.Request(
+            "https://api.github.com/repos/example/btx/releases/assets/2",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        redirected = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://objects.githubusercontent.com/example/snapshot.dat",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertIsNone(redirected.get_header("Authorization"))
+
+        same_host = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com/repos/example/btx/releases/assets/3",
+        )
+        self.assertEqual(same_host.get_header("Authorization"), "Bearer test-token")
 
     def test_download_snapshot_falls_back_to_curl_for_github_asset_disconnect(self):
         token = "ghp_argv_must_not_show_this"
@@ -644,7 +671,7 @@ class BTXFaststartTest(unittest.TestCase):
         cases = (
             ("attach-stalled", True, 1, ["readiness"], "initial"),
             ("initial-stalled", False, 1, ["readiness"], "initial"),
-            ("launch-stalled", False, 1, ["readiness", "launch", "readiness"], "startup"),
+            ("launch-stalled", False, 1, ["readiness", "launch", "readiness", "stop"], "startup"),
             ("attach-ready", True, 0, ["readiness", "load", "chainstates", "chainstates"], None),
             ("launch-ready-after-retry", False, 4,
              ["readiness", "launch", "readiness", "readiness", "load", "chainstates", "chainstates"], None),
@@ -687,6 +714,8 @@ class BTXFaststartTest(unittest.TestCase):
                     "elif 'getchainstates' in sys.argv:\n"
                     "    event('chainstates')\n"
                     "    print('{\"chainstates\": [{\"validated\": true}]}')\n"
+                    "elif 'stop' in sys.argv:\n"
+                    "    event('stop')\n"
                     "else: sys.exit(66)\n"
                 )
                 fixture.chmod(0o700)
@@ -795,14 +824,26 @@ class BTXFaststartTest(unittest.TestCase):
             previous_bytes = b"old snapshot"
             source.write_bytes(source_bytes)
             source_digest = hashlib.sha256(source_bytes).hexdigest()
-            for expected_digest in (source_digest, None):
-                with self.subTest(expected_digest=expected_digest):
-                    destination.write_bytes(previous_bytes)
-                    self.assertEqual(
-                        self.module.download_snapshot(source.as_uri(), destination, expected_digest),
-                        destination,
-                    )
-                    self.assertEqual(destination.read_bytes(), source_bytes)
+            destination.write_bytes(previous_bytes)
+            self.assertEqual(
+                self.module.download_snapshot(source.as_uri(), destination, source_digest),
+                destination,
+            )
+            self.assertEqual(destination.read_bytes(), source_bytes)
+
+            destination.write_bytes(previous_bytes)
+            with self.assertRaisesRegex(ValueError, "Snapshot SHA256 is required"):
+                self.module.download_snapshot(source.as_uri(), destination, None)
+            self.assertEqual(destination.read_bytes(), previous_bytes)
+
+            destination.write_bytes(previous_bytes)
+            self.assertEqual(
+                self.module.download_snapshot(
+                    source.as_uri(), destination, None, allow_missing_sha256=True
+                ),
+                destination,
+            )
+            self.assertEqual(destination.read_bytes(), source_bytes)
 
             destination.write_bytes(previous_bytes)
             with self.assertRaisesRegex(ValueError, "Snapshot SHA256 mismatch"):
@@ -838,7 +879,7 @@ class BTXFaststartTest(unittest.TestCase):
                 )
                 self.module.require_snapshot_sha256 = lambda *args, **kwargs: None
                 self.module.download_snapshot = (
-                    lambda _url, destination, _sha256: destination.write_text("snapshot", encoding="utf-8")
+                    lambda _url, destination, _sha256, **_kwargs: destination.write_text("snapshot", encoding="utf-8")
                 )
                 self.module.wait_for_snapshot_header = lambda *args, **kwargs: None
                 self.module.snapshot_superseded_by_active_chain = lambda *args, **kwargs: True
@@ -874,6 +915,71 @@ class BTXFaststartTest(unittest.TestCase):
             self.module.monitor_chainstates = original_monitor_chainstates
             self.module.rpc_json = original_rpc_json
 
+    def test_main_refuses_a_different_active_anchor_after_native_load_refusal(self):
+        self.check_main_with_different_active_anchor(native_load_succeeds=False)
+
+    def test_main_allows_native_load_of_a_different_active_anchor(self):
+        self.check_main_with_different_active_anchor(native_load_succeeds=True)
+
+    def check_main_with_different_active_anchor(self, *, native_load_succeeds):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snapshot = root / "snapshot.dat"
+            snapshot.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": snapshot.name,
+                "height": 299,
+                "blockhash": "11" * 32,
+                "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+            }), encoding="utf-8")
+            datadir = root / "node"
+            rpc_calls = []
+
+            def cli_run(cmd, **kwargs):
+                if cmd[-2:] == ["getblockhash", "299"]:
+                    return self.module.subprocess.CompletedProcess(cmd, 0, "22" * 32 + "\n")
+                if cmd[-2:] == ["getblockheader", "11" * 32]:
+                    return self.module.subprocess.CompletedProcess(cmd, 0)
+                if cmd[-1] == "getblockcount":
+                    return self.module.subprocess.CompletedProcess(cmd, 0, "319\n")
+                raise AssertionError(cmd)
+
+            def rpc_json(_cmd, method, *args, **kwargs):
+                rpc_calls.append(method)
+                if method == "getblockchaininfo":
+                    return {"headers": 319}
+                if method == "loadtxoutset":
+                    if not native_load_succeeds:
+                        raise RuntimeError("Work does not exceed active chainstate.")
+                    return {"base_height": 299}
+                if method == "getchainstates":
+                    state = {"blocks": 319, "validated": True}
+                    if native_load_succeeds:
+                        state["snapshot_blockhash"] = "11" * 32
+                    return {"chainstates": [state]}
+                raise AssertionError(method)
+
+            stdout = io.StringIO()
+            with mock.patch.object(self.module.subprocess, "run", side_effect=cli_run), \
+                 mock.patch.object(self.module, "rpc_json", side_effect=rpc_json), \
+                 contextlib.redirect_stdout(stdout):
+                args = ["service", "--chain=regtest", "--no-start-daemon",
+                        f"--datadir={datadir}", f"--snapshot-manifest={manifest}"]
+                if native_load_succeeds:
+                    self.assertEqual(self.module.main(args), 0)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Work does not exceed active chainstate"):
+                        self.module.main(args)
+            self.assertEqual(rpc_calls.count("loadtxoutset"), 1, stdout.getvalue())
+            if native_load_succeeds:
+                self.assertIn("loadtxoutset result:", stdout.getvalue())
+            else:
+                self.assertNotIn("getchainstates", rpc_calls)
+                self.assertNotIn("bootstrap complete", stdout.getvalue())
+            self.assertEqual((datadir / "faststart" / snapshot.name).read_bytes(), snapshot.read_bytes())
+
     def test_main_treats_mid_load_snapshot_supersession_as_non_fatal(self):
         original_run = self.module.subprocess.run
         original_snapshot_from_args = self.module.snapshot_from_args
@@ -901,10 +1007,10 @@ class BTXFaststartTest(unittest.TestCase):
                 )
                 self.module.require_snapshot_sha256 = lambda *args, **kwargs: None
                 self.module.download_snapshot = (
-                    lambda _url, destination, _sha256: destination.write_text("snapshot", encoding="utf-8")
+                    lambda _url, destination, _sha256, **_kwargs: destination.write_text("snapshot", encoding="utf-8")
                 )
                 self.module.wait_for_snapshot_header = lambda *args, **kwargs: None
-                self.module.snapshot_superseded_by_active_chain = lambda *args, **kwargs: False
+                self.module.snapshot_superseded_by_active_chain = mock.Mock(side_effect=[False, True])
                 self.module.monitor_chainstates = lambda *args, **kwargs: None
 
                 def fake_rpc_json(_cmd, method, *params):
@@ -928,6 +1034,7 @@ class BTXFaststartTest(unittest.TestCase):
                     )
 
                 self.assertEqual(exit_code, 0)
+                self.assertEqual(self.module.snapshot_superseded_by_active_chain.call_count, 2)
                 self.assertIn("during loadtxoutset; continuing", stdout.getvalue())
                 self.assertTrue((datadir / "faststart" / "snapshot.dat").exists())
         finally:
@@ -939,6 +1046,192 @@ class BTXFaststartTest(unittest.TestCase):
             self.module.snapshot_superseded_by_active_chain = original_snapshot_superseded_by_active_chain
             self.module.monitor_chainstates = original_monitor_chainstates
             self.module.rpc_json = original_rpc_json
+
+    def test_local_snapshot_asset_base_resolves_to_downloadable_file_uri(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            bundle_dir = root / "bundle"
+            cache_dir = root / "cache"
+            download_dir = root / "download"
+            bundle_dir.mkdir()
+            cache_dir.mkdir()
+            download_dir.mkdir()
+
+            payload = b"local release bundle snapshot fixture"
+            snapshot_sha = hashlib.sha256(payload).hexdigest()
+            (bundle_dir / "snapshot.dat").write_bytes(payload)
+
+            # btx-agent-setup copies snapshot.manifest.json into cache_dir without snapshot.dat
+            # and passes --snapshot-asset-base=<local bundle dir>.
+            manifest_path = cache_dir / "snapshot.manifest.json"
+            manifest_path.write_text(
+                json.dumps({
+                    "chain": "main",
+                    "filename": "snapshot.dat",
+                    "sha256": snapshot_sha,
+                }),
+                encoding="utf-8",
+            )
+
+            args = argparse.Namespace(
+                snapshot_url=None,
+                snapshot_sha256=None,
+                snapshot_name=None,
+                snapshot_manifest=str(manifest_path),
+                snapshot_asset_base=str(bundle_dir),
+                chain="main",
+            )
+            snapshot_url, resolved_sha, snapshot_name, _entry = self.module.snapshot_from_args(args)
+            dest = download_dir / snapshot_name
+            self.module.download_snapshot(snapshot_url, dest, resolved_sha)
+            self.assertEqual(snapshot_url, (bundle_dir / "snapshot.dat").as_uri())
+            self.assertEqual(resolved_sha, snapshot_sha)
+            self.assertEqual(snapshot_name, "snapshot.dat")
+            self.assertEqual(dest.read_bytes(), payload)
+
+            # URL --snapshot-asset-base continues to join cleanly without file:// conversion.
+            url_args = argparse.Namespace(
+                snapshot_url=None,
+                snapshot_sha256=None,
+                snapshot_name=None,
+                snapshot_manifest=str(manifest_path),
+                snapshot_asset_base="https://example.invalid/releases/v0.34.9/",
+                chain="main",
+            )
+            url_resolved, _, _, _ = self.module.snapshot_from_args(url_args)
+            self.assertEqual(url_resolved, "https://example.invalid/releases/v0.34.9/snapshot.dat")
+
+    def run_main_that_launches_daemon(self, error, *, rpc_results=None, stop_results=(), stderr=None):
+        """Run main() with no node up yet, ending in error; return its btx-cli calls and stderr.
+
+        rpc_results feeds rpc_json(); without it the wait for RPC raises error.
+        stop_results holds the exit code or exception of each "btx-cli stop".
+        """
+        with contextlib.ExitStack() as resources:
+            root = pathlib.Path(resources.enter_context(tempfile.TemporaryDirectory())).resolve()
+            source = root / "snapshot.dat"
+            source.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            }))
+            clock = [0.0]
+
+            def fake_sleep(seconds):
+                clock[0] += seconds
+
+            run = resources.enter_context(mock.patch.object(self.module.subprocess, "run", side_effect=[
+                result if isinstance(result, BaseException) else mock.Mock(returncode=result)
+                for result in (1, *stop_results)
+            ]))
+            launch = resources.enter_context(mock.patch.object(self.module, "run_quiet"))
+            resources.enter_context(mock.patch.object(
+                self.module, "wait_for_rpc_ready", side_effect=error if rpc_results is None else None))
+            resources.enter_context(mock.patch.object(self.module, "rpc_json", side_effect=rpc_results))
+            resources.enter_context(mock.patch.object(self.module.time, "sleep", fake_sleep))
+            resources.enter_context(mock.patch.object(self.module.time, "monotonic", lambda: clock[0]))
+            resources.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stderr = resources.enter_context(contextlib.redirect_stderr(stderr or io.StringIO()))
+            with self.assertRaises(type(error)) as caught:
+                self.module.main([
+                    "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                    "--daemon-arg=-rpcpassword=not-for-logs",
+                    f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                ])
+            self.assertIs(caught.exception, error)
+            launch.assert_called_once()
+            return [call.args[0][-1] for call in run.call_args_list], stderr.getvalue()
+
+    def test_main_stops_self_started_daemon_on_loadtxoutset_failure(self):
+        error = RuntimeError("simulated loadtxoutset failure")
+        calls, stderr = self.run_main_that_launches_daemon(error, rpc_results=[error], stop_results=[0])
+        self.assertEqual(calls, ["getblockcount", "stop"])
+        self.assertIn("stopping the btxd started by this script", stderr)
+        self.assertIn("btxd accepted the stop request", stderr)
+        self.assertNotIn("still be running", stderr)
+
+    def test_main_stops_self_started_daemon_when_stderr_is_closed(self):
+        class ClosedStderr(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError
+
+        error = KeyboardInterrupt()
+        calls, _ = self.run_main_that_launches_daemon(
+            error, rpc_results=[error], stop_results=[0], stderr=ClosedStderr())
+        self.assertEqual(calls, ["getblockcount", "stop"])
+
+    def test_main_leaves_bootstrapped_daemon_running_when_monitor_ends(self):
+        for error in (KeyboardInterrupt(), RuntimeError("simulated getchainstates failure")):
+            with self.subTest(error=type(error).__name__):
+                # Replies to loadtxoutset, to the snapshot check, and to the monitor's first poll.
+                calls, stderr = self.run_main_that_launches_daemon(error, rpc_results=[{}, {}, error])
+                self.assertEqual(calls, ["getblockcount"])
+                self.assertEqual(stderr, "")
+
+    def test_main_retries_stop_while_self_started_daemon_warms_up(self):
+        # btx-cli exits with 1 before the RPC server is up, and with 28 during warm-up.
+        calls, stderr = self.run_main_that_launches_daemon(
+            TimeoutError("simulated slow start"), stop_results=[1, 28, 28, 0])
+        self.assertEqual(calls, ["getblockcount", "stop", "stop", "stop", "stop"])
+        self.assertIn("btxd accepted the stop request", stderr)
+        self.assertNotIn("still be running", stderr)
+
+    def test_main_reports_self_started_daemon_that_was_not_stopped(self):
+        attempts = 1000
+        cases = (
+            ("warm-up outlasts the deadline", [28] * attempts),
+            ("no RPC reply", [1] * attempts),
+            ("stop hangs", [self.module.subprocess.TimeoutExpired("btx-cli", 1)]),
+            ("second Ctrl-C", [28, KeyboardInterrupt()]),
+        )
+        for name, stop_results in cases:
+            with self.subTest(case=name):
+                calls, stderr = self.run_main_that_launches_daemon(
+                    TimeoutError("simulated slow start"), stop_results=stop_results)
+                self.assertLess(calls.count("stop"), attempts)
+                self.assertIn("may still be running", stderr)
+                self.assertRegex(stderr, r"stop it with: btx-cli -datadir=.* stop\n")
+                self.assertIn("-rpcpassword=<password>", stderr)
+                self.assertNotIn("not-for-logs", stderr)
+                self.assertNotIn("accepted the stop request", stderr)
+
+    def test_main_does_not_stop_preexisting_daemon_on_loadtxoutset_failure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir).resolve()
+            source = root / "snapshot.dat"
+            source.write_bytes(b"snapshot fixture")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "chain": "regtest",
+                "filename": source.name,
+                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            }))
+            cli_calls = []
+
+            def fake_run(cmd, **_kwargs):
+                cli_calls.append(list(cmd))
+                return mock.Mock(returncode=0, stdout="0\n")
+
+            def fake_rpc_json(_cmd, method, *_params, **_kwargs):
+                if method == "loadtxoutset":
+                    raise RuntimeError("simulated loadtxoutset failure")
+                return {}
+
+            with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run), \
+                 mock.patch.object(self.module, "run_quiet") as launch, \
+                 mock.patch.object(self.module, "wait_for_rpc_ready"), \
+                 mock.patch.object(self.module, "rpc_json", side_effect=fake_rpc_json), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "simulated loadtxoutset failure"):
+                    self.module.main([
+                        "service", "--chain=regtest", "--btxd=btxd", "--btx-cli=btx-cli",
+                        f"--datadir={root / 'node'}", f"--snapshot-manifest={manifest}",
+                    ])
+
+            launch.assert_not_called()
+            self.assertEqual([cmd[-1] for cmd in cli_calls], ["getblockcount"])
 
 
 if __name__ == "__main__":

@@ -78,6 +78,10 @@ class PublicDownload(unittest.TestCase):
             ("bytes=0-", 206, 0, size - 1),
             ("bytes=1048570-2097160", 206, 1048570, 2097160),
             ("bytes=%d-%d" % (size - 1, size + 50), 206, size - 1, size - 1),
+            # Suffix ranges are the last N bytes; a longer suffix is the whole file.
+            ("bytes=-100", 206, size - 100, size - 1),
+            ("bytes=-1", 206, size - 1, size - 1),
+            ("bytes=-%d" % (size + 5), 206, 0, size - 1),
         ):
             with self.subTest(rng=rng):
                 resp, body, _ = self.fetch(rng)
@@ -88,6 +92,10 @@ class PublicDownload(unittest.TestCase):
                 self.assertEqual(body, data[first:last + 1])
         resp, body, _ = self.fetch("bytes=%d-" % size)
         self.assertEqual(resp.status, 416)
+        for rng in ("bytes=-0", "bytes=-"):
+            with self.subTest(rng=rng):
+                resp, body, _ = self.fetch(rng)
+                self.assertEqual(resp.status, 416)
         resp, body, _ = self.fetch(method="HEAD")
         self.assertEqual((resp.status, resp.getheader("Content-Length"), body), (200, str(size), b""))
 
@@ -103,6 +111,17 @@ class PublicDownload(unittest.TestCase):
             resp, body, _ = self.fetch()
         self.assertEqual(resp.status, 409)
         self.assertIn(b"verified chunks required", body)
+
+    def test_symlink_is_refused_by_open_span(self):
+        decoy = self.file.parent.parent / "decoy-outside"
+        decoy.write_bytes(b"SECRET_DECOY_BYTES")
+        os.symlink(decoy, self.file)
+        self.assertIsNone(mb.open_span(self.file, 0, 1))
+        with mock.patch.object(mb, "verified_file_stat", return_value=(self.file, 18)):
+            resp, body, _ = self.fetch()
+        self.assertEqual(resp.status, 409)
+        self.assertIn(b"verified chunks required", body)
+        self.assertNotIn(b"SECRET_DECOY_BYTES", body)
 
     def test_large_download_is_not_buffered(self):
         # A full download used to hold the span twice (block list plus joined

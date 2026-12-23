@@ -9,7 +9,8 @@ shielded side. After walletpassphrase:
 - the note of a shielding transaction still in the mempool shows again, after
   unload/load and after a restart;
 - a note spent by a transaction still in the mempool stays spent, so the next
-  send does not pick it again.
+  send does not pick it again;
+- the same holds when a bundle backup unlocked the wallet first.
 """
 from decimal import Decimal
 
@@ -55,6 +56,16 @@ class WalletShieldedMempoolNoteReloadTest(BitcoinTestFramework):
         node.loadwallet("shielded")
         self.unlock()
 
+    def reload_and_back_up(self, name):
+        """Load the wallet again and let a bundle backup be the first to unlock it."""
+        node = self.nodes[0]
+        node.unloadwallet("shielded")
+        node.loadwallet("shielded")
+        result = self.wallet().backupwalletbundlearchive(
+            str(node.datadir_path / f"{name}.bundle.btx"), "archive passphrase", PASSPHRASE)
+        assert_equal(result["unlocked_by_rpc"], True)
+        self.unlock()
+
     def run_test(self):
         node = self.nodes[0]
         node.createwallet("miner")
@@ -74,6 +85,10 @@ class WalletShieldedMempoolNoteReloadTest(BitcoinTestFramework):
         assert_equal(confs, [0])
 
         self.reload()
+        assert txid in node.getrawmempool()
+        assert_equal(self.unconfirmed_view(), (amount, [0]))
+
+        self.reload_and_back_up("incoming")
         assert txid in node.getrawmempool()
         assert_equal(self.unconfirmed_view(), (amount, [0]))
 
@@ -98,6 +113,8 @@ class WalletShieldedMempoolNoteReloadTest(BitcoinTestFramework):
         assert before[1] < before[0]  # the spent note no longer counts as confirmed balance
 
         self.reload()
+        assert_equal(self.balances(), before)
+        self.reload_and_back_up("spent")
         assert_equal(self.balances(), before)
         # The next send picks another note: both transactions stay in the mempool.
         self.wallet().z_sendmany([{"address": other_zaddr, "amount": Decimal("3")}])

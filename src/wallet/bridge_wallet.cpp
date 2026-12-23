@@ -627,8 +627,8 @@ std::optional<std::string> ValidateBridgePlanViewGrantPolicy(const BridgePlan& p
                                                              bool allow_legacy_audit_view_grants)
 {
     if (plan.kind != shielded::BridgeTemplateKind::SHIELD ||
-        plan.shielded_bundle.view_grants.empty() ||
-        !UseShieldedPrivacyRedesignAtHeight(validation_height)) {
+        !UseShieldedPrivacyRedesignAtHeight(validation_height) ||
+        (plan.shielded_bundle.view_grants.empty() && !plan.disclosure_policy.has_value())) {
         return std::nullopt;
     }
 

@@ -14,11 +14,13 @@ download locations into the binary tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,7 @@ GITHUB_TOKEN_ENV_VARS = ("BTX_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN")
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_JSON_ACCEPT = "application/vnd.github+json"
 GITHUB_BINARY_ACCEPT = "application/octet-stream"
+DAEMON_STOP_WAIT_SECS = 60
 
 PRESET_CONF = {
     "miner": [
@@ -112,6 +115,25 @@ def github_api_headers(token: str, *, accept: str) -> dict[str, str]:
         "User-Agent": "btx-faststart.py",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+
+
+class _StripAuthOnHostChange(urllib.request.HTTPRedirectHandler):
+    """A GitHub token stays on the host that was asked. A redirect to another host drops it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old_host = urllib.parse.urlparse(req.full_url).hostname
+        new_host = urllib.parse.urlparse(newurl).hostname
+        if old_host != new_host:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+# Keep urlopen as the call site so existing tests can replace it. The opener
+# still drops Authorization when a redirect leaves the host that was asked.
+urllib.request.install_opener(urllib.request.build_opener(_StripAuthOnHostChange))
 
 
 def open_url(source: str, *, headers: dict[str, str] | None = None):
@@ -409,6 +431,41 @@ def wait_for_rpc_ready(cli_cmd: list[str], timeout_secs: int) -> None:
     raise TimeoutError("Timed out waiting for btxd RPC to become ready")
 
 
+def stop_started_daemon(cli_cmd: list[str]) -> None:
+    """Stop the btxd this script launched and tell the user how that ended."""
+
+    def report(message: str) -> None:
+        # A closed stderr must neither skip the stop nor hide the original error.
+        with contextlib.suppress(OSError):
+            print(message, file=sys.stderr)
+
+    stop_cmd = [*cli_cmd, "stop"]
+    deadline = time.monotonic() + DAEMON_STOP_WAIT_SECS
+    try:
+        report("stopping the btxd started by this script (press Ctrl-C to stop waiting)")
+        while (remaining := deadline - time.monotonic()) > 0:
+            result = subprocess.run(
+                stop_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=remaining,
+            )
+            if result.returncode == 0:
+                report("btxd accepted the stop request and is shutting down")
+                return
+            # btxd refuses every RPC, stop included, until it has warmed up.
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+    except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
+
+    # Do not print an RPC password that was passed on the command line.
+    hint = shlex.join(
+        "-rpcpassword=<password>" if arg.lstrip("-").startswith("rpcpassword=") else arg
+        for arg in stop_cmd
+    )
+    report(f"btxd did not confirm the stop and may still be running; stop it with: {hint}")
+
+
 def reject_unsafe_snapshot_filename(filename: str) -> str:
     """Accept only a single path component.
 
@@ -431,7 +488,9 @@ def reject_unsafe_snapshot_filename(filename: str) -> str:
     return filename
 
 
-def download_snapshot(url: str, destination: Path, expected_sha256: str | None) -> Path:
+def download_snapshot(url: str, destination: Path, expected_sha256: str | None, *, allow_missing_sha256: bool = False) -> Path:
+    if not expected_sha256 and not allow_missing_sha256:
+        raise ValueError(f"Snapshot SHA256 is required for {url}")
     reject_unsafe_snapshot_filename(destination.name)
     if any(part == ".." for part in destination.parts):
         raise ValueError(
@@ -535,7 +594,12 @@ def snapshot_from_args(args: argparse.Namespace) -> tuple[str, str | None, str, 
     # no sibling snapshot. The caller names the release asset base instead.
     asset_base = getattr(args, "snapshot_asset_base", None)
     if not snapshot_url and snapshot_filename and asset_base:
-        snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        if is_url(asset_base):
+            snapshot_url = asset_base.rstrip("/") + "/" + snapshot_filename
+        else:
+            local_snapshot = Path(asset_base).expanduser().resolve() / snapshot_filename
+            if local_snapshot.exists():
+                snapshot_url = local_snapshot.as_uri()
 
     if not snapshot_url:
         raise KeyError(
@@ -703,8 +767,7 @@ def snapshot_superseded_by_active_chain(
             capture_output=True,
             text=True,
         )
-        if proc.returncode == 0 and proc.stdout.strip() == str(expected_blockhash):
-            return True
+        return proc.returncode == 0 and proc.stdout.strip().lower() == str(expected_blockhash).lower()
 
     proc = subprocess.run(
         [*cli_cmd, "getblockcount"],
@@ -900,43 +963,63 @@ def main(argv: list[str]) -> int:
     except subprocess.TimeoutExpired:
         # A stalled RPC connection does not establish that the node is stopped.
         raise TimeoutError("Timed out checking whether btxd RPC is ready") from None
+    started_daemon = False
     if not ready:
         if args.no_start_daemon:
             raise RuntimeError("RPC is not ready and --no-start-daemon was provided")
         print(f"starting daemon with preset '{args.preset}'")
         run_quiet(daemon)
-        wait_for_rpc_ready(cli_cmd, args.rpc_wait_secs)
+        started_daemon = True
 
-    if args.chain == "main" and args.matmul_validation == "trusted":
-        pubkeys = [key.strip() for key in operator_pubkeys if key.strip()]
-        threshold = (
-            args.matmul_trusted_threshold
-            if args.matmul_trusted_threshold is not None
-            else (2 if len(pubkeys) >= 2 else 1)
+    try:
+        if started_daemon:
+            wait_for_rpc_ready(cli_cmd, args.rpc_wait_secs)
+
+        if args.chain == "main" and args.matmul_validation == "trusted":
+            pubkeys = [key.strip() for key in operator_pubkeys if key.strip()]
+            threshold = (
+                args.matmul_trusted_threshold
+                if args.matmul_trusted_threshold is not None
+                else (2 if len(pubkeys) >= 2 else 1)
+            )
+            verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
+
+        download_snapshot(
+            snapshot_url,
+            snapshot_path,
+            snapshot_sha256,
+            allow_missing_sha256=args.allow_missing_snapshot_sha256,
         )
-        verify_operator_trusted_pin(cli_cmd, pubkeys, threshold)
 
-    download_snapshot(snapshot_url, snapshot_path, snapshot_sha256)
+        if args.snapshot_url:
+            wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)
+        else:
+            wait_for_snapshot_header(cli_cmd, snapshot_entry, args.header_wait_secs)
+        load_result = None
+        if snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry):
+            print("snapshot already superseded by active chainstate; skipping loadtxoutset")
+        else:
+            try:
+                load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
+            except RuntimeError as exc:
+                if "Work does not exceed active chainstate" in str(exc) and (
+                    snapshot_entry.get("blockhash") is None
+                    or snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry)
+                ):
+                    print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
+                else:
+                    raise
 
-    if args.snapshot_url:
-        wait_for_direct_snapshot_header(cli_cmd, snapshot_path, args.header_wait_secs)
-    else:
-        wait_for_snapshot_header(cli_cmd, snapshot_entry, args.header_wait_secs)
-    load_result = None
-    if snapshot_superseded_by_active_chain(cli_cmd, snapshot_entry):
-        print("snapshot already superseded by active chainstate; skipping loadtxoutset")
-    else:
-        try:
-            load_result = rpc_json(cli_cmd, "loadtxoutset", str(snapshot_path))
-        except RuntimeError as exc:
-            if "Work does not exceed active chainstate" in str(exc):
-                print("snapshot already superseded by active chainstate during loadtxoutset; continuing")
-            else:
-                raise
+        if load_result is not None:
+            validate_snapshot_receipt(load_result, snapshot_entry)
+            validate_snapshot_chainstates(rpc_json(cli_cmd, "getchainstates"), snapshot_entry)
+    except BaseException:
+        if started_daemon:
+            stop_started_daemon(cli_cmd)
+        raise
 
+    # The node is bootstrapped, so it keeps running however the rest of this script ends.
     if load_result is not None:
-        validate_snapshot_receipt(load_result, snapshot_entry)
-        validate_snapshot_chainstates(rpc_json(cli_cmd, "getchainstates"), snapshot_entry)
         print("loadtxoutset result:")
         print(json.dumps(load_result, indent=2))
 

@@ -792,24 +792,34 @@ def verify_offer(rpc: Rpc, bundle: dict, min_conf: int = RECOMMENDED_MIN_CONF,
     # The signer address must be both committed in the terms and derived from
     # the descriptor's refund key; accepting an arbitrary bundle-supplied
     # address would prove no relationship to the bonded coins.
+    has_att = "attestation" in bundle and bundle["attestation"] is not None
     att = bundle.get("attestation")
     att_ok = True
-    if att:
+    if has_att:
         try:
-            msg = attestation_message(terms, att["challenge"])
-            address_bound = (att["address"] == terms.get("seller_address") ==
+            if not isinstance(att, dict):
+                raise ValueError("attestation must be an object")
+            challenge = att.get("challenge")
+            att_address = att.get("address")
+            signature = att.get("signature")
+            if not (isinstance(challenge, str) and challenge and
+                    isinstance(att_address, str) and att_address and
+                    isinstance(signature, str) and signature):
+                raise ValueError("attestation challenge, address, and signature must be non-empty strings")
+            msg = attestation_message(terms, challenge)
+            address_bound = (att_address == terms.get("seller_address") ==
                              expected_attest_address)
             challenge_bound = (expected_challenge is None or
-                               att["challenge"] == expected_challenge)
-            signature_ok = bool(rpc("verifymessage", att["address"], att["signature"], msg))
+                               challenge == expected_challenge)
+            signature_ok = bool(rpc("verifymessage", att_address, signature, msg))
             att_ok = address_bound and challenge_bound and signature_ok
             check("attestation", att_ok,
-                  f"address={att['address']} refund_address={expected_attest_address} "
+                  f"address={att_address} refund_address={expected_attest_address} "
                   f"address_bound={address_bound} challenge_bound={challenge_bound} "
                   f"signature_valid={signature_ok}")
         except Exception as e:  # noqa: BLE001
             att_ok = check("attestation", False, str(e))
-    elif require_attestation:
+    elif require_attestation or expected_challenge is not None:
         att_ok = check("attestation", False, "bundle carries no attestation")
 
     ok = all(c.ok for c in checks)

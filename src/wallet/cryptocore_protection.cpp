@@ -1,4 +1,12 @@
 // Copyright (c) 2026 The BTX developers. Distributed under the MIT license.
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#endif
 #include <wallet/cryptocore_protection.h>
 #include <chainparamsbase.h>
 #include <common/args.h>
@@ -7,16 +15,27 @@
 #include <hash.h>
 #include <key.h>
 #include <wallet/db.h>
+#include <wallet/shielded_wallet.h>
 #include <wallet/wallet.h>
 #include <wallet/walletdb.h>
 #include <wallet/walletutil.h>
 #include <cryptocore/src/bridge_internal.hpp>
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <climits>
 #include <mutex>
-#include <sys/file.h>
+#if defined(__linux__)
 #include <sys/syscall.h>
 #include <linux/fs.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <sys/stdio.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <io.h>
+#endif
 #include <util/translation.h>
 
 namespace wallet {
@@ -42,21 +61,29 @@ std::vector<unsigned char> associated(const uint256& id,std::string_view purpose
     out.insert(out.end(),purpose.begin(),purpose.end());return out;
 }
 void must(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+int read_fd(int fd,void* data,std::size_t count){
+#if defined(_WIN32)
+    if(count>static_cast<std::size_t>(INT_MAX))return -1;
+    return _read(fd,data,static_cast<unsigned>(count));
+#else
+    return static_cast<int>(::read(fd,data,count));
+#endif
+}
 SecureString password_fd(const ArgsManager& args,const char* name){
     must(args.IsArgSet(name),"both password descriptors are required");
     const auto fd=args.GetIntArg(name,-1);must(fd>=0&&fd<=INT_MAX,"password descriptor bounds");
     SecureString password;char c;
     if(args.GetBoolArg("-walletpassphrasebinary",false)){
         std::array<unsigned char,4> header{};std::size_t read_count=0;
-        while(read_count<header.size()){auto n=read(static_cast<int>(fd),header.data()+read_count,header.size()-read_count);
+        while(read_count<header.size()){auto n=read_fd(static_cast<int>(fd),header.data()+read_count,header.size()-read_count);
             if(n<0&&errno==EINTR)continue;must(n>0,"binary password length read");read_count+=n;}
         std::size_t length=0;for(auto b:header)length=(length<<8)|b;must(length>0&&length<=1024,"binary password length bounds");
         password.resize(length);read_count=0;
-        while(read_count<length){auto n=read(static_cast<int>(fd),password.data()+read_count,length-read_count);
+        while(read_count<length){auto n=read_fd(static_cast<int>(fd),password.data()+read_count,length-read_count);
             if(n<0&&errno==EINTR)continue;must(n>0,"binary password bytes truncated");read_count+=n;}
         return password;
     }
-    for(;;){auto n=read(static_cast<int>(fd),&c,1);if(n<0&&errno==EINTR)continue;must(n>=0,"password descriptor read");if(n==0||c=='\n')break;
+    for(;;){auto n=read_fd(static_cast<int>(fd),&c,1);if(n<0&&errno==EINTR)continue;must(n>=0,"password descriptor read");if(n==0||c=='\n')break;
         must(c!='\0'&&c!='\r'&&password.size()<1024,"password encoding/length");password.push_back(c);}
     return password;
 }
@@ -75,21 +102,48 @@ std::vector<Row> records(DatabaseBatch& batch){
     }return rows;
 }
 void only_end(const DataStream& stream){must(stream.eof(),"noncanonical wallet migration record");}
+// Config's in-class default is Approved. The in-process provider is PublicTest and stays unqualified.
+// Approved/BTXAUTH2 callers refuse this default when -walletcryptocoremanifest is omitted.
+btx::cryptocore::Config public_wallet_provider_config(){
+    auto config=btx::cryptocore::Config::public_test();
+    must(config.mode==btx::cryptocore::Mode::PublicTest,"public wallet provider must stay unqualified");
+    return config;
 }
-bool WalletCryptoCoreEnabled(){return !gArgs.GetArg("-walletcryptocoremanifest","").empty();}
+#if defined(_WIN32)
+void flush_directory(const fs::path& path,const char* why){
+    HANDLE handle=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    must(handle!=INVALID_HANDLE_VALUE,why);
+    const BOOL flushed=FlushFileBuffers(handle);
+    CloseHandle(handle);
+    must(flushed!=FALSE,why);
+}
+#endif
+}
+bool WalletCryptoCoreManifestSelected(){return !gArgs.GetArg("-walletcryptocoremanifest","").empty();}
+bool WalletApprovedMaterialMissingManifest(bool approved_material){return approved_material&&!WalletCryptoCoreManifestSelected();}
+void RefuseApprovedWalletWithoutManifest(bool approved_material){if(WalletApprovedMaterialMissingManifest(approved_material))throw std::runtime_error("missing -walletcryptocoremanifest");}
+bool WalletCryptoCoreEnabled(){
+    if(WalletCryptoCoreManifestSelected())return true;
+    try{return static_cast<bool>(WalletCryptoCoreProvider());}catch(const std::exception&){return false;}
+}
 bool WalletLegacyMigrationAllowed(){return legacy_migration_read;}
 std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::string& service){
     std::lock_guard lock(provider_mutex);const auto path=gArgs.GetArg("-walletcryptocoremanifest","");
-    if(path.empty())return {};
     if(!provider){
-        auto raw=::readfile(path,1024*1024);auto manifest=::parse({raw.begin(),raw.end()});auto cfg=::config(manifest);
-        if(cfg.mode==btx::cryptocore::Mode::Approved)(void)::readfile(path,1024*1024,false,true);
-        else must(gArgs.GetChainType()==ChainType::REGTEST&&gArgs.GetBoolArg("-walletcryptocoretest",false),"unqualified wallet protection is regtest-only");
-        auto candidate=std::make_shared<btx::cryptocore::Provider>(cfg);
-        provider_manifest=std::move(manifest);loaded_manifest=path;provider=std::move(candidate);
+        if(path.empty()){
+            auto candidate=std::make_shared<btx::cryptocore::Provider>(public_wallet_provider_config());
+            candidate->require_healthy();
+            loaded_manifest.clear();provider=std::move(candidate);
+        }else{
+            auto raw=::readfile(path,1024*1024);auto manifest=::parse({raw.begin(),raw.end()});auto cfg=::config(manifest);
+            if(cfg.mode==btx::cryptocore::Mode::Approved)(void)::readfile(path,1024*1024,false,true);
+            else must(gArgs.GetChainType()==ChainType::REGTEST&&gArgs.GetBoolArg("-walletcryptocoretest",false),"unqualified wallet protection is regtest-only");
+            auto candidate=std::make_shared<btx::cryptocore::Provider>(cfg);
+            provider_manifest=std::move(manifest);loaded_manifest=path;provider=std::move(candidate);
+        }
     }
     must(loaded_manifest==path,"wallet provider cannot change in a running process");
-    if(provider->mode()==btx::cryptocore::Mode::Approved){
+    if(!path.empty()&&provider->mode()==btx::cryptocore::Mode::Approved){
         auto proof=::evidence(*provider,provider_manifest);
         must(proof["deployment_qualified"].get_bool(),"wallet protection deployment is unqualified");
         bool permitted=false;for(const auto& item:proof["qualified_services"].getValues())if(::str(item,"operation")==service)permitted=true;
@@ -98,6 +152,7 @@ std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::s
 }
 bool IsCryptoCoreSecret(std::span<const unsigned char> payload){return payload.size()>=MAGIC.size()&&std::equal(MAGIC.begin(),MAGIC.end(),payload.begin());}
 bool EncryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const unsigned char> plaintext,const uint256& id,std::string_view purpose,std::vector<unsigned char>& ciphertext){
+    RefuseApprovedWalletWithoutManifest(true);
     try{auto p=WalletCryptoCoreProvider();if(!p||key.size()!=32)return false;auto aad=associated(id,purpose);auto box=p->seal(key,plaintext,aad);
         ciphertext.assign(MAGIC.begin(),MAGIC.end());ciphertext.insert(ciphertext.end(),box.nonce.begin(),box.nonce.end());
         ciphertext.insert(ciphertext.end(),box.tag.begin(),box.tag.end());ciphertext.insert(ciphertext.end(),box.ciphertext.begin(),box.ciphertext.end());return true;
@@ -105,6 +160,8 @@ bool EncryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const 
 }
 bool DecryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const unsigned char> ciphertext,const uint256& id,std::string_view purpose,CKeyingMaterial& plaintext){
     plaintext.clear();
+    // A BTXAUTH2 header is Approved material even when truncated. Do not open it with the public provider.
+    if(IsCryptoCoreSecret(ciphertext))RefuseApprovedWalletWithoutManifest(true);
     try{auto p=WalletCryptoCoreProvider();if(!p||key.size()!=32||!IsCryptoCoreSecret(ciphertext)||ciphertext.size()<36)return false;
         btx::cryptocore::AeadBox box;std::copy_n(ciphertext.begin()+8,12,box.nonce.begin());std::copy_n(ciphertext.begin()+20,16,box.tag.begin());
         box.ciphertext.assign(ciphertext.begin()+36,ciphertext.end());auto decoded=p->open(key,box,associated(id,purpose));
@@ -115,13 +172,19 @@ bool DecryptCryptoCoreSecret(std::span<const unsigned char> key,std::span<const 
 bool MigrateWalletProtection(const ArgsManager& args,const std::string& source_name,const fs::path& source_path,std::string& error){
     fs::path temporary;
     try{
+        must(!args.GetArg("-walletcryptocoremanifest","").empty(),"explicit wallet provider manifest required");
         auto p=WalletCryptoCoreProvider("wallet_migration");must(bool(p),"explicit wallet provider manifest required");
         LegacyMigrationScope legacy_scope;
         const auto destination=fs::PathFromString(args.GetArg("-walletmigrationdestination",""));
         must(destination.is_absolute()&&!fs::exists(destination),"new absolute wallet destination required");
-        auto destination_text=fs::PathToString(destination);std::filesystem::path dest(destination_text);
+        auto destination_text=fs::PathToString(destination);
+#if !defined(_WIN32)
+        std::filesystem::path dest(destination_text);
         ::Fd parent(::directory(dest.parent_path(),false));struct stat parent_info{};
         must(fstat(parent.n,&parent_info)==0&&parent_info.st_uid==geteuid()&&!(parent_info.st_mode&0077),"private destination parent required");
+#else
+        must(fs::is_directory(destination.parent_path()),"private destination parent required");
+#endif
         auto old_password=password_fd(args,"-walletpassphrasefd"),new_password=password_fd(args,"-walletnewpassphrasefd");
         must(new_password.size()>=14,"new wallet protection password must be at least 14 bytes");
         DatabaseOptions source_options;source_options.require_existing=true;DatabaseStatus status;bilingual_str reason;
@@ -135,9 +198,16 @@ bool MigrateWalletProtection(const ArgsManager& args,const std::string& source_n
         }
         must(!old_master.empty(),"migration requires an encrypted native wallet");
         auto random=p->random(32);CKeyingMaterial new_master(random.data(),random.data()+random.size());std::size_t converted=0;
-        const std::set<std::string> plaintext_types{DBKeys::KEY,DBKeys::OLD_KEY,DBKeys::WALLETDESCRIPTORKEY,DBKeys::PQMASTERSEED,DBKeys::WALLETDESCRIPTORPQSEED,DBKeys::WALLETDESCRIPTORPQSEEDMAP,DBKeys::SHIELDEDSTATE};
+        const std::set<std::string> plaintext_types{DBKeys::KEY,DBKeys::OLD_KEY,DBKeys::WALLETDESCRIPTORKEY,DBKeys::PQMASTERSEED,DBKeys::WALLETDESCRIPTORPQSEED,DBKeys::WALLETDESCRIPTORPQSEEDMAP};
         for(auto& row:rows){auto key=row.key.bytes;auto value=row.value.bytes;std::string type;key>>type;
             must(!plaintext_types.count(type),"plaintext key material in encrypted wallet requires native recovery before migration");
+            if(type==DBKeys::SHIELDEDSTATE){
+                // A locked encrypted wallet persists its public tree and scan cursor
+                // here on every block. Retain exactly that; any other plaintext
+                // shielded state may hold secrets and needs native recovery.
+                only_end(key);std::vector<unsigned char> state;ClearVector clear_state{state};value>>state;only_end(value);
+                must(IsTreeOnlyShieldedStateRecord(state),"plaintext key material in encrypted wallet requires native recovery before migration");continue;
+            }
             DataStream replacement;
             if(type==DBKeys::MASTER_KEY){
                 unsigned int id;key>>id;only_end(key);CMasterKey master;value>>master;only_end(value);
@@ -186,11 +256,26 @@ bool MigrateWalletProtection(const ArgsManager& args,const std::string& source_n
             must(verification.LoadWallet(CWallet::do_init_used_flag::Skip)==DBErrors::LOAD_OK,"native reload of protected wallet failed");
             must(verification.Unlock(new_password),"native protected wallet unlock failed");verification.Lock();verification.Close();}
         source_batch.reset();source->Close();source.reset();
+#if defined(_WIN32)
+        flush_directory(temporary,"migration directory durability failed");
+#else
         {::Fd staged(::directory(std::filesystem::path(fs::PathToString(temporary)),false));must(fsync(staged.n)==0,"migration directory durability failed");}
+#endif
         // Publish only an entirely encrypted, committed, reopen-verified copy.
         must(!fs::exists(destination),"destination appeared during migration");
+#if defined(__linux__)
         must(syscall(SYS_renameat2,parent.n,fs::PathToString(temporary.filename()).c_str(),parent.n,dest.filename().c_str(),RENAME_NOREPLACE)==0,"migration publish failed or destination exists");
-        must(fsync(parent.n)==0,"migration publish durability failed");temporary.clear();return true;
+        must(fsync(parent.n)==0,"migration publish durability failed");
+#elif defined(__APPLE__)
+        must(renamex_np(fs::PathToString(temporary).c_str(),fs::PathToString(destination).c_str(),RENAME_EXCL)==0,"migration publish failed or destination exists");
+        must(fsync(parent.n)==0,"migration publish durability failed");
+#elif defined(_WIN32)
+        must(MoveFileExW(temporary.c_str(),destination.c_str(),0)!=FALSE,"migration publish failed or destination exists");
+        flush_directory(destination.parent_path(),"migration publish durability failed");
+#else
+        must(false,"migration publish is not implemented on this platform");
+#endif
+        temporary.clear();return true;
     }catch(const std::exception& e){error=e.what();if(!temporary.empty()){std::error_code ec;fs::remove_all(temporary,ec);}return false;}
 }
 }

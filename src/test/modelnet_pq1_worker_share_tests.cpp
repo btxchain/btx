@@ -439,15 +439,21 @@ BOOST_AUTO_TEST_CASE(a_busy_connection_finishes_its_response_before_handing_over
         Close(c);
     });
     // Every piece arrives whole: the connection that hands its worker over
-    // first finishes the response it is sending...
-    int whole = 0;
+    // first finishes the response it is sending... Read all connections at the
+    // same time: a reply that nobody reads keeps one of the address's two
+    // upload slots, and the workers do not answer in the order of the asks.
+    std::atomic<int> whole{0};
+    std::vector<std::thread> readers;
     for (auto& c : a) {
-        std::string err;
-        const std::string raw = modelnet::SslReadHttp(c.ssl, c.fd, 2 * modelnet::PIECE_SIZE, 15000, nullptr, &err);
-        whole += raw.find(" 200 ") != std::string::npos && HttpBody(raw).size() == modelnet::PIECE_SIZE ? 1 : 0;
+        readers.emplace_back([&whole, &c] {
+            std::string err;
+            const std::string raw = modelnet::SslReadHttp(c.ssl, c.fd, 2 * modelnet::PIECE_SIZE, 15000, nullptr, &err);
+            if (raw.find(" 200 ") != std::string::npos && HttpBody(raw).size() == modelnet::PIECE_SIZE) ++whole;
+        });
     }
+    for (auto& r : readers) r.join();
     b.join();
-    BOOST_CHECK_EQUAL(whole, modelnet::PQ1_HTTP_WORKERS);
+    BOOST_CHECK_EQUAL(whole.load(), modelnet::PQ1_HTTP_WORKERS);
     BOOST_CHECK_MESSAGE(b_served.load(), "the other address must get a worker once a response is out");
     // ...and then closes: the address keeps the other 7.
     BOOST_CHECK_EQUAL(Alive(a), modelnet::PQ1_HTTP_WORKERS - 1);

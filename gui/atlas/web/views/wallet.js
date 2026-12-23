@@ -61,10 +61,11 @@ export function walletView(app,{tab}={}){
   const create=button('Create receiving address — native review',async()=>{
    create.disabled=true;
    try{
-    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(label.value,addressType.value),selectedWallet());
+    const fields={amount:amount.value.trim(),label:label.value,message:message.value};
+    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(fields.label,addressType.value),selectedWallet());
     const response=await app.bridge.execute(prepared.id);
     const address=String(response.result);
-    const request={address,amount:amount.value.trim(),label:label.value,message:message.value};
+    const request={address,...fields};
     let uri;try{uri=paymentRequest(request);}catch(e){out.replaceChildren(el('code',{class:'address'},address),note(e.message,'danger'));return;}
     try{const stored=rememberRequest(localStorage.getItem('atlas.receive.v1'),{...request,at:Date.now()});localStorage.setItem('atlas.receive.v1',JSON.stringify(stored));}catch{}
     const receipt=el('div',{class:'receipt',dataset:{printRoot:'request'}},el('code',{class:'address'},address),el('code',{class:'address'},uri),el('p',{},`Amount: ${request.amount}`),el('p',{},`Label: ${request.label}`),el('p',{},`Message: ${request.message}`));
@@ -258,7 +259,7 @@ export function walletView(app,{tab}={}){
  function manageSection(){
   return el('div',{},createWalletPanel(),el('section',{class:'panel'},el('h2',{},'Manage'),note('Migration, backup, and encryption are native wallet operations and are not a completed qualification.'),el('div',{class:'row'},
    button('Close wallet',()=>operationDialog(app,'unloadwallet',[selectedWallet()])),
-   button('Back up wallet',()=>operationDialog(app,'backupwallet')),
+   button('Back up wallet',()=>dialog('Back up wallet',el('div',{class:'surface-stack'},note('Private key and wallet-file export are disabled in Atlas by policy (KEY_EXPORT_DENIED).'),note('Use the encrypted CLI backup tool (scripts/wallet_secure_backup.py or backupwalletbundlearchive) from a local shell to create an encrypted wallet backup.','warning')))),
    button('Encrypt wallet',()=>operationDialog(app,'encryptwallet')),
    button('Change passphrase',()=>operationDialog(app,'walletpassphrasechange')),
    button('Migrate wallet',()=>operationDialog(app,'migratewallet',[selectedWallet()])),

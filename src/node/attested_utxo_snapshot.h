@@ -5,6 +5,7 @@
 #ifndef BTX_NODE_ATTESTED_UTXO_SNAPSHOT_H
 #define BTX_NODE_ATTESTED_UTXO_SNAPSHOT_H
 
+#include <kernel/cs_main.h>
 #include <matmul/trusted_utxo_snapshot_attestation.h>
 #include <span.h>
 #include <streams.h>
@@ -19,9 +20,18 @@
 #include <string>
 #include <vector>
 
+class CBlockIndex;
 class Chainstate;
 
 namespace node {
+
+/** Capture the shielded snapshot section header, payload, and state pin under cs_main. */
+[[nodiscard]] bool CaptureShieldedSection(
+    Chainstate& chainstate,
+    const CBlockIndex* tip,
+    DataStream& out,
+    uint256& shielded_state_pin,
+    std::string& error) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
 /** Default P2P chunk size for attested UTXO snapshot bodies (1 MiB). */
 static constexpr uint32_t ATTESTED_UTXO_SNAPSHOT_CHUNK_SIZE{1u << 20};

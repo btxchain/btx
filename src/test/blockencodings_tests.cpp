@@ -4,7 +4,9 @@
 
 #include <blockencodings.h>
 #include <chainparams.h>
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
+#include <serialize.h>
 #include <test/util/mining.h>
 #include <streams.h>
 #include <test/util/random.h>
@@ -421,6 +423,32 @@ BOOST_AUTO_TEST_CASE(TransactionsRequestDeserializationOverflowTest) {
         // deserialize should fail
         BOOST_CHECK(true); // Needed to suppress "Test case [...] did not check any assertions"
     }
+}
+
+BOOST_AUTO_TEST_CASE(FillBlockRejectsOversizedReconstruction)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    auto rand_ctx(FastRandomContext(uint256{42}));
+    CBlock block(BuildBlockTestCase(rand_ctx));
+
+    // Pad a non-witness field so reconstruction keeps the bytes. Compact
+    // reconstruction copies the header and transactions only.
+    CMutableTransaction padded{*block.vtx[2]};
+    const std::vector<unsigned char> pad(MAX_BLOCK_SERIALIZED_SIZE, OP_TRUE);
+    padded.vout[0].scriptPubKey = CScript(pad.begin(), pad.end());
+    block.vtx[2] = MakeTransactionRef(std::move(padded));
+    bool mutated = false;
+    block.hashMerkleRoot = BlockMerkleRoot(block, &mutated);
+    BOOST_REQUIRE(!mutated);
+    BOOST_REQUIRE_GT(::GetSerializeSize(TX_WITH_WITNESS(block)), MAX_BLOCK_SERIALIZED_SIZE);
+
+    LOCK2(cs_main, pool.cs);
+    const CBlockHeaderAndShortTxIDs cmpctblock{block, rand_ctx.rand64()};
+    PartiallyDownloadedBlock partialBlock(&pool);
+    BOOST_REQUIRE(partialBlock.InitData(cmpctblock, {block.vtx[1], block.vtx[2]}) == READ_STATUS_OK);
+
+    CBlock reconstructed;
+    BOOST_CHECK(partialBlock.FillBlock(reconstructed, {}, /*segwit_active=*/true) == READ_STATUS_INVALID);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

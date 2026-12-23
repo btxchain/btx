@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import re
+import socket
 from urllib.parse import urlsplit
 from .canonical import dumps,loads,digest,exact_fields,hex32,integer
 from .errors import require,SwapError
@@ -16,6 +17,14 @@ PREFIX='btx://swapnet/v1/'
 DOMAIN='BTX/SWAPNET/INVITE/1'
 MAX_URI=32768
 FIELDS={'version','network','provider','endpoints','issued_at','expires_at','nonce'}
+
+
+def _is_legacy_ipv4(host:str)->bool:
+    try:
+        socket.inet_aton(host)
+        return True
+    except OSError:
+        return False
 
 
 def endpoint(value:str,*,allow_private:bool=False)->dict:
@@ -37,10 +46,12 @@ def endpoint(value:str,*,allow_private:bool=False)->dict:
         return {'endpoint':host+':'+str(port),'kind':'onion','requires_proxy':True,'private':False}
     try:ip=ipaddress.ip_address(host)
     except ValueError:
+        require(not _is_legacy_ipv4(host),'INVITE_ENDPOINT','Non-canonical IPv4 address is not allowed')
         require(len(host)<=253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',host) is not None,
                 'INVITE_ENDPOINT','Invalid DNS hostname')
         labels=host.split('.')
-        require(len(labels)>=2 and all(0<len(x)<=63 and not x.startswith('-') and not x.endswith('-') for x in labels),
+        require(len(labels)>=2 and all(0<len(x)<=63 and not x.startswith('-') and not x.endswith('-') for x in labels)
+                and not labels[-1].isdigit(),
                 'INVITE_ENDPOINT','A fully-qualified hostname is required')
         require(host not in {'localhost','localhost.localdomain'} and not host.endswith(('.localhost','.local','.internal')),
                 'INVITE_ENDPOINT','Local hostnames are not allowed in invitations')
@@ -94,7 +105,7 @@ def inspect(uri,network,now,verify,allow_private=False):
     require(type(b['endpoints']) is list and 1<=len(b['endpoints'])<=4,'INVITE_ENDPOINT','Invalid endpoint list')
     endpoints=[endpoint(x,allow_private=allow_private) for x in b['endpoints']]
     require(len({x['endpoint'] for x in endpoints})==len(endpoints),'INVITE_ENDPOINT','Duplicate endpoint')
-    require(type(env['signature']) is str and 0<len(env['signature'])<=16384,'SIGNATURE','Invalid signature')
+    require(type(env['signature']) is str and 0<len(env['signature'])<=32768,'SIGNATURE','Invalid signature')
     require(verify(b['provider'],env['signature'],message(b)) is True,'BAD_SIGNATURE','Invitation signature rejected')
     return {'invitation_id':digest(DOMAIN+'/RECORD',env),'provider':b['provider'],'network':b['network'],
             'expires_at':b['expires_at'],'endpoints':endpoints,'signature_verified':True,

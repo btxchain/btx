@@ -525,6 +525,12 @@ class ArchiveContentGateTest(unittest.TestCase):
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
         tar_kwargs = {k: kwargs.pop(k) for k in ("uid", "uname", "mode", "dirs", "links", "file_modes")
                       if k in kwargs}
+        files = dict(files)
+        root = next(iter(files)).split("/", 1)[0]
+        if f"{root}/bin/btxd.exe" in files:
+            files.setdefault(f"{root}/bin/btx-cli.exe", make_pe(["KERNEL32.dll"]))
+        else:
+            files.setdefault(f"{root}/bin/btx-cli", make_elf(["libc.so.6"]))
         write_tar(archive, files, **tar_kwargs)
         return self.mod.verify_archive(archive, launch=False, **kwargs)
 
@@ -550,6 +556,26 @@ class ArchiveContentGateTest(unittest.TestCase):
         self._gate({"btx-0.35.0/bin/btxd": wrapper,
                     "btx-0.35.0/libexec/btxd.real": self._btxd(),
                     "btx-0.35.0/lib/libssl.so.3": self._libssl()})
+
+    def test_archive_gate_requires_public_cli(self) -> None:
+        archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
+        root = "btx-0.35.0"
+        files = {f"{root}/bin/btxd": self._btxd(openssl="OPENSSL_3.0.0")}
+        cli = make_elf(["libc.so.6"])
+        for additions in ({}, {f"{root}/libexec/btx-cli.real": cli}):
+            with self.subTest(layout=tuple(additions)):
+                write_tar(archive, {**files, **additions})
+                with self.assertRaisesRegex(self.mod.VerifyError, "archive contains no btx-cli launcher"):
+                    self.mod.verify_archive(archive, launch=False)
+
+        launcher = b'#!/bin/sh\nexec "$SELF_DIR/../libexec/btx-cli.real" "$@"\n'
+        for additions in (
+            {f"{root}/bin/btx-cli": cli},
+            {f"{root}/bin/btx-cli": launcher, f"{root}/libexec/btx-cli.real": cli},
+        ):
+            with self.subTest(layout=tuple(additions)):
+                write_tar(archive, {**files, **additions})
+                self.assertIn("+cli+contents", self.mod.verify_archive(archive, launch=False))
 
     def test_packaged_tar_launchers_must_be_executable(self) -> None:
         root = "btx-0.35.0"
@@ -662,8 +688,11 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def test_floor_option_takes_a_library(self) -> None:
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
-        write_tar(archive, {"btx-0.35.0/bin/btxd": make_elf(
-            ["libssl.so.3", "libzmq.so.5"], extra=ZMQ_HELP, verneed={"libssl.so.3": ["OPENSSL_3.0.3"]})})
+        write_tar(archive, {
+            "btx-0.35.0/bin/btxd": make_elf(
+                ["libssl.so.3", "libzmq.so.5"], extra=ZMQ_HELP, verneed={"libssl.so.3": ["OPENSSL_3.0.3"]}),
+            "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"]),
+        })
         run = ["--no-launch", "--archive", str(archive)]
         with mock.patch("sys.stderr", new_callable=io.StringIO), mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(self.mod.main(run), 1)
@@ -690,7 +719,7 @@ class ArchiveContentGateTest(unittest.TestCase):
     def test_host_library_floor_other_than_glibc(self) -> None:
         btxd = make_elf(["libzmq.so.5", "libstdc++.so.6"], extra=ZMQ_HELP,
                         verneed={"libstdc++.so.6": ["GLIBCXX_3.4.33", "CXXABI_1.3.15"]})
-        files = {"btx-0.35.0/bin/btxd": btxd}
+        files = {"btx-0.35.0/bin/btxd": btxd, "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"])}
         text = self._problems(files)
         self.assertIn("bin/btxd: needs GLIBCXX_3.4.33 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.32)", text)
         self.assertNotIn("CXXABI", text)
@@ -707,6 +736,7 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def test_glibc_ceiling_is_reported_with_the_rest_and_blocks_launch(self) -> None:
         files = {"btx-0.35.0/bin/btxd": self._btxd(openssl="OPENSSL_3.0.0"),
+                 "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"]),
                  "btx-0.35.0/lib/libgnutls.so.30": make_elf(["libc.so.6"], executable=False)}
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
         write_tar(archive, files, uid=1000, uname="administrator")
@@ -754,7 +784,7 @@ class ArchiveContentGateTest(unittest.TestCase):
     def test_owner_mode_and_empty_directory(self) -> None:
         text = self._problems({"./bin/btxd": self._btxd(openssl="OPENSSL_3.0.0")},
                               uid=1000, uname="administrator", mode=0o775, dirs=("./", "./bin/", "./metal/"))
-        self.assertIn("4 of 4 members are not owned by root:root (administrator:administrator)", text)
+        self.assertIn("5 of 5 members are not owned by root:root (administrator:administrator)", text)
         self.assertIn("group/world-writable", text)
         self.assertIn("empty directories packed: metal", text)
 
@@ -858,9 +888,9 @@ class ArchiveContentGateTest(unittest.TestCase):
         qt = "btx-0.35.0/btx-qt.app/Contents/MacOS/btx-qt"
         archive = self.root / "btx-0.35.0-arm64-apple-darwin.tar.gz"
         with mock.patch.object(self.mod, "verify_macos_signature"):
-            write_tar(archive, {"btx-0.35.0/bin/btxd": good, qt: good})
+            write_tar(archive, {"btx-0.35.0/bin/btxd": good, qt: good, "btx-0.35.0/bin/btx-cli": make_macho()})
             self.mod.verify_archive(archive, launch=False)
-            write_tar(archive, {"btx-0.35.0/bin/btxd": bad, qt: bad})
+            write_tar(archive, {"btx-0.35.0/bin/btxd": bad, qt: bad, "btx-0.35.0/bin/btx-cli": make_macho()})
             with self.assertRaises(self.mod.VerifyError) as caught:
                 self.mod.verify_archive(archive, launch=False)
         text = str(caught.exception)
@@ -892,7 +922,7 @@ class ArchiveContentGateTest(unittest.TestCase):
 
         archive = self.root / "macos.tar.gz"
         plugin = "btx/btx-qt.app/Contents/PlugIns/platforms/libprobe.dylib"
-        daemon = {"btx/bin/btxd": make_macho(extra=ZMQ_HELP)}
+        daemon = {"btx/bin/btxd": make_macho(extra=ZMQ_HELP), "btx/bin/btx-cli": make_macho()}
         clean = image(0xC, "/usr/lib/libSystem.B.dylib")
         with mock.patch.object(self.mod, "verify_macos_signature"):
             write_tar(archive, {**daemon, plugin: universal(clean, image(0x8000001C, "@loader_path/../Frameworks"))})
@@ -1108,7 +1138,11 @@ class WalletDerivationCheckTest(unittest.TestCase):
 
     def test_archive_and_cli_plumbing(self) -> None:
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
-        write_tar(archive, {"btx-0.35.0/bin/btxd": make_elf(["libzmq.so.5"], extra=ZMQ_HELP)})
+        files = {
+            "btx-0.35.0/bin/btxd": make_elf(["libzmq.so.5"], extra=ZMQ_HELP),
+            "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"]),
+        }
+        write_tar(archive, files)
         with mock.patch.object(self.mod, "elf_needed_ldd", side_effect=lambda p: self.mod.elf_dynamic_info(p).needed):
             self.mod.verify_archive(archive, launch=False)
             with mock.patch.object(self.mod, "native_launch_possible", return_value=False):
@@ -1121,8 +1155,7 @@ class WalletDerivationCheckTest(unittest.TestCase):
             check.assert_called_once()
             self.assertEqual(check.call_args.kwargs, {"clean_env": True})
             # When something else fails, the FAIL still says the wallet check passed.
-            write_tar(archive, {"btx-0.35.0/bin/btxd": make_elf(["libzmq.so.5"], extra=ZMQ_HELP)},
-                      uid=1000, uname="builder")
+            write_tar(archive, files, uid=1000, uname="builder")
             with mock.patch.object(self.mod, "native_launch_possible", return_value=True), \
                     mock.patch.object(self.mod, "verify_wallet_derivation", return_value="wallet-derivation"), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
@@ -1133,6 +1166,65 @@ class WalletDerivationCheckTest(unittest.TestCase):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.mod.main(["--run-wallet-check", "--no-launch", "--archive", str(archive)])
         self.assertIn("--run-wallet-check runs btxd; drop --no-launch", err.getvalue())
+
+
+class ReleaseVersionGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.mod = load_module()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+
+    def _write_bin(self, rel: str, payload: bytes) -> pathlib.Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        return path
+
+    def test_final_archive_rejects_hyphenated_rc_and_patch_suffix_builds(self) -> None:
+        rc_bin = self._write_bin("btx-0.34.18/libexec/btx-cli.real", b"\x00v0.34.18-rc1\x00")
+        patch_bin = self._write_bin("btx-0.34.18/libexec/btx-tx.real", b"\x00v0.34.18.1\x00")
+        ok_bin = self._write_bin("btx-0.34.18/libexec/btxd.real", b"\x00v0.34.18\x00")
+        problems = self.mod.release_version_problems(self.root, [rc_bin, patch_bin, ok_bin])
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("btx-cli.real" in p and "v0.34.18-rc1" in p for p in problems), problems)
+        self.assertTrue(any("btx-tx.real" in p and "v0.34.18.1" in p for p in problems), problems)
+
+    def test_macos_app_bundle_binary_is_checked(self) -> None:
+        qt = self._write_bin("btx-0.34.18/btx-qt.app/Contents/MacOS/btx-qt", b"\x00v0.34.17\x00")
+        fw = self._write_bin("btx-0.34.18/btx-qt.app/Contents/Frameworks/QtCore", b"\x00v6.8.1\x00")
+        problems = self.mod.release_version_problems(self.root, [qt, fw])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("btx-qt.app/Contents/MacOS/btx-qt", problems[0])
+        self.assertIn("v0.34.17", problems[0])
+
+    def test_four_part_patch_and_hyphenated_rc_archive_dirs_are_enforced(self) -> None:
+        stale_patch = self._write_bin("btx-0.33.4.2/bin/btx-cli", b"\x00v0.33.4.1\x00")
+        ok_patch = self._write_bin("btx-0.33.4.2/bin/btxd", b"\x00v0.33.4.2\x00")
+        problems = self.mod.release_version_problems(self.root, [stale_patch, ok_patch])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("v0.33.4.1", problems[0])
+
+        rc_root = self.root / "rc_case"
+        rc_root.mkdir()
+        stale_rc = rc_root / "btx-0.35.0-rc1/bin/btx-cli"
+        stale_rc.parent.mkdir(parents=True)
+        stale_rc.write_bytes(b"\x00v0.34.18\x00")
+        ok_rc_unhyphenated = rc_root / "btx-0.35.0-rc1/bin/btxd"
+        ok_rc_unhyphenated.write_bytes(b"\x00v0.35.0rc1\x00")
+        ok_rc_tagged = rc_root / "btx-0.35.0-rc1/bin/btx-util"
+        ok_rc_tagged.write_bytes(b"\x00v0.35.0-rc1\x00")
+        rc_problems = self.mod.release_version_problems(rc_root, [stale_rc, ok_rc_unhyphenated, ok_rc_tagged])
+        self.assertEqual(len(rc_problems), 1, rc_problems)
+        self.assertIn("btx-cli", rc_problems[0])
+
+    def test_third_party_prefixed_or_url_versions_do_not_false_fail_helpers(self) -> None:
+        atlas = self._write_bin(
+            "btx-0.34.18/libexec/btx-atlas.real",
+            b"tauri-cli-v2.12.4\x00https://github.com/org/repo/releases/tag/v1.9.0\x00pkg/v3.0.1/mod\x00",
+        )
+        btxd = self._write_bin("btx-0.34.18/libexec/btxd.real", b"\x00v0.34.18-g1234abcd\x00")
+        self.assertEqual(self.mod.release_version_problems(self.root, [atlas, btxd]), [])
 
 
 if __name__ == "__main__":

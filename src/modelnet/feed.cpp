@@ -230,7 +230,18 @@ bool FeedStore::NoteSearchRecord(const ModelSearchRecord& r, int64_t now_ms)
         ev.has_campaign = true;
     }
     ev.event_id = MakeFeedEventId(ev.event_type, r.model_id, r.release_id, r.metadata_sequence, "");
+    const bool campaign_event{ev.event_type == FeedEventType::RELEASE_CAMPAIGN_CREATED};
     const bool ok = Note(std::move(ev), now_ms);
+    // A release record signed after its model was indexed (createmodelrelease
+    // on a hosted model) has metadata_sequence 2 or more and is noted as a
+    // metadata update. The publisher notes the campaign itself with
+    // NoteCampaign; a peer only ever sees the record, so the campaign never
+    // reached its NEW_RELEASE_CAMPAIGNS feed. Note it under NoteCampaign's
+    // event id, so the publisher's own event is not duplicated. Every signed
+    // record that reaches the feed passed SearchIndex::Put's verification.
+    if (!campaign_event && !r.release_id.empty() && !r.sig.empty()) {
+        NoteCampaign(CampaignFromSearchRecord(r), now_ms);
+    }
 
     const std::string pub = r.publisher_identity.Hex();
     if (!pub.empty() && !r.publisher_identity.IsNull()) {

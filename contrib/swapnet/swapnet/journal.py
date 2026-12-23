@@ -119,9 +119,10 @@ class Journal:
                         '(SELECT id FROM sn_commit_receipts) ORDER BY expires LIMIT 1',(sender,)).fetchone()
                     require(old is not None,'INBOX_LIMIT','Replay cache full for this sender')
                     db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
+                    db.execute('DELETE FROM sn_inbox_directed WHERE id=?',(old[0],))
             while db.execute('SELECT count(*) FROM sn_inbox').fetchone()[0]>=8192:
                 old=db.execute('SELECT id FROM sn_inbox_broadcast ORDER BY expires LIMIT 1').fetchone()
-                if old is None:
+                if old is None and not broadcast:
                     heavy=db.execute(
                         'SELECT sender FROM sn_inbox_directed WHERE id NOT IN (SELECT id FROM sn_commit_receipts) '
                         'GROUP BY sender ORDER BY count(*) DESC, min(expires) LIMIT 1').fetchone()
@@ -132,6 +133,7 @@ class Journal:
                 require(old is not None,'INBOX_LIMIT','Replay cache full')
                 db.execute('DELETE FROM sn_inbox WHERE id=?',(old[0],))
                 db.execute('DELETE FROM sn_inbox_broadcast WHERE id=?',(old[0],))
+                db.execute('DELETE FROM sn_inbox_directed WHERE id=?',(old[0],))
             db.execute('INSERT INTO sn_inbox VALUES(?,?)',(mid,expires))
             if broadcast:db.execute('INSERT INTO sn_inbox_broadcast VALUES(?,?,?)',(mid,sender,expires))
             elif sender:db.execute('INSERT INTO sn_inbox_directed VALUES(?,?,?)',(mid,sender,expires))
@@ -320,11 +322,41 @@ class Journal:
         """Bounded keyset rotation over eligible rows, not a display/history page."""
         integer(limit,lo=1,hi=4)
         stages = "stage IN ('complete','refunded')" if terminal else "stage NOT IN ('complete','refunded','cancelled','rejected')"
+        loaded=[]
+        seen=set()
+        last=after
+        wrapped=not after
         with self.store.lock:
-            rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (after,limit)).fetchall()
-            if after and len(rows)<limit:
-                rows+=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id<=? ORDER BY id LIMIT ?', (after,limit-len(rows))).fetchall()
-        return [(r[0],r[1],local_load(r[2])) for r in rows]
+            while len(loaded)<limit:
+                if not wrapped:
+                    rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (last,limit)).fetchall()
+                    if not rows:
+                        wrapped=True
+                        last=''
+                        continue
+                else:
+                    if after:
+                        rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? AND id<=? ORDER BY id LIMIT ?', (last,after,limit)).fetchall()
+                    else:
+                        rows=self.store.db.execute('SELECT id,revision,body FROM sn_negotiations WHERE '+stages+' AND id>? ORDER BY id LIMIT ?', (last,limit)).fetchall()
+                    if not rows:
+                        break
+                progressed=False
+                for r in rows:
+                    if r[0] in seen:
+                        continue
+                    seen.add(r[0])
+                    last=r[0]
+                    progressed=True
+                    try:loaded.append((r[0],r[1],local_load(r[2])))
+                    except (TypeError,ValueError,json.JSONDecodeError):
+                        # A corrupt body must not hide later rows or stall the cursor.
+                        continue
+                    if len(loaded)>=limit:
+                        break
+                if not progressed:
+                    break
+        return loaded
     def active_asset_in_use(self, asset):
         # Reorgs can reopen terminal rows beyond the new-session active cap.
         # Stream all active agreements; do not apply a display/session limit.
@@ -404,10 +436,12 @@ class Journal:
         if driver.has_transaction(op['txid']):result=op['txid']
         else:result=driver.broadcast(op['raw'])
         require(result==op['txid'],'TXID_MISMATCH','Broadcast returned a different transaction id')
+        self.note_broadcast(oid,result)
+        return result
+    def note_broadcast(self,oid,txid):
         with self.store.transaction() as db:
             db.execute("UPDATE sn_operations SET state='broadcast' WHERE id=?",(oid,))
-            self.store._audit(db,{'type':'operation_v2_broadcast','id':oid,'txid':result})
-        return result
+            self.store._audit(db,{'type':'operation_v2_broadcast','id':oid,'txid':txid})
     def reserve_nonce(self,asset,address,operation,pending_nonce,*,db=None):
         integer(pending_nonce)
         with (self.store.transaction() if db is None else nullcontext(db)) as db:

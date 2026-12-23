@@ -73,12 +73,11 @@ public DNS hosts are not chain-tip oracles, and a node with no pin
 membership, no attestor key, and no trusted-mirror pin must be able to
 reach tip and keep advancing on ExactReplay alone.
 
-`CLIENT_VERSION` in this tree is **0.34.18**
-(`CLIENT_VERSION_MINOR` 34, `CLIENT_VERSION_BUILD` 18, `CLIENT_VERSION_RC` 0,
-`CLIENT_VERSION_IS_RELEASE=true`). The `v0.34.18` tag is a prerelease and
-`v0.34.17` is the previous prerelease. The last final shipping tag is
-**v0.34.16**. Do not recut **v0.34.16** or earlier final tags.
-See [release-notes-0.34.18.md](release-notes-0.34.18.md). The 0.35.0rc1
+`CLIENT_VERSION` in this tree is **0.34.19**
+(`CLIENT_VERSION_MINOR` 34, `CLIENT_VERSION_BUILD` 19, `CLIENT_VERSION_RC` 0,
+`CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.18**.
+Do not recut **v0.34.18** or earlier tags.
+See [release-notes-0.34.19.md](release-notes-0.34.19.md). The 0.35.0rc1
 candidate is described in
 [release-notes-0.35.0.md](release-notes/release-notes-0.35.0.md)
 and [doc/modelnet/swarm/00_THIS_TREE.md](modelnet/swarm/00_THIS_TREE.md).
@@ -98,6 +97,8 @@ following it past park depth 6, and — once the entire competing suffix
 is locally ExactReplay-verified — un-park that majority fork with no
 operator action. See
 [release-notes-0.34.5.md](release-notes/release-notes-0.34.5.md).
+
+**0.34.19** is this unpublished source. Published archives remain **v0.34.18**. `automatic_spend_atoms` stays `"0"`. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
 
 **0.34.7** adds the isolated Native Model Network model plane
 (`btx-modeld`); it is **not** a monetary seal and does not change ExactReplay

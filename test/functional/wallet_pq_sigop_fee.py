@@ -174,6 +174,53 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
             assert_greater_than_or_equal(paid, 1)
             assert paid < Decimal("1.02"), f"overpaid: {paid}"
 
+        self.log.info("psbtbumpfee with an external 2-of-3 ML-DSA P2MR input counts its witness sigops")
+        # External 2-of-3 ML-DSA input (coordinator/cosigners: 1,050 sigops = 21,000 vB vs ~8,900 weight)
+        # + 1 funder input (~3,916 vB) paying funder change at 10 sat/vB (~210,000 sats).
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        ext_utxo = next(u for u in coordinator.listunspent() if u["amount"] == Decimal("1.00000000"))
+        funder_utxo = next(u for u in self.funder.listunspent() if u["amount"] >= Decimal("0.01"))
+        change_addr = self.funder.getrawchangeaddress()
+        total_in = ext_utxo["amount"] + funder_utxo["amount"]
+        orig_fee = Decimal("0.00210000")  # 10 sat/vB on 21,000 sigop-vbytes
+        raw = node.createrawtransaction(
+            [{"txid": ext_utxo["txid"], "vout": ext_utxo["vout"], "sequence": 0xfffffffd},
+             {"txid": funder_utxo["txid"], "vout": funder_utxo["vout"], "sequence": 0xfffffffd}],
+            {change_addr: total_in - orig_fee})
+        psbt_base = coordinator.walletprocesspsbt(node.converttopsbt(raw), sign=False, bip32derivs=True, finalize=False)["psbt"]
+        psbt_base = self.funder.walletprocesspsbt(psbt_base, sign=False, bip32derivs=True, finalize=False)["psbt"]
+        signed_parts = [c.walletprocesspsbt(psbt_base, finalize=False)["psbt"] for c in cosigners[:2]]
+        signed_parts.append(self.funder.walletprocesspsbt(psbt_base, finalize=False)["psbt"])
+        orig_final = node.finalizepsbt(node.combinepsbt(signed_parts))
+        assert orig_final["complete"], orig_final
+        orig_txid = node.sendrawtransaction(orig_final["hex"])
+        orig_entry = node.getmempoolentry(orig_txid)
+        assert_greater_than_or_equal(orig_entry["vsize"], 21000)
+
+        # Case 1: psbtbumpfee without fee_rate must raise total fee (> origfee) and pass testmempoolaccept.
+        bump_auto = self.funder.psbtbumpfee(orig_txid)
+        assert bump_auto["fee"] > bump_auto["origfee"], f"bumpfee cut fee instead of raising it: {bump_auto}"
+        bump_base = coordinator.walletprocesspsbt(bump_auto["psbt"], sign=False, bip32derivs=True, finalize=False)["psbt"]
+        bumped_parts = [c.walletprocesspsbt(bump_base, finalize=False)["psbt"] for c in cosigners[:2]]
+        bumped_parts.append(self.funder.walletprocesspsbt(bump_base, finalize=False)["psbt"])
+        bumped_final = node.finalizepsbt(node.combinepsbt(bumped_parts))
+        assert bumped_final["complete"], bumped_final
+        accept = node.testmempoolaccept([bumped_final["hex"]])[0]
+        assert accept["allowed"], accept.get("reject-reason")
+
+        # Case 2: psbtbumpfee at explicit 12 sat/vB (> 10 sat/vB original) must succeed and pay >= 12 sat/vB on sigop-vsize.
+        bump_explicit = self.funder.psbtbumpfee(orig_txid, {"fee_rate": 12})
+        bump_e_base = coordinator.walletprocesspsbt(bump_explicit["psbt"], sign=False, bip32derivs=True, finalize=False)["psbt"]
+        bumped_e_parts = [c.walletprocesspsbt(bump_e_base, finalize=False)["psbt"] for c in cosigners[:2]]
+        bumped_e_parts.append(self.funder.walletprocesspsbt(bump_e_base, finalize=False)["psbt"])
+        bumped_e_final = node.finalizepsbt(node.combinepsbt(bumped_e_parts))
+        assert bumped_e_final["complete"], bumped_e_final
+        accept_e = node.testmempoolaccept([bumped_e_final["hex"]])[0]
+        assert accept_e["allowed"], accept_e.get("reject-reason")
+        paid_e = Decimal(accept_e["fees"]["base"]) * 100_000_000 / orig_entry["vsize"]
+        assert_greater_than_or_equal(paid_e, Decimal(12))
+
 
 if __name__ == "__main__":
     WalletPQSigopFeeTest(__file__).main()

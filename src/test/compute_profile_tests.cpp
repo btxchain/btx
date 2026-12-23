@@ -9,12 +9,19 @@
 #include <univalue.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(compute_profile_tests, BasicTestingSetup)
 
@@ -350,6 +357,137 @@ BOOST_AUTO_TEST_CASE(qualification_quarantines_invalid_field_types_and_schema_ov
         BOOST_CHECK(recovered_opened);
         BOOST_CHECK(recovered.Healthy());
         BOOST_CHECK_EQUAL(recovered.Health()["entries"].getInt<uint64_t>(), 0u);
+    }
+}
+
+namespace {
+
+struct SolvedQualification {
+    UniValue challenge;
+    UniValue response;
+};
+
+//! Issues, solves and remembers `count` one-episode toy challenges, valid for
+//! ten minutes from `now_ms`.
+std::vector<SolvedQualification> IssueSolvedQualifications(pwc::QualificationRegistry& reg, size_t count, int64_t now_ms)
+{
+    std::vector<SolvedQualification> solved;
+    for (size_t i = 0; i < count; ++i) {
+        pwc::QualificationFreshness in;
+        in.network = "regtest";
+        in.profile_name = "btx-rc-p1e-toy-v1";
+        in.subject.fill(9);
+        in.issuer_nonce.fill(static_cast<unsigned char>(i + 1));
+        in.issued_at_ms = now_ms;
+        in.expires_at_ms = now_ms + 600'000;
+        in.episode_count = 1;
+        SolvedQualification s;
+        std::string code, err;
+        BOOST_REQUIRE(pwc::IssueQualification(in, true, s.challenge, code, err));
+        BOOST_REQUIRE(pwc::SolveQualification(s.challenge, /*time_budget_ms=*/60000, false, s.response, code, err));
+        BOOST_REQUIRE(reg.RememberIssued(s.challenge, code, err));
+        solved.push_back(std::move(s));
+    }
+    return solved;
+}
+
+//! Starts one redeem of `s` per entry of `callers` at the same moment, plus an
+//! optional thread that reads `reader`'s health meanwhile. Returns how many
+//! redeems succeeded and appends the error codes of the others to `failed`.
+int RedeemAtOnce(const std::vector<pwc::QualificationRegistry*>& callers, const SolvedQualification& s, int64_t now_ms,
+                 pwc::QualificationRegistry* reader, std::vector<std::string>& failed)
+{
+    std::atomic<bool> go{false};
+    std::vector<int> won(callers.size(), 0);
+    std::vector<std::string> codes(callers.size());
+    std::vector<std::thread> threads;
+    for (size_t t = 0; t < callers.size(); ++t) {
+        threads.emplace_back([&, t] {
+            while (!go.load()) std::this_thread::yield();
+            UniValue out;
+            std::string err;
+            won[t] = callers[t]->Verify(s.challenge, s.response, /*redeem=*/true, now_ms, out, codes[t], err) ? 1 : 0;
+        });
+    }
+    if (reader) {
+        threads.emplace_back([&] {
+            while (!go.load()) std::this_thread::yield();
+            for (int i = 0; i < 100; ++i) {
+                (void)reader->Health();
+                (void)reader->Healthy();
+            }
+        });
+    }
+    go = true;
+    for (auto& thread : threads) thread.join();
+    int wins = 0;
+    for (size_t t = 0; t < callers.size(); ++t) {
+        if (won[t]) {
+            ++wins;
+        } else {
+            failed.push_back(codes[t]);
+        }
+    }
+    return wins;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(qualification_redeems_once_across_threads)
+{
+    // Every RPC thread shares one registry (rpc/compute.cpp), so concurrent
+    // redeemcomputequalification calls for one challenge reach the same object,
+    // while getcomputestatus reads its health.
+    const int64_t now = GetTime<std::chrono::milliseconds>().count();
+    const fs::path path = m_path_root / "qual-threads.dat";
+    std::string code, err;
+    pwc::QualificationRegistry reg;
+    BOOST_REQUIRE(reg.Open(path, err));
+    const auto solved = IssueSolvedQualifications(reg, 8, now);
+    const std::vector<pwc::QualificationRegistry*> callers(4, &reg);
+    for (const auto& s : solved) {
+        std::vector<std::string> failed;
+        BOOST_CHECK_EQUAL(RedeemAtOnce(callers, s, now + 1'000, &reg, failed), 1);
+        for (const auto& c : failed) BOOST_CHECK_EQUAL(c, "COMPUTE_CHALLENGE_REDEEMED");
+    }
+    BOOST_CHECK(reg.Healthy());
+    pwc::QualificationRegistry reopened;
+    BOOST_REQUIRE(reopened.Open(path, err));
+    for (const auto& s : solved) {
+        UniValue st;
+        BOOST_REQUIRE(reopened.Status(s.challenge["challenge_id"].get_str(), now + 2'000, st, code, err));
+        BOOST_CHECK_EQUAL(st["status"].get_str(), "redeemed");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qualification_redeems_once_across_instances)
+{
+    // Registries opened separately on one file (two nodes given one
+    // -computequalificationfile) are ordered only by the file lock.
+    const int64_t now = GetTime<std::chrono::milliseconds>().count();
+    const fs::path path = m_path_root / "qual-instances.dat";
+    std::string code, err;
+    pwc::QualificationRegistry issuer;
+    BOOST_REQUIRE(issuer.Open(path, err));
+    const auto solved = IssueSolvedQualifications(issuer, 8, now);
+    for (const auto& s : solved) {
+        std::vector<std::unique_ptr<pwc::QualificationRegistry>> owned;
+        std::vector<pwc::QualificationRegistry*> callers;
+        for (int i = 0; i < 4; ++i) {
+            owned.push_back(std::make_unique<pwc::QualificationRegistry>());
+            BOOST_REQUIRE(owned.back()->Open(path, err));
+            callers.push_back(owned.back().get());
+        }
+        std::vector<std::string> failed;
+        BOOST_CHECK_EQUAL(RedeemAtOnce(callers, s, now + 1'000, nullptr, failed), 1);
+        for (const auto& c : failed) BOOST_CHECK_EQUAL(c, "COMPUTE_CHALLENGE_REDEEMED");
+    }
+    pwc::QualificationRegistry reopened;
+    BOOST_REQUIRE(reopened.Open(path, err));
+    for (const auto& s : solved) {
+        UniValue st;
+        BOOST_REQUIRE(reopened.Status(s.challenge["challenge_id"].get_str(), now + 2'000, st, code, err));
+        BOOST_CHECK_EQUAL(st["status"].get_str(), "redeemed");
     }
 }
 

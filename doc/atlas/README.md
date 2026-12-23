@@ -1,8 +1,10 @@
 # BTX Atlas
 
-The new standalone application lives in `gui/atlas`. Start with its README,
-AGENT_HANDOFF, BUILD, FEATURE_PARITY, ARCHITECTURE and SECURITY_ASSURANCE documents.
-It is a source candidate. Qt retirement depends on full native/functional parity
+The new standalone application lives in `gui/atlas` in this source tree, on
+unpublished branch `release-0.34.19`. v0.34.18 remains the shipped release.
+Start with its README, AGENT_HANDOFF, BUILD, FEATURE_PARITY, ARCHITECTURE and
+SECURITY_ASSURANCE documents. It is a source candidate and is not a qualified
+Qt replacement. Qt retirement depends on full native/functional parity
 qualification, not on the existence of a new visual shell. Monetary consensus and
 native ModelNet remain unchanged by this additive source overlay.
 
@@ -14,3 +16,14 @@ replay state are not inferred from these local observations. See
 [attestation availability and recovery](../attestation-refusal-recovery.md) for
 signer and mirror diagnostics and the #1302 correction. All recovery writes
 remain operator-reviewed native operations.
+
+Atlas talks to the local node over JSON-RPC. `btx-cli` and the node JSON-RPC
+path can carry a 24 MB `submitblock` request and reply. The node still refuses
+a request body above 64 MiB, and it refuses a serialized block above
+24,000,000 bytes. Atlas keeps its own request and reply budgets.
+Atlas itself does not change consensus. A set ModelNet or SwapNet allowlist
+limits who the local node serves. An empty list stays open.
+
+Atlas asks the operator to choose a verified, complete local model before a
+question is sent to that model. The choice is local. It does not spend, and it
+is not remote inference.

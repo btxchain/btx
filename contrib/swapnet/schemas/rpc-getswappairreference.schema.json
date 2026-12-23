@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:swapnet:rpc-getswappairreference",
+  "type": "object",
+  "properties": {
+    "sell_asset": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(?:(?:btx|btc|ltc):[0-9a-f]{64}:0:native|evm:[0-9a-f]{64}:[1-9][0-9]{0,15}:(?:native|0x[0-9a-f]{40}))(?![\\s\\S])"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "buy_asset": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(?:(?:btx|btc|ltc):[0-9a-f]{64}:0:native|evm:[0-9a-f]{64}:[1-9][0-9]{0,15}:(?:native|0x[0-9a-f]{40}))(?![\\s\\S])"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

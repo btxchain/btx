@@ -160,7 +160,7 @@ public:
     const FileStreamProgress& Progress() const { return m_st; }
     uint64_t ResumeOffset() const { return uint64_t{m_st.next_piece} * PIECE_SIZE; }
 
-    /** Pull until EOF or error. Increments origin_get_ops once at start unless resume. */
+    /** Pull until EOF or error. Counts one origin op per read. A resume counts ranges. */
     bool Ingest(const FileStreamReadFn& read, bool resume, std::string& err);
 
     /** Append already-read bytes (bounded). Does not increment origin counters. */

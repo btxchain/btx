@@ -1454,6 +1454,14 @@ CBlockFileInfo* BlockManager::GetBlockFileInfo(size_t n)
     return &m_blockfile_info.at(n);
 }
 
+std::optional<CBlockFileInfo> BlockManager::GetBlockFileInfoCopy(size_t n)
+{
+    LOCK(cs_LastBlockFile);
+
+    if (n >= m_blockfile_info.size()) return std::nullopt;
+    return m_blockfile_info.at(n);
+}
+
 bool BlockManager::ReadBlockUndo(CBlockUndo& blockundo, const CBlockIndex& index) const
 {
     const FlatFilePos pos{WITH_LOCK(::cs_main, return index.GetUndoPos())};

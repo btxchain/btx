@@ -86,10 +86,10 @@ class Catalog:
             unique.add(key)
         msg='BTX/SWAPNET/PROVIDER/1:'+digest('BTX/SWAPNET/PROVIDER/1',b)
         sig=envelope['signature']
-        require(type(sig) is str and 1 <= len(sig) <= 16384,"SIGNATURE","Invalid provider signature")
+        require(type(sig) is str and 1 <= len(sig) <= 32768,"SIGNATURE","Invalid provider signature")
         require(self.verify(b['identity'],sig,msg) is True,"BAD_SIGNATURE","Provider signature rejected")
         raw=dumps(envelope)
-        with self.store.transaction() as db:
+        with self.store.transaction(durable=False) as db:
             # The expiry lives in its own table so an older build can still write
             # peer_sequences. A row without one (older database, or written by an
             # older build) keeps its watermark for at least one more lifetime.

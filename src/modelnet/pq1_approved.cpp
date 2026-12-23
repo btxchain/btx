@@ -14,6 +14,7 @@ namespace modelnet {
 namespace {
 std::mutex selection_mutex;
 std::shared_ptr<Pq1ApprovedRuntime> selected_runtime;
+std::shared_ptr<btx::cryptocore::Provider> public_provider;
 std::string selection_path, selection_error;
 
 Enrollment ParseEnrollment(const UniValue& e)
@@ -312,6 +313,16 @@ void SelectPq1ApprovedRuntime(const std::string& path)
     std::lock_guard lock(selection_mutex);
     if (path.empty()) {
         require(selection_path.empty(), "approved ModelNet runtime cannot be downgraded");
+        if (!public_provider) {
+            // The same bound as the approved runtime: one release is wrapped in
+            // a single seal, so the provider must accept RELEASE_WRAP_MAX_BYTES.
+            auto public_config = btx::cryptocore::Config::public_test();
+            public_config.max_operation_bytes = RELEASE_WRAP_MAX_BYTES + 1024;
+            auto candidate = std::make_shared<btx::cryptocore::Provider>(public_config);
+            candidate->require_healthy();
+            require(candidate->mode() == btx::cryptocore::Mode::PublicTest, "public ModelNet provider must stay unqualified");
+            public_provider = std::move(candidate);
+        }
         return;
     }
     require(selection_path.empty() || selection_path == path, "ModelNet runtime selection is immutable");
@@ -329,9 +340,12 @@ std::shared_ptr<Pq1ApprovedRuntime> SelectedPq1ApprovedRuntime()
 std::shared_ptr<btx::cryptocore::Provider> SelectedModelStorageProvider()
 {
     auto runtime = SelectedPq1ApprovedRuntime();
-    if (!runtime) return {};
-    runtime->QualifyStorage();
-    return runtime->Provider();
+    if (runtime) {
+        runtime->QualifyStorage();
+        return runtime->Provider();
+    }
+    std::lock_guard lock(selection_mutex);
+    return public_provider;
 }
 void AuthorizeSelectedModelReleaseSecret(ByteView secret)
 {

@@ -29,6 +29,7 @@
 #include <string_view>
 #ifdef _WIN32
 #include <windows.h>
+#include "src/win_trust.hpp"
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -94,8 +95,7 @@ std::string bootstrap_sha256(ByteView data) {
 }
 Bytes read_trusted_file(const std::string& path, std::size_t limit) {
 #ifdef _WIN32
-    (void)path;(void)limit;
-    error(ErrorCode::UnqualifiedEnvironment,"approved provider requires a qualified Windows ACL loader; POSIX loader only");
+    return wintrust::read_file(std::filesystem::path(path), limit, true);
 #else
     std::filesystem::path p(path);
     if(!p.is_absolute()||p.lexically_normal()!=p||path.find_first_of("\n\r$\\\"'")!=std::string::npos)

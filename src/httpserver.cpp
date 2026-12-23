@@ -8,6 +8,7 @@
 #include <common/args.h>
 #include <common/messages.h>
 #include <compat/compat.h>
+#include <consensus/consensus.h>
 #include <logging.h>
 #include <netbase.h>
 #include <node/interface_ui.h>
@@ -24,6 +25,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -543,6 +545,15 @@ static void HTTPWorkQueueRun(WorkQueue<HTTPClosure>* queue, int worker_num)
     queue->Run();
 }
 
+/** True when libevent rejected the request because the body exceeded the limit. */
+static bool LibeventBodyTooLong(const char* msg)
+{
+    if (msg == nullptr) return false;
+    return std::strstr(msg, "Request body is too long") != nullptr ||
+           std::strstr(msg, "Request Entity Too Large") != nullptr ||
+           std::strstr(msg, "body is too long") != nullptr;
+}
+
 /** libevent event log callback */
 static void libevent_log_cb(int severity, const char *msg)
 {
@@ -562,6 +573,12 @@ static void libevent_log_cb(int severity, const char *msg)
         break;
     }
     LogPrintLevel(BCLog::LIBEVENT, level, "%s\n", msg);
+    // Surface oversized-body rejections in debug.log when -debug=libevent is off.
+    // The libevent message names the rejection; request bodies and credentials stay unlogged.
+    if (LibeventBodyTooLong(msg)) {
+        LogPrintf("HTTP request rejected because the body is too long (limit %zu bytes): %s\n",
+                  DEFAULT_HTTP_MAX_BODY_SIZE, msg);
+    }
 }
 
 bool InitHTTPServer(const util::SignalInterrupt& interrupt)
@@ -592,7 +609,9 @@ bool InitHTTPServer(const util::SignalInterrupt& interrupt)
 
     evhttp_set_timeout(http, gArgs.GetIntArg("-rpcservertimeout", DEFAULT_HTTP_SERVER_TIMEOUT));
     evhttp_set_max_headers_size(http, MAX_HEADERS_SIZE);
-    evhttp_set_max_body_size(http, MAX_SIZE);
+    static_assert(DEFAULT_HTTP_MAX_BODY_SIZE >= 2 * static_cast<size_t>(MAX_BLOCK_SERIALIZED_SIZE) + DEFAULT_HTTP_JSONRPC_ENVELOPE_SIZE,
+                  "DEFAULT_HTTP_MAX_BODY_SIZE must accommodate a hex-encoded max-size block in submitblock");
+    evhttp_set_max_body_size(http, DEFAULT_HTTP_MAX_BODY_SIZE);
     evhttp_set_gencb(http, http_request_cb, (void*)&interrupt);
 
     if (!HTTPBindAddresses(http)) {

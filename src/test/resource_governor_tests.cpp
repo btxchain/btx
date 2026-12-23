@@ -37,6 +37,7 @@ using node::GovernorTouchesConsensus;
 using node::GovernorAuthorizesSpend;
 using node::ParseGovernorMode;
 using node::PauseReason;
+using node::LoadAveragePercent;
 using node::PauseReasonName;
 using node::PressureState;
 using node::ResourceGovernor;
@@ -928,6 +929,21 @@ BOOST_AUTO_TEST_CASE(gov_e2e_battery_sysfs)
 #else
     BOOST_TEST_MESSAGE("gov_e2e_battery_sysfs: not linux");
 #endif
+}
+
+BOOST_AUTO_TEST_CASE(gov_cpu_load_counts_the_threads)
+{
+    // The same load average is full on a small machine and idle on a large one.
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 4), 100);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 8), 50);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 64), 6);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(0.0, 64), 0);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 4), 75);
+    // Small machines keep the limit of 4 threads.
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 2), 75);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 1), 75);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(1e12, 64), 100);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(1.0, 0), 25);
 }
 
 BOOST_AUTO_TEST_CASE(gov_permit_file_is_never_read_half_written)

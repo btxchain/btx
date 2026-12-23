@@ -128,20 +128,27 @@ class RpcConfig:
         return "Basic " + base64.b64encode(token.encode()).decode()
 
 
-def parse_btx_conf(conf_path: pathlib.Path) -> dict[str, str]:
+def parse_btx_conf(conf_path: pathlib.Path, chain: str = "main") -> dict[str, str]:
     """
-    Parse the subset of btx.conf keys we care about.
-
-    btxd's config format is one ``key=value`` per line, with ``#`` comments
-    and optional ``[section]`` headers. We do not need section-awareness for
-    rpcuser / rpcpassword / rpcport on a single-chain node.
+    Parse the subset of btx.conf keys we care about, honoring [section] headers
+    so keys under [regtest]/[testnet4]/[signet] do not overwrite global or
+    other-chain settings.
     """
     out: dict[str, str] = {}
     if not conf_path.is_file():
         return out
+    target_section = chain.lower() if chain else "main"
+    current_section: Optional[str] = None
     for raw in conf_path.read_text().splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("[") or "=" not in line:
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current_section = line[1:-1].strip().lower()
+            continue
+        if "=" not in line:
+            continue
+        if current_section is not None and current_section != target_section:
             continue
         k, v = line.split("=", 1)
         out[k.strip()] = v.strip()
@@ -151,15 +158,15 @@ def parse_btx_conf(conf_path: pathlib.Path) -> dict[str, str]:
 def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
     """
     Build an RpcConfig from CLI flags, falling back to btx.conf and then to
-    the cookie file inside datadir. An explicit cookie path takes priority
-    over configured credentials unless both credential flags are supplied.
+    the cookie file inside datadir (or <datadir>/<chain> for non-mainnet).
     """
+    chain = (getattr(args, "chain", None) or "main").lower()
     conf_path = (
         pathlib.Path(args.conf)
         if args.conf
         else (pathlib.Path(args.datadir) / "btx.conf" if args.datadir else None)
     )
-    conf = parse_btx_conf(conf_path) if conf_path else {}
+    conf = parse_btx_conf(conf_path, chain=chain) if conf_path else {}
 
     host = args.rpcconnect or conf.get("rpcconnect") or DEFAULT_RPC_HOST
     port_str = args.rpcport or conf.get("rpcport")
@@ -174,7 +181,9 @@ def resolve_rpc_config(args: argparse.Namespace) -> RpcConfig:
         if not (args.rpcuser and args.rpcpassword):
             user = password = None
     elif (user is None or password is None) and args.datadir:
-        candidate = pathlib.Path(args.datadir) / ".cookie"
+        chain_subdir = {"main": "", "mainnet": "", "test": "testnet3", "testnet4": "testnet4", "signet": "signet", "regtest": "regtest"}.get(chain, chain)
+        base_dir = pathlib.Path(args.datadir) / chain_subdir if chain_subdir else pathlib.Path(args.datadir)
+        candidate = base_dir / ".cookie"
         if candidate.is_file():
             cookie_path = candidate
 
@@ -243,6 +252,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     p.add_argument("--datadir", help="BTX datadir (used to find btx.conf and .cookie)")
+    p.add_argument("--chain", default="main", help="Chain name (main, testnet4, signet, regtest) for btx.conf [section] and .cookie lookup")
     p.add_argument("--conf", help="Path to btx.conf (default: $DATADIR/btx.conf)")
     p.add_argument("--rpcconnect", help="JSON-RPC host (default: 127.0.0.1)")
     p.add_argument("--rpcport", help="JSON-RPC port (default: 19334 or btx.conf)")
@@ -477,6 +487,9 @@ def main(argv: list[str]) -> int:
                         print(h, file=out_stream, flush=True)
                 consecutive_errors = 0
 
+        except RpcAuthError as exc:
+            # The implicit cookie may be absent while the daemon restarts.
+            log(err_stream, f"rpc auth reload failed: {exc}")
         except (http.client.HTTPException, OSError, json.JSONDecodeError) as e:
             consecutive_errors += 1
             log(

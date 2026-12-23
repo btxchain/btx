@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # START-06/08/09/14/15. Isolated datadir. Never production btxd.
 set -euo pipefail
-ROOT="${ROOT:-/home/administrator/btx-0.34.7-private}"
+ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 if [[ -n "${BIN:-}" && -d "${BIN}" && -x "${BIN}/btxd" ]]; then
   :
 else

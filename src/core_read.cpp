@@ -4,6 +4,7 @@
 
 #include <core_io.h>
 
+#include <consensus/consensus.h>
 #include <consensus/merkle.h>
 
 #include <primitives/block.h>
@@ -228,6 +229,11 @@ bool DecodeHexBlk(CBlock& block, const std::string& strHexBlk)
     if (!IsHex(strHexBlk))
         return false;
 
+    // Refuse before ParseHex so a caller that skipped the RPC hex gate cannot
+    // allocate a block above the consensus serialized-size ceiling.
+    if (strHexBlk.size() > static_cast<size_t>(MAX_BLOCK_SERIALIZED_SIZE) * 2)
+        return false;
+
     std::vector<unsigned char> blockData(ParseHex(strHexBlk));
     DataStream ssBlock(blockData);
     try {
@@ -243,6 +249,10 @@ bool DecodeHexBlk(CBlock& block, const std::string& strHexBlk)
     if (block.vtx.empty() || !block.vtx[0]->IsCoinBase()) return false;
     if (BlockMerkleRoot(block) != block.hashMerkleRoot) return false;
     if (!ssBlock.empty()) return false;
+    // Re-serialization can exceed the input length when a legacy block omitted
+    // trailing payload vectors. The ceiling applies to the block validation uses.
+    if (::GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE)
+        return false;
 
     return true;
 }

@@ -151,7 +151,11 @@
 #endif
 
 #include <boost/signals2/signal.hpp>
+#include <commercial/book.h>
 #include <swapnet/node.h>
+#ifdef BTX_WITH_COMPUTENET
+#include <computenet/node.h>
+#endif
 #include <swapnet/wallet_bridge.h>
 
 #ifdef ENABLE_ZMQ
@@ -364,6 +368,9 @@ void Interrupt(NodeContext& node)
 
 void Shutdown(NodeContext& node)
 {
+#ifdef BTX_WITH_COMPUTENET
+    computenet::StopNode();
+#endif
     // SWAPNET-STOP-BEFORE-WALLET
     swapnet::StopNode();
 
@@ -618,6 +625,9 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 {
     // SWAPNET-ARGUMENTS
     swapnet::SetupArgs(argsman);
+#ifdef BTX_WITH_COMPUTENET
+    computenet::SetupArgs(argsman);
+#endif
 
     SetupHelpOptions(argsman);
     argsman.AddArg("-help-debug", "Print help message with debugging options and exit", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST); // server-only for now
@@ -659,7 +669,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-modeld=<path>", "Path to packaged btx-modeld. Alias of -modelhelper. Default: next to the running btxd / libexec/btx-modeld. A missing explicit path does not spawn a substitute.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelhelper=<path>", "Path to packaged btx-modeld. Default: next to the running btxd / libexec/btx-modeld.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modeldir=<dir>", "Isolated model store (default: <datadir>/modelnet). Never wallet/chainstate.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet PQ1 and versioned AES-GCM storage. Empty preserves public PQ1.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet. Empty uses the in-process public provider for new release artifacts and keeps public PQ1 transport.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelbind=<ip:port>", "PQ1 peer listen address passed to the owned helper (default: 0.0.0.0:29447, or off with -listen=0). Empty/0/off = unix RPC only. This is not an unauthenticated model upload or inference API. The helper maps it with PCP/NAT-PMP only when -natpmp is on. Does not advertise NODE_MODEL_HOST.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorage=<size>", "Model payload budget: auto (packaged default), 0, or 80GiB. AUTO sizes against the model-store filesystem.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorageautocap=<size>", "AUTO hard cap (default: 512GiB).", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -3089,6 +3099,13 @@ static bool OfferAttestedUTXOSnapshotAtStartup(NodeContext& node,
     return true;
 }
 
+// The book refuses symlinks. Resolve the datadir first: the operator may keep
+// it behind one, and only the book's own path has to be strict.
+static fs::path CommercialBookPath(const ArgsManager& args)
+{
+    return fs::canonical(args.GetDataDirNet()) / "commercial" / "book.txt";
+}
+
 bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 {
     const ArgsManager& args = *Assert(node.args);
@@ -3104,15 +3121,20 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     if (chainparams.GetChainType() == ChainType::MAIN &&
         node::matmul_trusted::HasLocalSigner()) {
         const auto local_pk{node::matmul_trusted::LocalSigner()};
-        const auto pin{node::matmul_trusted::TrustedSigners()};
+        const auto local_pq{node::matmul_trusted::LocalPqSigner()};
         const bool signer_in_pin{
-            local_pk.has_value() &&
-            std::find(pin.begin(), pin.end(), *local_pk) != pin.end()};
+            (local_pk.has_value() &&
+             node::matmul_trusted::IsAuthoritySigner(*local_pk)) ||
+            (local_pq.has_value() &&
+             node::matmul_trusted::IsAuthorityPqSigner(*local_pq))};
+        const size_t n_signers{
+            node::matmul_trusted::TrustedSigners().size() +
+            node::matmul_trusted::TrustedPqSigners().size()};
         if (node::matmul_trusted::CollocatedSignerPinIsHijackAmplifier(
                 node::matmul_trusted::IsTrustedMirror(),
                 /*has_local_signer=*/true,
                 signer_in_pin,
-                pin.size(),
+                n_signers,
                 node::matmul_trusted::Threshold())) {
             InitWarning(_("This node's attestation signing key is also a pin member in a single-key or trusted-mirror topology. A stolen keyfile hijacks SignAuthoritative and, on a trusted mirror, ExactReplay skip. Prefer a distinct M=2 pin from the miner WIF."));
         }
@@ -3250,6 +3272,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                                                : fs::PathFromString(modeldir_arg_early);
         fs::create_directories(permit_dir);
         const fs::path permit = permit_dir / "governor-permit.json";
+        // Take the first sample now. Work that asks for a permit during the
+        // rest of startup, such as ComputeNet worker qualification, would
+        // otherwise see no sample and be denied.
+        gov.Observe(node::SampleHostSignals(), TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
         scheduler.scheduleEvery([permit] {
             auto& g = node::GlobalResourceGovernor();
             g.Observe(node::SampleHostSignals(),
@@ -4523,6 +4549,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             }
             hcfg.qualification_file = fs::PathToString(qpath);
         }
+        hcfg.commercial_book = fs::PathToString(CommercialBookPath(args));
         hcfg.relay = args.GetBoolArg("-modelrelay", false);
         {
             modelnet::HostMode parsed_host = modelnet::HostMode::OFF;
@@ -4666,12 +4693,23 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 #ifdef SWAPNET_WITH_WALLET
     swapnet::InstallWalletBridge();
 #endif
+    try {
+        btx::commercial::Book::Instance().SetStorage(CommercialBookPath(*node.args));
+    } catch (const std::exception& error) {
+        LogPrintf("Commercial book is unavailable (%s); monetary startup continues\n", error.what());
+    } catch (...) {
+        LogPrintf("Commercial book is unavailable; monetary startup continues\n");
+    }
     // SwapNet starts unless -swapnet=0. A start that fails stops the node with
     // an init error that names the reason and -swapnet=0. Startup authorizes no spend.
     if (std::string swapnet_error; !swapnet::StartNode(node, swapnet_error)) {
         return InitError(Untranslated(strprintf("SwapNet could not start (%s). No funds were authorized by startup. "
             "See debug.log, or start with -swapnet=0 to run the node without SwapNet (existing swaps then have no recovery worker).", swapnet_error)));
     }
+#ifdef BTX_WITH_COMPUTENET
+    // Optional ComputeNet failure fences only ComputeNet, never monetary startup.
+    computenet::StartNode(node);
+#endif
     SetRPCWarmupFinished();
 
     // Notify only once RPC is out of warmup and no startup step can still fail.

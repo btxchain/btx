@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import hashlib
 import json
 import os
+import secrets
+import stat
 import sys
 from pathlib import Path
 
@@ -99,10 +102,28 @@ def handle_upload(state: Path, msg: dict) -> None:
     if digest384 is None or hashlib.sha384(raw).hexdigest() != digest384:
         emit_error(oid, "BTX035_DIGEST", "sha384 mismatch")
         return
+    if state.is_symlink():
+        emit_error(oid, "BTX035_PATH", "symlink state directory rejected")
+        return
     state.mkdir(parents=True, exist_ok=True)
-    temporary = state / f".{oid}.tmp"
-    temporary.write_bytes(raw)
-    os.replace(temporary, object_path(state, oid))
+    temporary = state / f".{oid}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(temporary, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except BaseException:
+            raise
+        os.replace(temporary, object_path(state, oid))
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
     emit({"event": "complete", "oid": oid, "size": size, "sha384": digest384})
 
 
@@ -115,21 +136,41 @@ def handle_download(state: Path, msg: dict) -> None:
     if oid is None:
         emit_error(claimed, "BTX035_DIGEST", "oid is not a sha256")
         return
+    if state.is_symlink():
+        emit_error(oid, "BTX035_PATH", "symlink state directory rejected")
+        return
     path = object_path(state, oid)
-    if not path.is_file():
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
         emit_error(oid, "BTX035_MISSING", "missing content")
         return
-    raw = path.read_bytes()
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        emit_error(oid, "BTX035_MISSING", "missing content")
+        return
+    with os.fdopen(fd, "rb") as fh:
+        raw = fh.read()
     size = msg.get("size")
     if type(size) is int and size != len(raw):
         emit_error(oid, "BTX035_SIZE", "size mismatch")
         return
+    if hashlib.sha256(raw).hexdigest() != oid:
+        emit_error(oid, "BTX035_DIGEST", "stored sha256 mismatch")
+        return
+    digest384 = hashlib.sha384(raw).hexdigest()
+    if "sha384" in msg:
+        expected384 = sha384_name(msg.get("sha384"))
+        if expected384 is None or expected384 != digest384:
+            emit_error(oid, "BTX035_DIGEST", "sha384 mismatch")
+            return
     emit(
         {
             "event": "complete",
             "oid": oid,
             "size": len(raw),
-            "sha384": hashlib.sha384(raw).hexdigest(),
+            "sha384": digest384,
             "bytes": base64.b64encode(raw).decode("ascii"),
         }
     )

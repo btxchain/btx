@@ -5,6 +5,8 @@
 This isolated regtest executes the actual btx-wallet migrator and btxd readers.
 PUBLIC_TEST exercises formats and native interoperability; it is not a FIPS claim.
 """
+from contextlib import closing
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import sqlite3
 import struct
 import subprocess
 import tempfile
+from test_framework.messages import deser_string, ser_string
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -37,27 +40,43 @@ class WalletCryptoCoreProtection(BitcoinTestFramework):
         source.encryptwallet(old)
         source.walletpassphrase(old,60)
         address=source.getnewaddress()
+        zaddr=source.z_getnewaddress()
+        assert source.z_validateaddress(zaddr)["ismine"]
         previous=source.getaddressinfo(address)
         before_descriptors=source.listdescriptors()["descriptors"]
         message="BTX CryptoCore native recovery identity"
         signature=source.signmessage(address,message)
         assert node.verifymessage(address,signature,message)
         source.walletlock()
-        source_file=Path(node.datadir_path)/"regtest"/"wallets"/"source"/"wallet.dat"
+        # A block connected while the wallet is locked leaves its public shielded
+        # tree and scan cursor in a plaintext tree-only state record.
+        self.generate(node,1,sync_fun=self.no_op)
+        assert_equal(source.getwalletinfo()["lastprocessedblock"]["height"],1)
+        wallets=Path(node.datadir_path)/"regtest"/"wallets"
+        source_file=wallets/"source"/"wallet.dat"
         self.stop_node(0)
+        state_key=ser_string(b"shieldedstate")
+
+        def shielded_state(path):
+            with closing(sqlite3.connect(path)) as database:
+                row=database.execute("SELECT value FROM main WHERE key=?",(state_key,)).fetchone()
+            return None if row is None else bytes(row[0])
+
+        tree_only=shielded_state(source_file)
+        assert tree_only is not None
         original=source_file.read_bytes()
         with tempfile.TemporaryDirectory(prefix="btx-wallet-protection-",dir=Path.home()) as directory:
             root=Path(directory);root.chmod(0o700)
             manifest=root/"provider.json";manifest.write_text(json.dumps({"version":1,"mode":"PUBLIC_TEST"}));manifest.chmod(0o600)
             destination=root/"protected"
 
-            def migrate(password,target):
+            def migrate(password,target,wallet="source"):
                 old_read,old_write=os.pipe();new_read,new_write=os.pipe()
                 for fd,text in [(old_write,password),(new_write,new)]:
                     raw=text.encode();os.write(fd,struct.pack(">I",len(raw))+raw);os.close(fd)
                 try:
                     return subprocess.run([self.options.wallet_tool,"-regtest","-datadir="+str(node.datadir_path),
-                        "-wallet=source","-walletcryptocoremanifest="+str(manifest),"-walletcryptocoretest=1",
+                        "-wallet="+wallet,"-walletcryptocoremanifest="+str(manifest),"-walletcryptocoretest=1",
                         "-walletpassphrasebinary=1","-walletpassphrasefd="+str(old_read),"-walletnewpassphrasefd="+str(new_read),
                         "-walletmigrationdestination="+str(target),"migrateprotection"],pass_fds=(old_read,new_read),
                         stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=120)
@@ -72,9 +91,19 @@ class WalletCryptoCoreProtection(BitcoinTestFramework):
             assert_equal(source_file.read_bytes(),original)
             protected=(destination/"wallet.dat").read_bytes()
             assert b"BTXAUTH2" in protected and protected!=original
+            assert_equal(shielded_state(destination/"wallet.dat"),tree_only)
             duplicate=migrate(old,destination)
             assert duplicate.returncode!=0
             assert_equal((destination/"wallet.dat").read_bytes(),protected)
+            # Plaintext shielded state that is not exactly tree-only still blocks migration.
+            (wallets/"altered").mkdir()
+            altered_file=wallets/"altered"/"wallet.dat";altered_file.write_bytes(original)
+            record=deser_string(BytesIO(tree_only));assert_equal(ser_string(record),tree_only)
+            with closing(sqlite3.connect(altered_file)) as database,database:
+                database.execute("UPDATE main SET value=? WHERE key=?",(ser_string(record+b"\x00"),state_key))
+            altered=migrate(old,root/"altered",wallet="altered")
+            assert altered.returncode!=0 and not (root/"altered").exists()
+            assert "plaintext key material in encrypted wallet requires native recovery" in altered.stderr,altered.stderr
 
             base=self.extra_args[0]
             self.start_node(0,extra_args=base+["-wallet="+str(destination),"-walletcryptocoremanifest="+str(manifest),"-walletcryptocoretest=1"])
@@ -85,6 +114,7 @@ class WalletCryptoCoreProtection(BitcoinTestFramework):
             assert_raises_rpc_error(-14,"passphrase",protected_wallet.walletpassphrasechange,new,"short")
             assert_equal(protected_wallet.getwalletinfo()["unlocked_until"],0)
             protected_wallet.walletpassphrase(new,60)
+            assert_equal(protected_wallet.z_validateaddress(zaddr)["ismine"],True)
             after=protected_wallet.getaddressinfo(address)
             assert_equal(after["ismine"],previous["ismine"])
             assert_equal(after["scriptPubKey"],previous["scriptPubKey"])

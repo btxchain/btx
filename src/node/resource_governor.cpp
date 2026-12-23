@@ -4,6 +4,7 @@
 
 #include <node/resource_governor.h>
 
+#include <common/system.h>
 #include <logging.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -271,6 +272,7 @@ void ResourceGovernor::SetPolicy(const GovernorPolicy& p)
     m_policy = n;
     ++m_generation;
     ++m_status_seq;
+    MaybeTransition(m_last_tick_ms);
 }
 
 void ResourceGovernor::ResetPolicy()
@@ -628,6 +630,22 @@ BackgroundPermit ResourceGovernor::Permit(GovernorJob job) const
         out.max_concurrency = 1;
         out.reason = out.allowed ? PauseReason::NONE : PauseReason::POWER_POLICY;
         return out;
+    case GovernorJob::HOSTED_COMPUTE:
+        // Provider consent is independent of mining consent. Optional hosted CPU
+        // jobs yield to validation, mining, foreground AI and owner power policy.
+        // A missing or unavailable signal source cannot grant hosted resources.
+        out.max_concurrency = 1;
+        if (m_unavailable || !m_have_sample) out.reason = PauseReason::GOVERNOR_UNAVAILABLE;
+        else if (m_validation || m_sig.validation_active) out.reason = PauseReason::VALIDATION_PRIORITY;
+        else if (m_foreground_ai || m_sig.foreground_ai || m_mining_active) out.reason = PauseReason::FOREGROUND_GPU_LOAD;
+        else if (m_user_pause) out.reason = PauseReason::USER_DISABLED;
+        else if (!m_sig.on_ac && !m_policy.battery_background_allowed) out.reason = PauseReason::BATTERY_POLICY;
+        else if (m_sig.gpu.thermal == ThermalState::HOT || m_sig.gpu.thermal == ThermalState::CRITICAL) out.reason = PauseReason::THERMAL_PRESSURE;
+        else if (m_sig.cpu_pressure == PressureState::HIGH || m_sig.cpu_pressure == PressureState::CRITICAL ||
+                 m_sig.memory_pressure == PressureState::HIGH || m_sig.memory_pressure == PressureState::CRITICAL || m_sig.swap_pressure)
+            out.reason = PauseReason::LATENCY_PRESSURE;
+        else { out.allowed = true; out.max_intensity = 25; out.reason = PauseReason::NONE; }
+        return out;
     }
     return out;
 }
@@ -793,7 +811,13 @@ bool ResourceGovernor::ApplyPolicyJson(const UniValue& o, std::string& err)
             err = std::string(k) + " must be a number";
             return false;
         }
-        int v = o[k].getInt<int>();
+        int v;
+        try {
+            v = o[k].getInt<int>();
+        } catch (const std::runtime_error&) {
+            err = std::string(k) + " must be an integer";
+            return false;
+        }
         if (v < lo || v > hi) {
             err = std::string(k) + " out of range";
             return false;
@@ -807,7 +831,13 @@ bool ResourceGovernor::ApplyPolicyJson(const UniValue& o, std::string& err)
             err = std::string(k) + " must be a number";
             return false;
         }
-        int64_t v = o[k].getInt<int64_t>();
+        int64_t v;
+        try {
+            v = o[k].getInt<int64_t>();
+        } catch (const std::runtime_error&) {
+            err = std::string(k) + " must be an integer";
+            return false;
+        }
         if (v < lo || v > hi) {
             err = std::string(k) + " out of range";
             return false;
@@ -882,6 +912,11 @@ bool ResourceGovernor::WritePermitFile(const std::string& path) const
     return RenameOver(tmp, target);
 }
 
+int LoadAveragePercent(double load, int threads)
+{
+    return ClampInt(int(std::min(100.0, load * 100.0 / std::max(4, threads))), 0, 100);
+}
+
 SystemSignals SampleHostSignals()
 {
     SystemSignals s;
@@ -890,7 +925,7 @@ SystemSignals SampleHostSignals()
         std::ifstream f("/proc/loadavg");
         double a = -1;
         if (f >> a) {
-            s.cpu_load_pct = ClampInt(int(a * 25.0), 0, 100);
+            s.cpu_load_pct = LoadAveragePercent(a, GetNumCores());
             s.cpu_pressure = s.cpu_load_pct > 85 ? PressureState::HIGH : PressureState::OK;
         }
     }

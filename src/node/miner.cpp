@@ -693,8 +693,9 @@ PackageSelectionCandidate BuildPackageSelectionCandidate(const CTxMemPool& mempo
         candidate.total_fees += entry->GetModifiedFee();
         const bool entry_has_shielded_bundle = entry->GetTx().HasShieldedBundle();
         has_shielded_entry = has_shielded_entry || entry_has_shielded_bundle;
+        // Package feerate size matches relay. total_weight is still consensus weight.
         candidate.total_policy_size += entry_has_shielded_bundle
-            ? static_cast<uint64_t>(GetShieldedRelayVirtualSize(entry->GetTx()))
+            ? static_cast<uint64_t>(std::max<int64_t>(entry->GetTxSize(), GetShieldedRelayVirtualSize(entry->GetTx())))
             : static_cast<uint64_t>(entry->GetTxSize());
         candidate.total_serialized_size += ::GetSerializeSize(TX_WITH_WITNESS(entry->GetTx()));
         candidate.total_weight += entry->GetTxWeight();
@@ -1687,6 +1688,9 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
     indexed_modified_transaction_set mapModifiedTx;
     // Keep track of entries that failed inclusion, to avoid duplicate work
     CTxMemPool::setEntries failedTx;
+    // Charge each policy-verify root once. Re-collecting the same shielded
+    // candidate after a transparent winner must not exhaust the evaluation cap.
+    std::set<Txid> evaluated_policy_roots;
 
     // Start by adding all descendants of previously added txs to mapModifiedTx
     // and modifying them for their already included ancestors
@@ -1796,14 +1800,19 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
             return;
         }
 
-        const uint64_t policy_candidate_evaluations = std::count_if(
-            candidate_window.begin(), candidate_window.end(), [](const PackageSelectionCandidate& candidate) {
-                return candidate.total_template_policy_verify_units > 0;
-            });
+        uint64_t policy_candidate_evaluations{0};
+        for (const auto& candidate : candidate_window) {
+            if (candidate.total_template_policy_verify_units == 0) continue;
+            if (evaluated_policy_roots.insert(candidate.iter->GetTx().GetHash()).second) {
+                ++policy_candidate_evaluations;
+            }
+        }
         nBlockTemplatePolicyCandidateEvaluations += policy_candidate_evaluations;
-        if (nBlockTemplatePolicyCandidateEvaluations > MAX_TEMPLATE_POLICY_CANDIDATE_EVALUATIONS) {
+        const bool policy_eval_capped{
+            nBlockTemplatePolicyCandidateEvaluations > MAX_TEMPLATE_POLICY_CANDIDATE_EVALUATIONS};
+        if (policy_eval_capped) {
             LogDebug(BCLog::MINING,
-                     "CreateNewBlock(): stopping package selection after %llu candidate evaluations "
+                     "CreateNewBlock(): skipping further policy-verify candidates after %llu evaluations "
                      "(policy_verify_units=%llu/%llu recovery_exit_txs=%llu/%llu skipped=%llu)\n",
                      static_cast<unsigned long long>(nBlockTemplatePolicyCandidateEvaluations),
                      static_cast<unsigned long long>(nBlockTemplatePolicyVerifyCost),
@@ -1811,7 +1820,6 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
                      static_cast<unsigned long long>(nBlockTemplateRecoveryExitTxs),
                      static_cast<unsigned long long>(MAX_TEMPLATE_RECOVERY_EXIT_TXS),
                      static_cast<unsigned long long>(nBlockTemplatePolicySkippedTxs));
-            break;
         }
 
         RemainingBlockResources remaining_resources;
@@ -1838,6 +1846,11 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
         bool skipped_shielded_exit_velocity_candidate{false};
         for (size_t i = 0; i < candidate_window.size(); ++i) {
             const auto& candidate = candidate_window[i];
+            if (policy_eval_capped && candidate.total_template_policy_verify_units > 0) {
+                skipped_template_policy_candidate = true;
+                nBlockTemplatePolicySkippedTxs += static_cast<uint64_t>(candidate.entries.size());
+                continue;
+            }
             if (candidate.total_fees < m_options.blockMinFeeRate.GetFee(candidate.total_policy_size)) {
                 continue;
             }
@@ -1911,6 +1924,38 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
                 continue;
             }
             return;
+        }
+
+        // Losers that cannot enter this template stay failed so the next window
+        // does not re-evaluate them. A not-ready shielded package can become
+        // ready after another transaction is selected, so it stays eligible.
+        for (size_t i = 0; i < candidate_window.size(); ++i) {
+            if (i == *best_candidate_index) continue;
+            const auto& loser = candidate_window[i];
+            // With unconfirmed ancestors in the package the fee rate can still
+            // rise: another child may pay for the shared ancestor.
+            const bool fee_short{
+                loser.entries.size() == 1 &&
+                loser.total_fees < m_options.blockMinFeeRate.GetFee(loser.total_policy_size)};
+            const bool unusable{
+                loser.has_unusable_shielded_egress ||
+                !TestPackage(loser.total_weight, loser.total_sigops_cost) ||
+                (m_options.nBlockMaxTemplateTxs > 0 &&
+                 loser.entries.size() > m_options.nBlockMaxTemplateTxs - nBlockTx)};
+            const bool velocity_skip{
+                m_filterShieldedExitTxsForVelocity && loser.has_positive_shielded_egress};
+            const bool policy_skip{
+                (policy_eval_capped && loser.total_template_policy_verify_units > 0) ||
+                !TemplatePolicyFits(nBlockTemplatePolicyVerifyCost,
+                                    nBlockTemplateRecoveryExitTxs,
+                                    loser) ||
+                (!m_options.include_recovery_exit_txs && loser.total_recovery_exit_txs > 0)};
+            if (fee_short || unusable || velocity_skip || policy_skip) {
+                if (loser.from_modified) {
+                    mapModifiedTx.erase(loser.iter);
+                }
+                failedTx.insert(loser.iter);
+            }
         }
 
         auto candidate = std::move(candidate_window[*best_candidate_index]);

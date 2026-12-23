@@ -6,6 +6,7 @@
 
 #include <crypto/sha384.h>
 #include <modelnet/qualification.h>
+#include <modelnet/s3_client.h>
 #include <span.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -472,17 +473,16 @@ bool FileStreamHydration::Ingest(const FileStreamReadFn& read, bool resume, std:
         err = "missing stream reader";
         return false;
     }
-    if (resume) {
-        m_st.origin_range_ops += 1;
-    } else {
-        m_st.origin_get_ops += 1;
-    }
-    std::vector<unsigned char> tmp(1 << 16);
+    std::vector<unsigned char> tmp(kCloudStreamChunkBytes);
+    bool ranged = resume;
     while (m_st.bytes_ingested + m_buf_fill < m_expected_size) {
         const uint64_t remain = m_expected_size - m_st.bytes_ingested - m_buf_fill;
         const size_t want = static_cast<size_t>(std::min<uint64_t>(tmp.size(), remain));
         size_t got = 0;
         if (!read(want, tmp.data(), got, err)) return false;
+        if (ranged) m_st.origin_range_ops += 1;
+        else m_st.origin_get_ops += 1;
+        ranged = true;
         if (got == 0) break;
         if (!Feed(Span<const unsigned char>{tmp.data(), got}, err)) return false;
     }

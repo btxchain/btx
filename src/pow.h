@@ -82,6 +82,7 @@ struct MatMulRCVerificationBudgetDebit {
     uint32_t verification_count{0};
     std::chrono::steady_clock::time_point charged_at{};
     bool refundable{false};
+    bool progress_lane{false};
 };
 
 enum class MatMulPhase2Punishment {
@@ -732,7 +733,8 @@ bool ConsumeMatMulRCSourceVerifyBudgets(
 void RefundMatMulRCPeerVerifyBudget(
     MatMulPeerVerificationBudget& budget,
     uint32_t verification_count,
-    std::chrono::steady_clock::time_point charged_at);
+    std::chrono::steady_clock::time_point charged_at,
+    bool progress_lane = false);
 /** Consume an RC refund receipt. A second call returns nullopt, preventing an
  *  admission failure from decrementing any rate counter more than once. */
 std::optional<MatMulRCVerificationBudgetDebit>

@@ -37,6 +37,7 @@
 #include <util/strencodings.h>
 #include <wallet/crypter.h>
 #include <wallet/pq_keyderivation.h>
+#include <wallet/receive.h>
 #include <wallet/shielded_privacy.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -252,6 +253,23 @@ template <typename Notes>
     });
 }
 
+template <typename Notes>
+[[nodiscard]] std::set<Nullifier> CollectMempoolReservedNullifiers(const CShieldedBundle& bundle, Notes& notes)
+{
+    std::set<Nullifier> reserved;
+    for (const Nullifier& nullifier : CollectShieldedNullifiers(bundle)) {
+        reserved.insert(nullifier);
+    }
+    if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
+        reserved.insert(recovery_spend->nullifier);
+        auto note_it = FindNoteByRecoveryExitSpend(notes, *recovery_spend);
+        if (note_it != notes.end()) {
+            reserved.insert(note_it->first);
+        }
+    }
+    return reserved;
+}
+
 [[nodiscard]] std::optional<shielded::v2::LifecycleAddress> BuildLifecycleAddress(
     const wallet::ShieldedAddress& addr,
     bool require_embedded_kem)
@@ -348,12 +366,19 @@ struct TransparentWalletCoin
 {
     AssertLockHeld(wallet.cs_wallet);
     std::vector<TransparentWalletCoin> coins;
+    std::set<uint256> trusted_parents;
     for (const auto& [txid, wtx] : wallet.mapWallet) {
+        if (wtx.isAbandoned()) continue;
+        const int depth = wallet.GetTxDepthInMainChain(wtx);
+        if (depth < 0) continue;
+        if (depth == 0 && !wtx.InMempool()) continue;
+        if (!CachedTxIsTrusted(wallet, wtx, trusted_parents)) continue;
         if (wtx.IsCoinBase() && wallet.GetTxBlocksToMaturity(wtx) > 0) continue;
         for (uint32_t n = 0; n < wtx.tx->vout.size(); ++n) {
             if (!(wallet.IsMine(wtx.tx->vout[n]) & ISMINE_SPENDABLE)) continue;
             const COutPoint outpoint{Txid::FromUint256(txid), n};
             if (wallet.IsSpent(outpoint)) continue;
+            if (wallet.IsLockedCoin(outpoint)) continue;
             coins.push_back({outpoint, wtx.tx->vout[n].nValue});
         }
     }
@@ -402,9 +427,10 @@ BuildAddressLifecycleControlTransactionImpl(
     (void)key_sets;
     (void)operator_addr;
 
+    AssertLockHeld(parent_wallet.cs_wallet);
     std::vector<TransparentWalletCoin> available;
     {
-        LOCK(parent_wallet.cs_wallet);
+        AssertLockHeld(parent_wallet.cs_wallet);
         available = CollectSpendableTransparentWalletCoins(parent_wallet);
     }
     if (available.empty()) {
@@ -451,7 +477,7 @@ BuildAddressLifecycleControlTransactionImpl(
     mtx.nLockTime = FastRandomContext{}.rand32();
     std::map<COutPoint, Coin> signing_coins;
     {
-        LOCK(parent_wallet.cs_wallet);
+        AssertLockHeld(parent_wallet.cs_wallet);
         for (const auto& coin : selected) {
             const CWalletTx* wtx = parent_wallet.GetWalletTx(coin.outpoint.hash);
             if (wtx == nullptr || coin.outpoint.n >= wtx->tx->vout.size()) {
@@ -518,7 +544,7 @@ BuildAddressLifecycleControlTransactionImpl(
     mtx.shielded_bundle.v2_bundle = std::move(bundle);
 
     {
-        LOCK(parent_wallet.cs_wallet);
+        AssertLockHeld(parent_wallet.cs_wallet);
         std::map<int, bilingual_str> input_errors;
         if (!parent_wallet.SignTransaction(mtx, signing_coins, SIGHASH_DEFAULT, input_errors)) {
             std::string err_summary;
@@ -1605,6 +1631,21 @@ void LogPersistedShieldedIdentitySalvage(const PersistedShieldedState& state,
 
 } // namespace
 
+bool IsTreeOnlyShieldedStateRecord(Span<const unsigned char> record)
+{
+    PersistedShieldedState state;
+    try {
+        DataStream ss{record};
+        ss >> state;
+        if (!ss.empty()) return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+    return state.version >= 1 && state.version <= SHIELDED_STATE_VERSION &&
+           state.key_sets.empty() && state.notes.empty() &&
+           state.note_classes.empty() && state.witnesses.empty();
+}
+
 std::string ShieldedAddress::Encode() const
 {
     if (!IsValid()) return {};
@@ -1735,8 +1776,9 @@ bool ShieldedAddressLifecycle::IsValid() const
 CShieldedWallet::CShieldedWallet(CWallet& parent_wallet)
     : m_parent_wallet(parent_wallet)
 {
-    // LoadPersistedState() takes cs_wallet; take it first so the order
-    // does not depend on the caller (AttachChain already holds it).
+    // LoadPersistedState() reads wallet encryption state; take cs_wallet
+    // first so the order does not depend on the caller (AttachChain already
+    // holds it).
     LOCK2(m_parent_wallet.cs_wallet, cs_shielded);
     LoadPersistedState();
     CatchUpToChainTip();
@@ -1959,7 +2001,10 @@ std::optional<ShieldedAddress> CShieldedWallet::GetPreferredReceiveAddress() con
     AssertLockHeld(cs_shielded);
     std::optional<std::pair<int32_t, ShieldedAddress>> rotated_successor_candidate;
     std::optional<ShieldedAddress> first_active_candidate;
-    for (const auto& [addr, _] : m_key_sets) {
+    for (const auto& [addr, keyset] : m_key_sets) {
+        if (!keyset.has_spending_key) {
+            continue;
+        }
         const auto lifecycle_it = m_address_lifecycles.find(addr);
         if (lifecycle_it == m_address_lifecycles.end()) {
             if (!first_active_candidate.has_value()) {
@@ -2539,9 +2584,11 @@ void CShieldedWallet::ScanBlock(const CBlock& block, int height)
                 note_it->second.is_spent = true;
                 note_it->second.spent_height = height;
                 m_spent_nullifiers.insert(nullifier);
+                m_pending_spends.erase(nullifier);
             }
             tx_view.spends.push_back(std::move(spend_view));
         }
+        m_mempool_spend_index.erase(txid);
         if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
             auto note_it = FindNoteByRecoveryExitSpend(m_notes, *recovery_spend);
             ShieldedTxViewSpend spend_view;
@@ -2849,6 +2896,8 @@ void CShieldedWallet::TransactionAddedToMempool(const CTransaction& tx)
 {
     AssertLockHeld(cs_shielded);
     if (!tx.HasShieldedBundle()) return;
+    const CShieldedBundle& bundle_for_reservation = tx.GetShieldedBundle();
+    m_mempool_spend_index[tx.GetHash()] = CollectMempoolReservedNullifiers(bundle_for_reservation, m_notes);
     // Match the block-scan path: only read the shielded master seed when the
     // wallet is encrypted and currently unlocked.
     const bool can_access_master_seed = m_parent_wallet.IsCrypted() && !m_parent_wallet.IsLocked();
@@ -3032,6 +3081,7 @@ void CShieldedWallet::TransactionRemovedFromMempool(const CTransaction& tx)
 
     const CShieldedBundle& bundle = tx.GetShieldedBundle();
     const uint256& txid = tx.GetHash();
+    m_mempool_spend_index.erase(txid);
 
     // Remove mempool-tracked output notes using the reverse index (keyed by
     // output-derived nullifiers, not input spend nullifiers).
@@ -3080,6 +3130,7 @@ void CShieldedWallet::Rescan(int start_height)
     m_account_leaf_commitments.clear();
     m_mempool_notes.clear();
     m_mempool_note_index.clear();
+    m_mempool_spend_index.clear();
     m_pending_spends.clear();
     m_inflight_spends.clear();
     m_tx_view_cache.clear();
@@ -4840,7 +4891,7 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Rebalance(
 
     std::vector<TransparentWalletCoin> available;
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         available = CollectSpendableTransparentWalletCoins(m_parent_wallet);
     }
     if (available.empty()) {
@@ -4870,6 +4921,7 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Rebalance(
         }
 
         if (!change_dest.has_value()) {
+            AssertLockHeld(m_parent_wallet.cs_wallet);
             auto new_change_dest = m_parent_wallet.GetNewChangeDestination(OutputType::P2MR);
             if (!new_change_dest) {
                 LogDebug(BCLog::WALLETDB,
@@ -4902,7 +4954,6 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Rebalance(
 
     std::map<COutPoint, Coin> signing_coins;
     {
-        LOCK(m_parent_wallet.cs_wallet);
         AssertLockHeld(m_parent_wallet.cs_wallet);
         for (const auto& coin : selected) {
             const CWalletTx* wtx = m_parent_wallet.GetWalletTx(coin.outpoint.hash);
@@ -4924,7 +4975,7 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Rebalance(
     }
 
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         std::map<int, bilingual_str> input_errors;
         if (!m_parent_wallet.SignTransaction(mtx, signing_coins, SIGHASH_DEFAULT, input_errors)) {
             std::string err_summary;
@@ -4991,7 +5042,7 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateTransparentToShieldedS
 
     std::vector<TransparentWalletCoin> available;
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         available = CollectSpendableTransparentWalletCoins(m_parent_wallet);
     }
     if (available.empty()) return fail("no spendable transparent funds");
@@ -5136,7 +5187,6 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateTransparentToShieldedS
 
     std::map<COutPoint, Coin> signing_coins;
     {
-        LOCK(m_parent_wallet.cs_wallet);
         AssertLockHeld(m_parent_wallet.cs_wallet);
         for (const auto& coin : selected) {
             const CWalletTx* wtx = m_parent_wallet.GetWalletTx(coin.outpoint.hash);
@@ -5173,7 +5223,7 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateTransparentToShieldedS
     mtx = std::move(built->tx);
 
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         std::map<int, bilingual_str> input_errors;
         if (!m_parent_wallet.SignTransaction(mtx, signing_coins, SIGHASH_DEFAULT, input_errors)) {
             std::string err_summary;
@@ -5771,22 +5821,30 @@ std::optional<CMutableTransaction> CShieldedWallet::BuildRecoveryExitTransaction
     }
 
     // 5. Obtain the note's merkle witness and serialize it as the membership proof.
+    const uint256 current_root = m_tree.Root();
     const shielded::ShieldedMerkleWitness* membership_witness{nullptr};
     if (auto recovery_witness_it = m_recovery_exit_witness_cache.find(stranded_coin.commitment);
         recovery_witness_it != m_recovery_exit_witness_cache.end()) {
-        membership_witness = &recovery_witness_it->second;
+        if (recovery_witness_it->second.Verify(stranded_coin.commitment, current_root)) {
+            membership_witness = &recovery_witness_it->second;
+        } else {
+            m_recovery_exit_witness_cache.erase(recovery_witness_it);
+        }
     }
     if (membership_witness == nullptr) {
         std::string reconstruct_error;
         const size_t reconstructed = ReconstructMissingRecoveryExitWitnesses(fee, &reconstruct_error);
         (void)reconstructed;
         if (auto recovery_witness_it = m_recovery_exit_witness_cache.find(stranded_coin.commitment);
-            recovery_witness_it != m_recovery_exit_witness_cache.end()) {
+            recovery_witness_it != m_recovery_exit_witness_cache.end() &&
+            recovery_witness_it->second.Verify(stranded_coin.commitment, current_root)) {
             membership_witness = &recovery_witness_it->second;
         }
     }
     if (membership_witness == nullptr) {
-        if (auto witness_it = m_witnesses.find(stranded_coin.commitment); witness_it != m_witnesses.end()) {
+        if (auto witness_it = m_witnesses.find(stranded_coin.commitment);
+            witness_it != m_witnesses.end() &&
+            witness_it->second.Verify(stranded_coin.commitment, current_root)) {
             membership_witness = &witness_it->second;
         }
     }
@@ -5918,7 +5976,7 @@ std::optional<CMutableTransaction> CShieldedWallet::ShieldFunds(const std::vecto
     tx_template.version = CTransaction::CURRENT_VERSION;
     tx_template.nLockTime = FastRandomContext{}.rand32();
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         std::string compatibility_error;
         if (!ValidatePostForkCoinbaseShieldingCompatibility(
                 m_parent_wallet,
@@ -5973,7 +6031,7 @@ std::optional<CMutableTransaction> CShieldedWallet::ShieldFunds(const std::vecto
                 shielded_change_amount = change;
             }
         } else {
-            LOCK(m_parent_wallet.cs_wallet);
+            AssertLockHeld(m_parent_wallet.cs_wallet);
             auto change_dest = m_parent_wallet.GetNewChangeDestination(OutputType::P2MR);
             if (change_dest) {
                 tx_template.vout.emplace_back(change, GetScriptForDestination(*change_dest));
@@ -6072,7 +6130,7 @@ std::optional<CMutableTransaction> CShieldedWallet::ShieldFunds(const std::vecto
     CMutableTransaction mtx = std::move(built->tx);
 
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         std::map<int, bilingual_str> input_errors;
         if (!m_parent_wallet.SignTransaction(mtx, signing_coins, SIGHASH_DEFAULT, input_errors)) {
             std::string err_summary;
@@ -6139,7 +6197,7 @@ std::optional<PartiallySignedTransaction> CShieldedWallet::ShieldFundsPSBT(
     tx_template.version = CTransaction::CURRENT_VERSION;
     tx_template.nLockTime = FastRandomContext{}.rand32();
     {
-        LOCK(m_parent_wallet.cs_wallet);
+        AssertLockHeld(m_parent_wallet.cs_wallet);
         std::string compatibility_error;
         if (!ValidatePostForkCoinbaseShieldingCompatibility(
                 m_parent_wallet,
@@ -6201,7 +6259,7 @@ std::optional<PartiallySignedTransaction> CShieldedWallet::ShieldFundsPSBT(
                 shielded_change_amount = change;
             }
         } else {
-            LOCK(m_parent_wallet.cs_wallet);
+            AssertLockHeld(m_parent_wallet.cs_wallet);
             auto change_dest = m_parent_wallet.GetNewChangeDestination(OutputType::P2MR);
             if (change_dest) {
                 tx_template.vout.emplace_back(change, GetScriptForDestination(*change_dest));
@@ -6512,7 +6570,7 @@ std::optional<std::vector<ShieldedCoin>> CShieldedWallet::GetConflictSpendSelect
     std::string* error) const
 {
     AssertLockHeld(cs_shielded);
-    LOCK(m_parent_wallet.cs_wallet);
+    AssertLockHeld(m_parent_wallet.cs_wallet);
 
     const CWalletTx* wtx = m_parent_wallet.GetWalletTx(txid);
     if (wtx == nullptr) {
@@ -6816,27 +6874,19 @@ bool CShieldedWallet::NullifierReservedByAnotherMempoolTx(const Nullifier& nf,
                                                           const uint256& excluding_txid) const
 {
     AssertLockHeld(cs_shielded);
-    LOCK(m_parent_wallet.cs_wallet);
-    for (const auto& [txid, wtx] : m_parent_wallet.mapWallet) {
+    // Reservations are recorded from the wallet mempool callbacks, which take
+    // cs_wallet before cs_shielded. Reading that index here keeps this check
+    // on the same order and does not take cs_wallet while cs_shielded is held.
+    for (const auto& [txid, reserved] : m_mempool_spend_index) {
         if (txid == excluding_txid) continue;
-        if (!wtx.InMempool()) continue;
-        if (!wtx.tx->HasShieldedBundle()) continue;
-        const CShieldedBundle& bundle = wtx.tx->GetShieldedBundle();
-        for (const auto& spend_nf : CollectShieldedNullifiers(bundle)) {
-            if (spend_nf == nf) return true;
-        }
-        if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
-            if (recovery_spend->nullifier == nf) return true;
-            auto note_it = FindNoteByRecoveryExitSpend(m_notes, *recovery_spend);
-            if (note_it != m_notes.end() && note_it->first == nf) return true;
-        }
+        if (reserved.count(nf)) return true;
     }
     return false;
 }
 
 std::vector<unsigned char> CShieldedWallet::GetMasterSeed() const
 {
-    LOCK(m_parent_wallet.cs_wallet);
+    AssertLockHeld(m_parent_wallet.cs_wallet);
     if (!m_parent_wallet.IsCrypted()) {
         LogDebug(BCLog::WALLETDB, "CShieldedWallet::GetMasterSeed: refusing shielded seed access for unencrypted wallet\n");
         return {};
@@ -7301,6 +7351,9 @@ void CShieldedWallet::UpdateWitnesses(const uint256& new_commitment)
     for (auto& [_, witness] : m_witnesses) {
         witness.IncrementalUpdate(new_commitment);
     }
+    for (auto& [_, witness] : m_recovery_exit_witness_cache) {
+        witness.IncrementalUpdate(new_commitment);
+    }
 }
 
 void CShieldedWallet::PruneSpentWitnesses()
@@ -7484,6 +7537,7 @@ void CShieldedWallet::LoadPersistedState()
     m_inflight_spends.clear();
     m_mempool_notes.clear();
     m_mempool_note_index.clear();
+    m_mempool_spend_index.clear();
 
     WalletBatch batch(m_parent_wallet.GetDatabase());
     std::vector<unsigned char> blob;
@@ -7638,6 +7692,7 @@ void CShieldedWallet::LoadPersistedState()
     m_account_leaf_commitments.clear();
     m_mempool_notes.clear();
     m_mempool_note_index.clear();
+    m_mempool_spend_index.clear();
     m_pending_spends.clear();
     m_inflight_spends.clear();
     m_recent_ring_exclusions.clear();
@@ -8205,8 +8260,9 @@ void CShieldedWallet::CatchUpToChainTip()
     // without wiping/re-scanning notes.
     if (!m_tree.HasCommitmentIndex()) {
         LogPrintf("CShieldedWallet::CatchUpToChainTip rebuilding commitment index only (notes already loaded)\n");
-        RebuildCommitmentIndex();
-        return;
+        if (RebuildCommitmentIndex()) {
+            return;
+        }
     }
 
     if ((m_smile_public_accounts.empty() ||
@@ -8264,7 +8320,7 @@ void CShieldedWallet::CatchUpToChainTip()
     }
 }
 
-void CShieldedWallet::RebuildCommitmentIndex()
+bool CShieldedWallet::RebuildCommitmentIndex()
 {
     AssertLockHeld(cs_shielded);
 
@@ -8272,16 +8328,17 @@ void CShieldedWallet::RebuildCommitmentIndex()
     // the position index.  The existing tree frontier, notes, and witnesses
     // are preserved — only the commitment index is populated.
     const auto tip_height = m_parent_wallet.chain().getHeight();
-    if (!tip_height.has_value() || *tip_height < 0) return;
+    if (!tip_height.has_value() || *tip_height < 0) return false;
+    const int target_height = (m_last_scanned_height >= 0) ? std::min(m_last_scanned_height, *tip_height) : *tip_height;
 
     shielded::ShieldedMerkleTree index_tree{shielded::ShieldedMerkleTree::IndexStorageMode::MEMORY_ONLY};
-    for (int height = 0; height <= *tip_height; ++height) {
+    for (int height = 0; height <= target_height; ++height) {
         CBlock block;
         if (!FindActiveBlock(m_parent_wallet.chain(), height, interfaces::FoundBlock().data(block)) || block.IsNull()) {
             LogPrintf("CShieldedWallet::RebuildCommitmentIndex aborted: missing block at height %d\n", height);
             // Fall back to full rebuild if a block is unavailable.
             RebuildFromActiveChain();
-            return;
+            return true;
         }
         for (const auto& txref : block.vtx) {
             if (!txref->HasShieldedBundle()) continue;
@@ -8299,7 +8356,7 @@ void CShieldedWallet::RebuildCommitmentIndex()
                   static_cast<unsigned int>(m_tree.Size()),
                   m_tree.Root().ToString());
         RebuildFromActiveChain();
-        return;
+        return true;
     }
 
     m_tree = std::move(index_tree);
@@ -8309,6 +8366,7 @@ void CShieldedWallet::RebuildCommitmentIndex()
     if (!PersistState()) {
         LogPrintf("CShieldedWallet: failed to persist state after commitment index rebuild\n");
     }
+    return false;
 }
 
 void CShieldedWallet::RebuildSmilePublicAccountIndex()
@@ -8474,8 +8532,10 @@ void CShieldedWallet::ReleasePendingSpends(const std::vector<Nullifier>& nullifi
 {
     AssertLockHeld(cs_shielded);
     for (const auto& nf : nullifiers) {
-        m_pending_spends.erase(nf);
         m_inflight_spends.erase(nf);
+        if (!NullifierReservedByAnotherMempoolTx(nf)) {
+            m_pending_spends.erase(nf);
+        }
     }
 }
 

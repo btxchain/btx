@@ -18,6 +18,7 @@
 #include <sync.h>
 #include <univalue.h>
 #include <util/chaintype.h>
+#include <util/strencodings.h>
 #include <util/time.h>
 #include <validation.h>
 
@@ -159,6 +160,7 @@ RPCHelpMan issuecomputequalification()
         RPCExamples{HelpExampleCli("issuecomputequalification", "\"<subject>\" \"btx-rc-p1e-toy-v1\" 1 300")},
         [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             const std::string subject_hex = request.params[0].get_str();
+            if (!IsHex(subject_hex)) ThrowCode("COMPUTE_SUBJECT_MISMATCH", "subject must be 32-byte hex");
             auto subject = ParseHex(subject_hex);
             if (subject.size() != 32) ThrowCode("COMPUTE_SUBJECT_MISMATCH", "subject must be 32 bytes");
             pwc::QualificationFreshness in;

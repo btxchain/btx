@@ -4,7 +4,7 @@
 #   plus `xdg-mime default`. No pkexec/sudo.
 # System: INSTALL_SYSTEM=1 or --system — pkexec (preferred) then sudo, write
 #   /usr/share/applications/btx-open.desktop, update-desktop-database.
-# Exec= is btx-open %u or $BTX_OPEN %u. Never a shell. Never SIGKILL. Fail-fast.
+# Exec runs btx-open with one URL. Never a shell. Never SIGKILL. Fail-fast.
 export LC_ALL=C
 set -euo pipefail
 
@@ -58,10 +58,13 @@ if [[ -n "$BTX_OPEN" ]]; then
   case "$base" in
     sh|bash|dash|zsh|ksh|csh|tcsh|fish) die "Exec must not be a shell ($base)" ;;
   esac
-  if [[ "$BTX_OPEN" == *[[:space:]]* ]]; then
-    exec_field="\"$BTX_OPEN\""
-  else
-    exec_field="$BTX_OPEN"
+  # Desktop Entry string escaping precedes the Exec quoting and field codes.
+  exec_path="${BTX_OPEN//\\/\\\\\\\\}"
+  exec_path="${exec_path//%/%%}"
+  exec_field="\"$exec_path\""
+  if [[ "$BTX_OPEN" == *%* ]]; then
+    # GLib looks up argv[0] before expanding Desktop Entry percent codes.
+    exec_field="/usr/bin/env $exec_field"
   fi
 fi
 

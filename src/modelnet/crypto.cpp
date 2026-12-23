@@ -308,6 +308,7 @@ void ClearPlaintext(std::vector<unsigned char>& bytes)
     bytes.clear();
 }
 constexpr size_t ENC3_HEADER = 48, ENC3_OVERHEAD = 76;
+static_assert(ENC3_OVERHEAD == BTXENC3_OVERHEAD_BYTES, "BTXENC3 overhead must match the release plaintext bound");
 }
 bool WrapBtxEnc3(const btx::cryptocore::Provider& provider, Span<const unsigned char> secret32,
                  Span<const unsigned char> plaintext, std::vector<unsigned char>& wrapped, std::string& err)

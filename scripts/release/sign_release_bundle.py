@@ -29,7 +29,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     expected = publisher.normalize_fingerprint(args.expected_signing_fingerprint)
     bundle_dir = Path(args.bundle_dir).resolve()
-    _, manifest = publisher.ensure_bundle(bundle_dir)
+    _, manifest, _ = publisher.ensure_bundle(bundle_dir)
     manifest_path = bundle_dir / publisher.RELEASE_MANIFEST_NAME
     checksum_path = bundle_dir / publisher.CHECKSUM_FILE_NAME
     signature_path = bundle_dir / "SHA256SUMS.asc"

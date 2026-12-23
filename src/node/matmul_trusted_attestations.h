@@ -115,6 +115,7 @@ void SetBlockIndexHeightLookup(BlockIndexHeightLookup lookup);
     const uint256& expected_hash,
     int32_t expected_height);
 [[nodiscard]] std::optional<CPubKey> LocalSigner();
+[[nodiscard]] std::optional<std::vector<unsigned char>> LocalPqSigner();
 [[nodiscard]] std::optional<uint256> ReplayAuthorityContext();
 
 [[nodiscard]] matmul::trusted::AddResult Add(

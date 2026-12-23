@@ -18,6 +18,8 @@ sign a fee above the plan's fee_reserve_atoms or its own -maxtxfee:
           a sloppy outpoint vout                     -> refused at parse time
   F       signmodelfunding after a restart, change lowered by 5 BTX and a
           caller fee_cap_atoms that covers it      -> refused (-maxtxfee)
+  G       refund_height equal to or below award_height -> refused by prepare
+          and sign
 """
 
 from decimal import Decimal
@@ -133,6 +135,14 @@ class WalletBountyFundingFeeBoundTest(BitcoinTestFramework):
                                  "unsigned_hex": hex_a, "hex": hex_a})
         assert_raises_rpc_error(-8, "prev_vout", funder.signbountyfunding,
                                 {**bound, "prev_vout": -1, "unsigned_hex": hex_a, "hex": hex_a})
+
+        self.log.info("G: the refund leaf must open after the award leaf")
+        for award, refund in ((h + 6, h + 6), (h + 20, h + 6)):
+            assert_raises_rpc_error(-4, "refund_height must exceed award_height", funder.preparebountyfunding,
+                                    {**plan, "award_height": award, "refund_height": refund})
+            assert_raises_rpc_error(-4, "refund_height must exceed award_height", funder.signbountyfunding,
+                                    {**bound, "award_height": award, "refund_height": refund,
+                                     "unsigned_hex": prep["unsigned_hex"], "hex": prep["unsigned_hex"]})
 
         self.log.info("Without a fee reserve, -maxtxfee still bounds the fee")
         no_reserve = {k: v for k, v in bound.items() if k != "fee_reserve_atoms"}

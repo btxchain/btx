@@ -279,7 +279,9 @@ static void EnsureFreshDirectory(const fs::path& path)
 //! close are all checked, and a short file is removed.
 static void WriteWholeFile(const fs::path& path, Span<const unsigned char> data)
 {
-    FILE* file = fsbridge::fopen(path, "wb");
+    // Exclusive create: a destination that appears after the freshness check
+    // must not be overwritten, and the seed file is owner-only from the first byte.
+    FILE* file = fsbridge::fopen(path, "wbx");
     if (file == nullptr) {
         throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Failed to open %s for writing", fs::PathToString(path)));
     }
@@ -370,6 +372,41 @@ static constexpr uint32_t WALLET_BUNDLE_ARCHIVE_VERSION{1};
 static constexpr unsigned int WALLET_BUNDLE_ARCHIVE_DERIVATION_METHOD{0};
 static constexpr unsigned int WALLET_BUNDLE_ARCHIVE_DERIVATION_ITERATIONS{250000};
 
+/**
+ * Formatter for the archive's large byte fields (the encrypted payload and each
+ * bundled file). The default vector decoder rejects a length above MAX_SIZE
+ * (32 MiB), but these fields hold a whole wallet backup, which can be larger.
+ * Accept lengths up to the int limit of the AES CBC interface instead, and grow
+ * the buffer in MAX_VECTOR_ALLOCATE steps as the bytes arrive, so a corrupt
+ * length fails at the end of the stream instead of allocating up front. The
+ * encoding is the same as the default.
+ */
+struct WalletBundleArchiveBytesFormatter
+{
+    template <typename Stream>
+    void Ser(Stream& s, const std::vector<unsigned char>& v)
+    {
+        s << v;
+    }
+
+    template <typename Stream>
+    void Unser(Stream& s, std::vector<unsigned char>& v)
+    {
+        v.clear();
+        const uint64_t size{ReadCompactSize(s, /*range_check=*/false)};
+        // AES256CBCDecrypt::Decrypt takes the ciphertext size as an int.
+        if (size > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            throw std::ios_base::failure("WalletBundleArchiveBytesFormatter: size too large");
+        }
+        while (v.size() < size) {
+            const size_t offset{v.size()};
+            const size_t chunk{static_cast<size_t>(std::min<uint64_t>(size - offset, MAX_VECTOR_ALLOCATE))};
+            v.resize(offset + chunk);
+            s.read(AsWritableBytes(Span{v.data() + offset, chunk}));
+        }
+    }
+};
+
 struct WalletBundleArchiveFileEntry
 {
     std::string path;
@@ -377,7 +414,7 @@ struct WalletBundleArchiveFileEntry
 
     SERIALIZE_METHODS(WalletBundleArchiveFileEntry, obj)
     {
-        READWRITE(obj.path, obj.data);
+        READWRITE(obj.path, Using<WalletBundleArchiveBytesFormatter>(obj.data));
     }
 };
 
@@ -406,7 +443,8 @@ struct WalletBundleArchiveEnvelope
 
     SERIALIZE_METHODS(WalletBundleArchiveEnvelope, obj)
     {
-        READWRITE(obj.magic, obj.version, obj.derivation_method, obj.derivation_iterations, obj.salt, obj.plaintext_sha256, obj.ciphertext);
+        READWRITE(obj.magic, obj.version, obj.derivation_method, obj.derivation_iterations, obj.salt, obj.plaintext_sha256,
+                  Using<WalletBundleArchiveBytesFormatter>(obj.ciphertext));
     }
 };
 
@@ -823,12 +861,15 @@ public:
             throw JSONRPCError(RPC_WALLET_PASSPHRASE_INCORRECT, "Error: The wallet passphrase entered was incorrect.");
         }
 
-        m_wallet.TopUpKeyPool();
-        if (m_wallet.m_shielded_wallet) {
-            // cs_wallet before cs_shielded, as everywhere else: rehydration
-            // calls IsLocked() and GetMasterSeed(), which take cs_wallet.
-            LOCK2(m_wallet.cs_wallet, m_wallet.m_shielded_wallet->cs_shielded);
-            m_wallet.m_shielded_wallet->MaybeRehydrateSpendingKeys();
+        try {
+            m_wallet.TopUpKeyPool();
+            // As walletpassphrase does: loading the shielded state clears the
+            // mempool tracking, so the mempool has to be read again. A later
+            // unlock finds the keys loaded and would not do it.
+            WITH_LOCK(m_wallet.cs_wallet, m_wallet.RehydrateShieldedStateAfterUnlock());
+        } catch (...) {
+            m_wallet.Lock();
+            throw;
         }
         m_unlocked_by_rpc = true;
     }
@@ -3516,6 +3557,7 @@ RPCHelpMan importwalletbundle()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return UniValue::VNULL;
 
+    EnsureSafeRpcFilesystemPath(request.params[0].get_str(), "importwalletbundle bundle_file");
     BtxWalletBundle bundle = ReadBtxWalletBundleFile(fs::u8path(request.params[0].get_str()));
     const bool rescan = request.params[1].isNull() ? true : request.params[1].get_bool();
     try {
@@ -3877,7 +3919,7 @@ RPCHelpMan restorewalletbundle()
 
     bilingual_str error;
     std::vector<bilingual_str> warnings;
-    const std::shared_ptr<CWallet> wallet = CreateWallet(context, wallet_name, load_on_start, options, status, error, warnings);
+    std::shared_ptr<CWallet> wallet = CreateWallet(context, wallet_name, load_on_start, options, status, error, warnings);
     HandleWalletError(wallet, status, error);
 
     bool relock{false};
@@ -3897,6 +3939,12 @@ RPCHelpMan restorewalletbundle()
     } catch (...) {
         if (relock) wallet->Lock();
         if (!bundle.master_seed.empty()) memory_cleanse(bundle.master_seed.data(), bundle.master_seed.size());
+        if (wallet) {
+            std::vector<bilingual_str> cleanup_warnings;
+            if (RemoveWallet(context, wallet, /*load_on_start=*/false, cleanup_warnings)) {
+                WaitForDeleteWallet(std::move(wallet));
+            }
+        }
         throw;
     }
 },

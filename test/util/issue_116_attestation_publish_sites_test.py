@@ -126,7 +126,7 @@ class Issue116AttestationPublishSitesTest(unittest.TestCase):
         net_hits = calls_in(SRC / "net_processing.cpp", SIGN_CALL)
         self.assertEqual(
             len(net_hits),
-            3,
+            2,
             f"net_processing SignAuthoritative sites changed: {net_hits}",
         )
         self.assertTrue(
@@ -146,16 +146,16 @@ class Issue116AttestationPublishSitesTest(unittest.TestCase):
         )
         rpc_hits = calls_in(SRC / "rpc" / "matmul_trusted.cpp", SIGN_CALL)
         self.assertEqual(
-            rpc_hits,
-            [464],
-            "rpc/matmul_trusted.cpp SignAuthoritative sites changed",
+            len(rpc_hits),
+            1,
+            f"rpc/matmul_trusted.cpp SignAuthoritative sites changed: {rpc_hits}",
         )
 
     def test_net_processing_persist_callers_gossip(self) -> None:
         persist = calls_in(SRC / "net_processing.cpp", PERSIST_CALL)
         self.assertEqual(
             len(persist),
-            5,
+            6,
             "net_processing PersistMatMulExactReplayVerdict sites changed; "
             f"found {persist}",
         )
@@ -205,21 +205,21 @@ class Issue116AttestationPublishSitesTest(unittest.TestCase):
             "ProcessBlockSync must reuse ProcessNewBlockFinished rather than "
             "a second Sign+Relay path",
         )
-        # GETMMATTEST regen / covered-sign both fall through to push_mmattest.
+        # GETMMATTEST regen falls through to push_mmattest (covered-sign was removed).
         net_hits = calls_in(SRC / "net_processing.cpp", SIGN_CALL)
         lines = net.splitlines()
         last_getmm = net_hits[-1]
-        after = "\n".join(lines[last_getmm - 1 : last_getmm - 1 + 60])
+        after = "\n".join(lines[last_getmm - 1 : last_getmm - 1 + 80])
         self.assertIn(
             "push_mmattest",
             after,
             f"GETMMATTEST SignAuthoritative at {last_getmm} lost push_mmattest",
         )
-        getmm_chunk = "\n".join(lines[net_hits[1] - 1 : last_getmm + 60])
+        getmm_chunk = "\n".join(lines[last_getmm - 1 : last_getmm + 80])
         self.assertGreaterEqual(
             getmm_chunk.count("SignAuthoritative"),
-            2,
-            "GETMMATTEST must keep regen and covered-sign mint sites",
+            1,
+            "GETMMATTEST must keep its regen SignAuthoritative mint site",
         )
 
 

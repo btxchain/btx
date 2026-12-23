@@ -9,7 +9,7 @@ const FIRST_TIP = '1'.repeat(64);
 const REPLACEMENT = '2'.repeat(64);
 const NEXT_TIP = '3'.repeat(64);
 
-function networkFixture({rejectOnce} = {}) {
+function networkFixture({rejectOnce, headerOnly} = {}) {
   const doc = installDom();
   const create = doc.createElement;
   doc.createElement = tag => {
@@ -31,7 +31,8 @@ function networkFixture({rejectOnce} = {}) {
           throw new Error('Temporary block lookup failure');
         }
         if (method === 'getblockhash') return {result: hashes[Number(String(argument))]};
-        assert.equal(method, 'getblock');
+        assert.equal(method, 'getblockheader');
+        if (argument === headerOnly) return {result: {hash: argument, time: '7'}};
         return {result: {hash: argument, time: '1', nTx: '2'}};
       },
     },
@@ -84,7 +85,20 @@ test('Recent blocks still updates when the height advances', async () => {
 });
 
 
-for (const method of ['getblockhash', 'getblock']) {
+test('an available header without its body shows hash and time and keeps its count unknown', async () => {
+  const {blocks, calls, observe} = networkFixture({headerOnly: FIRST_TIP});
+  await settle();
+  const [tip] = findAll(blocks, node => node.tagName === 'TR' && node.textContent.includes(FIRST_TIP));
+  assert.ok(tip);
+  assert.equal(tip.children[1].textContent, '7');
+  assert.equal(tip.children[2].textContent.trim(), '');
+  const count = calls.length;
+  observe(1, FIRST_TIP);
+  await settle();
+  assert.equal(calls.length, count);
+});
+
+for (const method of ['getblockhash', 'getblockheader']) {
   test(`Recent blocks recovers a temporary ${method} failure on the next unchanged tip observation`, async () => {
     const {blocks, calls, observe, redraw} = networkFixture({rejectOnce: method});
     await settle();

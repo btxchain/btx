@@ -33,6 +33,25 @@ def test_secret_exposed_survives_reorg():
     s=Session('1'*64,'responder');s.mark_exposed()
     assert act(s,FUNDED_A,EMPTY)=='claim_long_leg'
     assert s.secret_exposed
+def test_secret_exposed_rebroadcasts_before_short_expiry():
+    s=Session('1'*64,'initiator',recovery_ready=True);s.mark_exposed()
+    assert act(s,FUNDED_A,FUNDED_B)=='rebroadcast_short_claim'
+def test_crash_after_short_expiry_does_not_reveal():
+    s=Session('1'*64,'initiator',recovery_ready=True);s.mark_exposed()
+    expired_short=replace(B,height=SHORT.value)
+    action=act(s,FUNDED_A,FUNDED_B,cb=expired_short)
+    assert action not in {'rebroadcast_short_claim','persist_secret_exposure_then_claim_short_leg'}
+    assert action=='wait_or_refund_without_revealing'
+    assert act(s,FUNDED_A,FUNDED_B,replace(A,height=LONG.value),expired_short)=='refund_local_leg'
+    claimed_short=replace(FUNDED_B,claimed=True)
+    assert act(s,replace(FUNDED_A,claimed=True),claimed_short,cb=expired_short)=='complete'
+    assert act(s,FUNDED_A,claimed_short,cb=expired_short)!='rebroadcast_short_claim'
+    responder=Session('1'*64,'responder');responder.mark_exposed()
+    assert act(responder,FUNDED_A,FUNDED_B,cb=expired_short)=='claim_long_leg'
+    assert act(responder,replace(FUNDED_A,refunded=True),FUNDED_B,cb=expired_short)!='claim_long_leg'
+def test_first_reveal_before_short_expiry_still_allowed():
+    s=Session('1'*64,'initiator',recovery_ready=True)
+    assert act(s,FUNDED_A,FUNDED_B)=='persist_secret_exposure_then_claim_short_leg'
 @pytest.mark.parametrize('change',[{'canonical':False},{'exact_terms':False},{'confirmations':0}])
 def test_never_reveal_unverified_short(change):
     s=Session('1'*64,'initiator',recovery_ready=True)

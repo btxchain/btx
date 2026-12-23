@@ -1,0 +1,365 @@
+{
+  "protocol_version": 1,
+  "service_id": 3,
+  "status": "IMPLEMENTED_NATIVE_FIELD_REGISTRY",
+  "source": "src/computenet/protocol.cpp",
+  "source_sha256": "0d169fcca0f8f7220c8a2bb8e70bc55e83d13b5813bc228207d33430b08192fe",
+  "canonical_encoding": "binary big-endian, bytewise-sorted string map; JSON is diagnostic only",
+  "signature": "CryptoCore ML-DSA-87, context BTX/ComputeNet/Record/v1",
+  "records": [
+    {
+      "kind": "offer",
+      "kind_id": 1,
+      "required_role": "provider",
+      "required_fields": [
+        "asset",
+        "capacity_slots",
+        "egress_policy",
+        "isolation_profile",
+        "max_active_ms",
+        "policy_digest",
+        "price_atoms_per_hour",
+        "profile_id",
+        "region",
+        "runtime_profile"
+      ],
+      "schema": "fields/offer.schema.json",
+      "example": "examples/offer.fields.json"
+    },
+    {
+      "kind": "quote",
+      "kind_id": 2,
+      "required_role": "provider",
+      "required_fields": [
+        "artifact_digest",
+        "asset",
+        "fee_cap_atoms",
+        "input_digest",
+        "max_active_ms",
+        "max_atoms",
+        "offer_id",
+        "policy_digest",
+        "price_atoms_per_hour",
+        "profile_id",
+        "ready_deadline_ms",
+        "request_id",
+        "requester_identity",
+        "runtime_profile",
+        "slots"
+      ],
+      "schema": "fields/quote.schema.json",
+      "example": "examples/quote.fields.json"
+    },
+    {
+      "kind": "mandate",
+      "kind_id": 3,
+      "required_role": "owner",
+      "required_fields": [
+        "asset",
+        "max_active_ms",
+        "max_atoms",
+        "provider_identity",
+        "quote_id",
+        "requester_identity",
+        "revocation_epoch",
+        "slots"
+      ],
+      "schema": "fields/mandate.schema.json",
+      "example": "examples/mandate.fields.json"
+    },
+    {
+      "kind": "reservation",
+      "kind_id": 4,
+      "required_role": "requester",
+      "required_fields": [
+        "attempt_id",
+        "idempotency_key",
+        "lease_id",
+        "mandate_id",
+        "quote_id"
+      ],
+      "schema": "fields/reservation.schema.json",
+      "example": "examples/reservation.fields.json"
+    },
+    {
+      "kind": "lease_ack",
+      "kind_id": 5,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "lease_id",
+        "max_active_ms",
+        "profile_id",
+        "quote_id"
+      ],
+      "schema": "fields/lease_ack.schema.json",
+      "example": "examples/lease_ack.fields.json"
+    },
+    {
+      "kind": "job",
+      "kind_id": 6,
+      "required_role": "requester",
+      "required_fields": [
+        "artifact_digest",
+        "attempt_id",
+        "data_class",
+        "input_digest",
+        "job_id",
+        "lease_id",
+        "max_output_bytes",
+        "policy_digest",
+        "quote_id",
+        "runtime_profile",
+        "workload_dimension",
+        "workload_iterations",
+        "workload_seed"
+      ],
+      "schema": "fields/job.schema.json",
+      "example": "examples/job.fields.json"
+    },
+    {
+      "kind": "ready",
+      "kind_id": 7,
+      "required_role": "provider",
+      "required_fields": [
+        "artifact_digest",
+        "attempt_id",
+        "job_id",
+        "lease_id",
+        "meter_epoch",
+        "policy_digest",
+        "profile_id",
+        "quote_id",
+        "sandbox_profile"
+      ],
+      "schema": "fields/ready.schema.json",
+      "example": "examples/ready.fields.json"
+    },
+    {
+      "kind": "start",
+      "kind_id": 8,
+      "required_role": "requester",
+      "required_fields": [
+        "attempt_id",
+        "job_id",
+        "lease_id",
+        "meter_epoch",
+        "ready_id"
+      ],
+      "schema": "fields/start.schema.json",
+      "example": "examples/start.fields.json"
+    },
+    {
+      "kind": "usage",
+      "kind_id": 9,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "cumulative_active_ms",
+        "cumulative_charge_atoms",
+        "evidence_digest",
+        "job_id",
+        "lease_id",
+        "meter_epoch",
+        "prev_receipt_id",
+        "profile_id",
+        "quote_id",
+        "receipt_sequence",
+        "window_end_ns",
+        "window_start_ns"
+      ],
+      "schema": "fields/usage.schema.json",
+      "example": "examples/usage.fields.json"
+    },
+    {
+      "kind": "acceptance",
+      "kind_id": 10,
+      "required_role": "requester",
+      "required_fields": [
+        "accepted_active_ms",
+        "accepted_charge_atoms",
+        "attempt_id",
+        "lease_id",
+        "receipt_id"
+      ],
+      "schema": "fields/acceptance.schema.json",
+      "example": "examples/acceptance.fields.json"
+    },
+    {
+      "kind": "cancel",
+      "kind_id": 11,
+      "required_role": "requester",
+      "required_fields": [
+        "attempt_id",
+        "lease_id",
+        "reason"
+      ],
+      "schema": "fields/cancel.schema.json",
+      "example": "examples/cancel.fields.json"
+    },
+    {
+      "kind": "fault",
+      "kind_id": 12,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "fault_code",
+        "job_id",
+        "last_receipt_id",
+        "lease_id"
+      ],
+      "schema": "fields/fault.schema.json",
+      "example": "examples/fault.fields.json"
+    },
+    {
+      "kind": "stop",
+      "kind_id": 13,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "final_active_ms",
+        "job_id",
+        "last_receipt_id",
+        "lease_id",
+        "process_terminated",
+        "reason",
+        "sandbox_disposed"
+      ],
+      "schema": "fields/stop.schema.json",
+      "example": "examples/stop.fields.json"
+    },
+    {
+      "kind": "result",
+      "kind_id": 14,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "evidence_digest",
+        "job_id",
+        "lease_id",
+        "output_digest",
+        "output_hex",
+        "output_size_bytes",
+        "result_class"
+      ],
+      "schema": "fields/result.schema.json",
+      "example": "examples/result.fields.json"
+    },
+    {
+      "kind": "revoke",
+      "kind_id": 15,
+      "required_role": "owner",
+      "required_fields": [
+        "mandate_id",
+        "revocation_epoch"
+      ],
+      "schema": "fields/revoke.schema.json",
+      "example": "examples/revoke.fields.json"
+    },
+    {
+      "kind": "capability",
+      "kind_id": 16,
+      "required_role": "provider",
+      "required_fields": [
+        "isolation_profile",
+        "max_control_frame_bytes",
+        "private_workloads",
+        "profile_id",
+        "runtime_profile"
+      ],
+      "schema": "fields/capability.schema.json",
+      "example": "examples/capability.fields.json"
+    },
+    {
+      "kind": "quote_request",
+      "kind_id": 17,
+      "required_role": "requester",
+      "required_fields": [
+        "artifact_digest",
+        "input_digest",
+        "max_active_ms",
+        "max_atoms",
+        "offer_id",
+        "slots"
+      ],
+      "schema": "fields/quote_request.schema.json",
+      "example": "examples/quote_request.fields.json"
+    },
+    {
+      "kind": "channel_hello",
+      "kind_id": 18,
+      "required_role": "requester",
+      "required_fields": [
+        "challenge",
+        "local_challenge"
+      ],
+      "schema": "fields/channel_hello.schema.json",
+      "example": "examples/channel_hello.fields.json"
+    },
+    {
+      "kind": "history_request",
+      "kind_id": 19,
+      "required_role": "requester",
+      "required_fields": [
+        "attempt_id",
+        "cursor",
+        "lease_id",
+        "page_limit",
+        "requester_identity"
+      ],
+      "schema": "fields/history_request.schema.json",
+      "example": "examples/history_request.fields.json"
+    },
+    {
+      "kind": "history_page",
+      "kind_id": 20,
+      "required_role": "provider",
+      "required_fields": [
+        "attempt_id",
+        "complete",
+        "cursor",
+        "lease_id",
+        "next_cursor",
+        "page_size",
+        "receipt_chain",
+        "request_id",
+        "requester_identity"
+      ],
+      "schema": "fields/history_page.schema.json",
+      "example": "examples/history_page.fields.json"
+    },
+    {
+      "kind": "commercial_terms",
+      "kind_id": 21,
+      "required_role": "requester",
+      "required_fields": [
+        "native_asset",
+        "native_price_atoms_per_hour",
+        "offer_id",
+        "operator_name",
+        "price_per_hour",
+        "quote_id",
+        "swapnet_operator_id",
+        "unit_account_id",
+        "unit_code"
+      ],
+      "schema": "fields/commercial_terms.schema.json",
+      "example": "examples/commercial_terms.fields.json"
+    },
+    {
+      "kind": "reputation_statement",
+      "kind_id": 22,
+      "required_role": "requester",
+      "required_fields": [
+        "cancelled",
+        "completed",
+        "faulted",
+        "observed_through_ms",
+        "service_id",
+        "subject_identity"
+      ],
+      "schema": "fields/reputation_statement.schema.json",
+      "example": "examples/reputation_statement.fields.json"
+    }
+  ]
+}

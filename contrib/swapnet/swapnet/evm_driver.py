@@ -162,15 +162,21 @@ class EVMDriver:
                        address_bytes(beneficiary),address_bytes(ZERO)).hex()},tag['number']),16)
         ops=[o for o in self.journal.operations(sid,private=True) if o['asset']==self.asset.id and o['kind']=='withdraw']
         if ops:
+            for sibling in ops:
+                receipt=self.rpc('eth_getTransactionReceipt',sibling['txid'])
+                if receipt and int(receipt['status'],16)==1:
+                    return (int(receipt['blockNumber'],16)<=int(tag['number'],16)
+                            and self.rpc('eth_getBlockByNumber',receipt['blockNumber'],False)['hash']==receipt['blockHash'])
             op=ops[-1]
             if not self.has_transaction(op['txid']):
                 if 'retry_of' in op['metadata']:
                     # A prepared retry can survive a crash before sending. Recheck
                     # its authorization on the current chain before replaying it.
-                    require(len(ops)==2 and ops[0]['txid']==op['metadata']['retry_of'],
+                    orig=next((o for o in ops if o['txid']==op['metadata']['retry_of']),None)
+                    require(orig is not None,
                             'WITHDRAW_SCOPE','Original withdrawal record is unavailable')
                     remaining,nonce,finalized,latest=self._withdrawal_retry_budget(
-                        sid,t,op['metadata']['retry_reference'],beneficiary,ops[0],
+                        sid,t,op['metadata']['retry_reference'],beneficiary,orig,
                         refund=refund)
                     require(op['metadata']['nonce']==nonce and atoms(op['metadata']['fee_atoms'])<=remaining,
                             'WITHDRAW_SCOPE','Prepared withdrawal retry no longer fits')
@@ -260,6 +266,18 @@ class EVMDriver:
                 for block in (finalized,latest)),'NONCE_HELD','Withdrawal signer has unresolved transactions')
         return remaining,nonce,finalized,latest
 
+    def withdrawal_retry_remaining_cap(self,t,original,*,refund):
+        """Return remaining withdrawal gas budget after deducting a reverted original's burned gas."""
+        beneficiary=t.refund_payout if refund else t.payout
+        data=calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),
+                      address_bytes(beneficiary),atoms(t.amount_atoms))
+        cap=atoms(t.max_refund_fee_atoms if refund else t.max_claim_fee_atoms)//2
+        finalized=self.rpc('eth_getBlockByNumber','finalized',False)
+        require(finalized,'FINALITY_UNAVAILABLE','Withdrawal replacement requires finalized chain state')
+        remaining=cap-self._retry_fee(original,original['txid'],finalized,beneficiary,data,cap)
+        require(remaining>0,'FEE_CAP','Finalized withdrawal exhausted its approved budget')
+        return remaining
+
     def _require_withdrawal_snapshot(self,finalized,latest):
         require(all(self.rpc('eth_getBlockByNumber',tag,False)['hash']==block['hash']
                     for tag,block in (('latest',latest),('finalized',finalized))),
@@ -270,11 +288,13 @@ class EVMDriver:
         require(key['public']==beneficiary==self._account()[2],'SIGNER_SCOPE','Wrong withdrawal beneficiary')
         ops=[op for op in self.journal.operations(sid,private=True)
              if op['asset']==self.asset.id and op['kind']=='withdraw']
-        require(ops and ops[0]['txid']==failed_txid,'WITHDRAW_SCOPE','Name the original recorded withdrawal')
-        if len(ops)==2 and ops[1]['metadata'].get('retry_of')==failed_txid:
-            return ops[1]['txid']
-        require(allow_new and len(ops)==1,'WITHDRAW_SCOPE','No new retry is authorized for this withdrawal')
-        remaining,nonce,finalized,latest=self._withdrawal_retry_budget(sid,t,ref,beneficiary,ops[0],
+        orig=next((o for o in ops if o['txid']==failed_txid and 'retry_of' not in o['metadata']),None)
+        require(orig is not None,'WITHDRAW_SCOPE','Name the original recorded withdrawal')
+        retries=[o for o in ops if o['metadata'].get('retry_of')==failed_txid]
+        if retries:
+            return retries[-1]['txid']
+        require(allow_new and not any('retry_of' in o['metadata'] for o in ops),'WITHDRAW_SCOPE','No new retry is authorized for this withdrawal')
+        remaining,nonce,finalized,latest=self._withdrawal_retry_budget(sid,t,ref,beneficiary,orig,
                                                                        refund=refund)
         data=calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),
                       address_bytes(beneficiary),atoms(t.amount_atoms))
@@ -285,8 +305,9 @@ class EVMDriver:
         with self.journal.store.transaction() as db:
             latest_ops=[op for op in self.journal.operations(sid,private=True)
                         if op['asset']==self.asset.id and op['kind']=='withdraw']
-            if len(latest_ops)==2 and latest_ops[1]['metadata'].get('retry_of')==failed_txid:
-                return latest_ops[1]['txid']
+            latest_retries=[o for o in latest_ops if o['metadata'].get('retry_of')==failed_txid]
+            if latest_retries:
+                return latest_retries[-1]['txid']
             require(latest_ops==ops,'WITHDRAW_SCOPE','Withdrawal journal changed during preparation')
             require(self.journal.reserve_nonce(self.asset.id,beneficiary,operation,nonce,db=db)==nonce,
                     'NONCE_HELD','Recorded withdrawal retry nonce differs')
@@ -339,12 +360,21 @@ class EVMDriver:
                     # Claimed in storage, but the claim is older than the recent
                     # window. Without its log the long leg could not be claimed.
                     preimage=self._claim_preimage(self._older_claimed_logs(ref['lock_id'],receipt['blockNumber'],t.hashlock),t.hashlock)
+        elif obs.present and obs.exact_terms and not obs.conflicting:
+            # An adopted lock whose Locked event aged past the adoption scan
+            # window carries no funding receipt. Contract storage still proves
+            # the lock, so keep reading Claimed logs to recover the preimage.
+            preimage=self._claim_preimage(self._claimed_logs(ref['lock_id'],'0x0'),t.hashlock)
+            if preimage is None and obs.claimed:
+                preimage=self._claim_preimage(self._older_claimed_logs_without_funding(ref['lock_id'],t.hashlock),t.hashlock)
         return Report(obs,clock,preimage,blockhash)
     @staticmethod
     def _claim_preimage(logs,hashlock_hex):
         found=None
         for log in logs:
-            raw=bytes.fromhex(log['data'].removeprefix('0x'))
+            if not isinstance(log,dict) or not isinstance(log.get('data'),str):continue
+            try:raw=bytes.fromhex(log['data'].removeprefix('0x'))
+            except ValueError:continue
             if len(raw)==32 and hashlock(raw)==hashlock_hex:found=raw.hex()
         return found
     def _log_tip(self):
@@ -380,6 +410,21 @@ class EVMDriver:
         logs=self._logs_between(lock_id,start,stop)
         found=self._claim_preimage(logs,hashlock_hex) is not None
         self.journal.set_setting(key,{'from':start if found else stop+1})
+        return logs
+    def _older_claimed_logs_without_funding(self,lock_id,hashlock_hex):
+        # Without a funding block, page backward one window per call from just
+        # before the recent window so high-height chains find recent claims fast.
+        tip=self._log_tip()
+        older_top=tip-CLAIM_LOG_RANGE
+        if older_top<0:return []
+        key='evm-claim-scan:'+self.asset.id+':'+lock_id
+        cursor=self.journal.setting(key,{}).get('to')
+        stop=cursor if type(cursor) is int and 0<=cursor<=older_top else older_top
+        start=max(0,stop-CLAIM_LOG_RANGE+1)
+        logs=self._logs_between(lock_id,start,stop)
+        found=self._claim_preimage(logs,hashlock_hex) is not None
+        next_to=stop if found else (start-1 if start>0 else older_top)
+        self.journal.set_setting(key,{'to':next_to})
         return logs
     def _funding_receipt(self,ref):
         receipt=self.rpc('eth_getTransactionReceipt',ref['txid'])

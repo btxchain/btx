@@ -311,7 +311,7 @@ void MergeCampaign(const std::vector<ReleaseCampaign>& campaigns, const std::str
 
 bool DestinationScript(const UniValue& options, CScript& script, std::string& err)
 {
-    if (const UniValue* v = FindField(options, {"destination_script", "scriptPubKey"})) {
+    if (const UniValue* v = FindField(options, {"change_script", "destination_script", "scriptPubKey"})) {
         if (!v->isStr() || !IsHex(v->get_str())) {
             err = "destination_script must be hex";
             return false;
@@ -320,7 +320,7 @@ bool DestinationScript(const UniValue& options, CScript& script, std::string& er
         script = CScript(raw.begin(), raw.end());
         return true;
     }
-    if (const UniValue* v = FindField(options, {"destination", "address"})) {
+    if (const UniValue* v = FindField(options, {"change_destination", "destination", "address"})) {
         if (!v->isStr()) {
             err = "destination must be a string";
             return false;
@@ -509,14 +509,17 @@ bool Prepare(ModelCatalog& cat, const UniValue& params, UniValue& result, std::s
             CScript change_script;
             std::string ch_err;
             if (change_out > 0) {
-                if (FindField(options, {"change_script", "change_destination", "destination", "destination_script"})) {
-                    if (!DestinationScript(options, change_script, ch_err)) {
-                        err_code = "INVALID_PARAMETER";
-                        err = ch_err;
-                        return false;
-                    }
-                    mtx.vout.emplace_back(change_out, change_script);
+                if (!FindField(options, {"change_script", "change_destination", "destination", "destination_script", "address", "scriptPubKey"})) {
+                    err_code = "INVALID_PARAMETER";
+                    err = "change_script or change_destination required when inputs exceed amount_atoms + fee_atoms";
+                    return false;
                 }
+                if (!DestinationScript(options, change_script, ch_err)) {
+                    err_code = "INVALID_PARAMETER";
+                    err = ch_err;
+                    return false;
+                }
+                mtx.vout.emplace_back(change_out, change_script);
             }
         }
         if (fee_cap > 0 && fee_atoms > fee_cap) {

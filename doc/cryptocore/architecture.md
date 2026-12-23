@@ -222,9 +222,11 @@ and a software signer do not qualify a physical HSM's PQ service. See
 
 ## Native wallet and generic storage migration
 
-The optional native wallet profile is `BTXAUTH2`: AES-256-GCM protects existing
+Ordinary wallet encryption stays derivation method 0. Method 2 is available on
+Linux x86_64, Linux x86_64 CUDA 13 (the same sources), macOS arm64, and Windows.
+The native wallet profile `BTXAUTH2` uses AES-256-GCM to protect existing
 secret bytes with purpose/identity binding, and derivation method 2 selects the
-new PBKDF2-HMAC-SHA512 protection parameters. An explicit approved selection
+PBKDF2-HMAC-SHA512 protection parameters. An explicit approved selection
 cannot fall back to the old cipher after an authentication failure.
 
 `btx-wallet migrateprotection` operates on an offline source and a fresh
@@ -279,11 +281,18 @@ operational prerequisites. The candidate cannot qualify itself. See
 
 ## Build and acceptance boundary
 
-Public builds default `BTX_WITH_CRYPTOCORE=OFF`. The full optional platform
-service implementation is Linux-first and explicitly gated. Public Windows and
-macOS builds retain their ordinary dependency paths; their platform build jobs
-must still run independently. Linux execution does not establish that those
-jobs passed.
+`BTX_WITH_CRYPTOCORE` stays `ON` by default. The public provider
+(`Mode::PublicTest`) is active in-process on Linux x86_64, Linux x86_64 CUDA 13
+(the same sources), macOS arm64, and Windows. Ordinary wallet encryption stays
+derivation method 0. Method 2 is available on those platforms. Approved mode
+and the private gateway still require an explicit manifest or config. A missing
+private config does not stop monetary validation. `production_qualified` stays
+false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
+
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
+The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains
+the compatibility check. Linux, macOS, and Windows build jobs remain separate
+recorded gates.
 
 The current execution host did not complete the required two-helper ModelNet
 process test because the helper's named AF_UNIX socket creation was prohibited.

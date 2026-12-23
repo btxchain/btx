@@ -273,6 +273,12 @@ uint64_t ModelStore::UsedBytes() const
     return m_quota.used_bytes;
 }
 
+uint64_t ModelStore::QuotaBytes() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    return m_quota.max_bytes;
+}
+
 uint64_t ModelStore::ReservedBytes() const
 {
     std::lock_guard<std::mutex> lock(m_mu);

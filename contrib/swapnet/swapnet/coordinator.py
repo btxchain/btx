@@ -20,8 +20,9 @@ from .terms import Agreement,LegTerms
 TERMINAL={'complete','refunded','cancelled','rejected'}
 
 class Coordinator:
-    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None):
+    def __init__(self,journal,authority,drivers,identity,vault,emit,*,clock=None,policy=None,route_guard=None,sign=None):
         self.journal,self.authority,self.drivers,self.identity,self.vault,self.emit=journal,authority,drivers,identity,vault,emit
+        self._sign=sign or (lambda message,counterpart_signature:self.identity.sign(message))
         self.now=clock or (lambda:int(time.time()));self.policy=policy or SafetyPolicy();self._cursor='';self._terminal_cursor=''
         self._terminal_due=0;self._retry={};self.route_guard=route_guard
     def _driver(self,asset):
@@ -233,7 +234,7 @@ class Coordinator:
         agr=Agreement(q.network,q.id,sender,me,hex32(p['nonce']),la,lb)
         require(atoms(lb.max_claim_fee_atoms)<=atoms(q.max_receive_network_fee_atoms),'FEE_CAP','Claim fee changed')
         a.watch_terms(la,ak);b.watch_terms(lb,bk)
-        sig=self.identity.sign(agr.signing_message)
+        sig=self._sign(agr.signing_message,p['quote']['signature'])
         s={'principal':ctx.name,'wallet':ctx.wallet,'peer':sender,'role':'responder','stage':'offered',
            'quote_id':q.id,'quote':p['quote'],'proposal':p,
            'keys':{'refund':bk,'claim':ak},'max_local_fee_atoms':maxfee,'agreement':asdict(agr),'agreement_id':agr.id,
@@ -265,7 +266,7 @@ class Coordinator:
         a.verify_terms(la);b.verify_terms(lb)
         self.policy.validate_deadlines(Deadline(la.lock_domain,la.lock_value),Deadline(lb.lock_domain,lb.lock_value),a.clock(),b.clock(),self.now())
         require(self.identity.verify(sender,body['responder_signature'],agr.signing_message),'BAD_SIGNATURE','Maker agreement signature invalid')
-        sigs={'initiator':self.identity.sign(agr.signing_message),'responder':body['responder_signature']}
+        sigs={'initiator':self._sign(agr.signing_message,s['quote']['signature']),'responder':body['responder_signature']}
         agr.verify(q,sigs,self.identity.verify)
         a.watch_terms(la,s['keys']['refund']);b.watch_terms(lb,s['keys']['claim'])
         s.update(agreement=asdict(agr),agreement_id=agr.id,signatures=sigs,stage='committed',updated_at=self.now())
@@ -467,7 +468,13 @@ class Coordinator:
         self._require_effect(sid,s)
         _,_,incoming_name,incoming=self._own(s,agr);driver=self._driver(incoming.asset)
         if 'claim_template' not in s:
-            s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
+            # Rebuild after exposure may skip the refund-final check only when a
+            # claim transaction was already prepared. A first reveal still refuses
+            # once the refund path is final.
+            if driver.family=='btx' and s.get('secret_exposed') and (s.get('claim_op') or s.get('role')=='responder'):
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'],allow_late_claim=True)
+            else:
+                s['claim_template']=driver.prepare_claim_template(sid,incoming,s['refs'][incoming_name],s['keys']['claim'])
             rev=self._save(sid,s,rev)
         secret=(self.vault.secret(sid,incoming.hashlock) if s['role']=='initiator' else
                 self.vault.secret(sid,incoming.hashlock))
@@ -481,7 +488,7 @@ class Coordinator:
             else:claim=driver.finish_claim(incoming,s['refs'][incoming_name],s['claim_template'],secret)
             s['claim_op']=self._persist_prepared(sid,incoming.asset,'claim',claim);rev=self._save(sid,s,rev)
         self.journal.broadcast(s['claim_op'],driver)
-        s['stage']='claim_broadcast';s['updated_at']=self.now();return self._save(sid,s,rev)
+        s['claim_broadcast']=True;s['stage']='claim_broadcast';s['updated_at']=self.now();return self._save(sid,s,rev)
     def _imported_unknown(self,sid,s):
         if s.get('recovery_facts',{}).get('mode')=='observation_only':return True
         if (not self.journal.setting('restored_session:'+sid,False)
@@ -559,6 +566,7 @@ class Coordinator:
                 self.cancel(Principal(s['principal']),sid)
             return
         if s['stage'] in {'cancelled','rejected'} or 'agreement' not in s:return
+        require(type(s.get('refs')) is dict,'SESSION','Invalid session refs')
         agr=Agreement.parse(s['agreement'])
         if self._observation_only(sid,s):
             self._discover_only(sid,s,rev,agr);return
@@ -568,40 +576,43 @@ class Coordinator:
             return self._close_unfunded(sid,s,rev,'funding_authorization_expired')
         a,b=self._driver(agr.long_leg.asset),self._driver(agr.short_leg.asset)
         # The counterparty leg must not block a mature local refund or claim.
-        ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=s['role']=='initiator')
-        try:
-            rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=s['role']=='responder')
-        except SwapError as error:
-            unavailable=(isinstance(error,(RPCConnectionRefused,RPCTransportTimeout))
-                         or (error.code=='RPC_COOKIE' and error.message=='RPC cookie unavailable'))
-            if not unavailable or not self._refund_without_bitcoin(sid,s,rev,agr,a,ra):
-                raise
+        if s['role']=='initiator':
+            ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=True)
+            rev=self._note_own_funding(sid,s,rev,ra)
+            try:
+                rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=False)
+            except SwapError as error:
+                if not self._unavailable_rpc_error(error) or not self._refund_without_bitcoin(sid,s,rev,agr,a,ra):
+                    raise
+                return
+        else:
+            try:
+                ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=False)
+            except SwapError as error:
+                if not self._unavailable_rpc_error(error):
+                    raise
+                return self._tick_responder_without_counterparty(sid,s,rev,agr,b,error)
+            rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=True)
+            rev=self._note_own_funding(sid,s,rev,rb)
+        rev=self._record_preimage(sid,s,rev,agr,ra,rb)
+        if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
             return
-        # Valid preimages read from either local chain remain public forever,
-        # even if the revealing transaction later leaves the canonical chain.
-        for report in (ra,rb):
-            if report.preimage:
-                secret=bytes.fromhex(report.preimage)
-                require(hashlock(secret)==agr.long_leg.hashlock,'PREIMAGE','Chain preimage does not match agreement')
-                key='secret_'+sid
-                if key not in self.vault.entries:
-                    self.vault.entries[key]={'swap_id':sid,'preimage':secret.hex()}
-                    try:self.vault.save()
-                    except Exception:
-                        # An unsaved cache entry must not let retry publish exposure.
-                        # This is a newly observed public preimage, not a new key.
-                        self.vault.entries.pop(key,None)
-                        raise
-                if not s['secret_exposed']:s['secret_exposed']=True;s['stage']='secret_exposed';rev=self._save(sid,s,rev)
-        short=agr.short_leg
-        if (s['role']=='responder' and self._unfundable(s) and not s['refs'].get('a')
-                and not rb.observation.present and
-                (rb.clock.height>=short.lock_value if short.lock_domain=='height' else rb.clock.timestamp>=short.lock_value)):
-            # The initiator committed and never reported funding, and past its short lock the
-            # responder would not fund anyway. Close instead of holding the budget for good.
-            # A reported long leg still waits for its verified refund, as before.
-            return self._close_unfunded(sid,s,rev,'short_lock_passed_unfunded')
-        state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'])
+        claim_op=self.journal.operation(s['claim_op']) if s.get('claim_op') else None
+        if s['role']=='initiator' and claim_op is not None and (ra.observation.claimed or rb.observation.claimed):
+            # Either spend shows the secret, so a claim did reach the network even
+            # if its reply was lost. Keep sending it. A replacement that was not
+            # sent stays prepared, so its owner can still retry it at the same fee.
+            s['claim_broadcast']=True
+            if claim_op.get('state')=='prepared' and 'replacement_of' not in claim_op.get('metadata',{}):
+                self.journal.note_broadcast(claim_op['id'],claim_op['txid'])
+        op_broadcast=claim_op is not None and claim_op.get('state')=='broadcast'
+        raw_claim_broadcast=s.get('claim_broadcast')
+        if raw_claim_broadcast is None:
+            claim_broadcast=op_broadcast
+        else:
+            require(type(raw_claim_broadcast) is bool,'SESSION','Invalid session flag')
+            claim_broadcast=raw_claim_broadcast or op_broadcast
+        state=Session(sid,s['role'],s['stage'],True,s['secret_exposed'],s['funding_prepared'],s['funding_broadcast'],s['recovery_ready'],claim_broadcast=claim_broadcast)
         action=decide(state,ra.observation,rb.observation,ra.clock,rb.clock,
                       Deadline(agr.long_leg.lock_domain,agr.long_leg.lock_value),Deadline(agr.short_leg.lock_domain,agr.short_leg.lock_value),self.policy,self.now())
         s['last_action']=action;s['last_error']=None;s['observations']={'a':asdict(ra.observation),'b':asdict(rb.observation)}
@@ -621,31 +632,68 @@ class Coordinator:
             self._fund(sid,s,rev,agr)
         elif action in {'persist_secret_exposure_then_claim_short_leg','claim_long_leg','rebroadcast_short_claim'}:
             self._claim(sid,s,rev,agr)
+        elif action=='wait_or_refund_without_revealing' and s.get('secret_exposed') and s.get('claim_op') and s['role']=='initiator':
+            # The short lock may already be expired. Rebroadcast only when a claim
+            # was already handed to the network; do not finish a new reveal.
+            if claim_broadcast and not rb.observation.refunded:
+                _,_,incoming_name,incoming=self._own(s,agr)
+                incoming_driver=self._driver(incoming.asset)
+                short_expired=(rb.clock.height>=agr.short_leg.lock_value if agr.short_leg.lock_domain=='height'
+                               else rb.clock.timestamp>=agr.short_leg.lock_value)
+                if not (incoming_driver.family=='evm' and short_expired):
+                    self.journal.broadcast(s['claim_op'],incoming_driver)
         elif action=='refund_local_leg':
             _,own,_,_=self._own(s,agr)
-            if not s.get('refund_op') and s.get('evm_refund_plan'):
-                prepared=self._driver(own.asset).materialize_refund(s['evm_refund_plan'])
-                s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared);rev=self._save(sid,s,rev)
+            if not s.get('refund_op'):
+                previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==own.asset]
+                if previous:
+                    s['refund_op']=previous[-1]['id'];rev=self._save(sid,s,rev)
+                elif s.get('evm_refund_plan'):
+                    prepared=self._driver(own.asset).materialize_refund(s['evm_refund_plan'])
+                    s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared);rev=self._save(sid,s,rev)
             require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
             self.journal.broadcast(s['refund_op'],self._driver(own.asset))
             s['stage']='refund_broadcast';self._save(sid,s,rev)
         elif action in {'complete','refunded'}:
-            _,own,_,incoming=self._own(s,agr)
-            received=own if action=='refunded' else incoming
-            receiver=self._driver(received.asset)
-            if receiver.family=='evm':
-                localkey=s['keys']['refund' if action=='refunded' else 'claim']
-                if not receiver.ensure_withdrawal(sid,received,localkey,refund=action=='refunded'):
-                    s['stage']='withdrawing';self._save(sid,s,rev);return
+            _,own,in_name,incoming=self._own(s,agr)
+            in_report=ra if in_name=='a' else rb
+            incoming_evm_claimed=(self._driver(incoming.asset).family=='evm'
+                                  and in_report.observation.claimed
+                                  and in_report.observation.settled(in_report.clock.family,self.policy,self.now()))
+            withdrawals=[]
+            if action=='refunded':
+                if self._driver(own.asset).family=='evm':
+                    withdrawals.append((own,s['keys']['refund'],True))
+                if incoming_evm_claimed:
+                    withdrawals.append((incoming,s['keys']['claim'],False))
+            else:
+                if self._driver(incoming.asset).family=='evm':
+                    withdrawals.append((incoming,s['keys']['claim'],False))
+            for leg,localkey,is_refund in withdrawals:
+                if not self._driver(leg.asset).ensure_withdrawal(sid,leg,localkey,refund=is_refund):
+                    s['stage']='withdrawing';s['withdrawing_refund']=is_refund;self._save(sid,s,rev);return
+            s.pop('withdrawing_refund',None)
             s['stage']=action;self._save(sid,s,rev);self.authority.terminal(s['grant_id'])
+        elif action=='wait_for_chain':
+            _,_,in_name,incoming=self._own(s,agr)
+            in_report=ra if in_name=='a' else rb
+            if (self._driver(incoming.asset).family=='evm'
+                    and in_report.observation.claimed
+                    and in_report.observation.settled(in_report.clock.family,self.policy,self.now())):
+                self._driver(incoming.asset).ensure_withdrawal(sid,incoming,s['keys']['claim'],refund=False)
         elif action=='freeze_and_reconcile':
             s['stage']='reconciling';self._save(sid,s,rev)
-        elif action=='reconcile_existing_funding' and s.get('fund_op'):
-            own_name,own,_,_=self._own(s,agr)
+        elif action=='reconcile_existing_funding':
+            own_name,own,in_name,incoming=self._own(s,agr)
             report=ra if own_name=='a' else rb
-            if not report.observation.present:self.journal.broadcast(s['fund_op'],self._driver(own.asset))
+            in_report=ra if in_name=='a' else rb
+            if (self._driver(incoming.asset).family=='evm'
+                    and in_report.observation.claimed
+                    and in_report.observation.settled(in_report.clock.family,self.policy,self.now())):
+                self._driver(incoming.asset).ensure_withdrawal(sid,incoming,s['keys']['claim'],refund=False)
+            if not report.observation.present and s.get('fund_op'):self.journal.broadcast(s['fund_op'],self._driver(own.asset))
             # Repeat a lost receipt after restart/reconnection; recipients deduplicate.
-            if self.now()-s.get('last_receipt',0)>=30:
+            if s['refs'].get(own_name) and self.now()-s.get('last_receipt',0)>=30:
                 self.emit(s['peer'],'funded',sid,{'agreement_id':agr.id,'leg':own_name,'reference':s['refs'][own_name]})
                 s['last_receipt']=self.now();self._save(sid,s,rev)
         elif s['stage'] in {'complete','refunded'}:
@@ -700,6 +748,116 @@ class Coordinator:
             self.authority.terminal(s['grant_id'])
         return True
 
+    @staticmethod
+    def _unavailable_rpc_error(error):
+        return (isinstance(error,(RPCConnectionRefused,RPCTransportTimeout))
+                or (error.code=='RPC_COOKIE' and error.message=='RPC cookie unavailable'))
+
+    def _note_own_funding(self,sid,s,rev,report):
+        # Funding seen on the local chain did leave this process, even if the reply
+        # was lost. The refund and the repeated receipt both depend on this flag.
+        if s['funding_prepared'] and not s['funding_broadcast'] and report.observation.present:
+            s['funding_broadcast']=True
+            if s['stage']=='prepared':s['stage']='funded'
+            rev=self._save(sid,s,rev)
+        return rev
+
+    def _record_preimage(self,sid,s,rev,agr,*reports):
+        # Valid preimages read from either local chain remain public forever,
+        # even if the revealing transaction later leaves the canonical chain.
+        for report in reports:
+            if report.preimage:
+                secret=bytes.fromhex(report.preimage)
+                require(hashlock(secret)==agr.long_leg.hashlock,'PREIMAGE','Chain preimage does not match agreement')
+                key='secret_'+sid
+                if key not in self.vault.entries:
+                    self.vault.entries[key]={'swap_id':sid,'preimage':secret.hex()}
+                    try:self.vault.save()
+                    except Exception:
+                        # An unsaved cache entry must not let retry publish exposure.
+                        # This is a newly observed public preimage, not a new key.
+                        self.vault.entries.pop(key,None)
+                        raise
+                if not s['secret_exposed']:s['secret_exposed']=True;s['stage']='secret_exposed';rev=self._save(sid,s,rev)
+        return rev
+
+    def _close_unfunded_short_if_expired(self,sid,s,rev,agr,rb):
+        short=agr.short_leg
+        if (s['role']=='responder' and self._unfundable(s) and not s['refs'].get('a')
+                and not rb.observation.present and
+                (rb.clock.height>=short.lock_value if short.lock_domain=='height' else rb.clock.timestamp>=short.lock_value)):
+            # The initiator committed and never reported funding, and past its short lock the
+            # responder would not fund anyway. Close instead of holding the budget for good.
+            # A reported long leg still waits for its verified refund, as before.
+            self._close_unfunded(sid,s,rev,'short_lock_passed_unfunded')
+            return True
+        return False
+
+    def _tick_responder_without_counterparty(self,sid,s,rev,agr,b,error):
+        rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=True)
+        rev=self._note_own_funding(sid,s,rev,rb)
+        rev=self._record_preimage(sid,s,rev,agr,rb)
+        if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
+            return
+        if not self._refund_short_without_counterparty(sid,s,rev,agr,b,rb):
+            raise error
+
+    def _refund_short_without_counterparty(self,sid,s,rev,agr,driver,report):
+        short=agr.short_leg
+        if (s['role']!='responder' or s['secret_exposed']
+                or not (s['funding_prepared'] and s['funding_broadcast'] and s['recovery_ready']
+                        and (s.get('refund_op') or s.get('evm_refund_plan')))):
+            return False
+        now=self.now()
+        self.policy.check_clocks(now,report.clock)
+        obs=report.observation
+        if not obs.settled(driver.family,self.policy,now) or obs.claimed:
+            return False
+        if obs.refunded:
+            if driver.family=='evm':
+                localkey=s['keys']['refund']
+                if not driver.ensure_withdrawal(sid,short,localkey,refund=True):
+                    s.update(stage='withdrawing',last_action='refunded',last_error=None,updated_at=now)
+                    s.setdefault('observations',{})['b']=asdict(obs)
+                    self._save(sid,s,rev)
+                    return True
+            if s['stage']=='refunded':
+                self.authority.terminal(s['grant_id'])
+                return True
+            s['stage']='refunded'
+            s.update(last_action='refunded',last_error=None,updated_at=now)
+            s.setdefault('observations',{})['b']=asdict(obs)
+            self._save(sid,s,rev)
+            self.authority.terminal(s['grant_id'])
+            return True
+        expired=(report.clock.height>=short.lock_value if short.lock_domain=='height'
+                 else report.clock.timestamp>=short.lock_value)
+        if not expired:
+            return False
+        if s.get('refund_op'):
+            op=next((item for item in self.journal.operations(sid,private=True) if item['id']==s['refund_op']),None)
+            require(op and op['kind']=='refund' and op['asset']==short.asset and s['refs'].get('b')
+                    and op['metadata'].get('reference')==s['refs']['b'],
+                    'RECOVERY_CONFLICT','Saved refund does not match local funding')
+            if s['stage']=='refund_broadcast' and driver.has_transaction(op['txid']):
+                return True
+        else:
+            previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==short.asset]
+            if previous:
+                s['refund_op']=previous[-1]['id']
+                rev=self._save(sid,s,rev)
+            elif s.get('evm_refund_plan'):
+                prepared=driver.materialize_refund(s['evm_refund_plan'])
+                s['refund_op']=self._persist_prepared(sid,short.asset,'refund',prepared)
+                rev=self._save(sid,s,rev)
+        require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
+        self.journal.broadcast(s['refund_op'],driver)
+        s['stage']='refund_broadcast'
+        s.update(last_action='refund_local_leg',last_error=None,updated_at=now)
+        s.setdefault('observations',{})['b']=asdict(obs)
+        self._save(sid,s,rev)
+        return True
+
     def _observe(self,driver,terms,ref,*,required):
         try:return driver.observe(terms,ref)
         except SwapError:
@@ -732,6 +890,16 @@ class Coordinator:
                 rev,current=self.journal.load(sid)
                 current['last_error']={'code':e.code,'message':e.message};current['updated_at']=self.now()
                 self._save(sid,current,rev)
+            except (KeyError,TypeError,ValueError,AttributeError):
+                # A stored field of the wrong type must not abort the rest of the scan.
+                try:
+                    rev,current=self.journal.load(sid)
+                    if type(current) is dict:
+                        current['last_error']={'code':'SESSION','message':'Swap state could not be read'}
+                        current['updated_at']=self.now()
+                        self._save(sid,current,rev)
+                except Exception:
+                    pass
     def resume(self,ctx,sid):
         self._owned(ctx,sid);self.tick_one(sid);_,s=self._owned(ctx,sid)
         if s['stage']=='proposed' and Quote.parse(s['quote']['quote']).live(self.now()):
@@ -747,7 +915,9 @@ class Coordinator:
         own_name,own,in_name,incoming=self._own(s,agr)
         action=s['last_action'] if s['stage']=='withdrawing' else s['stage']
         require(action in {'complete','refunded'},'WITHDRAW_SCOPE','No settled local payout')
-        refund=action=='refunded'
+        refund=s['withdrawing_refund'] if 'withdrawing_refund' in s else (action=='refunded')
+        if refund and self._driver(own.asset).family!='evm' and self._driver(incoming.asset).family=='evm':
+            refund=False
         name,leg,role=(own_name,own,'refund') if refund else (in_name,incoming,'claim')
         driver=self._driver(leg.asset)
         require(driver.family=='evm','WITHDRAW_SCOPE','Only native ETH withdrawals can be retried')

@@ -466,14 +466,38 @@ namespace modelnet::security {
         for(const auto& key:StringArray(b["contributors"],128))excluded.insert(key);
         // Negative outcomes are read from the entire retained candidate history, not
         // just the favorable references chosen by the capsule's publisher.
+        std::set<std::string> historical_evaluators;
+        for(const auto& pr:db.Query("SELECT envelope FROM objects WHERE kind='policy'")) {
+            const auto prior=Policy::Decode(Parse(pr[0]));
+            if(prior.realm!=p.realm||prior.epoch>p.epoch)continue;
+            for(const auto& [kid,principal]:prior.principals) {
+                if(principal.roles.contains("evaluator"))historical_evaluators.insert(kid);
+            }
+        }
         for(const auto& r:db.Query("SELECT envelope FROM objects WHERE kind='evaluation'")) {
             auto e=Parse(r[0]);
             const auto& report=e["body"];
             if(report["composition"].isStr()&&report["composition"].get_str()==out.composition_id&&report["outcome"].isStr()&&report["outcome"].get_str()=="FAIL") {
+                if(db.Revoked(RecordId(e),now))continue;
                 // A signature valid under this policy is negative evidence even when
-                // the report's positive freshness window has elapsed.
-                auto keys=p.Check(e,"evaluator",db,now);
-                if(!keys.empty())throw Error("SEC_NEGATIVE_EVIDENCE");
+                // the report's positive freshness window has elapsed. The report
+                // counts while any enrolled evaluator signature on it is not revoked:
+                // a revoked key's signature or an unenrolled third-party co-signer is
+                // no evidence, while a current or historically enrolled evaluator
+                // co-signer keeps the report blocking.
+                VerifyEach(e);
+                for(const auto& s:e["signatures"].getValues()) {
+                    const auto key_id=KeyId(Unhex(Text(s,"public_key",PK_BYTES*2),PK_BYTES));
+                    if(db.Revoked(key_id,now))continue;
+                    const auto principal=p.principals.find(key_id);
+                    if(principal!=p.principals.end()) {
+                        if(!principal->second.roles.contains("evaluator"))continue;
+                        throw Error("SEC_NEGATIVE_EVIDENCE");
+                    }
+                    if(historical_evaluators.contains(key_id)) {
+                        throw Error("SEC_NEGATIVE_EVIDENCE");
+                    }
+                }
             }
         }
         struct Coverage {

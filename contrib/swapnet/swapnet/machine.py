@@ -19,16 +19,17 @@ class LegObservation:
     refunded: bool = False
     conflicting: bool = False
     observed_at: int = 0
+    spend_pending: bool = False
 
     def __post_init__(self):
-        for name in ('present','exact_terms','canonical','finalized','claimed','refunded','conflicting'):
+        for name in ('present','exact_terms','canonical','finalized','claimed','refunded','conflicting','spend_pending'):
             require(type(getattr(self,name)) is bool,'OBSERVATION','Boolean observation required')
         integer(self.confirmations); integer(self.observed_at)
         require(not(self.claimed and self.refunded),'OBSERVATION','A leg cannot be both claimed and refunded')
 
     def settled(self,family,policy,now):
         return (0 <= now-self.observed_at <= policy.max_observation_age_seconds and self.present
-                and self.exact_terms and self.canonical and not self.conflicting
+                and self.exact_terms and self.canonical and not self.conflicting and not self.spend_pending
                 and self.confirmations >= policy.confirmations(family)
                 and (family!='evm' or not policy.require_evm_finalized or self.finalized))
 
@@ -43,15 +44,21 @@ class Session:
     funding_broadcast: bool = False
     recovery_ready: bool = False
     last_action: str = 'none'
+    claim_broadcast: bool = True
     def __post_init__(self):
         hex32(self.id)
         require(self.role in {'initiator','responder'},'ROLE','Invalid swap role')
-        for name in ('authorized','secret_exposed','funding_prepared','funding_broadcast','recovery_ready'):
+        for name in ('authorized','secret_exposed','funding_prepared','funding_broadcast','recovery_ready','claim_broadcast'):
             require(type(getattr(self,name)) is bool,'SESSION','Invalid session flag')
 
     def authorize(self): self.authorized=True; self.phase='authorized'
     def mark_exposed(self): self.secret_exposed=True; self.phase='secret_exposed'
     def export(self): return asdict(self)
+
+
+def _lock_expired(clock,deadline):
+    return (clock.height >= deadline.value if deadline.domain=='height'
+            else clock.timestamp >= deadline.value)
 
 
 def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_b:ChainClock,
@@ -72,21 +79,25 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
     other_conflict=b.conflicting if s.role=='initiator' else a.conflicting
     if local.refunded and local.settled(local_clock.family,policy,now): return 'refunded'
     if other_conflict and not local.conflicting and local.present and not local.claimed and not local.refunded:
-        expired=(local_clock.height >= local_deadline.value if local_deadline.domain=='height'
-                 else local_clock.timestamp >= local_deadline.value)
-        if expired: return 'refund_local_leg'
+        if _lock_expired(local_clock,local_deadline): return 'refund_local_leg'
     if a.conflicting or b.conflicting: return 'freeze_and_reconcile'
     if a.claimed and b.claimed and a_ok and b_ok: return 'complete'
     # After exposure continue recovery/claim, including after chain reorganization.
+    # A claimed short leg already made the secret public; a reorg never hides it again.
+    # secret_exposed is persisted before the claim is broadcast, so a restart after
+    # the short lock expires must not reveal the preimage if that claim never landed.
+    short_expired=_lock_expired(clock_b,short)
     if s.secret_exposed:
         if s.role=='responder' and a_ok and not a.claimed and not a.refunded:
             return 'claim_long_leg'
-        if s.role=='initiator' and b_ok and not b.claimed and not b.refunded:
+        if s.role=='initiator' and not b.claimed and short_expired:
+            if local.present and not local.claimed and not local.refunded and not local.spend_pending and _lock_expired(local_clock,local_deadline):
+                return 'refund_local_leg'
+            return 'wait_or_refund_without_revealing'
+        if s.role=='initiator' and s.claim_broadcast and b_ok and not b.claimed and not b.refunded:
             return 'rebroadcast_short_claim'
-    if local.present and not local.claimed and not local.refunded:
-        expired=(local_clock.height >= local_deadline.value if local_deadline.domain=='height'
-                 else local_clock.timestamp >= local_deadline.value)
-        if expired: return 'refund_local_leg'
+    if local.present and not local.claimed and not local.refunded and not local.spend_pending:
+        if _lock_expired(local_clock,local_deadline): return 'refund_local_leg'
     if s.role=='initiator' and a_ok and b_ok and not a.claimed and not b.claimed and not a.refunded and not b.refunded:
         try: policy.validate_deadlines(long,short,clock_a,clock_b,now)
         except SwapError: return 'wait_or_refund_without_revealing'
@@ -94,7 +105,9 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
         # being connected. Do not release the preimage on that view.
         if clock_a.headers_behind > 2 or clock_b.headers_behind > 2:
             return 'wait_or_refund_without_revealing'
-        if s.secret_exposed: return 'rebroadcast_short_claim'
+        if s.secret_exposed:
+            if short_expired: return 'wait_or_refund_without_revealing'
+            return 'rebroadcast_short_claim'
         require(s.recovery_ready,'RECOVERY_MISSING','Recovery must be durable before secret release')
         return 'persist_secret_exposure_then_claim_short_leg'
     if not s.authorized: return 'await_authorization'

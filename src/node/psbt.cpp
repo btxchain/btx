@@ -9,6 +9,7 @@
 #include <node/psbt.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <shielded/bundle.h>
 #include <tinyformat.h>
 
 #include <numeric>
@@ -111,8 +112,16 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, bool slhdsa_fips205)
             return result;
         }
 
-        // Get the fee
-        CAmount fee = in_amt - out_amt;
+        // Get the fee (including shielded value balance when present)
+        CAmount shielded_value_balance = 0;
+        if (psbtx.tx->HasShieldedBundle()) {
+            shielded_value_balance = GetShieldedTxValueBalance(psbtx.tx->GetShieldedBundle());
+            if (shielded_value_balance < -MAX_MONEY || shielded_value_balance > MAX_MONEY) {
+                result.SetInvalid("PSBT is not valid. Shielded value balance out of range");
+                return result;
+            }
+        }
+        CAmount fee = in_amt + shielded_value_balance - out_amt;
         result.fee = fee;
 
         // Estimate the size

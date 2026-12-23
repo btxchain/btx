@@ -32,6 +32,8 @@
 
 #ifndef WIN32
 #include <sys/file.h>
+#else
+#include <windows.h>
 #endif
 
 namespace pwc {
@@ -143,7 +145,17 @@ public:
         m_fd = open(fs::PathToString(path).c_str(), O_RDWR | O_CREAT, 0600);
         if (m_fd >= 0) flock(m_fd, LOCK_EX);
 #else
-        (void)path;
+        // Without LOCKFILE_FAIL_IMMEDIATELY, LockFileEx waits like flock(LOCK_EX).
+        // The lock belongs to the handle, so two handles exclude each other even
+        // in one process, as two flock descriptors do.
+        m_handle = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (m_handle != INVALID_HANDLE_VALUE) {
+            OVERLAPPED overlapped{};
+            m_locked = LockFileEx(m_handle, LOCKFILE_EXCLUSIVE_LOCK, 0, std::numeric_limits<DWORD>::max(),
+                                  std::numeric_limits<DWORD>::max(), &overlapped);
+        }
 #endif
     }
     ~FileLock()
@@ -153,19 +165,32 @@ public:
             flock(m_fd, LOCK_UN);
             close(m_fd);
         }
+#else
+        if (m_handle != INVALID_HANDLE_VALUE) {
+            if (m_locked) {
+                OVERLAPPED overlapped{};
+                UnlockFileEx(m_handle, 0, std::numeric_limits<DWORD>::max(), std::numeric_limits<DWORD>::max(), &overlapped);
+            }
+            CloseHandle(m_handle);
+        }
 #endif
     }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
     bool Ok() const
     {
 #ifndef WIN32
         return m_fd >= 0;
 #else
-        return true;
+        return m_locked;
 #endif
     }
 private:
 #ifndef WIN32
     int m_fd{-1};
+#else
+    HANDLE m_handle{INVALID_HANDLE_VALUE};
+    bool m_locked{false};
 #endif
 };
 
@@ -288,12 +313,14 @@ bool SolveQualification(const UniValue& challenge, uint64_t time_budget_ms, bool
         err = "production profile execution requires -enablecomputeproductionwork=1";
         return false;
     }
-    const uint32_t n = static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>());
-    if (n < kQualEpisodeMin || n > kQualEpisodeMax) {
+    const int64_t episode_count_value = challenge["episode_count"].getInt<int64_t>();
+    if (episode_count_value < static_cast<int64_t>(kQualEpisodeMin) ||
+        episode_count_value > static_cast<int64_t>(kQualEpisodeMax)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = "episode_count";
         return false;
     }
+    const uint32_t n = static_cast<uint32_t>(episode_count_value);
     std::array<unsigned char, 48> cid{};
     if (!Hex48(challenge["challenge_id"].get_str(), cid)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
@@ -380,6 +407,7 @@ bool SolveQualification(const UniValue& challenge, uint64_t time_budget_ms, bool
 
 bool QualificationRegistry::Open(const fs::path& path, std::string& err)
 {
+    LOCK(m_mutex);
     m_path = path;
     m_healthy = false;
     m_error.clear();
@@ -394,8 +422,21 @@ bool QualificationRegistry::Open(const fs::path& path, std::string& err)
     return true;
 }
 
+bool QualificationRegistry::Healthy() const
+{
+    LOCK(m_mutex);
+    return m_healthy;
+}
+
 UniValue QualificationRegistry::Health() const
 {
+    LOCK(m_mutex);
+    return HealthLocked();
+}
+
+UniValue QualificationRegistry::HealthLocked() const
+{
+    AssertLockHeld(m_mutex);
     UniValue o(UniValue::VOBJ);
     o.pushKV("healthy", m_healthy);
     o.pushKV("path", fs::PathToString(m_path));
@@ -407,6 +448,7 @@ UniValue QualificationRegistry::Health() const
 
 bool QualificationRegistry::Load(std::string& err)
 {
+    AssertLockHeld(m_mutex);
     if (!fs::exists(m_path)) {
         m_entries.clear();
         return true;
@@ -418,7 +460,7 @@ bool QualificationRegistry::Load(std::string& err)
     }
     std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    const auto parse_entries = [&] {
+    const auto parse_entries = [&]() EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
         UniValue parsed;
         if (!parsed.read(raw) || !parsed.isObject() || !parsed.exists("entries") || !parsed["entries"].isArray() ||
             !parsed.exists("schema") || !parsed["schema"].isNum() || parsed["schema"].getInt<int>() != 1) {
@@ -435,7 +477,12 @@ bool QualificationRegistry::Load(std::string& err)
             e.subject = row["subject"].get_str();
             e.issued_at_ms = row["issued_at_ms"].getInt<int64_t>();
             e.expires_at_ms = row["expires_at_ms"].getInt<int64_t>();
-            e.episode_count = static_cast<uint32_t>(row["episode_count"].getInt<int64_t>());
+            const int64_t stored_episodes = row["episode_count"].getInt<int64_t>();
+            if (stored_episodes < static_cast<int64_t>(kQualEpisodeMin) ||
+                stored_episodes > static_cast<int64_t>(kQualEpisodeMax)) {
+                return false;
+            }
+            e.episode_count = static_cast<uint32_t>(stored_episodes);
             e.max_elapsed_ms = row.exists("max_elapsed_ms") ? row["max_elapsed_ms"].getInt<uint64_t>() : 0;
             e.redeemed = row["redeemed"].get_bool();
             e.redeemed_at_ms = row.exists("redeemed_at_ms") ? row["redeemed_at_ms"].getInt<int64_t>() : 0;
@@ -464,6 +511,7 @@ bool QualificationRegistry::Load(std::string& err)
 
 bool QualificationRegistry::Save(std::string& err)
 {
+    AssertLockHeld(m_mutex);
     UniValue entries(UniValue::VARR);
     for (const auto& e : m_entries) {
         UniValue row(UniValue::VOBJ);
@@ -506,6 +554,7 @@ bool QualificationRegistry::Save(std::string& err)
 
 QualificationRegistry::Entry* QualificationRegistry::Find(const std::string& id)
 {
+    AssertLockHeld(m_mutex);
     for (auto& e : m_entries) {
         if (e.id == id) return &e;
     }
@@ -514,6 +563,7 @@ QualificationRegistry::Entry* QualificationRegistry::Find(const std::string& id)
 
 bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::string& err_code, std::string& err)
 {
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error.empty() ? "registry unhealthy" : m_error;
@@ -547,7 +597,7 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
         for (size_t i = 0; i < m_entries.size(); ++i) {
             if (m_entries[i].redeemed && m_entries[i].expires_at_ms < now) evictable.push_back(i);
         }
-        std::sort(evictable.begin(), evictable.end(), [&](size_t l, size_t r) {
+        std::sort(evictable.begin(), evictable.end(), [&](size_t l, size_t r) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
             return m_entries[l].redeemed_at_ms < m_entries[r].redeemed_at_ms;
         });
         const size_t need = m_entries.size() - kQualRegistryMax + 1;
@@ -572,7 +622,14 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
     e.subject = challenge["subject_digest"].get_str();
     e.issued_at_ms = challenge["issued_at_ms"].getInt<int64_t>();
     e.expires_at_ms = challenge["expires_at_ms"].getInt<int64_t>();
-    e.episode_count = static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>());
+    const int64_t registered_episodes = challenge["episode_count"].getInt<int64_t>();
+    if (registered_episodes < static_cast<int64_t>(kQualEpisodeMin) ||
+        registered_episodes > static_cast<int64_t>(kQualEpisodeMax)) {
+        err_code = "COMPUTE_CHALLENGE_INVALID";
+        err = "episode_count";
+        return false;
+    }
+    e.episode_count = static_cast<uint32_t>(registered_episodes);
     e.max_elapsed_ms = challenge.exists("max_elapsed_ms") ? challenge["max_elapsed_ms"].getInt<uint64_t>() : 0;
     e.canonical = challenge.write();
     m_entries.push_back(std::move(e));
@@ -586,6 +643,8 @@ bool QualificationRegistry::RememberIssued(const UniValue& challenge, std::strin
 bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& response, bool redeem, int64_t now_ms,
                                    UniValue& out, std::string& err_code, std::string& err)
 {
+    // Held to the end, so two calls for one challenge cannot both find it unredeemed.
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error.empty() ? "registry unhealthy" : m_error;
@@ -633,7 +692,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
         challenge["subject_digest"].get_str() != entry->subject ||
         challenge["issued_at_ms"].getInt<int64_t>() != entry->issued_at_ms ||
         challenge["expires_at_ms"].getInt<int64_t>() != entry->expires_at_ms ||
-        static_cast<uint32_t>(challenge["episode_count"].getInt<int64_t>()) != entry->episode_count) {
+        challenge["episode_count"].getInt<int64_t>() != static_cast<int64_t>(entry->episode_count)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = "challenge bytes";
         return false;
@@ -671,7 +730,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
         err = "episode count";
         return false;
     }
-    std::set<int64_t> seen;
+    std::set<uint32_t> seen;
     std::array<unsigned char, 48> cid{};
     if (!Hex48(id, cid)) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
@@ -685,8 +744,21 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
             err = "episode";
             return false;
         }
+        if (!ep["index"].isNum()) {
+            err_code = "COMPUTE_CHALLENGE_INVALID";
+            err = "episode index";
+            return false;
+        }
         const int64_t index = ep["index"].getInt<int64_t>();
-        if (index < 0 || static_cast<uint32_t>(index) >= entry->episode_count || !seen.insert(index).second) {
+        // Compare the full integer before narrowing. A 64-bit index whose low
+        // 32 bits collide with a real episode must not reuse that episode.
+        if (index < 0 || index >= static_cast<int64_t>(entry->episode_count)) {
+            err_code = "COMPUTE_CHALLENGE_INVALID";
+            err = "episode index";
+            return false;
+        }
+        const uint32_t episode_index = static_cast<uint32_t>(index);
+        if (!seen.insert(episode_index).second) {
             err_code = "COMPUTE_CHALLENGE_INVALID";
             err = "episode index";
             return false;
@@ -698,7 +770,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
             return false;
         }
         const uint256 actual = matmul::v4::rc::RecomputeResidentCurriculumReference(
-            EpisodeHeader(cid, static_cast<uint32_t>(index)), profile->params, 0);
+            EpisodeHeader(cid, episode_index), profile->params, 0);
         if (*claimed != actual || actual.IsNull()) {
             err_code = "COMPUTE_DIGEST_MISMATCH";
             err = "digest";
@@ -749,6 +821,7 @@ bool QualificationRegistry::Verify(const UniValue& challenge, const UniValue& re
 
 bool QualificationRegistry::Status(const std::string& challenge_id, int64_t now_ms, UniValue& out, std::string& err_code, std::string& err)
 {
+    LOCK(m_mutex);
     if (!m_healthy) {
         err_code = "COMPUTE_CHALLENGE_INVALID";
         err = m_error;
@@ -765,7 +838,7 @@ bool QualificationRegistry::Status(const std::string& challenge_id, int64_t now_
         err_code = "COMPUTE_CHALLENGE_INVALID";
         return false;
     }
-    UniValue o = Health();
+    UniValue o = HealthLocked();
     const Entry* entry = Find(challenge_id);
     if (!entry) {
         o.pushKV("status", "unknown");

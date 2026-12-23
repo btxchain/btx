@@ -368,8 +368,9 @@ bool IsCapabilityHelperMethod(const std::string& method)
     return k.count(method) != 0;
 }
 
-bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const UniValue& params, UniValue& result,
-                            std::string& err_code, std::string& err)
+namespace {
+bool DispatchCapabilityRpcUnchecked(ModelCatalog& cat, const std::string& method, const UniValue& params,
+                                    UniValue& result, std::string& err_code, std::string& err)
 {
     result = UniValue(UniValue::VOBJ);
     result.pushKV("schema_version", 1);
@@ -440,7 +441,10 @@ bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const U
         auto it = g_jobs.find(id);
         if (it == g_jobs.end()) {
             result = GlobalCapabilityLeases().Json(id);
-            return result.exists("lease_id");
+            if (!result.exists("lease_id")) {
+                return Fail(err_code, err, "UNKNOWN_LEASE", "unknown job or lease");
+            }
+            return true;
         }
         result.pushKV("job_id", it->second.job_id);
         result.pushKV("state", it->second.state);
@@ -465,15 +469,15 @@ bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const U
     }
     if (method == "releasebtxcapability") {
         const std::string lease = o.exists("lease_id") && o["lease_id"].isStr() ? o["lease_id"].get_str() : "";
-        if (LeaseRecord* l = GlobalCapabilityLeases().Find(lease)) {
-            if (l->life == LeaseLife::QUARANTINED || l->life == LeaseLife::POPULATING ||
-                l->life == LeaseLife::ACTIVE || l->life == LeaseLife::ALLOCATED ||
-                l->life == LeaseLife::RESERVED) {
+        if (const auto rec = GlobalCapabilityLeases().GetCopy(lease)) {
+            if (rec->life == LeaseLife::QUARANTINED || rec->life == LeaseLife::POPULATING ||
+                rec->life == LeaseLife::ACTIVE || rec->life == LeaseLife::ALLOCATED ||
+                rec->life == LeaseLife::RESERVED) {
                 err_code = "LEASE_HOLD";
                 err = "lease not quiescent";
                 return false;
             }
-            if (l->life == LeaseLife::RETIRING) {
+            if (rec->life == LeaseLife::RETIRING) {
                 std::string tcode, terr;
                 if (!GlobalCapabilityLeases().Transition(lease, LeaseLife::QUIESCENT, tcode, terr)) {
                     err_code = "LEASE_HOLD";
@@ -482,10 +486,16 @@ bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const U
                 }
             }
         }
-        if (!GlobalCapabilityLeases().ReleaseIfQuiescent(lease, err)) {
+        uint64_t rel_host = 0;
+        uint64_t rel_device = 0;
+        if (!GlobalCapabilityLeases().ReleaseIfQuiescent(lease, err, &rel_host, &rel_device)) {
             err_code = "LEASE_HOLD";
             return false;
         }
+        if (rel_host > 0 || rel_device > 0) {
+            GlobalCapabilityBroker().Release(rel_host, 0, rel_device, false);
+        }
+        ReleaseRuntimeSession(lease);
         result.pushKV("released", true);
         PushZero(result);
         return true;
@@ -612,6 +622,24 @@ bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const U
     err = method;
     return false;
 }
+} // namespace
+
+bool DispatchCapabilityRpc(ModelCatalog& cat, const std::string& method, const UniValue& params, UniValue& result,
+                            std::string& err_code, std::string& err)
+{
+    // A param of the wrong JSON type throws from the handlers: getInt rejects a
+    // cursor of 1.5. btx-capabilityd calls this with no handler of its own, so
+    // one such request ended the daemon. Answer it as DispatchHelperRpc does.
+    try {
+        return DispatchCapabilityRpcUnchecked(cat, method, params, result, err_code, err);
+    } catch (const std::exception&) {
+        result = UniValue(UniValue::VOBJ);
+        result.pushKV("automatic_spend_atoms", 0);
+        err_code = "INTERNAL";
+        err = "malformed rpc fields";
+        return false;
+    }
+}
 
 //! How long capabilityd waits for one client's request line. It serves one
 //! client at a time, so a client that sends nothing, or sends slowly, must
@@ -711,7 +739,13 @@ int RunCapabilityDaemon(const fs::path& modeldir, fs::path socket, std::atomic<b
             }
         }
         const std::string out = reply.write() + "\n";
-        ::send(cfd, out.data(), out.size(), 0);
+        size_t sent = 0;
+        while (sent < out.size()) {
+            const ssize_t n = ::send(cfd, out.data() + sent, out.size() - sent, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            sent += static_cast<size_t>(n);
+        }
     }
     // Release the native socket before removing its filesystem entry.
     listener = Sock{INVALID_SOCKET};

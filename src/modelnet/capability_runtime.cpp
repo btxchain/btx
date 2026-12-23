@@ -62,6 +62,7 @@ struct RuntimeSession {
     pid_t loader_pid{0};
 #endif
     fs::path checkout;
+    bool temp_checkout{false};
 };
 
 std::mutex g_rt_mu;
@@ -386,7 +387,10 @@ bool SpawnCudaLoaderHold(const fs::path& loader, const fs::path& dir, pid_t& pid
     std::string stdout_s;
     char buf[4096];
     ssize_t nread = 0;
-    while ((nread = ::read(pipefd[0], buf, sizeof(buf))) > 0) {
+    while (true) {
+        nread = ::read(pipefd[0], buf, sizeof(buf));
+        if (nread < 0 && errno == EINTR) continue;
+        if (nread <= 0) break;
         stdout_s.append(buf, static_cast<size_t>(nread));
         if (stdout_s.find('\n') != std::string::npos) break;
         if (stdout_s.size() > 1024 * 1024) break;
@@ -394,7 +398,8 @@ bool SpawnCudaLoaderHold(const fs::path& loader, const fs::path& dir, pid_t& pid
     close(pipefd[0]);
     const size_t nl = stdout_s.find('\n');
     const std::string line = nl == std::string::npos ? stdout_s : stdout_s.substr(0, nl);
-    if (!json.read(line) || !json.isObject() || (json.exists("ok") && !json["ok"].get_bool())) {
+    if (!json.read(line) || !json.isObject() ||
+        (json.exists("ok") && (!json["ok"].isBool() || !json["ok"].get_bool()))) {
         ::kill(pid, SIGTERM);
         int st = 0;
         waitpid(pid, &st, 0);
@@ -442,6 +447,7 @@ bool WriteTempSafeTensors(Span<const unsigned char> verified, fs::path& dir, std
     }
     if (::close(fd) != 0) {
         err = "write temp safetensors";
+        fs::remove_all(dir, ec);
         return false;
     }
     return true;
@@ -480,7 +486,9 @@ bool ProbeRuntimeAdapterAbi(const std::string& candidate_abi, std::string& suppo
 bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char> verified,
                         const UniValue& typed_params, ReadyReceipt& receipt, std::string& err_code, std::string& err)
 {
+    const std::string requested_lease_id = receipt.lease_id;
     receipt = {};
+    receipt.lease_id = requested_lease_id;
     err_code.clear();
     err.clear();
     if (!ValidateTypedParams(typed_params, err_code, err)) {
@@ -544,15 +552,21 @@ bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char>
         const std::string checkout_s = ParamStr(typed_params, "checkout_dir");
         if (!checkout_s.empty()) checkout = fs::PathFromString(checkout_s);
         if (loader && loader[0] != '\0' && fs::exists(fs::PathFromString(loader))) {
+            bool created_temp_checkout = false;
             if (checkout.empty() && LooksLikeSafeTensors(verified)) {
                 if (!WriteTempSafeTensors(verified, checkout, err)) {
                     return FailReceipt(receipt, err_code, err, "UNVERIFIED_RANGE", err);
                 }
+                created_temp_checkout = true;
             }
             if (!checkout.empty()) {
                 pid_t child = 0;
                 UniValue loaded;
                 if (!SpawnCudaLoaderHold(fs::PathFromString(loader), checkout, child, loaded, err)) {
+                    if (created_temp_checkout) {
+                        std::error_code ec;
+                        fs::remove_all(checkout, ec);
+                    }
                     return FailReceipt(receipt, err_code, err, "LIVE_RUNTIME_NOT_RUN", err + "; NOT_RUN");
                 }
                 Digest48 smoke{};
@@ -563,7 +577,7 @@ bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char>
                 RuntimeSession sess;
                 sess.runtime_id = rid;
                 sess.backend = "CUDA";
-                sess.lease_id = GenerationHex(NewGeneration());
+                sess.lease_id = receipt.lease_id.empty() ? GenerationHex(NewGeneration()) : receipt.lease_id;
                 if (verified.size() <= 4 * 1024 * 1024) sess.weights.assign(verified.begin(), verified.end());
                 sess.weight_digest = smoke;
                 sess.kv_digest = RebuildKvDigest(sess.weights.empty() ? std::vector<unsigned char>(1, 0) : sess.weights);
@@ -572,7 +586,10 @@ bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char>
                 sess.kv_rebuilt = true;
                 sess.loader_pid = child;
                 sess.checkout = checkout;
-                sess.ready = loaded.exists("smoke_passed") ? loaded["smoke_passed"].get_bool() : true;
+                sess.temp_checkout = created_temp_checkout;
+                sess.ready = loaded.exists("smoke_passed")
+                                 ? (loaded["smoke_passed"].isBool() && loaded["smoke_passed"].get_bool())
+                                 : true;
                 receipt.lease_id = sess.lease_id;
                 receipt.achieved = sess.ready ? ReadinessTarget::FIRST_USEFUL_RESULT : ReadinessTarget::RUNTIME_LOADED;
                 receipt.smoke_performed = true;
@@ -626,7 +643,7 @@ bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char>
     RuntimeSession sess;
     sess.runtime_id = rid;
     sess.backend = "CPU";
-    sess.lease_id = GenerationHex(NewGeneration());
+    sess.lease_id = receipt.lease_id.empty() ? GenerationHex(NewGeneration()) : receipt.lease_id;
     sess.weights.assign(verified.begin(), verified.end());
     sess.weight_digest = smoke;
     sess.kv_digest = RebuildKvDigest(sess.weights);
@@ -646,6 +663,33 @@ bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char>
     std::lock_guard<std::mutex> lock(g_rt_mu);
     g_sessions[sess.lease_id] = std::move(sess);
     return true;
+}
+
+void ReleaseRuntimeSession(const std::string& lease_id)
+{
+    RuntimeSession removed;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(g_rt_mu);
+        auto it = g_sessions.find(lease_id);
+        if (it != g_sessions.end()) {
+            removed = std::move(it->second);
+            g_sessions.erase(it);
+            found = true;
+        }
+    }
+    if (!found) return;
+#ifndef _WIN32
+    if (removed.loader_pid > 0) {
+        ::kill(removed.loader_pid, SIGTERM);
+        int st = 0;
+        while (::waitpid(removed.loader_pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+#endif
+    if (removed.temp_checkout && !removed.checkout.empty()) {
+        std::error_code ec;
+        fs::remove_all(removed.checkout, ec);
+    }
 }
 
 bool SleepRuntimePreserveWeights(const std::string& lease_id, UniValue& status, std::string& err_code, std::string& err)

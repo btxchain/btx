@@ -21,7 +21,13 @@ int main(int argc, char* argv[])
     args.reserve(static_cast<size_t>(argc));
     for (int i = 0; i < argc; ++i) args.emplace_back(argv[i]);
     std::string out, err;
-    const int rc = modelnet::RunCapabilityCli(args, out, err);
+    int rc = 1;
+    try {
+        rc = modelnet::RunCapabilityCli(args, out, err);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
     if (!out.empty()) std::cout << out;
     if (!err.empty()) std::cerr << err;
     return rc;

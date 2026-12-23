@@ -94,5 +94,30 @@ int main(int argc,char**argv){try{
     swapnet::PrivateRouter identity_server(network,"bob",{pb});identity_server.Start();wrong_client.Start();
     check(until([&]{return wrong_client.GetStats().rejected>0;}),"financial identity greeting mismatch rejected");
     check(wrong_client.GetStats().connected==0,"mismatched identity never admitted");wrong_client.Stop();identity_server.Stop();
+    // Silent unauthenticated TCP probes must not starve an enrolled peer's handshake.
+    auto dos_trust=std::make_shared<TrustStore>();dos_trust->replace(a.organization,1,{a});
+    auto dos_pb=pb;dos_pb.trust=dos_trust;
+    swapnet::PrivateRouter dos_server(network,"bob",{dos_pb});
+    dos_server.Start();
+    std::vector<int> stalls;
+    for(int i=0;i<3;++i){
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        check(fd>=0,"stalling probe socket");
+        sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_port=htons(endpoint_port);
+        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        check(connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0,"stalling probe connect");
+        stalls.push_back(fd);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    swapnet::PrivateRouter dos_client(network,"alice",{pa});
+    dos_client.Start();
+    check(until([&]{return dos_server.GetStats().connected==1&&dos_client.GetStats().connected==1;},std::chrono::seconds(3)),
+          "stalling unauthenticated TCP probes cannot starve enrolled SwapNet peer");
+    check(dos_client.Send(peer,"swreceipt",original),"enrolled peer sends receipt while stalling probes stay open");
+    check(until([&]{received=dos_server.TakeInbound();return received.has_value();},std::chrono::seconds(2)),
+          "receipt delivered while stalling probes stay open");
+    check(received->payload==original,"receipt payload intact under stalling probe load");
+    dos_client.Stop();dos_server.Stop();
+    for(int fd:stalls)close(fd);
     std::cout<<"PASS SwapNet private native router checks="<<checks<<" profile="<<profile_id(profile)<<" deployment_qualification=false\n";return 0;
 }catch(const std::exception& error){std::cerr<<"FAIL SwapNet private router: "<<error.what()<<'\n';return 1;}}

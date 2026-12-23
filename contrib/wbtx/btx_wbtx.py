@@ -77,7 +77,7 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 # An Rpc is any callable: rpc(method, *params) -> parsed JSON result (raises on error).
 Rpc = Callable[..., object]
@@ -228,6 +228,18 @@ def assert_timeout_ordering_at_tip(
     really is; a stale tip only makes the check stricter. `now_unix` overrides the local clock
     (for tests).
     """
+    info = rpc("getblockchaininfo")
+    if not isinstance(info, dict):
+        raise ValueError(f"getblockchaininfo returned invalid payload: {info!r}")
+    ibd = info.get("initialblockdownload")
+    if type(ibd) is not bool or ibd:
+        raise ValueError(f"Node is in initial block download or IBD state unavailable: {ibd!r}")
+    blocks = info.get("blocks")
+    headers = info.get("headers")
+    if type(blocks) is not int or type(headers) is not int or blocks < 0 or headers < blocks:
+        raise ValueError(f"getblockchaininfo returned invalid sync counts: blocks={blocks!r}, headers={headers!r}")
+    if headers - blocks > 2:
+        raise ValueError(f"Node tip is stale (blocks={blocks}, headers={headers}, behind headers by {headers - blocks})")
     tip_height = rpc("getblockcount")
     if type(tip_height) is not int or tip_height < 0:
         raise ValueError(f"getblockcount returned invalid height: {tip_height!r}")
@@ -316,10 +328,18 @@ def swap_address(rpc: Rpc, descriptor_with_checksum: str) -> str:
     return addrs[0]
 
 
-def import_watch(rpc_wallet: Rpc, descriptor_with_checksum: str) -> None:
+def import_watch(
+    rpc_wallet: Rpc,
+    descriptor_with_checksum: str,
+    timestamp: Union[int, str] = "now",
+) -> None:
     """Import the HTLC descriptor (watch-only) so the wallet indexes deposits to it."""
-    rpc_wallet("importdescriptors",
-               [{"desc": descriptor_with_checksum, "timestamp": "now", "internal": False}])
+    res = rpc_wallet(
+        "importdescriptors",
+        [{"desc": descriptor_with_checksum, "timestamp": timestamp, "internal": False}],
+    )
+    if not isinstance(res, list) or not res or not isinstance(res[0], dict) or res[0].get("success") is not True:
+        raise RuntimeError(f"importdescriptors failed for watch-only HTLC descriptor: {res!r}")
 
 
 # ----------------------------- deposit detection -----------------------------
@@ -529,6 +549,12 @@ if __name__ == "__main__":
 
     # A tip dated ahead of the local clock must not move "now" later.
     def _rpc_future_tip(method: str, *_params):
+        if method == "getblockchaininfo":
+            return {
+                "initialblockdownload": False,
+                "blocks": 1_000_000,
+                "headers": 1_000_000,
+            }
         if method == "getblockcount":
             return 1_000_000
         if method == "getblockhash":

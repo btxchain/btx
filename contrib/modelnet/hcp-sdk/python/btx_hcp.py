@@ -13,6 +13,7 @@ import hashlib
 import json
 import struct
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -84,6 +85,25 @@ def pjson1(value: dict | None) -> bytes | None:
     )
 
 
+def _path_segment(name: str, value: str) -> str:
+    if (
+        not isinstance(value, str)
+        or value == ""
+        or value in (".", "..")
+        or any(ch in "/\\?#%" or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    ):
+        raise ValueError(f"invalid {name}")
+    return urllib.parse.quote(value, safe="")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
 class HcpClient:
     def __init__(self, base: str, access_token: str | None = None, dpop: str | None = None):
         self.base = base.rstrip("/")
@@ -102,7 +122,7 @@ class HcpClient:
             headers["DPoP"] = self.dpop
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with _OPENER.open(req, timeout=30) as r:
                 raw = r.read()
                 if binary:
                     return raw
@@ -122,10 +142,10 @@ class HcpClient:
         return self._req("POST", "/capabilities/search", body)
 
     def get_package(self, package_core_id: str) -> bytes:
-        return self._req("GET", "/packages/" + package_core_id, binary=True)
+        return self._req("GET", "/packages/" + _path_segment("package_core_id", package_core_id), binary=True)
 
     def get_economy(self, target_id: str) -> dict:
-        return self._req("GET", "/economy/" + target_id)
+        return self._req("GET", "/economy/" + _path_segment("target_id", target_id))
 
     def create_handoff(self, device_id: str, package_core_id: str, recipe_id: str, client_operation_id: str | None = None) -> dict:
         body = {
@@ -138,22 +158,22 @@ class HcpClient:
         return self._req("POST", "/handoffs", body)
 
     def get_handoff(self, handoff_id: str) -> dict:
-        return self._req("GET", "/handoffs/" + handoff_id)
+        return self._req("GET", "/handoffs/" + _path_segment("handoff_id", handoff_id))
 
     def enroll_device(self, device_id: str, platform: str = "linux") -> dict:
         return self._req("POST", "/devices/enroll", {"device_id": device_id, "platform": platform})
 
     def confirm_device(self, device_id: str, challenge: str) -> dict:
-        return self._req("POST", f"/devices/{device_id}/confirm", {"challenge": challenge})
+        return self._req("POST", f"/devices/{_path_segment('device_id', device_id)}/confirm", {"challenge": challenge})
 
     def revoke_device(self, device_id: str) -> dict:
-        return self._req("POST", f"/devices/{device_id}/revoke", {})
+        return self._req("POST", f"/devices/{_path_segment('device_id', device_id)}/revoke", {})
 
     def get_device_handoffs(self, device_id: str) -> dict:
-        return self._req("GET", f"/devices/{device_id}/handoffs")
+        return self._req("GET", f"/devices/{_path_segment('device_id', device_id)}/handoffs")
 
     def report_readiness(self, device_id: str, envelope: dict) -> dict:
-        return self._req("POST", f"/devices/{device_id}/reports", envelope)
+        return self._req("POST", f"/devices/{_path_segment('device_id', device_id)}/reports", envelope)
 
     def get_balances(self) -> dict:
         return self._req("GET", "/treasury/balances")
@@ -165,38 +185,38 @@ class HcpClient:
         return self._req("POST", "/finance/intents", body)
 
     def get_finance_intent(self, intent_id: str) -> dict:
-        return self._req("GET", "/finance/intents/" + intent_id)
+        return self._req("GET", "/finance/intents/" + _path_segment("intent_id", intent_id))
 
     def authorize_finance_intent(self, intent_id: str, body: dict | None = None) -> dict:
-        return self._req("POST", f"/finance/intents/{intent_id}/authorize", body or {})
+        return self._req("POST", f"/finance/intents/{_path_segment('intent_id', intent_id)}/authorize", body or {})
 
     def submit_finance_intent(self, intent_id: str, body: dict | None = None) -> dict:
         # Caller must poll; this method does not retry on 202.
-        return self._req("POST", f"/finance/intents/{intent_id}/submit", body or {})
+        return self._req("POST", f"/finance/intents/{_path_segment('intent_id', intent_id)}/submit", body or {})
 
     def cancel_finance_intent(self, intent_id: str, body: dict | None = None) -> dict:
-        return self._req("POST", f"/finance/intents/{intent_id}/cancel", body or {})
+        return self._req("POST", f"/finance/intents/{_path_segment('intent_id', intent_id)}/cancel", body or {})
 
     def get_finance_receipts(self, intent_id: str) -> dict:
-        return self._req("GET", f"/finance/intents/{intent_id}/receipts")
+        return self._req("GET", f"/finance/intents/{_path_segment('intent_id', intent_id)}/receipts")
 
     def get_finance_receipt(self, receipt_id: str) -> dict:
-        return self._req("GET", "/finance/receipts/" + receipt_id)
+        return self._req("GET", "/finance/receipts/" + _path_segment("receipt_id", receipt_id))
 
     def create_account_policy(self, body: dict) -> dict:
         return self._req("POST", "/policies", body)
 
     def get_account_policy(self, policy_id: str) -> dict:
-        return self._req("GET", "/policies/" + policy_id)
+        return self._req("GET", "/policies/" + _path_segment("policy_id", policy_id))
 
     def revoke_account_policy(self, policy_id: str) -> dict:
-        return self._req("POST", f"/policies/{policy_id}/revoke", {})
+        return self._req("POST", f"/policies/{_path_segment('policy_id', policy_id)}/revoke", {})
 
     def create_subscription(self, body: dict | None = None) -> dict:
         return self._req("POST", "/subscriptions", body or {})
 
     def revoke_subscription(self, subscription_id: str) -> dict:
-        return self._req("POST", f"/subscriptions/{subscription_id}/revoke", {})
+        return self._req("POST", f"/subscriptions/{_path_segment('subscription_id', subscription_id)}/revoke", {})
 
     def get_events(self) -> dict:
         return self._req("GET", "/events")
@@ -208,22 +228,22 @@ class HcpClient:
         return self._req("POST", "/exports", body or {})
 
     def get_export(self, export_id: str) -> dict:
-        return self._req("GET", "/exports/" + export_id)
+        return self._req("GET", "/exports/" + _path_segment("export_id", export_id))
 
     def create_research_draft(self, body: dict | None = None) -> dict:
         return self._req("POST", "/research/drafts", body or {})
 
     def validate_research_draft(self, draft_id: str) -> dict:
-        return self._req("POST", f"/research/drafts/{draft_id}/validate", {})
+        return self._req("POST", f"/research/drafts/{_path_segment('draft_id', draft_id)}/validate", {})
 
     def publish_research_draft(self, draft_id: str, body: dict | None = None) -> dict:
-        return self._req("POST", f"/research/drafts/{draft_id}/publish", body or {})
+        return self._req("POST", f"/research/drafts/{_path_segment('draft_id', draft_id)}/publish", body or {})
 
     def get_research_submission(self, submission_id: str) -> dict:
-        return self._req("GET", "/research/submissions/" + submission_id)
+        return self._req("GET", "/research/submissions/" + _path_segment("submission_id", submission_id))
 
     def poll_operation(self, operation_id: str) -> dict:
-        return self._req("GET", "/operations/" + operation_id)
+        return self._req("GET", "/operations/" + _path_segment("operation_id", operation_id))
 
     def get_operation(self, operation_id: str) -> dict:
         return self.poll_operation(operation_id)

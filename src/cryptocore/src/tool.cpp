@@ -6,7 +6,7 @@ int main(int argc,char** argv){
         // Process environment cannot select a provider or configuration.
         unsetenv("OPENSSL_CONF");unsetenv("OPENSSL_CONF_INCLUDE");unsetenv("OPENSSL_MODULES");unsetenv("OPENSSL_ENGINES");
         auto bytes=readfile(argv[3],1024*1024);auto manifest=parse({bytes.begin(),bytes.end()});auto cfg=config(manifest);
-        if(cfg.mode==Mode::Approved)(void)readfile(argv[3],1024*1024,false,true);
+        if(cfg.mode==Mode::Approved){bytes=readfile(argv[3],1024*1024,false,true);manifest=parse({bytes.begin(),bytes.end()});cfg=config(manifest);}
         Provider p(cfg);std::string input;std::array<char,65536> buf{};
         while(std::cin){std::cin.read(buf.data(),buf.size());auto n=std::cin.gcount();require(input.size()+n<=MAX_JSON,"request limit");input.append(buf.data(),n);}auto request=parse(input);shape(request,{"version","op","args"});require(num(request,"version")==1,"request version");
         // Validate qualification before any operation can mutate state or use a key.

@@ -1,31 +1,41 @@
 # Build, dependency and platform contract
 
-## Public build remains the default
+## CryptoCore public provider is active in-process
 
-`BTX_WITH_CRYPTOCORE` defaults to `OFF` in the parent build. An ordinary public
-BTX build retains its existing dependencies and decentralized cryptographic
-paths. The optional Linux IPC, ELF identity, filesystem checkpoint and private
-application implementations are not added to a public Windows or macOS target.
-This package does not require a miner or token holder to install a validated
-provider, a hardware token or institutional credentials.
+`BTX_WITH_CRYPTOCORE` stays `ON` by default. The public provider
+(`Mode::PublicTest`) is active in-process on Linux x86_64, Linux x86_64 CUDA 13
+(the same sources), macOS arm64, and Windows. An ordinary node still validates
+and spends with the cryptographic paths already in consensus. Consensus is
+unchanged. Compiling CryptoCore does not start the private gateway, does not
+set `-walletcryptocoremanifest`, and does not require a miner or token holder
+to install a validated provider, a hardware token, or institutional credentials.
 
-For the existing repository's ordinary release configuration:
+Ordinary wallet encryption stays derivation method 0. Method 2 is available on
+those platforms. Approved mode and the private gateway still require an
+explicit manifest or config. A missing private config does not stop monetary
+validation. `production_qualified` stays false. `automatic_spend_atoms` stays
+`"0"`.
+
+OpenSSL 3.5 or newer is required because the CryptoCore library requires it.
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows.
+The configure-time fatal error for non-Linux is gone. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. The private gateway is not a peer and it does not
+sign blocks.
+
+An explicit `-DBTX_WITH_CRYPTOCORE=OFF` build remains the compatibility check:
 
 ```bash
 cmake -S . -B build-public -DBTX_WITH_CRYPTOCORE=OFF
 cmake --build build-public --parallel 4
 ```
 
-Use the repository's documented platform dependency setup and ordinary release
-options. CryptoCore off does not imply turning off the wallet, ModelNet or other
-features. Two complete Linux public configurations were executed: wallet on
-with ModelNet off, and a fresh build with ModelNet on. Both keep CryptoCore off
-and pass isolated daemon RPC start/query/stop checks. The latter also builds and
-runs the CLI and ModelNet helper, contains no CryptoCore/approved-runtime symbols,
-and rejects an explicit approved-service request without fallback. This is
-build/runtime optionality evidence; no public PQ1 network exchange is claimed
-by that smoke test. Actual Windows and macOS builds remain target-platform
-acceptance gates; no simulated cross-build is counted as one.
+CryptoCore off also turns ComputeNet off, because ComputeNet needs it. It does
+not imply turning off the wallet, ModelNet, or other features. A monetary-only
+tree (`-DWITH_MODELNET=OFF`) leaves CryptoCore out unless it is set to `ON`. Earlier Linux runs with CryptoCore off passed isolated daemon
+RPC start/query/stop checks and rejected an explicit approved-service request
+without fallback. That remains the evidence for the off configuration. A
+default-on build must still reject a protected request whose config is missing,
+and monetary validation must continue. Windows and macOS builds remain separate
+recorded platform gates.
 
 ## Complete Linux integration build
 
@@ -56,11 +66,10 @@ daemon builds used Release, GUI off and the dedicated CryptoCore tests; the
 complete pre-existing release unit/functional and production accelerator matrix
 remains the integrating branch's own release gate.
 
-The optional application-service implementation currently supports Linux.
-`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults on only there and rejects an explicit
-request on an unsupported system. The portable primitive library is separately
-buildable; that is not a claim of an approved Windows ACL/module loader or a
-macOS institutional service deployment.
+`BTX_CRYPTOCORE_PLATFORM_SERVICES` defaults `ON` on Linux, Darwin, and Windows,
+so the tool and gateway build with CryptoCore on those systems, including the
+Linux x86_64 CUDA 13 build of the same sources. The explicit cache value in the
+Linux integration configure above matches that default. Approved executable binding captures the running process on Linux, macOS, and Windows. Public startup does not call it. Approved mode still requires an explicit manifest.
 
 Expected outputs include `btxd`, `btx-cli`, `btx-wallet`, `btx-modeld`,
 `btx-modelnet-crypto`, `btx-cryptocore-tool`, `btx-cryptocore-gateway` and the

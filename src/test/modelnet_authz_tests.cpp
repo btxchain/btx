@@ -23,8 +23,12 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_authz_tests, BasicTestingSetup)
@@ -114,6 +118,56 @@ modelnet::NativeRequest AuthorizedUploadRequest(modelnet::ModelCatalog& cat,
         {"X-BTX-Grant-Pubkey", grant["pubkey_hex"].get_str()},
     };
     return get;
+}
+
+UniValue CallHelper(modelnet::ModelCatalog& cat, const std::string& method, const UniValue& params)
+{
+    UniValue rpc(UniValue::VOBJ);
+    rpc.pushKV("method", method);
+    rpc.pushKV("params", params);
+    UniValue result;
+    std::string code;
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, rpc, result, code, err), method << ": " << err);
+    return result;
+}
+
+int ManifestStatus(modelnet::ModelCatalog& cat, const modelnet::Digest48& model_id)
+{
+    modelnet::NativeRequest nreq;
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/manifests/" + model_id.Hex();
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    return nresp.status;
+}
+
+/** Import a model, hold its plaintext back with createmodelrelease, then drop
+ *  the catalog entry with removemodel. The release stays. */
+modelnet::CatalogEntry ImportReleaseRemove(modelnet::ModelCatalog& cat)
+{
+    const auto imported = ImportTiny(cat);
+    BOOST_REQUIRE(imported.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 200);
+
+    std::string uri;
+    std::string err;
+    BOOST_REQUIRE(modelnet::EncodeResource(modelnet::ResourceKind::MODEL, imported.model_id, uri, err));
+    unsigned char secret[32];
+    for (int i = 0; i < 32; ++i) secret[i] = static_cast<unsigned char>(i + 41);
+    UniValue params(UniValue::VARR);
+    params.push_back(uri);
+    params.push_back(HexStr(Span{secret, 32}));
+    params.push_back(100000);
+    (void)CallHelper(cat, "createmodelrelease", params);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
+
+    UniValue id_params(UniValue::VARR);
+    id_params.push_back(imported.model_id.Hex());
+    (void)CallHelper(cat, "removemodel", id_params);
+    modelnet::CatalogEntry gone;
+    BOOST_REQUIRE(!cat.Find(imported.model_id, gone));
+    return imported;
 }
 
 } // namespace
@@ -277,6 +331,116 @@ BOOST_AUTO_TEST_CASE(hosted_grant_issue_then_retrieve_then_replay)
 
     BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
     BOOST_CHECK_EQUAL(nresp.status, 403);
+}
+
+// A grant use is recorded before the piece is read. A request that then fails
+// (here an unaligned subpiece offset) takes the use back, so the same grant
+// still fetches the piece once.
+BOOST_AUTO_TEST_CASE(hosted_grant_is_not_spent_by_a_failed_request)
+{
+    const fs::path tmp = m_path_root / "authz-grant-failed";
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    const auto imported = ImportTiny(cat);
+
+    modelnet::NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/free/grant";
+    UniValue req(UniValue::VOBJ);
+    req.pushKV("model_id", imported.model_id.Hex());
+    req.pushKV("first_piece", 0);
+    req.pushKV("piece_count", 1);
+    nreq.body = req.write();
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    UniValue gj;
+    BOOST_REQUIRE(gj.read(nresp.body));
+
+    nreq = {};
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/transfers/" + imported.artifact_id.Hex() + "/pieces/0/0";
+    nreq.headers = {
+        {"X-BTX-Grant-Payload", gj["payload_hex"].get_str()},
+        {"X-BTX-Grant-Sig", gj["sig_hex"].get_str()},
+        {"X-BTX-Grant-Pubkey", gj["pubkey_hex"].get_str()},
+        {"X-BTX-Subpiece-Offset", "1"},
+    };
+    nresp = {};
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 400);
+
+    nreq.headers.pop_back();
+    nresp = {};
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 200);
+    nresp = {};
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 403);
+
+    // A grant gets at most 4 failed uses back; after the fifth failure it is
+    // spent, so failed requests do not make it an unbounded amount of work.
+    nreq = {};
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/free/grant";
+    nreq.body = req.write();
+    nresp = {};
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    UniValue g2;
+    BOOST_REQUIRE(g2.read(nresp.body));
+    nreq = {};
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/transfers/" + imported.artifact_id.Hex() + "/pieces/0/0";
+    nreq.headers = {
+        {"X-BTX-Grant-Payload", g2["payload_hex"].get_str()},
+        {"X-BTX-Grant-Sig", g2["sig_hex"].get_str()},
+        {"X-BTX-Grant-Pubkey", g2["pubkey_hex"].get_str()},
+        {"X-BTX-Subpiece-Offset", "1"},
+    };
+    for (int i = 0; i < 5; ++i) {
+        nresp = {};
+        BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+        BOOST_CHECK_EQUAL(nresp.status, 400);
+    }
+    nreq.headers.pop_back();
+    nresp = {};
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 403);
+}
+
+// A 429 for a full upload slot must not record a grant use. The refund cap
+// would otherwise spend the grant after four refused retries.
+BOOST_AUTO_TEST_CASE(upload_slot_refusal_does_not_spend_free_grant)
+{
+    UploadPolicyRestore policy;
+    modelnet::ModelCatalog cat{m_path_root / "authz-grant-slot", 8 << 20};
+    const auto imported = ImportTiny(cat);
+    std::string err;
+    auto held = modelnet::ModelUploadLease::Acquire("slot-holder", "slot-holder", 1000, err);
+    BOOST_REQUIRE(held);
+
+    auto refuse_then_fetch = [&](bool whole_file) {
+        auto request = AuthorizedUploadRequest(cat, imported, whole_file, whole_file ? "file-slot" : "piece-slot");
+        modelnet::NativeResponse response;
+        for (int i = 0; i < 6; ++i) {
+            response = {};
+            BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+            BOOST_CHECK_EQUAL(response.status, 429);
+            BOOST_CHECK(response.body.find("UPLOAD_SCHEDULER") != std::string::npos);
+        }
+        held.reset();
+        response = {};
+        BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+        BOOST_CHECK_EQUAL(response.status, 200);
+        response = {};
+        BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, request, response));
+        BOOST_CHECK_EQUAL(response.status, 403);
+        held = modelnet::ModelUploadLease::Acquire("slot-holder", "slot-holder", 1000, err);
+        BOOST_REQUIRE(held);
+    };
+    refuse_then_fetch(false);
+    refuse_then_fetch(true);
+    held.reset();
 }
 
 BOOST_AUTO_TEST_CASE(hosted_grant_is_bound_to_its_model_and_piece_range)
@@ -592,6 +756,222 @@ BOOST_AUTO_TEST_CASE(encrypted_release_plaintext_not_served_while_not_downloadab
     nreq.method = "POST";
     nreq.path = "/btx-model/2/ext/free/grant";
     nreq.peer_addr = "h8-plaintext-serve";
+    UniValue greq(UniValue::VOBJ);
+    greq.pushKV("model_id", imported.model_id.Hex());
+    greq.pushKV("first_piece", 0);
+    greq.pushKV("piece_count", 1);
+    nreq.body = greq.write();
+    modelnet::NativeResponse nresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    UniValue gj;
+    BOOST_REQUIRE(gj.read(nresp.body));
+
+    nreq = {};
+    nreq.method = "GET";
+    nreq.path = "/btx-model/2/transfers/" + imported.artifact_id.Hex() + "/pieces/0/0";
+    nreq.headers = {
+        {"X-BTX-Grant-Payload", gj["payload_hex"].get_str()},
+        {"X-BTX-Grant-Sig", gj["sig_hex"].get_str()},
+        {"X-BTX-Grant-Pubkey", gj["pubkey_hex"].get_str()},
+    };
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK_EQUAL(nresp.status, 404);
+    BOOST_CHECK(!nresp.binary);
+    BOOST_CHECK(nresp.body.find("NOT_FOUND") != std::string::npos);
+}
+
+// removemodel drops the catalog entry and keeps the release. hostmodel of the
+// same files must not publish a demand seed in catalog.json.
+BOOST_AUTO_TEST_CASE(hostmodel_does_not_reseed_a_held_back_release)
+{
+    modelnet::ModelCatalog cat{m_path_root / "authz-release-rehost", 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+
+    UniValue params(UniValue::VARR);
+    params.push_back(imported.source_path);
+    const UniValue hosted = CallHelper(cat, "hostmodel", params);
+    BOOST_REQUIRE_EQUAL(hosted["model_id"].get_str(), imported.model_id.Hex());
+    BOOST_CHECK(!hosted["seeded"].get_bool());
+    BOOST_CHECK_EQUAL(hosted["propagation"].get_str(), "local_only");
+
+    modelnet::CatalogEntry after;
+    BOOST_REQUIRE(cat.Find(imported.model_id, after));
+    BOOST_CHECK(after.pinned);
+    BOOST_CHECK(!after.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
+
+    UniValue listed;
+    BOOST_REQUIRE(cat.List(listed));
+    bool listed_seeded = false;
+    for (const auto& m : listed["models"].getValues()) {
+        if (m["model_id"].get_str() == imported.model_id.Hex()) listed_seeded = m["seeded"].get_bool();
+    }
+    BOOST_CHECK(!listed_seeded);
+
+    modelnet::NativeRequest grant;
+    grant.method = "POST";
+    grant.path = "/btx-model/2/ext/free/grant";
+    grant.peer_addr = "held-back-rehost";
+    UniValue greq(UniValue::VOBJ);
+    greq.pushKV("model_id", imported.model_id.Hex());
+    greq.pushKV("first_piece", 0);
+    greq.pushKV("piece_count", 1);
+    grant.body = greq.write();
+    modelnet::NativeResponse gresp;
+    BOOST_REQUIRE(modelnet::HandleNativeRequest(cat, grant, gresp));
+    BOOST_CHECK_EQUAL(gresp.status, 404);
+}
+
+// The same with executemodelimport and a LOCAL source, which imports through
+// ImportPath without pinning.
+BOOST_AUTO_TEST_CASE(executemodelimport_does_not_reseed_a_held_back_release)
+{
+    modelnet::ModelCatalog cat{m_path_root / "authz-release-reimport", 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+
+    UniValue plan(UniValue::VOBJ);
+    // executemodelimport keeps a plan per plan_id for the whole process. Use
+    // an id no other test uses, so a later import does not get this plan back.
+    plan.pushKV("plan_id", std::string(96, 'w'));
+    plan.pushKV("idempotency_key", "authz-release-reimport");
+    UniValue src(UniValue::VOBJ);
+    src.pushKV("kind", "LOCAL");
+    src.pushKV("locator", imported.source_path);
+    src.pushKV("snapshot_token", "rev-local");
+    plan.pushKV("source", src);
+    UniValue files(UniValue::VARR);
+    UniValue f(UniValue::VOBJ);
+    f.pushKV("source_path", "model.safetensors");
+    f.pushKV("destination_path", "model.safetensors");
+    f.pushKV("size_bytes", 10);
+    files.push_back(f);
+    plan.pushKV("files", files);
+    UniValue params(UniValue::VARR);
+    params.push_back(plan);
+    const UniValue result = CallHelper(cat, "executemodelimport", params);
+    BOOST_REQUIRE_EQUAL(result["phase"].get_str(), "PUBLISH_READY");
+
+    modelnet::CatalogEntry after;
+    BOOST_REQUIRE(cat.Find(imported.model_id, after));
+    BOOST_CHECK(!after.seeded);
+    BOOST_CHECK_EQUAL(ManifestStatus(cat, imported.model_id), 404);
+}
+
+// A reader that runs during the import, including a re-entrant catalog read
+// after the publishing rename, must not observe a demand seed.
+BOOST_AUTO_TEST_CASE(held_back_reimport_is_invisible_to_a_concurrent_reader)
+{
+    const fs::path dir = m_path_root / "authz-release-reader";
+    modelnet::ModelCatalog cat{dir, 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> saw_seeded{0};
+    std::atomic<int> saw_unseeded{0};
+    std::atomic<bool> commit_unseeded{false};
+    std::atomic<bool> disk_unseeded{false};
+    std::atomic<bool> manifest_hidden{false};
+    std::thread reader([&] {
+        while (!stop.load()) {
+            modelnet::CatalogEntry seen;
+            if (!cat.Find(imported.model_id, seen)) continue;
+            if (seen.seeded) saw_seeded.fetch_add(1);
+            else saw_unseeded.fetch_add(1);
+        }
+    });
+    struct StopJoin {
+        std::thread& thr;
+        std::atomic<bool>& stop_flag;
+        ~StopJoin()
+        {
+            stop_flag.store(true);
+            if (thr.joinable()) thr.join();
+        }
+    } stop_join{reader, stop};
+
+    cat.SetImportPublicationObserver([&](const modelnet::CatalogEntry& entry) {
+        if (entry.model_id != imported.model_id) return;
+        commit_unseeded.store(!entry.seeded);
+        modelnet::CatalogEntry live;
+        if (cat.Find(entry.model_id, live)) commit_unseeded.store(commit_unseeded.load() && !live.seeded);
+        std::ifstream in(dir / "catalog.json");
+        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        UniValue root;
+        if (root.read(raw) && root.isObject() && root.exists("models") && root["models"].isArray()) {
+            for (const auto& m : root["models"].getValues()) {
+                if (!m.isObject() || !m.exists("model_id") || m["model_id"].get_str() != imported.model_id.Hex()) continue;
+                disk_unseeded.store(m.exists("seeded") && m["seeded"].isBool() && !m["seeded"].get_bool());
+            }
+        }
+        modelnet::NativeRequest nreq;
+        nreq.method = "GET";
+        nreq.path = "/btx-model/2/manifests/" + entry.model_id.Hex();
+        modelnet::NativeResponse nresp;
+        manifest_hidden.store(modelnet::HandleNativeRequest(cat, nreq, nresp) && nresp.status == 404);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (saw_unseeded.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+    });
+
+    UniValue params(UniValue::VARR);
+    params.push_back(imported.source_path);
+    const UniValue hosted = CallHelper(cat, "hostmodel", params);
+    BOOST_CHECK(!hosted["seeded"].get_bool());
+    BOOST_CHECK_EQUAL(hosted["propagation"].get_str(), "local_only");
+    cat.SetImportPublicationObserver({});
+    stop.store(true);
+    if (reader.joinable()) reader.join();
+
+    BOOST_CHECK(commit_unseeded.load());
+    BOOST_CHECK(disk_unseeded.load());
+    BOOST_CHECK(manifest_hidden.load());
+    BOOST_CHECK(saw_unseeded.load() > 0);
+    BOOST_CHECK_EQUAL(saw_seeded.load(), 0);
+}
+
+// The catalog.json rename is the durable publication. A new catalog opened on
+// that directory still has no demand seed for the held-back model.
+BOOST_AUTO_TEST_CASE(held_back_reimport_stays_unseeded_after_restart)
+{
+    const fs::path dir = m_path_root / "authz-release-restart";
+    modelnet::Digest48 id;
+    {
+        modelnet::ModelCatalog cat{dir, 8 << 20};
+        const auto imported = ImportReleaseRemove(cat);
+        id = imported.model_id;
+        UniValue params(UniValue::VARR);
+        params.push_back(imported.source_path);
+        const UniValue hosted = CallHelper(cat, "hostmodel", params);
+        BOOST_CHECK(!hosted["seeded"].get_bool());
+        BOOST_CHECK_EQUAL(hosted["propagation"].get_str(), "local_only");
+        BOOST_CHECK_EQUAL(ManifestStatus(cat, id), 404);
+    }
+    modelnet::ModelCatalog restarted{dir, 8 << 20};
+    modelnet::CatalogEntry after;
+    BOOST_REQUIRE(restarted.Find(id, after));
+    BOOST_CHECK(!after.seeded);
+    BOOST_CHECK(after.pinned);
+    BOOST_CHECK_EQUAL(ManifestStatus(restarted, id), 404);
+}
+
+// Forcing the seed bit still does not serve the held-back plaintext.
+// PlaintextServeAllowed remains the piece and file gate.
+BOOST_AUTO_TEST_CASE(held_back_reimport_plaintext_stays_unserved)
+{
+    modelnet::ModelCatalog cat{m_path_root / "authz-release-rehost-bytes", 8 << 20};
+    const auto imported = ImportReleaseRemove(cat);
+    UniValue params(UniValue::VARR);
+    params.push_back(imported.source_path);
+    (void)CallHelper(cat, "hostmodel", params);
+
+    std::string err;
+    BOOST_REQUIRE(cat.Seed(imported.model_id, true, err));
+    modelnet::NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/free/grant";
+    nreq.peer_addr = "held-back-bytes";
     UniValue greq(UniValue::VOBJ);
     greq.pushKV("model_id", imported.model_id.Hex());
     greq.pushKV("first_piece", 0);

@@ -14,6 +14,7 @@
 #include <base58.h>
 #include <chainparams.h>
 #include <common/args.h>
+#include <consensus/amount.h>
 #include <interfaces/node.h>
 #include <key_io.h>
 #include <logging.h>
@@ -75,6 +76,7 @@
 #include <cmath>
 #include <exception>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -183,26 +185,26 @@ QString fontToCss(const QFont& font)
     return css;
 }
 
-// Return a pre-generated dummy bech32m address (P2TR) with invalid checksum.
+// Return a pre-generated dummy bech32m address (P2MR) with invalid checksum.
 static std::string DummyAddress(const CChainParams &params)
 {
     std::string addr;
     switch (params.GetChainType()) {
     case ChainType::MAIN:
-        addr = "btx1p35yvjel7srp783ztf8v6jdra7dhfzk5jaun8xz2qp6ws7z80n4tq2jku9f";
+        addr = "btx1z35yvjel7srp783ztf8v6jdra7dhfzk5jaun8xz2qp6ws7z80n4tq2jku9f";
         break;
     case ChainType::SIGNET:
     case ChainType::TESTNET:
-        addr = "tbtx1pp3lj8zc6xk7nrnr83yu0snu8klz4m2dhylp6g2flah40lmzfv6cs6fvm7a";
+        addr = "tbtx1zp3lj8zc6xk7nrnr83yu0snu8klz4m2dhylp6g2flah40lmzfv6cs6fvm7a";
         break;
     case ChainType::TESTNET4:
-        addr = "tbtx41pw2ecvc4nat0dwetv47583la7rafp967z5a96s4vpy4wsm3j2yvjqnj6uxa";
+        addr = "tbtx41zw2ecvc4nat0dwetv47583la7rafp967z5a96s4vpy4wsm3j2yvjqnj6uxa";
         break;
     case ChainType::REGTEST:
-        addr = "btxrt1p8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
+        addr = "btxrt1z8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
         break;
     case ChainType::SHIELDEDV2DEV:
-        addr = "btxv21p8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
+        addr = "btxv21z8l5y0c82fsranluweyq7jxm2ve6f8fcmktyy73s34dt8n95r5fjswd2rxa";
         break;
     } // no default case, so the compiler can warn about missing cases
     assert(!addr.empty());
@@ -237,7 +239,7 @@ qint64 URIParseAmount(std::string amount_str, bool * const ok)
         amount_str = amount_str.substr(1);
     }
     size_t exponent_sep_pos = amount_str.find_first_of("Xx", 1);
-    int exponent;
+    qint64 exponent;
     if (exponent_sep_pos != std::string::npos) {
         exponent = QString::fromStdString(amount_str.substr(exponent_sep_pos + 1)).toInt(ok, is_hex ? 0x10 : 10);
         if (!*ok) return -1;
@@ -251,13 +253,21 @@ qint64 URIParseAmount(std::string amount_str, bool * const ok)
         fractional_sep_pos = exponent_sep_pos;
     else
         fractional_digits = (exponent_sep_pos - fractional_sep_pos) - 1;
-    exponent -= fractional_digits;
+    exponent -= static_cast<qint64>(fractional_digits);
+    // A non-zero mantissa followed by more zeros than this cannot fit in a
+    // qint64, so refuse the exponent before appending that many zeros.
+    const int max_exponent{is_hex ? std::numeric_limits<qint64>::digits / 4 : std::numeric_limits<qint64>::digits10};
+    if (exponent > max_exponent) {
+        *ok = false;
+        return -1;
+    }
     amount_str = amount_str.substr(0, fractional_sep_pos) + (fractional_digits ? amount_str.substr(fractional_sep_pos + 1, fractional_digits) : "");
     if (exponent > 0) {
         amount_str.append(exponent, '0');
     } else if (exponent < 0) {
-        // Sub-atom amount? Truncate
-        amount_str = amount_str.substr(0, amount_str.size() + exponent);
+        // Sub-atom amount? Truncate. If no digit is left, the amount is zero.
+        const qint64 kept_digits{static_cast<qint64>(amount_str.size()) + exponent};
+        amount_str = kept_digits > 0 ? amount_str.substr(0, kept_digits) : "0";
     }
     return QString::fromStdString(amount_str).toLongLong(ok, is_hex ? 0x10 : 10);
 }
@@ -314,7 +324,7 @@ bool parseBitcoinURI(const QUrl &uri, SendCoinsRecipient *out)
             {
                 bool ok;
                 rv.amount = URIParseAmount((i->second).toStdString(), &ok);
-                if (!ok) return false;
+                if (!ok || !MoneyRange(rv.amount)) return false;
             }
             fShouldReturnFalse = false;
         }

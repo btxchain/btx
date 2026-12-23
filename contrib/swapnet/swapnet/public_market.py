@@ -123,7 +123,7 @@ def validate_offer(envelope: dict, network: str, now: int,
         integer(tier['slots'], lo=1, hi=MAX_SLOTS)
     require(sum(t['slots'] for t in body['tiers']) <= MAX_SLOTS,
             'OFFER_SLOTS', 'At most 64 independently allocated slots per offer')
-    require(type(envelope['signature']) is str and 0 < len(envelope['signature']) <= 16384,
+    require(type(envelope['signature']) is str and 0 < len(envelope['signature']) <= 32768,
             'SIGNATURE', 'Invalid offer signature')
     require(len(dumps(envelope)) <= MAX_RECORD, 'OFFER_SIZE', 'Offer exceeds record bound')
     require(verify(body['provider'], envelope['signature'], signing_message(body)) is True,
@@ -225,7 +225,8 @@ class PublicMarket:
         with store.lock:
             apply_script(store.db, SCHEMA)
 
-    def ingest(self, envelope: dict, now: int, *, local: bool = False, source: str | None = None) -> bool:
+    def ingest(self, envelope: dict, now: int, *, local: bool = False, source: str | None = None,
+               standing_entry: dict | None = None) -> bool:
         body = validate_offer(envelope,self.network,now,self.identity.verify)
         raw = dumps(envelope); key = (body['provider'],body['offer_id'])
         if local:
@@ -234,7 +235,7 @@ class PublicMarket:
             source = 'unattributed'
         fingerprint = digest(DOMAIN+'/RECORD',envelope)
         readmit = False
-        with self.store.transaction() as db:
+        with self.store.transaction(durable=local) as db:
             old = db.execute('SELECT sequence,record_hash FROM sn_public_sequences WHERE provider=? AND offer_id=?',key).fetchone()
             if old:
                 require(body['sequence'] >= old[0], 'OFFER_REPLAY', 'Older public offer revision')
@@ -290,11 +291,15 @@ class PublicMarket:
                 # already bound to a requester keep their original commitments.
                 db.execute("UPDATE sn_public_slots SET state='withdrawn' WHERE offer_id=? AND state='available'",
                            (body['offer_id'],))
+            if standing_entry is not None:
+                self._record_standing_renewal(db, standing_entry, body)
         return not readmit
 
     def publish(self, policy: dict, sizes: list[str], kind: str, slots: int, ttl: int,
-                inventory_atoms: str, now: int, *, offer_id: str | None = None) -> dict:
+                inventory_atoms: str, now: int, *, offer_id: str | None = None,
+                standing_entry: dict | None = None) -> dict:
         require(kind in ('indicative','firm'),'OFFER_KIND','Choose indicative or firm')
+        require(standing_entry is None or kind == 'indicative', 'RENEW_KIND', 'Only an indicative offer can stand')
         integer(ttl,lo=10,hi=MAX_TTL);integer(slots,lo=1,hi=MAX_SLOTS)
         require(type(sizes) is list and 1<=len(sizes)<=MAX_TIERS,'OFFER_TIERS','One to eight sizes required')
         require(len(sizes)*slots<=MAX_SLOTS,'OFFER_SLOTS','Too many capacity slots')
@@ -353,7 +358,7 @@ class PublicMarket:
                            (provider,oid,seq,body['expires_at'],dumps(envelope)))
                 db.execute('INSERT OR IGNORE INTO sn_public_sources VALUES(?,?,?)',(provider,oid,LOCAL_SOURCE))
         else:
-            self.ingest(envelope,now,local=True)
+            self.ingest(envelope,now,local=True,standing_entry=standing_entry)
         return envelope
 
     def get(self, provider: str, offer_id: str, now: int, *, require_live: bool = True) -> dict:
@@ -436,7 +441,8 @@ class PublicMarket:
                                         AND offer_id=sn_public_slots.offer_id AND sequence=sn_public_slots.sequence)''',
                        (slot_id,rfq_id,requester,now,provider,now))
 
-    def bind_quote(self, slot_id: str, quote: Quote, now: int) -> None:
+    def bind_quote(self, slot_id: str, quote: Quote, now: int) -> bool:
+        """Return whether this call made the binding; a retry finds it in place."""
         with self.store.transaction() as db:
             row=db.execute('SELECT state,quote_id,sell_asset,buy_asset,sell_atoms,buy_atoms,maker_fee_atoms FROM sn_public_slots WHERE slot_id=?',(slot_id,)).fetchone()
             require(row and row[0] in ('allocating','quoted'),'OFFER_ALLOCATION','Allocation is unavailable')
@@ -445,6 +451,14 @@ class PublicMarket:
                     'OFFER_BINDING','Executable quote differs from reserved offer')
             db.execute("UPDATE sn_public_slots SET state='quoted',quote_id=?,nonce=?,expires=? WHERE slot_id=?",
                        (quote.id,quote.nonce,quote.expires_at,slot_id))
+            return row[1] is None
+
+    def unbind_quote(self, slot_id: str, quote_id: str, offer_expires: int) -> None:
+        """Undo a binding whose quote was refused before it was sent."""
+        with self.store.transaction() as db:
+            db.execute("UPDATE sn_public_slots SET state='allocating',quote_id=NULL,nonce=NULL,expires=? "
+                       "WHERE slot_id=? AND quote_id=? AND state='quoted' AND reservation_id IS NULL",
+                       (offer_expires,slot_id,quote_id))
 
     def policy_for_slot(self, slot_id: str) -> dict:
         with self.store.lock:
@@ -467,6 +481,50 @@ class PublicMarket:
 
     def close_expired(self, now: int) -> None:
         with self.store.transaction() as db:
+            # A bound quote shortens the slot expiry. If that quote dies unused
+            # while the firm offer is still live, return the slot so the offer
+            # can allocate again. Reserved swaps keep their capacity.
+            unused = db.execute(
+                "SELECT slot_id,offer_id,sequence,mandate_id,principal,buy_asset,buy_atoms,maker_fee_atoms,fee_atoms "
+                "FROM sn_public_slots "
+                "WHERE state='quoted' AND reservation_id IS NULL AND expires<=?",
+                (now,),
+            ).fetchall()
+            for slot_id, offer_id, sequence, mandate_id, principal, buy_asset, buy_atoms, maker_fee_atoms, fee_atoms in unused:
+                offer = db.execute(
+                    "SELECT expires,body,sequence FROM sn_public_offers "
+                    "WHERE offer_id=? AND local=1",
+                    (offer_id,),
+                ).fetchone()
+                if offer is None or offer[0] <= now or offer[2] != sequence:
+                    continue
+                if loads(offer[1])['body'].get('withdrawn'):
+                    continue
+                mandate = db.execute(
+                    "SELECT body,held,used,revoked FROM mandates WHERE id=?",
+                    (mandate_id,),
+                ).fetchone()
+                if mandate is None or mandate[3]:
+                    continue
+                m = loads(mandate[0])
+                if now >= m['expires_at'] or m['principal'] != principal or m['asset'] != buy_asset:
+                    continue
+                payout = atoms(buy_atoms) - atoms(maker_fee_atoms)
+                fee = atoms(fee_atoms)
+                if fee > atoms(m['max_fee_atoms']) or payout > atoms(m['max_trade_atoms']):
+                    continue
+                existing = sum(
+                    atoms(r['buy_atoms']) - atoms(r['maker_fee_atoms']) + atoms(r['fee_atoms'])
+                    for r in _live_rows(db, now, mandate_id)
+                )
+                if atoms(mandate[1]) + atoms(mandate[2]) + existing + payout + fee > atoms(m['max_total_atoms']):
+                    continue
+                db.execute(
+                    "UPDATE sn_public_slots SET state='available',expires=?,rfq_id=NULL,"
+                    "requester=NULL,quote_id=NULL,nonce=NULL "
+                    "WHERE slot_id=? AND state='quoted' AND reservation_id IS NULL",
+                    (offer[0], slot_id),
+                )
             db.execute("UPDATE sn_public_slots SET state='expired' WHERE expires<=? AND state IN ('available','allocating','quoted')",(now,))
             db.execute('DELETE FROM sn_public_requests WHERE expires<?',(now-MAX_TTL,))
             db.execute('DELETE FROM sn_market_refusals WHERE observed<?',(now-86400*7,))
@@ -501,12 +559,14 @@ class PublicMarket:
         keys = ('principal','sell_asset','buy_asset','sizes','slots','ttl','until','offer_id','expires','reason')
         return [dict(zip(keys, row), sizes=loads(row[3])) for row in rows]
 
-    def standing_renewed(self, entry: dict, envelope: dict) -> None:
-        b = envelope['body']
-        with self.store.transaction() as db:
-            db.execute('UPDATE sn_public_standing SET previous_offer_id=offer_id,offer_id=?,expires=?,reason=NULL,next_try=0 '
-                       "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active'",
-                       (b['offer_id'], b['expires_at'], entry['principal'], entry['sell_asset'], entry['buy_asset']))
+    def _record_standing_renewal(self, db, entry: dict, body: dict) -> None:
+        # Use the offer's transaction so a failed link cannot leave a live successor.
+        updated = db.execute(
+            'UPDATE sn_public_standing SET previous_offer_id=offer_id,offer_id=?,expires=?,reason=NULL,next_try=0 '
+            "WHERE principal=? AND sell_asset=? AND buy_asset=? AND state='active' AND offer_id=?",
+            (body['offer_id'], body['expires_at'], entry['principal'], entry['sell_asset'],
+             entry['buy_asset'], entry['offer_id']))
+        require(updated.rowcount == 1, 'RENEW_CHANGED', 'Standing offer changed during renewal')
 
     def standing_held(self, entry: dict, reason: str, now: int) -> None:
         with self.store.transaction() as db:
