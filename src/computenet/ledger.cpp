@@ -191,11 +191,22 @@ void Ledger::OpenAndReplay()
     for(auto& [id,lease]:m_state->leases)if(Occupies(lease)&&!IsZero(lease.job_id))lease.recovery_required=true;
 #endif
 }
+std::uint64_t Ledger::JournalLimit(bool safety) const
+{
+    const std::uint64_t safety_reserve=safety?0:std::min<std::uint64_t>(m_config.max_journal_bytes/8,2ULL*1024*1024);
+    return m_config.max_journal_bytes>safety_reserve?m_config.max_journal_bytes-safety_reserve:m_config.max_journal_bytes;
+}
+bool Ledger::HasRoom(const State& state,std::uint64_t entries_per_lease,std::uint64_t new_leases) const
+{
+    auto leases=new_leases;for(const auto& [id,l]:state.leases)if(Occupies(l))++leases;
+    const auto limit=JournalLimit(false);
+    return m_journal_size<=limit&&leases*entries_per_lease<=(limit-m_journal_size)/JOURNAL_ENTRY_BYTES;
+}
+bool Ledger::HasMeterRoom() const {std::lock_guard lock(m_mutex);return HasRoom(*m_state,LEASE_CLOSING_ENTRIES,0);}
 void Ledger::Append(std::uint8_t type,std::span<const std::uint8_t> payload,bool safety)
 {
     Check();Require(payload.size()<=MAX_FRAME_BYTES+8,ErrorCode::FrameTooLarge,"journal payload too large");Bytes record;U32(record,payload.size()+1);U64(record,m_journal_sequence+1);AddId(record,m_journal_hash);record.push_back(type);record.insert(record.end(),payload.begin(),payload.end());auto hash=m_crypto->Hash(record);AddId(record,hash);
-    const std::uint64_t safety_reserve=safety?0:std::min<std::uint64_t>(m_config.max_journal_bytes/8,2ULL*1024*1024);
-    const std::uint64_t limit=m_config.max_journal_bytes>safety_reserve?m_config.max_journal_bytes-safety_reserve:m_config.max_journal_bytes;
+    const std::uint64_t limit=JournalLimit(safety);
     Require(m_journal_size<=limit&&record.size()<=limit-m_journal_size,ErrorCode::ResourceExhausted,"journal quota reached; drain and archive with retained highwaters");
 #ifdef _WIN32
     Refuse(ErrorCode::SandboxUnavailable,"journal platform unsupported");
@@ -229,7 +240,8 @@ std::optional<Lease> Ledger::FindJob(const Id& job) const {std::lock_guard lock(
 ApplyResult Ledger::Apply(const Envelope& envelope,std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyTo(next,envelope,now_ms,false);if(result.duplicate)return result;
-    const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop;
+    // A fault ends a lease and is written once, so it may use the reserve too.
+    const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop||envelope.kind==Kind::Fault;
     Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body,safety);*m_state=std::move(next);return result;
 }
 ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool replay)
@@ -310,6 +322,7 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
         Require(IdField(q.fields,"policy_digest")==s.policy.digest,ErrorCode::PolicyChanged,"operator policy changed since quote");
         std::uint64_t occupied=0,buyer=0;for(const auto& [key,l]:s.leases)if(Occupies(l)){Require(!l.recovery_required,ErrorCode::RecoveryRequired,"existing worker state needs physical reconciliation");occupied+=l.slots;if(l.requester==e.sender)buyer+=l.slots;}
         const auto slots=Number(q.fields,"slots");Require(slots<=s.policy.capacity_slots&&occupied<=s.policy.capacity_slots-slots&&slots<=s.policy.per_requester_slots&&buyer<=s.policy.per_requester_slots-slots,ErrorCode::ResourceExhausted,"atomic provider/requester capacity exhausted");
+        Require(replay||HasRoom(s,LEASE_START_ENTRIES,1),ErrorCode::ResourceExhausted,"journal has no room for another lease; drain and archive with retained highwaters");
         Lease l;l.id=lid;l.quote_id=qid;l.mandate_id=mid;l.requester=e.sender;l.provider=m_config.provider_identity;l.attempt_id=attempt;l.artifact_digest=IdField(q.fields,"artifact_digest");l.policy_digest=IdField(q.fields,"policy_digest");l.profile=Field(q.fields,"profile_id");l.slots=slots;l.max_active_ms=Number(q.fields,"max_active_ms");l.max_atoms=Number(q.fields,"max_atoms");l.price_atoms_per_hour=Number(q.fields,"price_atoms_per_hour");l.deadline_ms=Number(q.fields,"ready_deadline_ms");l.mandate_expires_ms=mandate.expires_ms;
         s.leases.emplace(lid,l);s.reservations.emplace(idem,id);s.quote_leases.emplace(qid,lid);s.mandate_leases.emplace(mid,lid);
     }else if(e.kind==Kind::CommercialTerms){

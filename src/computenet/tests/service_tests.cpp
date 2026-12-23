@@ -236,6 +236,22 @@ struct Suite {
         Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool()&&faults()==1,"restart closes the stopped lease without a second fault");
         service->Stop();
     }
+    // The journal has room to start a job, but not for all its usage receipts.
+    void VerifyFullJournalEndsOneJob(){
+        service->Stop();service.reset();config.ledger.max_journal_bytes=160*1024;service=std::make_unique<Service>(crypto,config);
+        const auto lid=StartJob("full-journal",97,20000).lease;UniValue lease;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+        do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(50));}while(std::chrono::steady_clock::now()<deadline);
+        const auto status=Call("getcomputenetstatus",Object({}));
+        Check(status["status"].get_str()=="READY",(std::string("a full journal must not fence the service: ")+status.write()).c_str());
+        const auto active=lease["active_ms"].getInt<std::uint64_t>();
+        Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool()&&active>0&&active<20000,"a full journal closes the running lease");
+        std::size_t faults=0;for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault&&Field(e.fields,"fault_code")=="RESOURCE_EXHAUSTED")++faults;
+        Check(faults==1,"the lease names the full journal once");
+        service->Stop();service.reset();service=std::make_unique<Service>(crypto,config);
+        Check(Call("getcomputenetstatus",Object({}))["status"].get_str()=="READY","the service restarts beside a full journal");
+        service->Stop();
+    }
     void VerifyCancelOnDrainOrRevoke(bool use_revoke){
         const auto [lid,mandate]=use_revoke?StartJob("revoke-active",91,10000):StartJob("drain-active",92,10000);
         if(use_revoke){
@@ -263,6 +279,7 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
     try{
         Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
         Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
+        Suite full_suite(argv[1],"");full_suite.VerifyFullJournalEndsOneJob();
         Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
         Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
         return 0;

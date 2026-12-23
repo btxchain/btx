@@ -704,6 +704,15 @@ void Service::HarvestLocked() {
                 if (g_pause_meters.count(job_id)) billable = std::min(billable, PauseAllowance(lease));
                 if (lease.state == LeaseState::Running && billable > lease.active_ms) {
                     auto fields = LeaseFields(lease);
+                    if (!m_ledger.HasMeterRoom()) {
+                        // A receipt that does not fit would fence the service and leave
+                        // the lease open. End this job while its closing records fit.
+                        fields["fault_code"] = "RESOURCE_EXHAUSTED"; fields["last_receipt_id"] = Hex(lease.last_receipt_id);
+                        Sign(Kind::Fault, lease.requester, std::move(fields), MAX_ACTIVE_MS);
+                        m_worker->Cancel(snapshot.binding.job_id);
+                        m_harvested[job_id] = event.sequence;
+                        continue;
+                    }
                     fields["cumulative_active_ms"] = std::to_string(billable); fields["cumulative_charge_atoms"] = std::to_string(CumulativeCharge(lease.price_atoms_per_hour, billable));
                     fields["evidence_digest"] = event.event_id; fields["meter_epoch"] = event.meter_epoch; fields["prev_receipt_id"] = Hex(lease.last_receipt_id);
                     fields["profile_id"] = lease.profile; fields["quote_id"] = Hex(lease.quote_id); fields["receipt_sequence"] = std::to_string(lease.receipt_sequence + 1);
