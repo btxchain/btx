@@ -33,8 +33,8 @@ struct Directory {
     std::string path;
     Directory() {
 #ifndef _WIN32
-        char pattern[] = "/tmp/btx-cn-wire-XXXXXX";
-        auto made = mkdtemp(pattern); if (!made) throw std::runtime_error("private test directory failed"); path = made;
+        auto pattern = (std::filesystem::canonical(std::filesystem::temp_directory_path()) / "btx-cn-wire-XXXXXX").string();
+        auto made = mkdtemp(pattern.data()); if (!made) throw std::runtime_error("private test directory failed"); path = made;
 #endif
     }
     ~Directory() { if (!path.empty()) std::filesystem::remove_all(path); }

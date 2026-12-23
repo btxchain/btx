@@ -37,7 +37,7 @@ struct Fixture {
     Envelope offer,quote,mandate,reservation,ack,jobrec,ready,start,usage;
     Fixture(){
 #ifndef _WIN32
-        std::string name=(std::filesystem::temp_directory_path()/"btx-computenet-core-XXXXXX").string();std::vector<char> tmp(name.begin(),name.end());tmp.push_back(0);auto* made=mkdtemp(tmp.data());if(!made)throw std::runtime_error("mkdtemp failed");directory=made;
+        std::string name=(std::filesystem::canonical(std::filesystem::temp_directory_path())/"btx-computenet-core-XXXXXX").string();std::vector<char> tmp(name.begin(),name.end());tmp.push_back(0);auto* made=mkdtemp(tmp.data());if(!made)throw std::runtime_error("mkdtemp failed");directory=made;
 #else
         throw std::runtime_error("journal qualification requires POSIX");
 #endif

@@ -66,8 +66,9 @@ struct Directory {
     Directory()
     {
 #ifndef _WIN32
-        char pattern[] = "/tmp/btx-cn-private-XXXXXX";
-        auto made = ::mkdtemp(pattern);
+        // The journals refuse a symlink in their path, and /tmp is one on macOS.
+        auto pattern = (std::filesystem::canonical(std::filesystem::temp_directory_path()) / "btx-cn-private-XXXXXX").string();
+        auto made = ::mkdtemp(pattern.data());
         if (!made) throw std::runtime_error("private test directory unavailable");
         path = made;
 #endif
