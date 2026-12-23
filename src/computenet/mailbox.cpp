@@ -277,6 +277,17 @@ void Mailbox::Append(std::span<const std::uint8_t> payload)
     m_size += entry.size(); ++m_sequence; m_hash = digest;
 #endif
 }
+std::size_t Mailbox::AdmissionLimit(Kind kind) noexcept
+{
+    switch (kind) {
+    case Kind::Usage: case Kind::HistoryRequest: case Kind::HistoryPage:
+        return MAX_RECORDS - CLOSING_RECORDS;
+    // A new lease also needs room for its first receipts.
+    case Kind::QuoteRequest: case Kind::Quote: case Kind::Reservation:
+        return MAX_RECORDS - 2 * CLOSING_RECORDS;
+    default: return MAX_RECORDS;
+    }
+}
 ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std::uint64_t now_ms, bool replay)
 {
     Require(e.kind != Kind::ChannelHello, ErrorCode::InvalidArgument,
@@ -296,7 +307,9 @@ ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std
         Require(found->second.outgoing == outgoing, ErrorCode::Conflict, "mailbox evidence direction cannot be changed");
         return result;
     }
-    Require(state.records.size() < MAX_RECORDS, ErrorCode::ResourceExhausted, "mailbox record quota reached");
+    // As for the provider quota, a journal that already holds more must open.
+    Require(state.records.size() < (replay ? MAX_RECORDS : AdmissionLimit(e.kind)),
+            ErrorCode::ResourceExhausted, "mailbox record quota reached");
     Require(now_ms >= state.last_now_ms, ErrorCode::ClockRollback, "mailbox clock moved behind committed observation");
     const auto sequence = std::make_tuple(e.sender, e.kind, e.sequence);
     const auto nonce = std::make_pair(e.sender, e.nonce);

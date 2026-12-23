@@ -131,12 +131,13 @@ struct Fixture {
     void AppendIncoming(const Envelope& record, std::uint64_t journal_sequence)
     {
         std::ifstream input(path, std::ios::binary);
-        const Bytes journal((std::istreambuf_iterator<char>(input)), {});
+        input.seekg(-32, std::ios::end);
+        const Bytes previous((std::istreambuf_iterator<char>(input)), {});
         input.close();
         Bytes entry; const auto wire = EncodeEnvelope(record);
         const auto put = [&entry](std::uint64_t value, unsigned width) { while (width--) entry.push_back(value >> (width * 8)); };
         put(wire.size() + 9, 4); put(journal_sequence, 8);
-        entry.insert(entry.end(), journal.end() - 32, journal.end());
+        entry.insert(entry.end(), previous.begin(), previous.end());
         put(0, 1); put(now, 8); entry.insert(entry.end(), wire.begin(), wire.end());
         const auto digest = crypto->Hash(entry); entry.insert(entry.end(), digest.begin(), digest.end());
         std::ofstream output(path, std::ios::binary | std::ios::app);
@@ -431,6 +432,32 @@ void LongLeaseReachesResultAndStop()
         Check(f.mailbox->Get(id).has_value(), "final usage, result, stop and history page survive restart");
     Check(f.mailbox->Store(stop, false, f.now).duplicate, "stop retry after restart is a duplicate");
 }
+void FullMailboxStillClosesItsLease()
+{
+    // Records kept free for the end of a lease, and records of earlier work
+    // that leave room for a short part of the next lease only.
+    constexpr std::uint64_t closing{64}, stored{Mailbox::MAX_RECORDS - 2 * closing - 10}, second_ns{1000000000};
+    Fixture f; f.Reserve("earlier-work", 10000000);
+    f.mailbox.reset(); Id last{};
+    for (std::uint64_t receipt = 1; receipt + 3 <= stored; ++receipt) {
+        const auto usage = f.Usage(receipt, last, (receipt - 1) * second_ns, receipt * second_ns, receipt * 1000, ++f.remote_sequence);
+        f.AppendIncoming(usage, receipt + 3); last = f.Rid(usage);
+    }
+    f.Open(); f.Reserve("one-hour-lease", 3600000);
+    std::uint64_t receipts{0}; last = Id{};
+    Refuses(ErrorCode::ResourceExhausted, [&] { for (; receipts < 3600; ++receipts) last = f.Meter(1, receipts, last); });
+    Check(receipts >= closing, "a new lease has room for its first receipts");
+    const auto result = f.Result(), stop = f.Stop(last, receipts * 1000);
+    f.mailbox->Store(result, false, f.now); f.mailbox->Store(stop, false, f.now);
+    f.mailbox->Store(f.Make(Kind::Acceptance, {{"accepted_active_ms", std::to_string(receipts * 1000)}, {"accepted_charge_atoms", "0"},
+        {"attempt_id", Hex(f.attempt)}, {"lease_id", Hex(f.lease)}, {"receipt_id", Hex(last)}},
+        f.local, f.remote_id, f.mailbox->NextSequence()), true, f.now);
+    f.mailbox->Store(f.Make(Kind::Cancel, {{"attempt_id", Hex(f.attempt)}, {"lease_id", Hex(f.lease)}, {"reason", "REQUESTED"}},
+        f.local, f.remote_id, f.mailbox->NextSequence()), true, f.now);
+    Refuses(ErrorCode::ResourceExhausted, [&] { f.mailbox->Store(f.Outgoing(f.mailbox->NextSequence()), true, f.now); });
+    f.mailbox.reset(); f.Open();
+    Check(f.mailbox->Get(f.Rid(result)) && f.mailbox->Get(f.Rid(stop)), "result and stop survive a restart");
+}
 void RepeatedLeasesKeepWorking()
 {
     Fixture f; constexpr std::uint64_t leases{25}, receipts{8};
@@ -492,6 +519,7 @@ int main()
         {"cross_provider_usage_isolation", CrossProviderUsageIsolation},
         {"long_lease_reaches_result_and_stop", LongLeaseReachesResultAndStop},
         {"repeated_leases_keep_working", RepeatedLeasesKeepWorking},
+        {"full_mailbox_still_closes_its_lease", FullMailboxStillClosesItsLease},
         {"lease_quota_follows_the_reservation", LeaseQuotaFollowsTheReservation},
         {"unsolicited_provider_stays_bounded", UnsolicitedProviderStaysBounded}};
     unsigned failed{0};
