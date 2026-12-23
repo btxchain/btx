@@ -1015,7 +1015,7 @@ class Buyer:
             return
         if record.get("signing_request"):
             raise OutcomeUnknown(name)
-        created, expires = self._expiry()
+        created, expires = self._expiry(kind)
         sequence = self._allocate_sequence()
         request = {
             "genesis": self.terms["network_genesis"],
@@ -1069,10 +1069,13 @@ class Buyer:
         self._journal.data["next_sequence"] = current + 1
         return current
 
-    def _expiry(self) -> tuple[int, int]:
+    def _expiry(self, kind: str) -> tuple[int, int]:
         created = self._now()
         expires = created + int(self.terms["validity_ms"])
-        for name in ("quote", "mandate"):
+        # A cancellation or an acceptance refers to a lease that already exists. It
+        # is signed once and may be sent again after the quote has expired.
+        bounds = () if kind in ("cancel", "acceptance") else ("quote", "mandate")
+        for name in bounds:
             record = self._journal.data["records"].get(name)
             if isinstance(record, dict) and record.get("envelope_hex"):
                 view = self._reverify(name)

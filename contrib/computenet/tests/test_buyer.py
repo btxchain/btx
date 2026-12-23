@@ -592,6 +592,37 @@ class BuyerFlowTests(unittest.TestCase):
             self.world.buyer.cancel("OTHER")
         self.assertEqual(sum(1 for item in self.world.signer.calls if item["kind"] == "cancel"), 1)
 
+    def test_cancel_and_acceptance_can_be_sent_again_after_the_quote_expires(self):
+        quote_ttl = 300_000
+        for kind, method in (("cancel", Method.CANCEL_JOB), ("acceptance", Method.IMPORT_RECORD)):
+            with self.subTest(kind=kind):
+                world = World()
+                self.addCleanup(world.close)
+                now = [NOW]
+                world.buyer._clock = lambda now=now: now[0]
+                world.node.quote_view["expires_ms"] = NOW + quote_ttl
+                world.buyer.request_quote(world.terms)
+                world.buyer.reserve(MANDATE_HEX)
+                if kind == "cancel":
+                    send = lambda: world.buyer.cancel("OWNER_CANCEL")
+                else:
+                    world.buyer.submit_job()
+                    world.buyer.observe_ready()
+                    world.buyer.sign_start()
+                    world.buyer.read_result()
+                    send = lambda: world.buyer.accept(OUTPUT)
+                now[0] = NOW + quote_ttl - 2000
+                world.node.fail_once.add(method)
+                with self.assertRaises(TransportError):
+                    send()
+                now[0] += 30_000
+                send()
+                signed = [item for item in world.signer.calls if item["kind"] == kind]
+                self.assertEqual(len(signed), 1)
+                self.assertEqual(signed[0]["expires_ms"], signed[0]["created_ms"] + world.terms.validity_ms)
+                reservation = next(item for item in world.signer.calls if item["kind"] == "reservation")
+                self.assertEqual(reservation["expires_ms"], NOW + quote_ttl)
+
     def test_remote_mailbox_flow_does_not_claim_delivery_or_payment(self):
         world = World("remote")
         self.addCleanup(world.close)
