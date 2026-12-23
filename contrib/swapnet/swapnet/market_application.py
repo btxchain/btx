@@ -887,6 +887,7 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 require(policies,'MARKET_MISSING','Maker no longer quotes this pair');policy=policies[0]
             maker=None
             signed=None
+            newly_bound=False
             try:
                 self.coordinator.check_finality(rfq['sell_asset'],rfq['buy_asset'])
                 driver=self.coordinator._driver(rfq['buy_asset']);driver.ready()
@@ -894,9 +895,13 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
                 maker=self._maker();maker.set_verified_inventory(rfq['buy_asset'],str(inventory),self.now())
                 market=dict(policy['market']);market['expires_at']=min(market['expires_at'],env['body']['expires_at'])
                 signed=maker.quote(rfq,Market(**market),self.now(),public_slot=slot,requester_identity=sender)
+                # Bind first: the mandate check credits the offer's own hold only
+                # to the slot that already names this quote.
+                if slot:newly_bound=self.public.bind_quote(slot,signed.quote,self.now())
                 self._quote_within_mandate(policy,signed.quote,sender)
-                if slot:self.public.bind_quote(slot,signed.quote,self.now())
             except SwapError:
+                if newly_bound:
+                    self.public.unbind_quote(slot,signed.quote.id,env['body']['expires_at'])
                 if signed is not None and maker is not None:
                     maker.release_uncommitted_quote(rid,signed.quote.id)
                 if slot:

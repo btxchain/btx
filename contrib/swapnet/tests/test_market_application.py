@@ -468,4 +468,54 @@ class ApplicationTest(unittest.TestCase):
         self.pump()
         self.assertEqual(len(taker.rpc(self.owner, 'getswapquotes', {'request_id': req2['request_id']})['quotes']), 1)
 
+    def _request_firm(self, offer):
+        taker = self.apps[1]
+        request = taker.rpc(self.owner, 'requestpublicswapquote',
+                            {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        return taker.rpc(self.owner, 'getswapquotes', {'request_id': request['request_id']})
+
+    def test_firm_slot_is_not_charged_twice_against_the_mandate(self):
+        maker = self.apps[0]
+        # Two slots hold 2 * (399 + 10) of the 1000-atom mandate. Counting a
+        # requested slot once more as a new quote would exceed it.
+        offer = maker.rpc(self.owner, 'publishswapoffer',
+                          {'sell_asset': BTX, 'buy_asset': BTC, 'sizes': ['200'], 'kind': 'firm',
+                           'slots': 2, 'ttl': 120})['offer']['body']
+        self.pump()
+        for _ in range(2):
+            result = self._request_firm(offer)
+            self.assertNotIn('declined', result)
+            self.assertEqual(len(result['quotes']), 1)
+        self.assertEqual(self._request_firm(offer)['declined']['code'], 'OFFER_CAPACITY')
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,count(*) FROM sn_public_slots GROUP BY state').fetchall(), [('quoted', 2)])
+
+    def test_refused_firm_quote_returns_the_slot_for_the_whole_offer_lifetime(self):
+        maker = self.apps[0]
+        offer = self.offer()['body']
+        with maker.store.transaction() as db:
+            db.execute("UPDATE mandates SET held='900'")
+        self.assertEqual(self._request_firm(offer)['declined']['code'], 'BUDGET_LIMIT')
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,quote_id,nonce,expires FROM sn_public_slots').fetchall(),
+            [('available', None, None, offer['expires_at'])])
+
+    def test_repeated_firm_request_keeps_the_quote_that_was_already_sent(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        requests = []
+        receive = maker._receive_public_request
+        def record(body):
+            requests.append(body)
+            receive(body)
+        with patch.object(maker, '_receive_public_request', record):
+            quote, = self._request_firm(offer)['quotes']
+        with maker.store.transaction() as db:
+            db.execute('UPDATE mandates SET revoked=1')
+        receive(requests[0])
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,quote_id FROM sn_public_slots').fetchall(), [('quoted', quote['id'])])
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 1)
+
 if __name__=='__main__':unittest.main()
