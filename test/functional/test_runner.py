@@ -116,6 +116,7 @@ BASE_SCRIPTS = [
     "p2p_swapnet_frames.py",
     "p2p_swapnet_connection_types.py",
     "wallet_swapnet_relock.py --descriptors",
+    "wallet_swapnet_directory_restart.py --descriptors",
     # Scripts that are run by default.
     # Longest test should go first, to favor running tests in parallel
     # vv Tests less than 5m vv

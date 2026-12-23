@@ -25,6 +25,7 @@
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <common/args.h>
+#include <common/signmessage.h>
 #include <crypto/hex_base.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -254,6 +255,13 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
             // this internal bridge does not go through that table.
             node.wallet_loader->assignContextHACK(r.context);
             result=bridge(r);
+        } else if (method=="verifymessage") {
+            // SwapNet checks stored directory records while btxd starts, when
+            // the RPC table still refuses every call (RPC warmup). A signature
+            // check needs neither the chain nor a wallet, so do it directly.
+            if (r.params.size()!=3 || !r.params[0].isStr() || !r.params[1].isStr() || !r.params[2].isStr())
+                throw std::runtime_error("Invalid verifymessage request");
+            result=UniValue(MessageVerify(r.params[0].get_str(),r.params[1].get_str(),r.params[2].get_str())==MessageVerificationResult::OK);
         } else result=tableRPC.execute(r);
     } catch (const UniValue& error) {
         if (NativeObjectAbsent(error)) throw NativeAbsent();
