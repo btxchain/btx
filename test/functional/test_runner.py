@@ -112,6 +112,7 @@ BASE_SCRIPTS = [
     "feature_cryptocore_optional.py",
     "feature_swapnet.py",
     "feature_swapnet_market.py --descriptors",
+    "feature_swapnet_public_identity.py --descriptors",
     "rpc_swapnet_principal.py --descriptors",
     "p2p_swapnet_frames.py",
     "p2p_swapnet_connection_types.py",
