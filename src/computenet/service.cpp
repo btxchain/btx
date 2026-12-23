@@ -114,7 +114,18 @@ bool PauseWallFault(const Id& job, const Lease& lease, const std::string& fault)
 }
 std::uint64_t EpochMs() {
     const auto value = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    Require(value > 0, ErrorCode::ClockRollback, "system clock is invalid"); return value;
+    Require(value > 0, ErrorCode::ClockRollback, "system clock is invalid");
+    // Time synchronization can set the system clock back. The journals refuse a
+    // time before their last entry, and the monitor answers a refusal by
+    // cancelling every job. Keep the latest time seen instead, for as long as
+    // the protocol lets a record be ahead of its reader. A larger step is refused.
+    static std::atomic<std::uint64_t> latest{0};
+    const auto now = static_cast<std::uint64_t>(value);
+    auto seen = latest.load();
+    while (now > seen) {
+        if (latest.compare_exchange_weak(seen, now)) return now;
+    }
+    return seen - now <= 60000 ? seen : now;
 }
 void StrictObject(const UniValue& value, std::initializer_list<const char*> required,
                   std::initializer_list<const char*> optional) {

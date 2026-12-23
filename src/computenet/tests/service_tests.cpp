@@ -4,7 +4,9 @@
 #include <computenet/service.h>
 #include <computenet/worker/controller.h>
 #include <btx/cryptocore/provider.hpp>
+#include <atomic>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +16,18 @@
 #include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
+// Replaces the C library function in this test process only, so that a test can
+// set the system clock back. The worker is a separate program and is not affected.
+static std::atomic<long> g_clock_step_seconds{0};
+extern "C" int clock_gettime(clockid_t id,timespec* out) noexcept
+{
+    const auto result=syscall(SYS_clock_gettime,id,out);
+    if(result==0&&id==CLOCK_REALTIME)out->tv_sec+=g_clock_step_seconds.load();
+    return static_cast<int>(result);
+}
 #endif
 using namespace computenet;
 namespace cc=btx::cryptocore;
@@ -210,6 +224,24 @@ struct Suite {
         Call("startcomputenetjob",Object({{"envelope_hex",Hex(EncodeEnvelope(start))}}));
         return {lid,mandate};
     }
+#ifdef __linux__
+    void VerifyClockSetBack(){
+        const auto lid=StartJob("clock-set-back",94,4000).lease;
+        const auto usage=[&]{std::size_t count=0;for(const auto& e:Receipts(lid))if(e.kind==Kind::Usage)++count;return count;};
+        const auto wait=[](const auto& done){const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);while(!done()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));};
+        const auto status=[&]{return Call("getcomputenetstatus",Object({}));};
+        const auto state=[&]{return Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}))["state"].get_str();};
+        wait([&]{return usage()>0;});Check(usage()>0,"running job signs usage");
+        g_clock_step_seconds=-5;
+        wait([&]{return state()=="CLOSED";});
+        const auto health=status();Check(health["status"].get_str()=="READY",(std::string("small clock step stopped the service: ")+health.write()).c_str());
+        std::string faults;for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault)faults+=Field(e.fields,"fault_code");
+        Check(state()=="CLOSED"&&faults=="ACTIVE_LIMIT_REACHED","job runs to its own limit across a small clock step");
+        g_clock_step_seconds=-300;
+        Refuses(ErrorCode::ClockRollback,[&]{Call("publishcomputenetoffer",Object({}),owner_caller);});
+        g_clock_step_seconds=0;service->Stop();
+    }
+#endif
     void VerifyCrashBeforeStopObservation(){
         const auto lid=StartJob("active-limit",93,300).lease;
         const auto settle=[&]{
@@ -264,6 +296,7 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
         Suite suite(argv[1],argc==3?argv[2]:"");suite.Run();
         Suite drain_suite(argv[1],"");drain_suite.VerifyCancelOnDrainOrRevoke(false);
         Suite revoke_suite(argv[1],"");revoke_suite.VerifyCancelOnDrainOrRevoke(true);
+        Suite clock_suite(argv[1],"");clock_suite.VerifyClockSetBack();
         Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
