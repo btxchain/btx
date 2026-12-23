@@ -1932,7 +1932,10 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
         for (size_t i = 0; i < candidate_window.size(); ++i) {
             if (i == *best_candidate_index) continue;
             const auto& loser = candidate_window[i];
+            // With unconfirmed ancestors in the package the fee rate can still
+            // rise: another child may pay for the shared ancestor.
             const bool fee_short{
+                loser.entries.size() == 1 &&
                 loser.total_fees < m_options.blockMinFeeRate.GetFee(loser.total_policy_size)};
             const bool unusable{
                 loser.has_unusable_shielded_egress ||

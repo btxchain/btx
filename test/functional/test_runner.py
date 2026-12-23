@@ -403,6 +403,7 @@ BASE_SCRIPTS = [
     'rpc_setban.py --v2transport',
     'p2p_blocksonly.py',
     'mining_prioritisetransaction.py',
+    'mining_shared_parent_fee.py --descriptors',
     'p2p_invalid_locator.py',
     'p2p_invalid_block.py --v1transport',
     'p2p_invalid_block.py --v2transport',
