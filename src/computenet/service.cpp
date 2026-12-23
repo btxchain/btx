@@ -463,12 +463,16 @@ RecordPage Service::OffersLocked(std::size_t limit, const std::string& cursor) c
     }
     return result;
 }
-UniValue Service::Status() const {
+UniValue Service::Status(const Caller& caller) const {
     const auto health = m_ledger.Health(); const auto policy = m_ledger.GetPolicy(); UniValue value(UniValue::VOBJ);
     value.pushKV("enabled", true); value.pushKV("status", m_failure.empty() ? (health.recovery_required ? "RECOVERY_REQUIRED" : "READY") : "FENCED");
     value.pushKV("network_genesis", Hex(m_config.ledger.genesis)); value.pushKV("provider_identity", Hex(m_config.ledger.provider_identity));
     value.pushKV("owner_identity", Hex(m_config.ledger.owner_identity)); value.pushKV("owner_epoch", m_ledger.OwnerEpoch());
-    value.pushKV("next_local_sequence", std::to_string(std::max(m_ledger.NextSequence(m_config.ledger.provider_identity), m_mailbox.NextSequence())));
+    // A buyer on this node signs with its own identity. Its records are in the
+    // ledger, but not under the provider identity and not in the outbox.
+    auto next_sequence = std::max(m_ledger.NextSequence(m_config.ledger.provider_identity), m_mailbox.NextSequence());
+    if (!IsZero(caller.identity)) next_sequence = std::max(next_sequence, m_ledger.NextSequence(caller.identity));
+    value.pushKV("next_local_sequence", std::to_string(next_sequence));
     value.pushKV("hosting_enabled", m_config.allow_hosting && policy.hosting_enabled && !policy.draining && m_qualification && m_qualification->sandbox_qualified && m_failure.empty() && !health.recovery_required);
     value.pushKV("isolation_qualified", m_qualification && m_qualification->sandbox_qualified);
     value.pushKV("measured_cpu_slots", static_cast<std::uint64_t>(worker::HostCpuCount()));
@@ -489,9 +493,9 @@ UniValue Service::Execute(const std::string& method, const UniValue& request, co
     Require(!m_stopping, ErrorCode::InvalidState, "service is stopping");
     Require(request.write().size() <= MAX_FRAME_BYTES * 4 + 4096, ErrorCode::FrameTooLarge, "RPC request exceeds bounded record batch");
     UniValue result(UniValue::VOBJ);
-    if (method == "getcomputenetstatus") { StrictObject(request, {}); result = Status(); }
+    if (method == "getcomputenetstatus") { StrictObject(request, {}); result = Status(caller); }
     else if (method == "getcomputenetcapabilities") {
-        StrictObject(request, {}); result = Status(); UniValue profiles(UniValue::VARR); profiles.push_back(worker::CPU_ENGINE);
+        StrictObject(request, {}); result = Status(caller); UniValue profiles(UniValue::VARR); profiles.push_back(worker::CPU_ENGINE);
         result.pushKV("profiles", profiles); result.pushKV("worker_sha256", m_config.worker_sha256); result.pushKV("max_frame_bytes", static_cast<std::uint64_t>(MAX_FRAME_BYTES));
         result.pushKV("signature_algorithm", "ML-DSA-87"); result.pushKV("private_transport_algorithm", "ML-KEM-1024/ML-DSA-87/AES-256-GCM");
     } else if (method == "getcomputenetpolicy") { StrictObject(request, {}); RequireOwner(caller); result = PolicyJson(m_ledger.GetPolicy()); }

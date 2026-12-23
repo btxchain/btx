@@ -85,7 +85,7 @@ private:
     void ConfigureWorkerLocked();
     void RequireOwner(const Caller& caller) const;
     Lease ScopedLease(const Id& id, const Caller& caller) const;
-    UniValue Status() const;
+    UniValue Status(const Caller& caller) const;
     RecordPage OffersLocked(std::size_t limit, const std::string& cursor) const;
 };
 } // namespace computenet

@@ -58,7 +58,7 @@ A lease view reports its lease/quote/mandate/job/attempt IDs, the provider ident
 
 `sendcomputenetrecord` returns `record_id`, `duplicate`, `queued` and `delivery_confirmed: false`. Queueing does not prove remote acceptance. Retain the original record bytes and IDs, read the local outbox after timeout, then reconcile the exact private reply. Never create a replacement lease or payment merely because a response was lost. The explicit `peer_id` is a local BTX connection identifier, not an authenticated identity by itself; encryption uses the locally enrolled recipient key, and only the fresh two-challenge private handshake establishes an authenticated route.
 
-The node exposes `next_local_sequence` across its economic ledger and durable outbox. The signer/owner must coordinate sequence allocation and retain the resulting original signed record. Reading a next sequence is not a lock or a spending grant; concurrent signers need a single local authority coordinator and must handle conflicts without mutating previously authorized records.
+The node exposes `next_local_sequence` across its economic ledger and durable outbox. In the ledger it counts the records of the node identity and of the identity that `-computenetprincipal` binds to the RPC user. The signer/owner must coordinate sequence allocation and retain the resulting original signed record. Reading a next sequence is not a lock or a spending grant; concurrent signers need a single local authority coordinator and must handle conflicts without mutating previously authorized records.
 
 ## CLI and local SDK examples
 
