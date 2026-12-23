@@ -1742,7 +1742,10 @@ RPCHelpMan send()
             if (lock_unspents) {
                 LOCK(pwallet->cs_wallet);
                 for (const CTxIn& txin : tx.vin) {
-                    pwallet->LockCoin(txin.prevout);
+                    // CommitTransaction already releases locks for spent inputs.
+                    if (!pwallet->IsSpent(txin.prevout)) {
+                        pwallet->LockCoin(txin.prevout);
+                    }
                 }
             }
             return res;
@@ -2053,7 +2056,10 @@ RPCHelpMan sendall()
             if (lock_unspents) {
                 LOCK(pwallet->cs_wallet);
                 for (const CTxIn& txin : rawTx.vin) {
-                    pwallet->LockCoin(txin.prevout);
+                    // CommitTransaction already releases locks for spent inputs.
+                    if (!pwallet->IsSpent(txin.prevout)) {
+                        pwallet->LockCoin(txin.prevout);
+                    }
                 }
             }
             return res;
