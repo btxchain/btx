@@ -49,6 +49,10 @@ public:
     bool AnswersOutgoing(const Envelope& envelope) const;
     std::uint64_t NextSequence() const;
     static constexpr std::size_t MAX_RECORDS{8192};
+    // The last records are kept for a result, fault, stop, cancel, acceptance
+    // and the other records of a lease that is already open. Usage and new
+    // quotes stop before them, so a full mailbox can still close its leases.
+    static constexpr std::size_t CLOSING_RECORDS{64};
     // From one provider, outside the leases reserved with it. Each local quote
     // request adds room for its answer.
     static constexpr std::size_t MAX_RECORDS_PER_PROVIDER{256};
@@ -72,6 +76,7 @@ private:
     void Check() const;
     void OpenAndReplay();
     void Append(std::span<const std::uint8_t> payload);
+    static std::size_t AdmissionLimit(Kind kind) noexcept;
     ApplyResult StoreTo(State& state, const Envelope& envelope, bool outgoing,
                         std::uint64_t now_ms, bool replay);
     void ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const;
