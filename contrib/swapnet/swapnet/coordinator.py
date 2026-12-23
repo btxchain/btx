@@ -577,6 +577,7 @@ class Coordinator:
         # The counterparty leg must not block a mature local refund or claim.
         if s['role']=='initiator':
             ra=self._observe(a,agr.long_leg,s['refs'].get('a'),required=True)
+            rev=self._note_own_funding(sid,s,rev,ra)
             try:
                 rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=False)
             except SwapError as error:
@@ -591,10 +592,18 @@ class Coordinator:
                     raise
                 return self._tick_responder_without_counterparty(sid,s,rev,agr,b,error)
             rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=True)
+            rev=self._note_own_funding(sid,s,rev,rb)
         rev=self._record_preimage(sid,s,rev,agr,ra,rb)
         if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
             return
         claim_op=self.journal.operation(s['claim_op']) if s.get('claim_op') else None
+        if s['role']=='initiator' and claim_op is not None and (ra.observation.claimed or rb.observation.claimed):
+            # Either spend shows the secret, so a claim did reach the network even
+            # if its reply was lost. Keep sending it. A replacement that was not
+            # sent stays prepared, so its owner can still retry it at the same fee.
+            s['claim_broadcast']=True
+            if claim_op.get('state')=='prepared' and 'replacement_of' not in claim_op.get('metadata',{}):
+                self.journal.note_broadcast(claim_op['id'],claim_op['txid'])
         op_broadcast=claim_op is not None and claim_op.get('state')=='broadcast'
         raw_claim_broadcast=s.get('claim_broadcast')
         if raw_claim_broadcast is None:
@@ -623,10 +632,9 @@ class Coordinator:
         elif action in {'persist_secret_exposure_then_claim_short_leg','claim_long_leg','rebroadcast_short_claim'}:
             self._claim(sid,s,rev,agr)
         elif action=='wait_or_refund_without_revealing' and s.get('secret_exposed') and s.get('claim_op') and s['role']=='initiator':
-            # The short lock may already be expired. Rebroadcast only a claim that
+            # The short lock may already be expired. Rebroadcast only when a claim
             # was already handed to the network; do not finish a new reveal.
-            op=self.journal.operation(s['claim_op'])
-            if op.get('state')=='broadcast' and not rb.observation.refunded:
+            if claim_broadcast and not rb.observation.refunded:
                 _,_,incoming_name,incoming=self._own(s,agr)
                 incoming_driver=self._driver(incoming.asset)
                 short_expired=(rb.clock.height>=agr.short_leg.lock_value if agr.short_leg.lock_domain=='height'
@@ -740,6 +748,15 @@ class Coordinator:
         return (isinstance(error,(RPCConnectionRefused,RPCTransportTimeout))
                 or (error.code=='RPC_COOKIE' and error.message=='RPC cookie unavailable'))
 
+    def _note_own_funding(self,sid,s,rev,report):
+        # Funding seen on the local chain did leave this process, even if the reply
+        # was lost. The refund and the repeated receipt both depend on this flag.
+        if s['funding_prepared'] and not s['funding_broadcast'] and report.observation.present:
+            s['funding_broadcast']=True
+            if s['stage']=='prepared':s['stage']='funded'
+            rev=self._save(sid,s,rev)
+        return rev
+
     def _record_preimage(self,sid,s,rev,agr,*reports):
         # Valid preimages read from either local chain remain public forever,
         # even if the revealing transaction later leaves the canonical chain.
@@ -773,6 +790,7 @@ class Coordinator:
 
     def _tick_responder_without_counterparty(self,sid,s,rev,agr,b,error):
         rb=self._observe(b,agr.short_leg,s['refs'].get('b'),required=True)
+        rev=self._note_own_funding(sid,s,rev,rb)
         rev=self._record_preimage(sid,s,rev,agr,rb)
         if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
             return

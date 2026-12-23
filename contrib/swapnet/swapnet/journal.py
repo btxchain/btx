@@ -436,10 +436,12 @@ class Journal:
         if driver.has_transaction(op['txid']):result=op['txid']
         else:result=driver.broadcast(op['raw'])
         require(result==op['txid'],'TXID_MISMATCH','Broadcast returned a different transaction id')
+        self.note_broadcast(oid,result)
+        return result
+    def note_broadcast(self,oid,txid):
         with self.store.transaction() as db:
             db.execute("UPDATE sn_operations SET state='broadcast' WHERE id=?",(oid,))
-            self.store._audit(db,{'type':'operation_v2_broadcast','id':oid,'txid':result})
-        return result
+            self.store._audit(db,{'type':'operation_v2_broadcast','id':oid,'txid':txid})
     def reserve_nonce(self,asset,address,operation,pending_nonce,*,db=None):
         integer(pending_nonce)
         with (self.store.transaction() if db is None else nullcontext(db)) as db:
