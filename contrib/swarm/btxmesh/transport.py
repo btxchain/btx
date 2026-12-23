@@ -12,7 +12,7 @@ from aiohttp import web
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509 import load_pem_x509_certificate
 
-from .codec import decode, encode
+from .codec import decode, encode, read_limited
 from .errors import MeshError, require
 
 MAX_BODY = 1024 * 1024
@@ -31,9 +31,7 @@ async def bounded_body(request, limit: int = MAX_BODY) -> bytes:
     require(isinstance(limit, int) and 0 < limit <= 64 * 1024 * 1024, "BODY_LIMIT")
     if request.content_length is not None:
         require(request.content_length <= limit, "BODY_LIMIT")
-    raw = await request.content.read(limit + 1)
-    require(len(raw) <= limit, "BODY_LIMIT")
-    return raw
+    return await read_limited(request.content, limit)
 
 
 @web.middleware
@@ -95,9 +93,7 @@ class PeerTransport:
             require(response.status == 200, "RPC_STATUS", str(response.status))
             if response.content_length is not None:
                 require(response.content_length <= limit, "BODY_LIMIT")
-            data = await response.content.read(limit + 1)
-            require(len(data) <= limit, "BODY_LIMIT")
-            return data
+            return await read_limited(response.content, limit)
 
     async def _post(self, peer: str, path: str, body: bytes, limit: int = 64 * 1024 * 1024):
         raw = await self.raw(peer, "POST", path, body=body, limit=limit)
