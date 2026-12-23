@@ -40,7 +40,7 @@ Successful results have `protocol_version: 1`. Monetary values are decimal atom 
 - `bindswapnetoperator` — bind an operator name to an identity.
 - `setcommercialprice` — store the off-chain unit price. The native meter stays BTX atoms.
 - `exportcommercialbook` — export allowlists, bindings, price, and reputation evidence.
-- `importcommercialbook` — adopt an exported book. Imported reputation is evidence and does not change local Observe counters.
+- `importcommercialbook` — adopt an exported book. Imported reputation is evidence and does not change local Observe counters. An older statement never replaces a newer one of the same signer; `importreputationstatement` returns `stored: false` for it.
 
 Page limits are 1 through 64, default 32. Omit an initial cursor; a present cursor must be an exact nonempty record ID. The returned `next_cursor` is the last included record when another page remains. A missing next cursor describes only this node's current observation. `complete: false` is not a network failure and must not be rewritten to “all providers.”
 

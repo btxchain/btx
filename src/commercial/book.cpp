@@ -69,6 +69,15 @@ struct Book::State {
     std::map<Subject, Reputation> reputation;
     std::map<Subject, Statement> statements;
     std::map<Subject, bool> noted_leases;
+
+    bool Remember(const Statement& statement)
+    {
+        const auto [it, inserted] = statements.try_emplace(Subject{statement.service, statement.subject}, statement);
+        if (inserted) return true;
+        if (it->second.signer == statement.signer && it->second.observed_through_ms > statement.observed_through_ms) return false;
+        it->second = statement;
+        return true;
+    }
 };
 
 namespace {
@@ -462,9 +471,14 @@ void SaveBook(const std::filesystem::path& dest, const AllowMap& allowlists, con
 #endif
 }
 
+// A change must not succeed in memory only while the book file cannot be used.
+constexpr const char* kStorageUnavailable =
+    "commercial book storage is unavailable; repair or move commercial/book.txt and restart";
+
 template <typename AllowMap, typename BindMap>
-void SaveIfStored(const std::filesystem::path& storage, const AllowMap& allowlists, const BindMap& bindings, const Price& price)
+void SaveIfStored(const std::filesystem::path& storage, bool unavailable, const AllowMap& allowlists, const BindMap& bindings, const Price& price)
 {
+    if (unavailable) throw std::runtime_error(kStorageUnavailable);
     if (!storage.empty()) SaveBook(storage, allowlists, bindings, price);
 }
 
@@ -537,11 +551,17 @@ void Book::SetAllowlist(btx::p2p::Service service, std::vector<Id> identities)
     if (identities.empty()) state.allowlists.erase(service);
     else state.allowlists.insert_or_assign(service, std::move(identities));
     try {
-        SaveIfStored(state.storage, state.allowlists, state.bindings, state.price);
+        SaveIfStored(state.storage, state.storage_unavailable, state.allowlists, state.bindings, state.price);
     } catch (...) {
         state.allowlists = previous;
         throw;
     }
+}
+
+bool Book::StorageAvailable() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_ == nullptr || !state_->storage_unavailable;
 }
 
 std::vector<Id> Book::Allowlist(btx::p2p::Service service) const
@@ -575,7 +595,7 @@ void Book::BindOperator(const std::string& name, const Id& identity)
     const auto previous = state.bindings;
     state.bindings.insert_or_assign(name, identity);
     try {
-        SaveIfStored(state.storage, state.allowlists, state.bindings, state.price);
+        SaveIfStored(state.storage, state.storage_unavailable, state.allowlists, state.bindings, state.price);
     } catch (...) {
         state.bindings = previous;
         throw;
@@ -618,7 +638,7 @@ void Book::SetPrice(const Price& price)
     state.price = price;
     state.price.set = true;
     try {
-        SaveIfStored(state.storage, state.allowlists, state.bindings, state.price);
+        SaveIfStored(state.storage, state.storage_unavailable, state.allowlists, state.bindings, state.price);
     } catch (...) {
         state.price = previous;
         throw;
@@ -668,10 +688,10 @@ Reputation Book::Get(btx::p2p::Service service, const Id& identity) const
     return found->second;
 }
 
-void Book::RememberStatement(const Statement& statement)
+bool Book::RememberStatement(const Statement& statement)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    Mutable().statements[State::Subject{statement.service, statement.subject}] = statement;
+    return Mutable().Remember(statement);
 }
 
 std::optional<Statement> Book::LatestStatement(btx::p2p::Service service, const Id& subject) const
@@ -687,6 +707,7 @@ std::string Book::Export() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_ == nullptr) return "btx-commercial-1\n";
+    if (state_->storage_unavailable) throw std::runtime_error(kStorageUnavailable);
     std::string out = SerializeBook(state_->allowlists, state_->bindings, state_->price);
     for (const auto& entry : state_->statements) {
         const Statement& statement = entry.second;
@@ -768,10 +789,10 @@ void Book::Import(std::string_view text)
     state.bindings = std::move(bindings);
     state.price = price;
     for (const Statement& statement : evidence) {
-        state.statements[State::Subject{statement.service, statement.subject}] = statement;
+        state.Remember(statement);
     }
     try {
-        SaveIfStored(state.storage, state.allowlists, state.bindings, state.price);
+        SaveIfStored(state.storage, state.storage_unavailable, state.allowlists, state.bindings, state.price);
     } catch (...) {
         state.allowlists = previous_allow;
         state.bindings = previous_bind;

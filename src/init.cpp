@@ -4686,7 +4686,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     swapnet::InstallWalletBridge();
 #endif
     try {
-        btx::commercial::Book::Instance().SetStorage(node.args->GetDataDirNet() / "commercial" / "book.txt");
+        // The book refuses symlinks. Resolve the datadir first: the operator may
+        // keep it behind one, and only the book's own path has to be strict.
+        btx::commercial::Book::Instance().SetStorage(fs::canonical(node.args->GetDataDirNet()) / "commercial" / "book.txt");
     } catch (const std::exception& error) {
         LogPrintf("Commercial book is unavailable (%s); monetary startup continues\n", error.what());
     } catch (...) {

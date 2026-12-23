@@ -34,7 +34,7 @@ The protected existing CryptoCore manifest gains a `computenet` object with `key
 
 Approved use requires `computenet_sign`, `computenet_verify` and, when selected, `computenet_private_message` in the independently qualified service scope. The manifest and key provenance remain subject to CryptoCore's protected path, role, ownership and release-policy rules. The public CryptoCore provider is the default. Approved CryptoCore is not the default. A ComputeNet `PUBLIC_TEST` identity is regtest-only. Development receipts state their selected mode and stay unlabeled as Approved.
 
-Allowlists, operator-name bindings, and the off-chain unit price persist in the datadir book at `commercial/book.txt`. An empty allowlist still admits. Export and import store reputation as evidence and do not change local Observe counters. A non-BTX unit requires that SwapNet operator on the local allowlist. The native meter stays BTX atoms. `automatic_spend_atoms` stays `"0"`.
+Allowlists, operator-name bindings, and the off-chain unit price persist in the datadir book at `commercial/book.txt`. An empty allowlist still admits. When that file cannot be used, nobody is admitted, the allowlist queries return `storage_available: false`, and changes and exports fail until the file is repaired or moved and the node restarted. Export and import store reputation as evidence and do not change local Observe counters. A non-BTX unit requires that SwapNet operator on the local allowlist. The native meter stays BTX atoms. `automatic_spend_atoms` stays `"0"`.
 
 ## Runtime switches
 

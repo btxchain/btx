@@ -86,6 +86,33 @@ void AllowlistAndReputation()
     catch (const std::invalid_argument&) { duplicate = true; }
     Check(duplicate, "a duplicate identity is refused");
 }
+void StatementOrder()
+{
+    auto& book = btx::commercial::Book::Instance();
+    const auto service = btx::p2p::Service::ComputeNet;
+    const auto evidence = [&](unsigned char signer, std::uint32_t completed, std::uint64_t observed) {
+        btx::commercial::Statement statement;
+        statement.signer = IdFrom(signer);
+        statement.subject = IdFrom(40);
+        statement.service = service;
+        statement.completed = completed;
+        statement.observed_through_ms = observed;
+        return statement;
+    };
+    const auto completed = [&] { return book.LatestStatement(service, IdFrom(40))->completed; };
+    const auto line = [&](const btx::commercial::Statement& s) {
+        return "evidence computenet " + btx::commercial::Hex(s.subject) + " " + std::to_string(s.completed) + " 0 0 " +
+               std::to_string(s.observed_through_ms) + " " + btx::commercial::Hex(s.signer) + "\n";
+    };
+    Check(book.RememberStatement(evidence(41, 100, 2000)), "the first statement is stored");
+    Check(!book.RememberStatement(evidence(41, 5, 1000)) && completed() == 100, "an older statement does not replace a newer one of the same signer");
+    book.Import("btx-commercial-1\n" + line(evidence(41, 5, 1000)));
+    Check(completed() == 100, "an older imported evidence line does not replace a newer statement");
+    book.Import("btx-commercial-1\n" + line(evidence(41, 120, 3000)));
+    Check(completed() == 120, "a newer imported evidence line replaces the statement");
+    Check(book.RememberStatement(evidence(41, 121, 3000)) && completed() == 121, "a statement observed at the same time replaces");
+    Check(book.RememberStatement(evidence(42, 7, 1000)) && completed() == 7, "another signer's statement is stored as before");
+}
 std::string ReadFile(const std::filesystem::path& path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -95,25 +122,9 @@ std::string ReadFile(const std::filesystem::path& path)
 std::filesystem::path PrivateDirectory()
 {
 #ifndef _WIN32
-    auto sticky_root = [](const char* path) {
-        struct stat st{};
-        if (::lstat(path, &st) != 0) return false;
-        return S_ISDIR(st.st_mode) && st.st_uid == 0 && (st.st_mode & S_ISVTX) != 0;
-    };
-    std::string pattern;
-    if (sticky_root("/tmp")) {
-        pattern = "/tmp/btx-commercial-book-XXXXXX";
-    } else {
-        const std::filesystem::path base = "/home/administrator/private-btx035/cn-tmp";
-        if (std::filesystem::is_symlink(base)) throw std::runtime_error("cn-tmp is a symlink");
-        if (!std::filesystem::exists(base)) {
-            if (::mkdir(base.c_str(), 0700) != 0) throw std::runtime_error("cn-tmp create failed");
-        } else if (!std::filesystem::is_directory(base)) {
-            throw std::runtime_error("cn-tmp is not a directory");
-        }
-        if (::chmod(base.c_str(), 0700) != 0) throw std::runtime_error("cn-tmp mode failed");
-        pattern = (base / "book-XXXXXX").string();
-    }
+    // The book refuses a symlink anywhere in its path, and /tmp is one on macOS.
+    const auto base = std::filesystem::canonical(std::filesystem::temp_directory_path());
+    const std::string pattern = (base / "btx-commercial-book-XXXXXX").string();
     std::vector<char> buf(pattern.begin(), pattern.end());
     buf.push_back('\0');
     char* made = ::mkdtemp(buf.data());
@@ -324,6 +335,33 @@ void Persistence()
     Check(!book.Admits(btx::p2p::Service::SwapNet, op), "failed storage load refuses a previously listed identity");
     Check(!book.Admits(btx::p2p::Service::ComputeNet, IdFrom(99)), "failed storage load refuses a stranger");
     Check(!book.AdmitsName(btx::p2p::Service::ComputeNet, "missing"), "failed storage load refuses an unbound name");
+    Check(!book.StorageAvailable(), "failed storage load is reported");
+
+    // No change may succeed in memory only while the file cannot be used.
+    const auto refused = [](const auto& change) {
+        try { change(); }
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    const auto list_before = book.Allowlist(btx::p2p::Service::ComputeNet);
+    Check(refused([&] { book.SetAllowlist(btx::p2p::Service::ComputeNet, {IdFrom(77)}); }), "allowlist change is refused while storage is unavailable");
+    Check(book.Allowlist(btx::p2p::Service::ComputeNet) == list_before, "a refused allowlist change leaves the list alone");
+    Check(refused([&] { book.BindOperator("late", IdFrom(77)); }), "binding is refused while storage is unavailable");
+    Check(!book.BoundOperator("late"), "a refused binding is not kept");
+    btx::commercial::Price late;
+    late.unit_account = IdFrom(77);
+    Check(refused([&] { book.SetPrice(late); }), "price change is refused while storage is unavailable");
+    Check(refused([&] { book.Import("btx-commercial-1\n"); }), "import is refused while storage is unavailable");
+    Check(refused([&] { (void)book.Export(); }), "export is refused while storage is unavailable");
+    Check(ReadFile(file) == zero_disk, "the unusable file is left for the operator");
+
+    // A repaired file opens the book again.
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "btx-commercial-1\n";
+    }
+    book.SetStorage(file);
+    Check(book.StorageAvailable() && book.Admits(btx::p2p::Service::ComputeNet, IdFrom(99)), "a repaired book is used again");
 }
 } // namespace
 int main()
@@ -331,9 +369,11 @@ int main()
     try {
         AllowlistAndReputation();
         std::cout << "PASS commercial_allowlist_and_reputation\n";
+        StatementOrder();
+        std::cout << "PASS commercial_statement_order\n";
         Persistence();
         std::cout << "PASS commercial_book_persistence\n";
-        std::cout << "{\"suite\":\"computenet_commercial_book\",\"passed\":2,\"failed\":0,\"automatic_spend_atoms\":\"0\"}\n";
+        std::cout << "{\"suite\":\"computenet_commercial_book\",\"passed\":3,\"failed\":0,\"automatic_spend_atoms\":\"0\"}\n";
         return 0;
     } catch (const std::exception& error) {
         std::cout << "FAIL commercial_allowlist_and_reputation: " << error.what() << '\n';
