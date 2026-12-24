@@ -13689,6 +13689,9 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                         break;
                     }
                     if (pr == 0 && !tls_pending) continue;
+                    if ((pf[0].revents & (POLLERR | POLLNVAL)) || (pf[1].revents & (POLLERR | POLLNVAL))) {
+                        break;
+                    }
                     unsigned char buf[16384];
                     // Claim before each read: all connections and both directions share the budget.
                     auto forward = [&](bool from_client) {
@@ -13763,6 +13766,9 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                     };
                     if ((tls_pending || (pf[0].revents & POLLIN)) && !forward(true)) break;
                     if ((pf[1].revents & POLLIN) && !forward(false)) break;
+                    if (((pf[0].revents & POLLHUP) || (pf[1].revents & POLLHUP)) && SSL_pending(ssl) == 0) {
+                        break;
+                    }
                 }
                 close(dfd);
             }
