@@ -277,6 +277,51 @@ class Journal:
             db.execute('UPDATE sn_grants SET revoked=1 WHERE swap_id=?', (sid,))
             return self.save(sid, body, expected, db=db)
 
+    def has_unsent_funding(self, sid, rid):
+        """Signed funding, or only its input locks, exist and nothing was sent."""
+        ops = self.operations(sid)
+        with self.store.lock:
+            locked = self.store.db.execute('SELECT 1 FROM coinlocks WHERE reservation_id=?', (rid,)).fetchone()
+        return (all(o['state'] == 'prepared' and o['kind'] in {'fund','refund'} for o in ops)
+                and (locked is not None or any(o['kind'] == 'fund' for o in ops)))
+
+    def close_unsent_funding(self, sid, body, expected, now, *, lock_expired=False):
+        """Atomically close a session whose signed funding can never be sent.
+
+        The funding grant is marked consumed before the bytes leave the process.
+        An unconsumed grant therefore shows that nothing was sent. The grant must
+        have ended, or the caller has seen the own lock expire. It is revoked in
+        the same transaction, so no later step may send, also after a reorg.
+        """
+        require(body['stage'] == 'cancelled', 'SESSION_STATE', 'Expected unfunded terminal state')
+        with self.store.transaction() as db:
+            current = db.execute('SELECT revision,body FROM sn_negotiations WHERE id=?', (sid,)).fetchone()
+            require(current and current[0] == expected, 'REVISION_CONFLICT', 'Concurrent swap update')
+            state = local_load(current[1])
+            rid = state.get('reservation_id')
+            require(rid and body.get('reservation_id') == rid, 'RECOVERY_CONFLICT', 'Reservation changed')
+            require(state['stage'] in {'committed','prepared'}
+                    and not state['funding_broadcast'] and not state['secret_exposed'],
+                    'FUNDS_LOCKED', 'Prepared/funded swaps require refund recovery')
+            grants = db.execute('SELECT id,principal,body,consumed,revoked FROM sn_grants WHERE swap_id=?', (sid,)).fetchall()
+            require([g[0] for g in grants] == [state['grant_id']], 'RECOVERY_CONFLICT', 'Saved signing grant changed')
+            _, principal, raw, consumed, revoked = grants[0]
+            grant = local_load(raw)
+            require(principal == state['principal'] and grant['reservation_id'] == rid,
+                    'RECOVERY_CONFLICT', 'Signing grant does not match session reservation')
+            require(not consumed and (revoked or lock_expired or now >= grant['expires_at']),
+                    'FUNDS_LOCKED', 'Funding may still be sent')
+            require(not db.execute("SELECT 1 FROM sn_operations WHERE swap_id=? AND "
+                                   "(kind NOT IN ('fund','refund') OR state!='prepared')", (sid,)).fetchone(),
+                    'FUNDS_LOCKED', 'Durable operations require recovery')
+            reservation = db.execute('SELECT principal,state FROM reservations WHERE id=?', (rid,)).fetchone()
+            require(reservation == (state['principal'], 'held'), 'FUNDS_LOCKED', 'Funded reservation requires recovery')
+            self.store._settle_reservation(db, rid, 0)
+            db.execute('UPDATE sn_grants SET revoked=1 WHERE swap_id=?', (sid,))
+            # broadcast() refuses this state, whoever asks for it.
+            db.execute("UPDATE sn_operations SET state='abandoned' WHERE swap_id=?", (sid,))
+            return self.save(sid, body, expected, db=db)
+
     def close_unfunded_responder(self, sid, body, expected):
         """Release an unfunded responder after the caller verifies the remote refund."""
         rid = body["reservation_id"]
@@ -432,6 +477,7 @@ class Journal:
         d=dict(zip(('id','asset','kind','txid','raw','state','metadata'),r));d['metadata']=local_load(d['metadata']);return d
     def broadcast(self,oid,driver):
         op=self.operation(oid)
+        require(op['state']!='abandoned','OPERATION','Abandoned transaction is never sent')
         # Reconcile first after an ambiguous network failure or process death.
         if driver.has_transaction(op['txid']):result=op['txid']
         else:result=driver.broadcast(op['raw'])
