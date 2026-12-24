@@ -589,6 +589,21 @@ class UTXODriver:
                 and self.rpc('gettxout', coin['txid'], coin['vout'], False) is None
                 and self.rpc('getbestblockhash') == tip)
 
+    def release_inputs(self, reservation_id):
+        """Unlock exactly the wallet inputs recorded for one reservation."""
+        with self.journal.store.lock:
+            rows = self.journal.store.db.execute(
+                'SELECT outpoint FROM coinlocks WHERE chain=? AND reservation_id=?',
+                (self.asset.id, reservation_id)).fetchall()
+        if not rows:
+            return
+        locked = self.wallet('listlockunspent')
+        require(type(locked) is list, 'COINLOCK', 'Invalid wallet lock list')
+        coins = [{'txid': o.rsplit(':', 1)[0], 'vout': int(o.rsplit(':', 1)[1])} for (o,) in rows]
+        coins = [coin for coin in coins if coin in locked]
+        if coins:
+            require(self.wallet('lockunspent', True, coins) is True, 'COINLOCK', 'Wallet could not release unsent inputs')
+
     def relock(self):
         with self.journal.store.lock:
             rows=self.journal.store.db.execute('SELECT outpoint FROM coinlocks WHERE chain=?',(self.asset.id,)).fetchall()

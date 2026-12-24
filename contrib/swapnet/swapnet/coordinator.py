@@ -12,7 +12,7 @@ from .authorization import Principal,Grant
 from .assets import Asset
 from .canonical import atoms,hex32,hashlock,digest,exact_fields,integer,loads
 from .errors import require,SwapError,RPCConnectionRefused,RPCTransportTimeout
-from .machine import Session,decide
+from .machine import Session,decide,_lock_expired
 from .policy import SafetyPolicy,Deadline,Mandate
 from .quote import Quote,SignedQuote
 from .terms import Agreement,LegTerms
@@ -339,6 +339,7 @@ class Coordinator:
     def cancel(self,ctx,sid):
         rev,s=self._owned(ctx,sid)
         require(not self._imported_unknown(sid,s),'RECOVERY_READ_ONLY','Imported payment state is unresolved')
+        if self._funding_never_sent(sid,s):return self._close_unsent(sid,s,rev,'cancelled_unsent_funding')
         require(not s['funding_prepared'] and not s['funding_broadcast'],'FUNDS_LOCKED','Prepared/funded swaps require refund recovery')
         if s['stage']=='cancelled':return self._safe_view(sid,s)
         s['stage']='cancelled';s['updated_at']=self.now()
@@ -358,6 +359,34 @@ class Coordinator:
         # cancel() keeps last_error, so the funding error that led here stays visible.
         s['last_action']=reason;s['updated_at']=self.now();self._save(sid,s,rev)
         self.cancel(Principal(s['principal'],False,s.get('wallet','')),sid)
+    def _funding_never_sent(self,sid,s):
+        """Signed UTXO funding that did not leave this process and never can."""
+        if (s['stage'] not in {'committed','prepared'} or s['funding_broadcast'] or s['secret_exposed']
+                or not s.get('grant_id') or 'agreement' not in s
+                or self.journal.setting('restored_session:'+sid,False)):return False
+        _,own,_,_=self._own(s,Agreement.parse(s['agreement']))
+        # An EVM funding also holds an account nonce; it keeps the old path.
+        if Asset.parse(own.asset).family=='evm':return False
+        return (self.journal.has_unsent_funding(sid,s['reservation_id'])
+                and (self.authority.funding_unsendable(s['grant_id'])
+                     or s['funding_prepared'] and not self.authority.permit_existing_funding(s['grant_id'])
+                     and self._own_lock_expired(own)))
+    def _own_lock_expired(self,own):
+        clock=self._driver(own.asset).clock();self.policy.check_clocks(self.now(),clock)
+        return _lock_expired(clock,Deadline(own.lock_domain,own.lock_value))
+    def _close_unsent(self,sid,s,rev,reason):
+        name,own,_,_=self._own(s,Agreement.parse(s['agreement']));driver=self._driver(own.asset)
+        for op in self.journal.operations(sid):
+            require(not driver.has_transaction(op['txid']),'FUNDS_LOCKED','Prepared transaction is on the network')
+        # Unlock first: the coin locks in the journal are the record of what to
+        # unlock, and a crash in between only repeats this step.
+        driver.release_inputs(s['reservation_id'])
+        s['refs'].pop(name,None);s.pop('fund_op',None);s.pop('refund_op',None)
+        s.update(stage='cancelled',funding_prepared=False,recovery_ready=False,last_action=reason,updated_at=self.now())
+        self.journal.close_unsent_funding(sid,s,rev,self.now(),
+            lock_expired=not self.authority.funding_unsendable(s['grant_id']))
+        self.emit(s['peer'],'cancel',sid,{'quote_id':s['quote_id']})
+        return self._safe_view(sid,s)
     def receive_cancel(self,sender,sid,body):
         rev,s=self.journal.load(sid);require(s['peer']==sender,'SESSION_BINDING','Wrong cancelling peer')
         if not s['funding_prepared'] and s['stage'] not in TERMINAL:self.cancel(Principal(s['principal']),sid)
@@ -570,6 +599,8 @@ class Coordinator:
         agr=Agreement.parse(s['agreement'])
         if self._observation_only(sid,s):
             self._discover_only(sid,s,rev,agr);return
+        if self._funding_never_sent(sid,s):
+            self._close_unsent(sid,s,rev,'closed_unsent_funding');return
         if s['role']=='initiator' and self._may_close_unfunded(sid,s) and self.authority.funding_closed(s['grant_id']):
             # The initiator funds first. Without a valid grant it never will, and a grant is
             # never renewed. Close and tell the responder, which then releases its budget.

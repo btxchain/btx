@@ -106,6 +106,10 @@ Scope: `trade`.
 
 - `swap_id` — required; string.
 
+A swap with signed Bitcoin, Litecoin or BTX funding that was not sent can be
+cancelled once its mandate has expired or was revoked, or its own lock has expired.
+The node also closes it by itself, unlocks the inputs and returns the reserved budget.
+
 ## getswaptranscript
 
 Scope: `audit`.

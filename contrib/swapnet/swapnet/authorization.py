@@ -81,6 +81,9 @@ class Authority:
         with self.store.lock:
             row=self.store.db.execute('SELECT body,revoked FROM sn_grants WHERE id=?',(hex32(grant_id),)).fetchone()
         return row is not None and (bool(row[1]) or self.clock()>=Grant(**local_load(row[0])).expires_at)
+    def funding_unsendable(self,grant_id):
+        """True once funding under this grant has not been sent and never can be."""
+        return not self.permit_existing_funding(grant_id) and self.funding_closed(grant_id)
     def check(self,grant_id,agreement_id,*,kind,asset,amount_atoms='0',fee_atoms='0',destination='',funding_script=''):
         """Return frozen Grant; caller must use it, not unvalidated peer fields."""
         with self.store.lock:
