@@ -12,7 +12,7 @@ from .authorization import Principal,Grant
 from .assets import Asset
 from .canonical import atoms,hex32,hashlock,digest,exact_fields,integer,loads
 from .errors import require,SwapError,RPCConnectionRefused,RPCTransportTimeout
-from .machine import Session,decide
+from .machine import Session,decide,_lock_expired
 from .policy import SafetyPolicy,Deadline,Mandate
 from .quote import Quote,SignedQuote
 from .terms import Agreement,LegTerms
@@ -597,6 +597,8 @@ class Coordinator:
         rev=self._record_preimage(sid,s,rev,agr,ra,rb)
         if self._close_unfunded_short_if_expired(sid,s,rev,agr,rb):
             return
+        if self._lost_funding_is_refundable(s,agr,ra):
+            self._send_lost_funding(sid,s,rev,a,ra);return
         claim_op=self.journal.operation(s['claim_op']) if s.get('claim_op') else None
         if s['role']=='initiator' and claim_op is not None and (ra.observation.claimed or rb.observation.claimed):
             # Either spend shows the secret, so a claim did reach the network even
@@ -752,6 +754,27 @@ class Coordinator:
     def _unavailable_rpc_error(error):
         return (isinstance(error,(RPCConnectionRefused,RPCTransportTimeout))
                 or (error.code=='RPC_COOKIE' and error.message=='RPC cookie unavailable'))
+
+    def _lost_funding_is_refundable(self,s,agr,report):
+        """Funding was released for sending, a crash hid whether it was sent, and its lock is over.
+
+        The signed bytes may be out, so the inputs cannot be released. Nobody but this
+        node knows the secret, so sending them now only makes the stored refund valid.
+        A responder must not do this: the initiator knows the secret and could claim.
+        """
+        own=agr.long_leg
+        if (s['role']!='initiator' or s['stage']!='prepared' or s['funding_broadcast'] or s['secret_exposed']
+                or not (s['funding_prepared'] and s['recovery_ready'] and s.get('fund_op') and s.get('refund_op'))
+                or Asset.parse(own.asset).family=='evm'
+                or not self.authority.permit_existing_funding(s['grant_id'])):return False
+        self.policy.check_clocks(self.now(),report.clock)
+        return _lock_expired(report.clock,Deadline(own.lock_domain,own.lock_value))
+    def _send_lost_funding(self,sid,s,rev,driver,report):
+        self._require_effect(sid,s)
+        self.journal.broadcast(s['fund_op'],driver)
+        s.setdefault('observations',{})['a']=asdict(report.observation)
+        s.update(funding_broadcast=True,stage='funded',last_action='send_lost_funding_for_refund',last_error=None,updated_at=self.now())
+        self._save(sid,s,rev)
 
     def _note_own_funding(self,sid,s,rev,report):
         # Funding seen on the local chain did leave this process, even if the reply
