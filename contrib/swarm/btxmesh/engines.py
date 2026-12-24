@@ -14,7 +14,7 @@ from dataclasses import dataclass,asdict
 from pathlib import Path
 from urllib.parse import urlparse
 import aiohttp
-from .codec import byte_id,digest,encode,integer
+from .codec import byte_id,digest,encode,integer,read_limited
 from .errors import require,MeshError
 from .storage import atomic_write
 
@@ -129,7 +129,7 @@ class InferenceClient:
             async with session.post(self.endpoint+"/v1/completions",json={"model":self.model,"prompt":prompt,"max_tokens":max_tokens,"temperature":0},allow_redirects=False) as resp:
                 require(resp.status==200,"INFERENCE_HTTP",str(resp.status))
                 require(resp.content_length is None or resp.content_length<=16*1024*1024,"INFERENCE_BODY")
-                raw=await resp.content.read(16*1024*1024+1);require(len(raw)<=16*1024*1024,"INFERENCE_BODY")
+                raw=await read_limited(resp.content,16*1024*1024,"INFERENCE_BODY")
                 result=json.loads(raw)
                 require(isinstance(result.get("choices"),list) and len(result["choices"])>=1,"INFERENCE_SCHEMA")
                 return {"text":result["choices"][0]["text"],"model":result.get("model",self.model),"raw_digest":byte_id(raw),"cached_tokens_reported":result.get("usage",{}).get("prompt_tokens_details",{}).get("cached_tokens",0)}

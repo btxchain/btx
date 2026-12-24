@@ -9,7 +9,7 @@ import os
 import time
 from pathlib import Path
 import aiohttp
-from .codec import encode, decode, digest, fixed_id, integer
+from .codec import encode, decode, digest, fixed_id, integer, read_limited
 from .storage import atomic_write, local_socket, ProcessLock
 from .errors import MeshError, require
 from .daemon import initialize
@@ -21,7 +21,7 @@ async def local_request(data,path,payload=None,service='swarm'):
     connector=aiohttp.UnixConnector(path=str(local_socket(data,service)))
     async with aiohttp.ClientSession(connector=connector,timeout=aiohttp.ClientTimeout(total=120)) as session:
         async with session.request('GET' if payload is None else 'POST','http://localhost'+path,data=encode(payload) if payload is not None else None,headers={'Authorization':'Bearer '+token}) as r:
-            raw=await r.content.read(4*1024*1024+1);require(len(raw)<=4*1024*1024,'RESPONSE_LIMIT')
+            raw=await read_limited(r.content,4*1024*1024,'RESPONSE_LIMIT')
             result=decode(raw,4*1024*1024)
             if r.status!=200 or 'error' in result:raise MeshError(result.get('error','LOCAL_HTTP'),result.get('detail',''))
             return result
