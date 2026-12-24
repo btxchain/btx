@@ -389,6 +389,19 @@ class UTXODriver:
             return False
         if tx.get('txid')!=txid or not tx.get('blockhash'):return False
         return self.rpc('getblockheader',tx['blockhash']).get('confirmations',0)>0
+    def reannounce(self,txid,raw):
+        """Have the node announce a transaction that is only in its mempool.
+
+        After a crash the wallet puts its unconfirmed transactions back into
+        the local mempool without relaying them, so finding one there does not
+        show that any peer has it. Returns False when it is not in the mempool.
+        """
+        try:self.rpc('getmempoolentry',txid)
+        except SwapError as error:
+            if error.code!='CHAIN_RPC':raise
+            return False
+        require(self.broadcast(raw)==txid,'TXID_MISMATCH','Broadcast returned a different transaction id')
+        return True
     def broadcast(self,raw):
         # sendrawtransaction has its own fee-rate sanity check. Never bypass it.
         return self.rpc('sendrawtransaction',raw)

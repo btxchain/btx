@@ -298,6 +298,7 @@ class Host:
     def tick(self):
         if self._relock_pending:self.relock()
         if self._reattach_due():self.reattach()
+        self.app.coordinator.reannounce()
         try:self.app.tick()
         except SwapError as e:self.app.last_tick_error=e.as_dict()
     def close(self):self.app.close()

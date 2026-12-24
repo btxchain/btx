@@ -426,6 +426,11 @@ class Journal:
             if not private:item.pop('raw');item['metadata']={k:v for k,v in item['metadata'].items() if k in {'fee_atoms','replacement_of','nonce'}}
             out.append(item)
         return out
+    def live_operations(self):
+        """(swap id, operation id) of every stored transaction of an open swap."""
+        with self.store.lock:
+            return self.store.db.execute("SELECT o.swap_id,o.id FROM sn_operations o JOIN sn_negotiations n ON n.id=o.swap_id "
+                "WHERE n.stage NOT IN ('complete','refunded','cancelled','rejected') ORDER BY o.rowid").fetchall()
     def operation(self,oid):
         with self.store.lock:r=self.store.db.execute('SELECT id,asset,kind,txid,raw,state,metadata FROM sn_operations WHERE id=?',(oid,)).fetchone()
         require(r is not None,'NOT_FOUND','Prepared transaction missing')

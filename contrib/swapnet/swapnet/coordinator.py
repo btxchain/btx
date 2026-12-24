@@ -12,7 +12,7 @@ from .authorization import Principal,Grant
 from .assets import Asset
 from .canonical import atoms,hex32,hashlock,digest,exact_fields,integer,loads
 from .errors import require,SwapError,RPCConnectionRefused,RPCTransportTimeout
-from .machine import Session,decide
+from .machine import Session,decide,_lock_expired
 from .policy import SafetyPolicy,Deadline,Mandate
 from .quote import Quote,SignedQuote
 from .terms import Agreement,LegTerms
@@ -25,6 +25,7 @@ class Coordinator:
         self._sign=sign or (lambda message,counterpart_signature:self.identity.sign(message))
         self.now=clock or (lambda:int(time.time()));self.policy=policy or SafetyPolicy();self._cursor='';self._terminal_cursor=''
         self._terminal_due=0;self._retry={};self.route_guard=route_guard
+        self._announce_next=0;self._announce=[]
     def _driver(self,asset):
         require(asset in self.drivers,'ASSET_UNAVAILABLE','No qualified local chain driver for this asset')
         return self.drivers[asset]
@@ -336,6 +337,22 @@ class Coordinator:
         report=self._funding_report(a,long,ref);obs=report.observation
         require(obs.settled(a.family,self.policy,now) and not obs.claimed and not obs.refunded,
                 'FUNDING_UNVERIFIED','Initiator funding receipt is not a settled unspent lock')
+    def _may_resend_funding(self,s,agr):
+        """A funding no peer may have yet is new money at risk each time it is sent.
+
+        The claim path of a UTXO lock never expires. A short leg that appears
+        after the long leg is gone can be claimed with nothing given in return.
+        """
+        a,b=self._driver(agr.long_leg.asset),self._driver(agr.short_leg.asset)
+        try:
+            if s['role']=='responder':
+                # The EVM contract refuses a claim past the lock, and a held nonce blocks later payments.
+                if b.family!='evm':self._before_short_funding(s,agr)
+            elif s['secret_exposed'] and not s.get('observations',{}).get('b',{}).get('claimed'):
+                self.policy.validate_deadlines(Deadline(agr.long_leg.lock_domain,agr.long_leg.lock_value),
+                    Deadline(agr.short_leg.lock_domain,agr.short_leg.lock_value),a.clock(),b.clock(),self.now())
+        except SwapError:return False
+        return True
     def cancel(self,ctx,sid):
         rev,s=self._owned(ctx,sid)
         require(not self._imported_unknown(sid,s),'RECOVERY_READ_ONLY','Imported payment state is unresolved')
@@ -691,7 +708,8 @@ class Coordinator:
                     and in_report.observation.claimed
                     and in_report.observation.settled(in_report.clock.family,self.policy,self.now())):
                 self._driver(incoming.asset).ensure_withdrawal(sid,incoming,s['keys']['claim'],refund=False)
-            if not report.observation.present and s.get('fund_op'):self.journal.broadcast(s['fund_op'],self._driver(own.asset))
+            if not report.observation.present and s.get('fund_op') and self._may_resend_funding(s,agr):
+                self.journal.broadcast(s['fund_op'],self._driver(own.asset))
             # Repeat a lost receipt after restart/reconnection; recipients deduplicate.
             if s['refs'].get(own_name) and self.now()-s.get('last_receipt',0)>=30:
                 self.emit(s['peer'],'funded',sid,{'agreement_id':agr.id,'leg':own_name,'reference':s['refs'][own_name]})
@@ -865,6 +883,31 @@ class Coordinator:
             from .drivers import Report
             from .machine import LegObservation
             return Report(LegObservation(observed_at=self.now()),driver.clock())
+    def reannounce(self):
+        """Hand unconfirmed transactions of open swaps to their node again.
+
+        After a crash a wallet puts them back into the local mempool without
+        relaying them. The swap then looks sent although no peer may have it.
+        """
+        now=self.now()
+        if not self._announce:
+            if 0<self._announce_next-now<=60:return
+            self._announce_next=now+60;self._announce=self.journal.live_operations()
+        batch,self._announce=self._announce[:4],self._announce[4:]
+        for sid,oid in batch:
+            try:self._reannounce_one(sid,oid)
+            except (SwapError,KeyError,TypeError,ValueError,AttributeError):pass  # the next round tries again
+    def _reannounce_one(self,sid,oid):
+        _,s=self.journal.load(sid);op=self.journal.operation(oid);driver=self._driver(op['asset'])
+        if Asset.parse(op['asset']).family=='evm':return
+        if op['kind']=='claim' and s['role']=='initiator':
+            # Nobody may have seen the secret yet. Past the short lock the other
+            # side could refund and still use it, unless it has claimed already.
+            short=Agreement.parse(s['agreement']).short_leg;seen=s.get('observations',{}).get('a',{})
+            if (not (seen.get('claimed') or seen.get('spend_pending'))
+                    and _lock_expired(driver.clock(),Deadline(short.lock_domain,short.lock_value))):return
+        if op['kind']=='fund' and not self._may_resend_funding(s,Agreement.parse(s['agreement'])):return
+        driver.reannounce(op['txid'],op['raw'])
     def tick(self):
         # Bounded work per pass; terminal sessions remain monitored for deep reorgs.
         selected=self.journal.scheduled(terminal=False,after=self._cursor,limit=4)
