@@ -29,7 +29,7 @@ struct Fixture{
     std::filesystem::path directory;Bytes bytes;modelnet::VerifiedManifest vm;ModelArtifactRequest request;
     explicit Fixture(std::size_t size=1024){
 #ifndef _WIN32
-        std::string tmpl=(std::filesystem::temp_directory_path()/"btx-cn-modelnet-XXXXXX").string();std::vector<char> name(tmpl.begin(),tmpl.end());name.push_back(0);auto* d=mkdtemp(name.data());if(!d)throw std::runtime_error("mkdtemp failed");directory=d;
+        std::string tmpl=(std::filesystem::canonical(std::filesystem::temp_directory_path())/"btx-cn-modelnet-XXXXXX").string();std::vector<char> name(tmpl.begin(),tmpl.end());name.push_back(0);auto* d=mkdtemp(name.data());if(!d)throw std::runtime_error("mkdtemp failed");directory=d;
 #else
         throw std::runtime_error("POSIX qualification only");
 #endif

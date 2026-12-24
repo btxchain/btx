@@ -36,7 +36,7 @@ struct Fixture {
     Fixture()
     {
 #ifndef _WIN32
-        std::string pattern = (std::filesystem::temp_directory_path() / "btx-cn-mailbox-XXXXXX").string();
+        std::string pattern = (std::filesystem::canonical(std::filesystem::temp_directory_path()) / "btx-cn-mailbox-XXXXXX").string();
         std::vector<char> temp(pattern.begin(), pattern.end()); temp.push_back(0);
         const auto* made = mkdtemp(temp.data()); Check(made, "private test directory"); directory = made;
 #else
