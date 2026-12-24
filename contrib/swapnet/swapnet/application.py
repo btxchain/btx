@@ -241,16 +241,19 @@ class Application:
             for env in result['providers']:self.send(peer,'swprov',dumps(env).decode())
             return
         if command=='swprov':
-            env=loads(raw);provider_id=env.get('body',{}).get('identity')
+            env=loads(raw)
+            body=self.service.catalog.validate_envelope(env,self.now())
+            provider_id=body['identity']
+            if provider_id!=self._identity() and self._learn_route(provider_id,peer,body['expires_at']) is False:
+                return
             try:self.service.catalog.ingest(env,self.now(),source=self._provider_source(peer))
             except SwapError as e:
                 if e.code!='REPLAY':raise
                 # A duplicate must be byte-for-byte the still-live signed record.
                 with self.store.lock:r=self.store.db.execute('SELECT body FROM providers WHERE identity=? AND expires>?',(provider_id,self.now())).fetchone()
                 require(r and bytes(r[0])==dumps(env),'REPLAY','Old or conflicting advertisement')
-            if provider_id!=self._identity():self._learn_route(provider_id,peer,env['body']['expires_at'])
             mid=digest('BTX/SWAPNET/AD-RELAY/2',env)
-            if self._remember(mid,env['body']['expires_at']):
+            if self._remember(mid,body['expires_at']):
                 for p in sorted(self.peers-{peer})[:8]:self.send(p,'swprov',dumps(env).decode())
             return
         wrapper=loads(raw);exact_fields(wrapper,{'packet','hops'});hops=integer(wrapper['hops'],hi=4)
