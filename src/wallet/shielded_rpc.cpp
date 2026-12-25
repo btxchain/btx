@@ -8348,8 +8348,19 @@ RPCHelpMan z_sendtoaddress()
                                 LOCK2(pwallet->cs_wallet, pwallet->m_shielded_wallet->cs_shielded);
                                 AssertLockHeld(pwallet->m_shielded_wallet->cs_shielded);
 
-                                const CAmount shielded_balance = pwallet->m_shielded_wallet->GetShieldedBalance(/*min_depth=*/1);
-                                if (shielded_balance < *required_total) {
+                                CAmount available_shielded_balance{0};
+                                if (conflict_selection.has_value()) {
+                                    for (const ShieldedCoin& coin : *conflict_selection) {
+                                        const auto next = CheckedAdd(available_shielded_balance, coin.note.value);
+                                        if (!next.has_value() || !MoneyRange(*next)) {
+                                            throw JSONRPCError(RPC_WALLET_ERROR, "Conflicting shielded spend balance overflows");
+                                        }
+                                        available_shielded_balance = *next;
+                                    }
+                                } else {
+                                    available_shielded_balance = pwallet->m_shielded_wallet->GetShieldedBalance(/*min_depth=*/1);
+                                }
+                                if (available_shielded_balance < *required_total) {
                                     throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient shielded funds");
                                 }
 
@@ -10245,6 +10256,20 @@ RPCHelpMan z_sweeptotransparent()
             std::vector<ShieldedCoin> candidates = WITH_LOCK(
                 pwallet->m_shielded_wallet->cs_shielded,
                 return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf));
+            const CScript dest_script = GetScriptForDestination(dest);
+            const CFeeRate dust_relay_fee = pwallet->chain().relayDustFee();
+            const auto is_unrecoverable_candidate = [&](const ShieldedCoin& coin) {
+                if (coin.commitment == coin.note.GetCommitment()) {
+                    return true;
+                }
+                if (coin.note.value <= fee) {
+                    return true;
+                }
+                const CAmount transparent_payout = coin.note.value - fee;
+                return !MoneyRange(transparent_payout) ||
+                       IsDust(CTxOut{transparent_payout, dest_script}, dust_relay_fee);
+            };
+            std::erase_if(candidates, is_unrecoverable_candidate);
             if (candidates.size() > max_notes) {
                 candidates.resize(max_notes);
             }
@@ -10268,8 +10293,10 @@ RPCHelpMan z_sweeptotransparent()
                 CAmount tx_fee = fee;
                 CAmount transparent_amount = coin.note.value - tx_fee;
                 if (coin.note.value <= tx_fee || !MoneyRange(transparent_amount)) {
-                    sweep_error = "candidate note value does not cover fee";
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = "candidate note value does not cover fee";
+                    }
+                    continue;
                 }
 
                 if (dry_run) {
@@ -10380,11 +10407,15 @@ RPCHelpMan z_sweeptotransparent()
                             release_reservations();
                         });
                 } catch (const UniValue& e) {
-                    sweep_error = GetRpcErrorMessage(e);
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = GetRpcErrorMessage(e);
+                    }
+                    continue;
                 } catch (const std::exception& e) {
-                    sweep_error = e.what();
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = e.what();
+                    }
+                    continue;
                 }
 
                 transparent_amount = coin.note.value - tx_fee;
@@ -10402,9 +10433,11 @@ RPCHelpMan z_sweeptotransparent()
                 ++submitted;
             }
 
-            const size_t remaining_candidates = WITH_LOCK(
+            std::vector<ShieldedCoin> remaining = WITH_LOCK(
                 pwallet->m_shielded_wallet->cs_shielded,
-                return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf).size());
+                return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf));
+            std::erase_if(remaining, is_unrecoverable_candidate);
+            const size_t remaining_candidates = remaining.size();
 
             UniValue out(UniValue::VOBJ);
             out.pushKV("destination", dest_str);
