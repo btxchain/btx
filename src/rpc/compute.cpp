@@ -323,17 +323,45 @@ RPCHelpMan buildcomputepassport()
         RPCExamples{HelpExampleCli("buildcomputepassport", "'{\"profile_name\":\"btx-rc-p1e-toy-v1\",\"wall_us\":[1000]}'")},
         [](const RPCHelpMan&, const JSONRPCRequest& request) -> UniValue {
             const UniValue& in = request.params[0];
-            if (!in.isObject() || !in.exists("profile_name") || !in.exists("wall_us") || !in["wall_us"].isArray()) {
+            if (!in.isObject() || !in.exists("profile_name") || !in["profile_name"].isStr() ||
+                !in.exists("wall_us") || !in["wall_us"].isArray()) {
                 ThrowCode("COMPUTE_RECORD_INVALID", "samples");
             }
             if (!TestProfilesEnabled()) {
                 std::string code;
                 if (!pwc::FindWorkProfile(in["profile_name"].get_str(), false, code)) ThrowCode(code, "profile");
             }
+            const auto& wall_values = in["wall_us"].getValues();
+            if (wall_values.size() > 100000) ThrowCode("COMPUTE_RECORD_INVALID", "wall_us");
             pwc::PassportSamples samples;
             samples.profile_name = in["profile_name"].get_str();
-            for (const auto& v : in["wall_us"].getValues()) samples.wall_us.push_back(v.getInt<uint64_t>());
-            samples.generated_at_ms = in.exists("generated_at_ms") ? in["generated_at_ms"].getInt<int64_t>() : NowMs();
+            samples.wall_us.reserve(wall_values.size());
+            try {
+                for (const auto& v : wall_values) {
+                    if (!v.isNum()) ThrowCode("COMPUTE_RECORD_INVALID", "wall_us");
+                    samples.wall_us.push_back(v.getInt<uint64_t>());
+                }
+                if (in.exists("generated_at_ms")) {
+                    if (!in["generated_at_ms"].isNum()) ThrowCode("COMPUTE_RECORD_INVALID", "generated_at_ms");
+                    samples.generated_at_ms = in["generated_at_ms"].getInt<int64_t>();
+                } else {
+                    samples.generated_at_ms = NowMs();
+                }
+                if (in.exists("embedded_source_dirty")) {
+                    if (!in["embedded_source_dirty"].isBool()) ThrowCode("COMPUTE_RECORD_INVALID", "embedded_source_dirty");
+                    samples.embedded_source_dirty = in["embedded_source_dirty"].get_bool();
+                }
+                if (in.exists("all_fully_accelerated")) {
+                    if (!in["all_fully_accelerated"].isBool()) ThrowCode("COMPUTE_RECORD_INVALID", "all_fully_accelerated");
+                    samples.all_fully_accelerated = in["all_fully_accelerated"].get_bool();
+                }
+                if (in.exists("cpu_fallbacks")) {
+                    if (!in["cpu_fallbacks"].isNum()) ThrowCode("COMPUTE_RECORD_INVALID", "cpu_fallbacks");
+                    samples.cpu_fallbacks = in["cpu_fallbacks"].getInt<uint64_t>();
+                }
+            } catch (const std::runtime_error&) {
+                ThrowCode("COMPUTE_RECORD_INVALID", "samples");
+            }
             auto str = [&](const char* k) { return in.exists(k) && in[k].isStr() ? in[k].get_str() : std::string{}; };
             samples.backend_requested = str("backend_requested");
             samples.backend_resolved = str("backend_resolved");
@@ -344,9 +372,6 @@ RPCHelpMan buildcomputepassport()
             samples.device_architecture = str("device_architecture");
             samples.runtime_identity = str("runtime_identity");
             samples.driver_identity = str("driver_identity");
-            if (in.exists("embedded_source_dirty")) samples.embedded_source_dirty = in["embedded_source_dirty"].get_bool();
-            if (in.exists("all_fully_accelerated")) samples.all_fully_accelerated = in["all_fully_accelerated"].get_bool();
-            if (in.exists("cpu_fallbacks")) samples.cpu_fallbacks = in["cpu_fallbacks"].getInt<uint64_t>();
             UniValue out;
             std::string err;
             if (!pwc::BuildPassport(samples, out, err)) ThrowCode(err, "passport");
