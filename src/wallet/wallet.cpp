@@ -2040,7 +2040,7 @@ bool CWallet::AbandonTransaction(CWalletTx& tx)
         return false;
     }
 
-    auto try_updating_state = [](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+    auto try_updating_state = [this](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
         // Skip descendants that are currently confirmed/in-mempool.
         if (wtx.isConfirmed() || wtx.InMempool()) {
             return TxUpdate::UNCHANGED;
@@ -2048,6 +2048,10 @@ bool CWallet::AbandonTransaction(CWalletTx& tx)
         // If already conflicted or abandoned, no need to set abandoned
         if (!wtx.isBlockConflicted() && !wtx.isAbandoned()) {
             wtx.m_state = TxStateInactive{/*abandoned=*/true};
+            if (m_shielded_wallet && wtx.tx && wtx.tx->HasShieldedBundle()) {
+                LOCK(m_shielded_wallet->cs_shielded);
+                m_shielded_wallet->ReleaseAbandonedTransactionSpends(*wtx.tx);
+            }
             return TxUpdate::NOTIFY_CHANGED;
         }
         return TxUpdate::UNCHANGED;
