@@ -30,7 +30,8 @@ constexpr size_t MATMUL_SYNTHETIC_INDEX_WINDOW{180};
 //! Mainnet keeps the ASERT anchor at 50,000 until the epoch-A re-anchor at
 //! 185,000, so an honest presync holds that whole contiguous span. Two spans
 //! still bound retained synthetic indexes. GetAncestor walks pprev and assumes
-//! each hop decrements height by one; this window never installs pskip.
+//! each hop decrements height by one. Entries carry a pskip only when it stays
+//! at or above the retained ASERT floor.
 constexpr uint64_t MATMUL_HONEST_ANCHOR_SPAN{185000 - 50000};
 constexpr uint64_t MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES{MATMUL_HONEST_ANCHOR_SPAN * 2};
 
@@ -52,6 +53,15 @@ std::optional<int> MatMulRequiredSyntheticFloor(
 
     if (anchor_height > previous_index->nHeight || anchor_height < 0) return std::nullopt;
     return anchor_height;
+}
+
+//! Same height as GetSkipHeight() in chain.cpp, which CBlockIndex::BuildSkip
+//! uses. Needed here to leave out a skip that would point below the floor.
+int SyntheticSkipHeight(int height)
+{
+    if (height < 2) return 0;
+    const auto invert_lowest_one = [](int n) { return n & (n - 1); };
+    return (height & 1) ? invert_lowest_one(invert_lowest_one(height - 1)) + 1 : invert_lowest_one(height);
 }
 
 bool IsRepresentableBlockIndexHeight(int64_t height)
@@ -289,7 +299,7 @@ bool HeadersSyncState::AdvanceSyntheticIndexWindow(
 {
     Assume(IsRepresentableBlockIndexHeight(next_height));
 
-    // Contiguous ancestry back to the ASERT floor cannot be skipped: GetAncestor
+    // Contiguous ancestry back to the ASERT floor cannot be dropped: GetAncestor
     // treats a missing pskip as a one-height pprev walk. Stop allocating once
     // the retained window reaches the cap.
     if (index_window.size() >= MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES) {
@@ -307,6 +317,12 @@ bool HeadersSyncState::AdvanceSyntheticIndexWindow(
     const std::optional<int> floor_after =
         MatMulRequiredSyntheticFloor(m_consensus_params, last_index);
 
+    // Every header looks up the ASERT anchor with GetAncestor. Without a pskip
+    // that walks the whole window, more than 100,000 entries on mainnet.
+    if (floor_after.has_value() && SyntheticSkipHeight(synthesized.nHeight) >= *floor_after) {
+        synthesized.BuildSkip();
+    }
+
     // Retain contiguous ancestry back to the active ASERT anchor. CBlockIndex::
     // GetAncestor assumes that every pprev hop decrements height by exactly
     // one, so synthetic entries between the anchor and tip cannot be skipped.
@@ -319,6 +335,14 @@ bool HeadersSyncState::AdvanceSyntheticIndexWindow(
         if (floor_after.has_value() && oldest->nHeight >= *floor_after) break;
         second->pprev = oldest->pprev;
         index_window.erase(oldest);
+    }
+    // After a re-anchor the oldest entries lie below the new floor. Their skips
+    // may point to entries that were just erased.
+    if (floor_after.has_value()) {
+        for (CBlockIndex& entry : index_window) {
+            if (entry.nHeight >= *floor_after) break;
+            entry.pskip = nullptr;
+        }
     }
     if (index_window.size() > MATMUL_SYNTHETIC_INDEX_MAX_ENTRIES) {
         LogDebug(BCLog::NET, "Initial headers sync aborted with peer=%d: synthetic index window exceeded %u entries\n",
