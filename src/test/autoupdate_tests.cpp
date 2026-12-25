@@ -930,6 +930,19 @@ BOOST_AUTO_TEST_CASE(pinned_manifest_bytes_are_kept_and_downgrade_is_refused)
     BOOST_CHECK_EQUAL(older.runner.calls, 0);
 }
 
+BOOST_AUTO_TEST_CASE(not_newer_does_not_pin_manifest)
+{
+    Harness h;
+    h.config.datadir = m_path_root / "not-newer-no-pin";
+    fs::create_directories(h.config.datadir);
+    h.AddManifest("0.0.1");
+    h.AddSignature();
+    h.AddScript();
+    const auto result = h.Run();
+    BOOST_CHECK(result.status == node::AutoUpdateStatus::NOT_NEWER);
+    BOOST_CHECK(!fs::exists(h.config.datadir / "autoupdate"));
+}
+
 BOOST_AUTO_TEST_CASE(pq_e2e_artifact_generator)
 {
     const char* out_dir = std::getenv("BTX_AUTOUPDATE_E2E_DIR");
