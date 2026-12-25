@@ -213,6 +213,7 @@ public:
             }
             it->second.pending_lease.reset();
             it->second.cancelled.reset();
+            it->second.owned_resources.clear();
             // A block that connected while this replay was in flight
             // (terminal_on_connect) must never be flipped back to a retryable
             // body by stale expiry -- that reopens the re-admission the deferred
