@@ -24,10 +24,14 @@
 #include <test/util/setup_common.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <dbwrapper.h>
 #include <limits>
+#include <span>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 using node::BLOCK_SERIALIZATION_HEADER_SIZE;
 using node::BlockManager;
@@ -534,6 +538,44 @@ BOOST_AUTO_TEST_CASE(blockmanager_flush_block_file)
     // Block 2 was not overwritten:
     BOOST_CHECK(blockman.ReadBlock(read_block, pos2));
     BOOST_CHECK_EQUAL(read_block.nVersion, 2);
+}
+
+namespace {
+struct RawBytes {
+    std::vector<uint8_t> data;
+    template <typename Stream>
+    void Serialize(Stream& s) const {
+        if (!data.empty()) {
+            s.write(std::span<const std::byte>{reinterpret_cast<const std::byte*>(data.data()), data.size()});
+        }
+    }
+    template <typename Stream>
+    void Unserialize(Stream&) {}
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(blocktreedb_corrupt_metadata_fails_closed)
+{
+    DBParams params{.path = "", .cache_bytes = 1 << 20, .memory_only = true};
+    kernel::BlockTreeDB db{params};
+
+    std::set<uint256> roots;
+    bool pending{true};
+    uint32_t watermark{99};
+    BOOST_CHECK(db.ReadParkedReorgBranches(roots));
+    BOOST_CHECK(roots.empty());
+    BOOST_CHECK(db.ReadValidationEpochPending(pending));
+    BOOST_CHECK(!pending);
+    BOOST_CHECK(db.ReadValidationEpochHealWatermark(watermark));
+    BOOST_CHECK_EQUAL(watermark, 0U);
+
+    BOOST_REQUIRE(db.Write(uint8_t{'g'}, RawBytes{{0x05}}));
+    BOOST_REQUIRE(db.Write(uint8_t{'E'}, RawBytes{{}}));
+    BOOST_REQUIRE(db.Write(uint8_t{'W'}, RawBytes{{0xaa}}));
+
+    BOOST_CHECK(!db.ReadParkedReorgBranches(roots));
+    BOOST_CHECK(!db.ReadValidationEpochPending(pending));
+    BOOST_CHECK(!db.ReadValidationEpochHealWatermark(watermark));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

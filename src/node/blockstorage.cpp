@@ -168,11 +168,12 @@ bool BlockTreeDB::WriteParkedReorgBranches(const std::set<uint256>& roots)
 
 bool BlockTreeDB::ReadParkedReorgBranches(std::set<uint256>& roots)
 {
-    std::vector<uint256> persisted_roots;
-    if (!Read(DB_PARKED_REORG_BRANCHES, persisted_roots)) {
+    if (!Exists(DB_PARKED_REORG_BRANCHES)) {
         roots.clear();
         return true;
     }
+    std::vector<uint256> persisted_roots;
+    if (!Read(DB_PARKED_REORG_BRANCHES, persisted_roots)) return false;
     roots = {persisted_roots.begin(), persisted_roots.end()};
     return true;
 }
@@ -263,11 +264,12 @@ bool BlockTreeDB::WriteValidationEpochPending(bool pending)
 
 bool BlockTreeDB::ReadValidationEpochPending(bool& pending)
 {
-    uint8_t value{0};
-    if (!Read(DB_VALIDATION_EPOCH_PENDING, value)) {
+    if (!Exists(DB_VALIDATION_EPOCH_PENDING)) {
         pending = false;
         return true;
     }
+    uint8_t value{0};
+    if (!Read(DB_VALIDATION_EPOCH_PENDING, value)) return false;
     pending = value != 0;
     return true;
 }
@@ -282,10 +284,11 @@ bool BlockTreeDB::WriteValidationEpochHealWatermark(std::optional<uint32_t> heig
 
 bool BlockTreeDB::ReadValidationEpochHealWatermark(uint32_t& height)
 {
-    if (!Read(DB_VALIDATION_EPOCH_HEAL_WATERMARK, height)) {
+    if (!Exists(DB_VALIDATION_EPOCH_HEAL_WATERMARK)) {
         height = 0;
         return true;
     }
+    if (!Read(DB_VALIDATION_EPOCH_HEAL_WATERMARK, height)) return false;
     return true;
 }
 
@@ -948,11 +951,11 @@ void BlockManager::FindFilesToPrune(
 {
     LOCK2(cs_main, cs_LastBlockFile);
     const auto target{GetPruneTargetForChainstate(chain, chainman)};
-    const uint64_t target_sync_height = chainman.m_best_header->nHeight;
 
-    if (chain.m_chain.Height() < 0 || target == 0) {
+    if (chain.m_chain.Height() < 0 || target == 0 || !chainman.m_best_header) {
         return;
     }
+    const uint64_t target_sync_height = chainman.m_best_header->nHeight;
     if (static_cast<uint64_t>(chain.m_chain.Height()) <= chainman.GetParams().PruneAfterHeight()) {
         return;
     }
