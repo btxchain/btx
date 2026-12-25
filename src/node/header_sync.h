@@ -574,6 +574,9 @@ inline constexpr auto LOW_WORK_HEADERS_FAILURE_BACKOFF_MAX{std::chrono::minutes{
     if (peer_blocks_in_flight >= static_cast<size_t>(max_blocks_per_peer)) {
         return false;
     }
+    if (peer_blocks_in_flight > 0) {
+        return peers_downloading <= max_parallel_peers;
+    }
     return peers_downloading < max_parallel_peers;
 }
 
