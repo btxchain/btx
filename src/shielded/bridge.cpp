@@ -911,7 +911,11 @@ std::optional<BridgeVerifierSetProof> DeserializeBridgeVerifierSetProof(Span<con
     if (bytes.empty()) return std::nullopt;
     DataStream ds{bytes};
     BridgeVerifierSetProof proof;
-    ds >> proof;
+    try {
+        ds >> proof;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
     if (!ds.empty() || !proof.IsValid()) return std::nullopt;
     return proof;
 }
@@ -2826,7 +2830,11 @@ std::optional<shielded::BridgeProofPolicyProof> DeserializeBridgeProofPolicyProo
     if (bytes.empty()) return std::nullopt;
     DataStream ds{bytes};
     shielded::BridgeProofPolicyProof proof;
-    ds >> proof;
+    try {
+        ds >> proof;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
     if (!ds.empty() || !proof.IsValid()) return std::nullopt;
     return proof;
 }
