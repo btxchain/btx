@@ -2257,6 +2257,8 @@ private:
                           const uint256& block_hash,
                           std::vector<uint8_t> bytes)
         EXCLUSIVE_LOCKS_REQUIRED(!m_block_chunk_mutex);
+    bool HasOutboundBlockChunks(NodeId peer_id) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_block_chunk_mutex);
     std::optional<uint256> DropInboundBlockChunks(NodeId peer_id)
         EXCLUSIVE_LOCKS_REQUIRED(!m_block_chunk_mutex);
     void DropOutboundBlockChunks(NodeId peer_id)
@@ -10677,6 +10679,12 @@ bool PeerManagerImpl::SendChunkedBlock(CNode& pnode, const Peer& peer,
     return true;
 }
 
+bool PeerManagerImpl::HasOutboundBlockChunks(NodeId peer_id) const
+{
+    LOCK(m_block_chunk_mutex);
+    return m_outbound_block_chunks.contains(peer_id);
+}
+
 void PeerManagerImpl::PumpOutboundBlockChunks(CNode& pnode)
 {
     // Bound each message-handler visit to two MiB and honor the ordinary send
@@ -10684,15 +10692,22 @@ void PeerManagerImpl::PumpOutboundBlockChunks(CNode& pnode)
     // peer's send queue in one uninterruptible burst.
     static constexpr uint32_t MAX_CHUNKS_PER_PUMP{2};
     {
-        LOCK(m_block_chunk_mutex);
-        const auto it{m_outbound_block_chunks.find(pnode.GetId())};
-        if (it != m_outbound_block_chunks.end() &&
-            std::chrono::steady_clock::now() - it->second.last_activity >
-                node::BLOCK_CHUNK_STALL_TIMEOUT) {
-            Assume(m_outbound_block_chunk_reserved_bytes >=
-                   it->second.bytes.size());
-            m_outbound_block_chunk_reserved_bytes -= it->second.bytes.size();
-            m_outbound_block_chunks.erase(it);
+        bool timed_out{false};
+        {
+            LOCK(m_block_chunk_mutex);
+            const auto it{m_outbound_block_chunks.find(pnode.GetId())};
+            if (it != m_outbound_block_chunks.end() &&
+                std::chrono::steady_clock::now() - it->second.last_activity >
+                    node::BLOCK_CHUNK_STALL_TIMEOUT) {
+                Assume(m_outbound_block_chunk_reserved_bytes >=
+                       it->second.bytes.size());
+                m_outbound_block_chunk_reserved_bytes -= it->second.bytes.size();
+                m_outbound_block_chunks.erase(it);
+                timed_out = true;
+            }
+        }
+        if (timed_out) {
+            m_connman.WakeMessageHandler();
             return;
         }
     }
@@ -10700,6 +10715,7 @@ void PeerManagerImpl::PumpOutboundBlockChunks(CNode& pnode)
          ++sent) {
         std::optional<node::BlockChunkManifest> manifest;
         std::optional<node::BlockChunkMessage> chunk;
+        bool finished{false};
         {
             LOCK(m_block_chunk_mutex);
             auto it{m_outbound_block_chunks.find(pnode.GetId())};
@@ -10726,6 +10742,7 @@ void PeerManagerImpl::PumpOutboundBlockChunks(CNode& pnode)
                            transfer.bytes.size());
                     m_outbound_block_chunk_reserved_bytes -= transfer.bytes.size();
                     m_outbound_block_chunks.erase(it);
+                    finished = true;
                 }
             }
         }
@@ -10733,6 +10750,9 @@ void PeerManagerImpl::PumpOutboundBlockChunks(CNode& pnode)
             MakeAndPushMessage(pnode, NetMsgType::BLKCHNKMAN, *manifest);
         } else if (chunk) {
             MakeAndPushMessage(pnode, NetMsgType::BLKCHUNK, *chunk);
+        }
+        if (finished) {
+            m_connman.WakeMessageHandler();
         }
     }
 }
@@ -11253,6 +11273,7 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
             if (it == peer.m_getdata_requests.end() || !it->IsGenBlkMsg()) break;
             if (interruptMsgProc) break;
             if (pfrom.fPauseSend) break;
+            if (HasOutboundBlockChunks(pfrom.GetId())) break;
             if (block_serve_cap >= 0 && served >= block_serve_cap) break;
             const CInv& inv = *it++;
             (void)ProcessGetBlockData(pfrom, peer, inv, /*try_cs_main=*/false,
@@ -11325,7 +11346,10 @@ bool PeerManagerImpl::ServeArchiveBlockGetData(std::atomic<bool>& interrupt)
                 ++it;
                 continue;
             }
-            if (!it->IsGenBlkMsg() || pnode->fPauseSend || interrupt) break;
+            if (!it->IsGenBlkMsg() || pnode->fPauseSend || interrupt ||
+                HasOutboundBlockChunks(pnode->GetId())) {
+                break;
+            }
             const GetBlockDataOutcome outcome{ProcessGetBlockData(
                 *pnode, *peer, *it, /*try_cs_main=*/true,
                 /*hold_g_msgproc=*/false)};
@@ -24077,7 +24101,8 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
         {
             LOCK(peer->m_getdata_requests_mutex);
             if (!defer_miner_getdata && !peer->m_getdata_requests.empty() &&
-                (!skip_archive_blocks || pfrom->fPauseSend)) {
+                (!skip_archive_blocks || pfrom->fPauseSend) &&
+                !HasOutboundBlockChunks(pfrom->GetId())) {
                 fMoreWork = true;
             }
         }
