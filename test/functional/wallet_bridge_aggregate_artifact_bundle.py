@@ -196,9 +196,9 @@ class WalletBridgeAggregateArtifactBundleTest(BitcoinTestFramework):
         single_capacity = estimate_capacity(wallet, single_settlement["footprint"], {
             "block_data_availability_limit": 786432,
         })
-        assert_equal(single_capacity["binding_limit"], "serialized_size")
-        assert_equal(single_capacity["max_settlements_per_block"], 30)
-        assert_equal(single_capacity["users_per_block"], 1920)
+        assert_equal(single_capacity["binding_limit"], "weight")
+        assert_equal(single_capacity["max_settlements_per_block"], 59)
+        assert_equal(single_capacity["users_per_block"], 3776)
         assert_equal(single_capacity["fit_by_data_availability"], 96)
 
         self.log.info("Add a second proof artifact to model a DA-query / bridge-proof path and re-measure block fit")
@@ -236,9 +236,9 @@ class WalletBridgeAggregateArtifactBundleTest(BitcoinTestFramework):
         dual_capacity = estimate_capacity(wallet, dual_settlement["footprint"], {
             "block_data_availability_limit": 786432,
         })
-        assert_equal(dual_capacity["binding_limit"], "serialized_size")
-        assert_equal(dual_capacity["max_settlements_per_block"], 22)
-        assert_equal(dual_capacity["users_per_block"], 1408)
+        assert_equal(dual_capacity["binding_limit"], "tied")
+        assert_equal(dual_capacity["max_settlements_per_block"], 45)
+        assert_equal(dual_capacity["users_per_block"], 2880)
         assert_greater_than(single_capacity["users_per_block"], dual_capacity["users_per_block"])
 
         self.log.info("Reject selector mixing once an artifact bundle is used")
