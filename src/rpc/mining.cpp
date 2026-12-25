@@ -4348,8 +4348,8 @@ static UniValue BuildMatMulServiceChallengeResponse(
     const uint256 salt = GetRandHash();
     const int64_t issued_at = GetTime();
     const int64_t expires_at = issued_at + expires_in_s;
-    const int64_t target_solve_time_ms = static_cast<int64_t>(std::llround(
-        difficulty_resolution.resolved_solve_time_s * 1000.0));
+    const int64_t target_solve_time_ms = CheckedSecondsToMs(
+        difficulty_resolution.resolved_solve_time_s, "solve_time_target_s");
     // Redeem already refuses an overhead outside [0, 31536000]. Apply the same
     // bound when the challenge is issued, so a caller cannot mint a challenge
     // that redeem will later reject.
