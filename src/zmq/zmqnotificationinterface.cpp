@@ -106,10 +106,6 @@ bool CZMQNotificationInterface::Initialize()
     LogDebug(BCLog::ZMQ, "Initialize notification interface\n");
     assert(!pcontext);
 
-#ifdef ENABLE_WALLET
-    m_wtx_added_connection = wallet::CWallet::TransactionAddedToWallet.connect(std::bind(&CZMQNotificationInterface::TransactionAddedToWallet, this, std::placeholders::_1, std::placeholders::_2));
-#endif
-
     pcontext = zmq_ctx_new();
 
     if (!pcontext)
@@ -128,6 +124,10 @@ bool CZMQNotificationInterface::Initialize()
         }
     }
 
+#ifdef ENABLE_WALLET
+    m_wtx_added_connection = wallet::CWallet::TransactionAddedToWallet.connect(std::bind(&CZMQNotificationInterface::TransactionAddedToWallet, this, std::placeholders::_1, std::placeholders::_2));
+#endif
+
     return true;
 }
 
@@ -140,6 +140,7 @@ void CZMQNotificationInterface::Shutdown()
     m_wtx_added_connection.disconnect();
 #endif
 
+    LOCK(m_cs_wallet_notify);
     if (pcontext)
     {
         for (auto& notifier : notifiers) {
@@ -228,6 +229,8 @@ void CZMQNotificationInterface::BlockDisconnected(const std::shared_ptr<const CB
 }
 
 void CZMQNotificationInterface::TransactionAddedToWallet(const CTransactionRef& ptx, const uint256 &hashBlock) {
+    LOCK(m_cs_wallet_notify);
+    if (!pcontext) return;
     const CTransaction& tx = *ptx;
 
     TryForEachAndRemoveFailed(notifiers, [&tx, &hashBlock](CZMQAbstractNotifier* notifier) {

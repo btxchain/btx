@@ -6,6 +6,7 @@
 #define BITCOIN_ZMQ_ZMQNOTIFICATIONINTERFACE_H
 
 #include <primitives/transaction.h>
+#include <sync.h>
 #include <util/result.h>
 #include <validationinterface.h>
 
@@ -48,6 +49,7 @@ protected:
 private:
     CZMQNotificationInterface();
 
+    mutable Mutex m_cs_wallet_notify;
     void* pcontext{nullptr};
     std::list<std::unique_ptr<CZMQAbstractNotifier>> notifiers;
     std::string m_fatal_error;
