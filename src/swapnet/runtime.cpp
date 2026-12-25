@@ -77,13 +77,16 @@ void Runtime::Work(std::promise<void> initialized){
                 try{request->result.set_value(engine.Rpc(request->auth.principal,request->auth.owner,request->auth.wallet,request->method,request->params));}
                 catch(...){request->result.set_exception(std::current_exception());}}
             auto ids=m_wire.AdmittedPeers();
+            std::size_t public_limit=Transport::MAX_PEERS;
+            std::size_t public_admitted=ids.size();
 #ifdef BTX_SWAPNET_CRYPTOCORE
             if(m_private_router){
                 // Public discovery cannot consume the application's entire peer
                 // budget and starve explicitly enrolled financial endpoints.
                 const auto reserved=m_private_router->GetStats().configured;
-                const auto public_limit=Transport::MAX_PEERS-std::min(reserved,Transport::MAX_PEERS);
+                public_limit=Transport::MAX_PEERS-std::min(reserved,Transport::MAX_PEERS);
                 if(ids.size()>public_limit)ids.resize(public_limit);
+                public_admitted=ids.size();
                 auto private_ids=m_private_router->AdmittedPeers();ids.insert(ids.end(),private_ids.begin(),private_ids.end());
             }
 #endif
@@ -99,9 +102,17 @@ void Runtime::Work(std::promise<void> initialized){
             for(auto id:admitted)if(!current.count(id))peer_guard("peer leave",[&]{engine.Peer(id,false);});
             admitted=std::move(current);
             for(unsigned n=0;n<16;++n){auto frame=m_wire.TakeInbound();if(!frame)break;
+                if(!admitted.count(frame->peer)&&public_admitted<public_limit){
+                    peer_guard("peer join",[&]{engine.Peer(frame->peer,true);});
+                    admitted.insert(frame->peer);++public_admitted;
+                }
                 if(admitted.count(frame->peer))peer_guard("message",[&]{engine.Message(frame->peer,frame->command,frame->payload);});}
 #ifdef BTX_SWAPNET_CRYPTOCORE
             if(m_private_router)for(unsigned n=0;n<16;++n){auto frame=m_private_router->TakeInbound();if(!frame)break;
+                if(!admitted.count(frame->peer)){
+                    peer_guard("peer join",[&]{engine.Peer(frame->peer,true);});
+                    admitted.insert(frame->peer);
+                }
                 if(admitted.count(frame->peer))peer_guard("private message",[&]{engine.Message(frame->peer,frame->command,frame->payload);});}
 #endif
             if(std::chrono::steady_clock::now()>=next_tick){
@@ -113,7 +124,11 @@ void Runtime::Work(std::promise<void> initialized){
         }
     }catch(...){
         if(!announced){initialized.set_exception(std::current_exception());}
-        std::lock_guard<std::mutex> lock(m_mutex);m_error="SwapNet engine stopped after an internal error; recovery journal retained";m_stopping=true;
+        {std::lock_guard<std::mutex> lock(m_mutex);m_error="SwapNet engine stopped after an internal error; recovery journal retained";m_stopping=true;}
+        m_wire.SetEnabled(false);
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        if(m_private_router)m_private_router->Stop();
+#endif
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     for(auto& request:m_requests){try{request->result.set_exception(std::make_exception_ptr(std::runtime_error("SwapNet shutdown")));}catch(...) {}}

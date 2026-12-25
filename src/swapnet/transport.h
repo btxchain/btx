@@ -18,6 +18,7 @@ struct Stats { std::size_t peers, admitted, inbound, outbound; std::uint64_t rej
 class Transport {
 public:
     explicit Transport(std::string network, bool enabled = true);
+    ~Transport();
     void SetEnabled(bool enabled);
     // Public discovery remains usable. Private financial frames must use the
     // authenticated CryptoCore private-session adapter, never this public queue.
