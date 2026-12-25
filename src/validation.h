@@ -76,6 +76,7 @@ struct AssumeutxoData;
 namespace matmul {
 namespace trusted {
 struct ExactReplayAttestation;
+struct ExactReplayPqAttestation;
 }
 }
 
@@ -1583,7 +1584,8 @@ public:
      *  P2P). Never publish an attestation this process did not just sign. */
     bool PersistMatMulExactReplayVerdict(
         const uint256& block_hash,
-        matmul::trusted::ExactReplayAttestation* produced = nullptr)
+        matmul::trusted::ExactReplayAttestation* produced = nullptr,
+        matmul::trusted::ExactReplayPqAttestation* produced_pq = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** Record that a trusted mirror observed pin coverage of this hash.
