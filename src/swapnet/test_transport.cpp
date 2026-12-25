@@ -167,6 +167,8 @@ int main() {
     test_hello_with_full_queue();
     // Starts the process-wide core, which has no Stop(): keep it last.
     test_flooding_peer_leaves_shared_budget();
+    assert(btx::p2p::AuthoritativeCore().Status(btx::p2p::Service::SwapNet).sessions == 0);
     test_full_peer_queue_leaves_shared_budget();
+    assert(btx::p2p::AuthoritativeCore().Status(btx::p2p::Service::SwapNet).sessions == 0);
     std::cout<<"transport: all assertions passed\n";
 }
