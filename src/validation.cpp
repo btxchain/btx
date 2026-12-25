@@ -15372,7 +15372,8 @@ bool ChainstateManager::IsMatMulRecomputeAssumeValidTrusted(const CBlockIndex* p
 
 bool ChainstateManager::PersistMatMulExactReplayVerdict(
     const uint256& block_hash,
-    matmul::trusted::ExactReplayAttestation* produced)
+    matmul::trusted::ExactReplayAttestation* produced,
+    matmul::trusted::ExactReplayPqAttestation* produced_pq)
 {
     AssertLockHeld(::cs_main);
     CBlockIndex* index{m_blockman.LookupBlockIndex(block_hash)};
@@ -15404,7 +15405,7 @@ bool ChainstateManager::PersistMatMulExactReplayVerdict(
         ActiveChain().Contains(index)) {
         const auto result{
             node::matmul_trusted::SignAuthoritative(
-                block_hash, index->nHeight, produced)};
+                block_hash, index->nHeight, produced, produced_pq)};
         if (!node::matmul_trusted::SignAuthoritativeServesGetMmAttest(result)) {
             LogWarning(
                 "Unable to create local ExactReplay attestation "

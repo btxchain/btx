@@ -4409,11 +4409,13 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
                 }
                 if (encdr_ok) {
                     matmul::trusted::ExactReplayAttestation produced;
+                    matmul::trusted::ExactReplayPqAttestation produced_pq;
                     {
                         LOCK(cs_main);
-                        (void)m_chainman.PersistMatMulExactReplayVerdict(hash, &produced);
+                        (void)m_chainman.PersistMatMulExactReplayVerdict(hash, &produced, &produced_pq);
                     }
                     RelayLocalExactReplayAttestation(std::move(produced));
+                    RelayLocalExactReplayPqAttestation(std::move(produced_pq));
                 }
                 PinMatMulEncDrVerdict(hash, encdr_ok);
                 // Worker thread: the pending slot and budgets were taken
@@ -13662,6 +13664,7 @@ void PeerManagerImpl::HistoricalAttestationReverifyLoop()
         if (ok) {
             bool kick_abc{false};
             matmul::trusted::ExactReplayAttestation produced;
+            matmul::trusted::ExactReplayPqAttestation produced_pq;
             {
                 LOCK(cs_main);
                 // Serve-budget skip is not a local ExactReplay. Writing
@@ -13676,7 +13679,7 @@ void PeerManagerImpl::HistoricalAttestationReverifyLoop()
                     }
                 } else {
                     (void)m_chainman.PersistMatMulExactReplayVerdict(
-                        job.hash, &produced);
+                        job.hash, &produced, &produced_pq);
                     CBlockIndex* const idx{
                         m_chainman.m_blockman.LookupBlockIndex(job.hash)};
                     const CBlockIndex* const tip{m_chainman.ActiveTip()};
@@ -13698,6 +13701,7 @@ void PeerManagerImpl::HistoricalAttestationReverifyLoop()
             // a GETMMATTEST-triggered ExactReplay was stored and mirrors
             // never saw MMATTEST. Gossip after dropping cs_main.
             RelayLocalExactReplayAttestation(std::move(produced));
+            RelayLocalExactReplayPqAttestation(std::move(produced_pq));
             LogInfo(
                 "historical ExactReplay re-verify succeeded block=%s "
                 "height=%d; local attestation gossiped when signed\n",
@@ -14425,6 +14429,7 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
                         ClearMatMulRCBodyDeferred(hash);
                         if (!ok) return;
                         matmul::trusted::ExactReplayAttestation produced;
+                        matmul::trusted::ExactReplayPqAttestation produced_pq;
                         {
                             LOCK(cs_main);
                             if (node::matmul_trusted::IsTrustedMirror() &&
@@ -14435,10 +14440,11 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
                                     .PersistMatMulTrustedReplayAttestation(hash);
                             } else {
                                 (void)m_chainman.PersistMatMulExactReplayVerdict(
-                                    hash, &produced);
+                                    hash, &produced, &produced_pq);
                             }
                         }
                         RelayLocalExactReplayAttestation(std::move(produced));
+                        RelayLocalExactReplayPqAttestation(std::move(produced_pq));
                     },
                 .retryable_failure = [this, hash] {
                     ClearMatMulRCBodyDeferred(hash);
@@ -14587,6 +14593,7 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
                 ClearMatMulRCBodyDeferred(hash);
                 if (!ok) return;
                 matmul::trusted::ExactReplayAttestation produced;
+                matmul::trusted::ExactReplayPqAttestation produced_pq;
                 {
                     LOCK(cs_main);
                     if (node::matmul_trusted::IsTrustedMirror() &&
@@ -14596,10 +14603,11 @@ void PeerManagerImpl::MaybeStartMatMulRCHeaderVerification(
                             .PersistMatMulTrustedReplayAttestation(hash);
                     } else {
                         (void)m_chainman.PersistMatMulExactReplayVerdict(
-                            hash, &produced);
+                            hash, &produced, &produced_pq);
                     }
                 }
                 RelayLocalExactReplayAttestation(std::move(produced));
+                RelayLocalExactReplayPqAttestation(std::move(produced_pq));
             },
         .retryable_failure = [this, hash] {
             ClearMatMulRCBodyDeferred(hash);
@@ -16527,6 +16535,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                         // synchronous path.
                         if (encdr_ok) {
                             matmul::trusted::ExactReplayAttestation produced;
+                            matmul::trusted::ExactReplayPqAttestation produced_pq;
                             {
                                 LOCK(cs_main);
                                 if (node::matmul_trusted::IsTrustedMirror() &&
@@ -16537,12 +16546,13 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                                         .PersistMatMulTrustedReplayAttestation(hash);
                                 } else {
                                     (void)m_chainman.PersistMatMulExactReplayVerdict(
-                                        hash, &produced);
+                                        hash, &produced, &produced_pq);
                                 }
                             }
                             // Issue 116: persist-path mint must gossip even
                             // if ProcessBlockSync later skips site A.
                             RelayLocalExactReplayAttestation(std::move(produced));
+                            RelayLocalExactReplayPqAttestation(std::move(produced_pq));
                         }
                         PinMatMulEncDrVerdict(hash, encdr_ok);
                         ProcessBlockSync(nodeid, /*node=*/nullptr, block,
@@ -17878,18 +17888,6 @@ void PeerManagerImpl::RelayLocalExactReplayAttestation(
             MakeAndPushMessage(*target, NetMsgType::MMATTEST, message);
         }
     });
-    auto pq{node::matmul_trusted::GetPq(message.front().statement.block_hash,
-                                        message.front().statement.block_height)};
-    if (!pq.empty()) {
-        if (pq.size() > MATMUL_PQ_ATTESTATIONS_PER_MESSAGE) {
-            pq.resize(MATMUL_PQ_ATTESTATIONS_PER_MESSAGE);
-        }
-        m_connman.ForEachNode([&](CNode* target) {
-            if (target->GetCommonVersion() >= MATMUL_ATTESTATION_VERSION) {
-                MakeAndPushMessage(*target, NetMsgType::MMATTESTPQ, pq);
-            }
-        });
-    }
 }
 
 void PeerManagerImpl::RelayLocalExactReplayPqAttestation(
@@ -17914,11 +17912,13 @@ void PeerManagerImpl::PersistExactReplayVerdictAndRelay(const uint256& hash)
 {
     AssertLockNotHeld(cs_main);
     matmul::trusted::ExactReplayAttestation produced;
+    matmul::trusted::ExactReplayPqAttestation produced_pq;
     {
         LOCK(cs_main);
-        (void)m_chainman.PersistMatMulExactReplayVerdict(hash, &produced);
+        (void)m_chainman.PersistMatMulExactReplayVerdict(hash, &produced, &produced_pq);
     }
     RelayLocalExactReplayAttestation(std::move(produced));
+    RelayLocalExactReplayPqAttestation(std::move(produced_pq));
 }
 
 void PeerManagerImpl::ProcessBlockSync(NodeId nodeid, CNode* node, const std::shared_ptr<const CBlock>& block,
@@ -22989,11 +22989,27 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 wake_block_fetch = true;
                 {
                     LOCK(cs_main);
+                    auto& proof{
+                        m_matmul_attestation_peer_success[pfrom.GetId()]};
+                    if (expected_height >= proof.height) {
+                        proof = {
+                            .block_hash = hash,
+                            .chain_id = attestation.statement.chain_id,
+                            .replay_authority_context =
+                                attestation.statement.replay_authority_context,
+                            .height = expected_height,
+                            .seen_at = GetTime<std::chrono::microseconds>(),
+                        };
+                    }
                     m_matmul_attestation_backoff.erase(hash);
                     if (node::matmul_trusted::HasQuorum(hash,
                                                         expected_height)) {
                         node::matmul_trusted::NoteAuthorityPeerTipHint(
                             expected_height, hash);
+                    }
+                    if (m_matmul_verify_worker) {
+                        m_matmul_verify_worker->SetCappedAuthorityFrontier(
+                            CappedAuthorityAttestedFrontier(m_chainman));
                     }
                 }
             } else if (result != matmul::trusted::AddResult::Duplicate) {
