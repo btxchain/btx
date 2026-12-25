@@ -490,10 +490,8 @@ RPCHelpMan getmatmulattestations()
                 const auto sign_result{
                     node::matmul_trusted::SignAuthoritative(
                         hash, known->height)};
-                if (sign_result !=
-                        matmul::trusted::AddResult::Accepted &&
-                    sign_result !=
-                        matmul::trusted::AddResult::Duplicate) {
+                if (!node::matmul_trusted::SignAuthoritativeServesGetMmAttest(
+                        sign_result)) {
                     throw JSONRPCError(
                         RPC_INTERNAL_ERROR,
                         strprintf(
