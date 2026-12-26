@@ -174,6 +174,37 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
             assert_greater_than_or_equal(paid, 1)
             assert paid < Decimal("1.02"), f"overpaid: {paid}"
 
+        self.log.info("An external P2MR input is sized from the descriptor in solving_data")
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        multisig = coordinator.listdescriptors()["descriptors"][0]["desc"]
+        slh_address = receiver.getnewaddress()
+        slh_key = receiver.exportpqkey(slh_address, "slh-dsa-shake-128s")["key"]
+        slh_descriptor = node.getdescriptorinfo(f"mr({slh_key})")["descriptor"]
+        assert receiver.importdescriptors([{"desc": slh_descriptor, "timestamp": "now"}])[0]["success"]
+        self.funder.sendtoaddress(node.deriveaddresses(slh_descriptor)[0], 1)
+        self.mine()
+        for descriptor, owner, signers in ((multisig, coordinator, cosigners[:2]), (slh_descriptor, receiver, [receiver])):
+            external = next(u for u in owner.listunspent() if u["address"] == node.deriveaddresses(descriptor)[0])
+            inputs = [{"txid": external["txid"], "vout": external["vout"]}]
+            outputs = [{receiver.getnewaddress(): Decimal("1.5")}]
+            solving = {"add_inputs": True, "fee_rate": 1, "solving_data": {"descriptors": [descriptor]}}
+            raw = self.funder.fundrawtransaction(node.createrawtransaction(inputs, outputs), solving)
+            for psbt in (self.funder.walletcreatefundedpsbt(inputs, outputs, 0, solving)["psbt"],
+                         self.funder.send(outputs=outputs, options={"inputs": inputs, "psbt": True, "add_to_wallet": False, **solving})["psbt"],
+                         node.converttopsbt(raw["hex"])):
+                psbt = owner.walletprocesspsbt(psbt, sign=False, bip32derivs=True, finalize=False)["psbt"]
+                psbt = self.funder.walletprocesspsbt(psbt, sign=False, bip32derivs=True, finalize=False)["psbt"]
+                parts = [signer.walletprocesspsbt(psbt, finalize=False)["psbt"] for signer in [*signers, self.funder]]
+                final = node.finalizepsbt(node.combinepsbt(parts))
+                assert final["complete"], final
+                result = node.testmempoolaccept([final["hex"]])[0]
+                assert result["allowed"], result.get("reject-reason")
+                paid = Decimal(result["fees"]["base"]) * 100_000_000 / result["vsize"]
+                self.log.info(f"  vsize {result['vsize']}, paid {paid:.3f} sat/vB")
+                assert_greater_than_or_equal(paid, 1)
+                assert paid < Decimal("1.02"), f"overpaid: {paid}"
+
         self.log.info("psbtbumpfee with an external 2-of-3 ML-DSA P2MR input counts its witness sigops")
         # External 2-of-3 ML-DSA input (coordinator/cosigners: 1,050 sigops = 21,000 vB vs ~8,900 weight)
         # + 1 funder input (~3,916 vB) paying funder change at 10 sat/vB (~210,000 sats).
