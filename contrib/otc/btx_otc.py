@@ -983,8 +983,15 @@ def build_swap_refund(rpc_wallet: Rpc, descriptor_with_checksum: str, txid: str,
                       vout: int, dest_address: str, locktime: int,
                       fee_sat: int = 20000) -> str:
     """Seller reclaims an unclaimed settlement vault after its timeout."""
-    res = rpc_wallet("buildhtlcrefund", descriptor_with_checksum,
-                     {"txid": txid, "vout": vout}, dest_address, locktime, fee_sat)
+    try:
+        res = rpc_wallet("buildhtlcrefund", descriptor_with_checksum,
+                         {"txid": txid, "vout": vout}, dest_address, locktime, fee_sat)
+    except Exception as e:  # noqa: BLE001
+        if _is_unknown_method(e):
+            raise NotImplementedError(
+                "buildhtlcrefund RPC unavailable on this node; upgrade to a btxd "
+                "with the HTLC bridging RPCs") from e
+        raise
     if not res.get("complete", False):
         raise RuntimeError("swap refund did not sign completely; check the locktime "
                            "has been reached and the wallet owns the sender key")
