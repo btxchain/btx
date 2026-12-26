@@ -979,7 +979,8 @@ RPCHelpMan getaddressinfo()
     ret.pushKV("isactive", pwallet->IsDestinationActive(dest));
 
     if (provider) {
-        auto inferred = InferDescriptor(scriptPubKey, *provider);
+        auto inferred = InferP2MRDescriptor(scriptPubKey, *provider);
+        if (!inferred) inferred = InferDescriptor(scriptPubKey, *provider);
         bool solvable = inferred->IsSolvable();
         ret.pushKV("solvable", solvable);
         if (solvable) {
