@@ -15,7 +15,7 @@ mainnet.
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_greater_than_or_equal
+from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
 
 # bumpfee raises the fee rate by at least the wallet's WALLET_INCREMENTAL_RELAY_FEE.
 WALLET_INCREMENTAL_RELAY_FEE = Decimal(5)
@@ -220,6 +220,40 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         assert accept_e["allowed"], accept_e.get("reject-reason")
         paid_e = Decimal(accept_e["fees"]["base"]) * 100_000_000 / orig_entry["vsize"]
         assert_greater_than_or_equal(paid_e, Decimal(12))
+
+        self.log.info("psbtbumpfee works in a wallet that holds one key of a 2-of-3 P2MR multisig")
+        cosigner = cosigners[0]
+        multisig = coordinator.listdescriptors()["descriptors"][0]["desc"]
+        assert cosigner.importdescriptors([{"desc": multisig, "timestamp": "now"}])[0]["success"]
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        utxo = next(u for u in cosigner.listunspent() if u["address"] == address and u["amount"] == 1)
+        payee = self.funder.getnewaddress()
+        orig = cosigner.walletcreatefundedpsbt(
+            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{payee: Decimal("0.4")}], 0,
+            {"changeAddress": address, "add_inputs": False, "fee_rate": 5, "includeWatching": True})
+
+        def cosign_and_send(psbt):
+            parts = [c.walletprocesspsbt(psbt)["psbt"] for c in cosigners[1:3]]
+            final = node.finalizepsbt(node.combinepsbt(parts))
+            assert final["complete"], final
+            return node.sendrawtransaction(final["hex"])
+
+        txid = cosign_and_send(orig["psbt"])
+        for options, rate in (({}, 10), ({"fee_rate": 30}, 30)):
+            bump = cosigner.psbtbumpfee(txid, {"original_change_index": orig["changepos"], **options})
+            assert_equal(node.decodepsbt(bump["psbt"])["tx"]["vin"][0]["txid"], utxo["txid"])
+            txid = cosign_and_send(bump["psbt"])
+            entry = node.getmempoolentry(txid)
+            paid = entry["fees"]["base"] * 100_000_000 / entry["vsize"]
+            self.log.info(f"  {options or 'default rate'}: vsize {entry['vsize']}, paid {paid:.3f} sat/vB")
+            assert_greater_than_or_equal(paid, rate)
+            assert paid < rate + 1, f"overpaid: {paid}"
+            decoded = node.decodepsbt(bump["psbt"])["tx"]
+            orig["changepos"] = next(o["n"] for o in decoded["vout"] if o["scriptPubKey"]["address"] == address)
+        # The wallet cannot sign alone, so bumpfee still refuses.
+        assert_raises_rpc_error(-4, "Can't sign transaction", cosigner.bumpfee, txid,
+                                {"original_change_index": orig["changepos"], "fee_rate": 40})
 
 
 if __name__ == "__main__":
