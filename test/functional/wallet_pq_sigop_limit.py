@@ -10,8 +10,9 @@ of a P2MR multisig leaf is counted, whatever the signatures, and an SLH-DSA
 CHECKSIGADD costs 5,000. The wallet here holds the ML-DSA key of a 1-of-8 leaf
 whose other seven keys are SLH-DSA public keys: one ML-DSA signature per input,
 but 50 + 7 * 5,000 = 35,050 sigops. Five such inputs pass the sigop limit at a
-few percent of the weight limit. sendall, sweeptoself and send with preset
-inputs must refuse the transaction instead of storing one that can never relay.
+few percent of the weight limit. sendall and send with preset inputs must refuse
+the transaction instead of storing one that can never relay. sweeptoself sweeps
+the inputs that fit and reports how many are left.
 """
 from decimal import Decimal
 
@@ -90,8 +91,6 @@ class WalletPQSigopLimitTest(BitcoinTestFramework):
 
         self.log.info("sendall refuses it")
         assert_raises_rpc_error(-4, TOO_MANY_SIGOPS, wallet.sendall, recipients=[receiver.getnewaddress()])
-        self.log.info("sweeptoself refuses it")
-        assert_raises_rpc_error(-4, TOO_MANY_SIGOPS, wallet.sweeptoself)
         self.log.info("send with the inputs preset refuses it")
         assert_raises_rpc_error(-4, TOO_MANY_SIGOPS, wallet.send,
                                 outputs=[{receiver.getnewaddress(): 1}], options={"inputs": inputs, "add_inputs": False})
@@ -104,6 +103,15 @@ class WalletPQSigopLimitTest(BitcoinTestFramework):
         self.log.info(f"{n_inputs - 1} inputs ({(n_inputs - 1) * SIGOPS_PER_INPUT} sigops) stay under the limit and relay")
         txid = wallet.sendall(recipients=[receiver.getnewaddress()], options={"inputs": inputs[:-1], "fee_rate": 2})["txid"]
         assert_equal(node.getrawmempool(), [txid])
+
+        self.log.info("sweeptoself sweeps the inputs under the limit and reports the one it left out")
+        funder.send(outputs=[{wallet.getnewaddress(): 1} for _ in range(n_inputs - 1)], options={"fee_rate": 5})
+        self.generatetoaddress(node, 1, funder.getnewaddress(), sync_fun=self.no_op)
+        assert_equal(len(wallet.listunspent()), n_inputs)
+        result = wallet.sweeptoself()
+        assert_equal(result["inputs_swept"], n_inputs - 1)
+        assert_equal(result["inputs_remaining"], 1)
+        assert_equal(node.getrawmempool(), [result["txid"]])
 
 
 if __name__ == "__main__":
