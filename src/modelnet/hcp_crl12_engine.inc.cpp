@@ -582,6 +582,8 @@ HcpHttpResponse HcpEngine::Impl::HandleCrl12Locked(const HcpHttpRequest& req)
             return Err(400, "BATCH_REJECTED", "no partial publish");
         }
         std::vector<UniValue> staged;
+        std::map<std::string, std::string> staged_pos_hash;
+        std::map<std::string, std::string> staged_pos_source_seq;
         for (size_t i = 0; i < rows.size(); ++i) {
             UniValue row = rows[i];
             if (row.exists("object_type") && row.exists("body") && row.exists("signature")) {
@@ -614,19 +616,30 @@ HcpHttpResponse HcpEngine::Impl::HandleCrl12Locked(const HcpHttpRequest& req)
                                                            : Jstr("sequence", std::to_string(i));
             const std::string key = source + "|" + gen + "|" + seq;
             const std::string h = HashBody() + "|" + std::to_string(i);
-            auto hit = crl12.pos_hash.find(key);
-            if (hit != crl12.pos_hash.end()) {
+            auto hit = staged_pos_hash.find(key);
+            if (hit != staged_pos_hash.end()) {
                 if (hit->second == h) {
+                    continue;
+                }
+                OpenBreak("OBSERVATION_CONFLICT", key);
+                return Err(409, HCP_ERR_OBSERVATION_CONFLICT, key);
+            }
+            auto existing_hit = crl12.pos_hash.find(key);
+            if (existing_hit != crl12.pos_hash.end()) {
+                if (existing_hit->second == h) {
                     continue; // exact replay: one logical observation
                 }
                 OpenBreak("OBSERVATION_CONFLICT", key);
                 return Err(409, HCP_ERR_OBSERVATION_CONFLICT, key);
             }
             const std::string genkey = source + "|" + gen;
-            if (crl12.pos_source_seq.count(genkey)) {
+            const auto staged_seq_it = staged_pos_source_seq.find(genkey);
+            const auto existing_seq_it = crl12.pos_source_seq.find(genkey);
+            if (staged_seq_it != staged_pos_source_seq.end() || existing_seq_it != crl12.pos_source_seq.end()) {
+                const std::string& prev_seq_str = staged_seq_it != staged_pos_source_seq.end() ? staged_seq_it->second : existing_seq_it->second;
                 int64_t prev = 0;
                 int64_t cur = 0;
-                if (!ParseI64(crl12.pos_source_seq[genkey], prev) || !ParseI64(seq, cur)) {
+                if (!ParseI64(prev_seq_str, prev) || !ParseI64(seq, cur)) {
                     return Err(400, "INVALID_PARAMETER", "sequence");
                 }
                 if (cur > prev + 1) {
@@ -653,11 +666,17 @@ HcpHttpResponse HcpEngine::Impl::HandleCrl12Locked(const HcpHttpRequest& req)
             if (!b.exists("beneficial_id")) b.pushKV("beneficial_id", Jstr("beneficial_id", id));
             if (!b.exists("address")) b.pushKV("address", Jstr("address", ""));
             staged.push_back(b);
-            crl12.pos_hash[key] = h;
-            crl12.pos_source_seq[genkey] = seq;
+            staged_pos_hash[key] = h;
+            staged_pos_source_seq[genkey] = seq;
         }
         for (auto& b : staged) {
             crl12.positions[b["observation_id"].get_str()] = b;
+        }
+        for (const auto& [k, v] : staged_pos_hash) {
+            crl12.pos_hash[k] = v;
+        }
+        for (const auto& [k, v] : staged_pos_source_seq) {
+            crl12.pos_source_seq[k] = v;
         }
         UniValue out(UniValue::VOBJ);
         out.pushKV("accepted", static_cast<int64_t>(staged.size()));
