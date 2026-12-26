@@ -91,6 +91,7 @@ class WalletSweepToSelfTest(BitcoinTestFramework):
         assert "txid" in result
         assert "destination" in result
         assert_equal(result["inputs_swept"], 3)
+        assert_equal(result["inputs_remaining"], 0)
 
         tx = sweep.gettransaction(result["txid"], verbose=True)
         assert_equal(len(tx["decoded"]["vin"]), 3)
@@ -124,6 +125,39 @@ class WalletSweepToSelfTest(BitcoinTestFramework):
         )
         locked.walletpassphrase("sweep pass", 60)
         assert "txid" in locked.sweeptoself()
+
+        self.log.info("a wallet with more UTXOs than fit in one transaction is swept in several calls")
+        node.createwallet(wallet_name="many_coins")
+        many = node.get_wallet_rpc("many_coins")
+        address = many.getnewaddress()
+        # A spend of an ML-DSA leaf weighs about 3,800, so MAX_STANDARD_TX_WEIGHT holds fewer than 320.
+        n_coins = 320
+        funder.send(outputs=[{many.getnewaddress(): Decimal("0.01")} for _ in range(n_coins - 1)] + [{address: Decimal("0.02")}])
+        self.generatetoaddress(node, 1, mine_addr, sync_fun=self.no_op)
+        assert_equal(len(many.listunspent()), n_coins)
+
+        first = many.sweeptoself({"fee_rate": 1})
+        assert first["inputs_remaining"] > 0
+        assert_equal(first["inputs_swept"] + first["inputs_remaining"], n_coins)
+        assert first["txid"] in node.getrawmempool()
+        weight = many.gettransaction(first["txid"], verbose=True)["decoded"]["weight"]
+        self.log.info(f"  first call: {first['inputs_swept']} inputs, weight {weight}")
+        assert 1_190_000 < weight <= 1_200_000
+        assert_equal(many.listunspent(1, 9999999, [address]), [])
+
+        second = many.sweeptoself({"minconf": 1, "fee_rate": 1})
+        assert_equal(second["inputs_swept"], first["inputs_remaining"])
+        assert_equal(second["inputs_remaining"], 0)
+        self.generatetoaddress(node, 1, mine_addr, sync_fun=self.no_op)
+        assert_equal({u["txid"] for u in many.listunspent()}, {first["txid"], second["txid"]})
+
+        self.log.info("the inputs of one call also stay under -maxtxfee")
+        funder.send(outputs=[{many.getnewaddress(): Decimal("0.1")} for _ in range(60)])
+        self.generatetoaddress(node, 1, mine_addr, sync_fun=self.no_op)
+        capped = many.sweeptoself({"fee_rate": 50})
+        assert_equal(capped["inputs_swept"] + capped["inputs_remaining"], 62)
+        assert capped["inputs_remaining"] > 0
+        assert Decimal("0.09") < capped["fee"] <= Decimal("0.1")
 
 
 if __name__ == "__main__":
