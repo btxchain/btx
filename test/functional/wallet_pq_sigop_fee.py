@@ -79,6 +79,17 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.funder.send(outputs=[{wallet.getnewaddress(): 1} for _ in range(count)], options={"fee_rate": 5})
         self.mine()
 
+    def check_weight_input(self, wallet, address, weight):
+        """An input given with its weight still pays for its sigops."""
+        self.log.info("- an input given with its weight pays for its sigops")
+        utxo = next(u for u in wallet.listunspent() if u["amount"] == 1)
+        result = wallet.send(
+            outputs=[{address: Decimal("0.3")}],
+            options={"inputs": [{"txid": utxo["txid"], "vout": utxo["vout"], "weight": weight}], "add_inputs": False, "fee_rate": 1})
+        assert result["complete"], result
+        assert result["txid"] in self.nodes[0].getrawmempool(), "send returned a txid the mempool refuses"
+        self.check_rate(result["txid"], 1)
+
     def run_test(self):
         node = self.nodes[0]
         node.createwallet(wallet_name="funder")
@@ -106,6 +117,7 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.log.info("- sendtoaddress with the default fallback fee relays")
         txid = slh.sendtoaddress(receiver.getnewaddress(), Decimal("0.25"))
         self.check_rate(txid, 1)
+        self.check_weight_input(slh, receiver.getnewaddress(), 8000)
         self.mine()
         self.log.info("- sendall pays the requested rate")
         txid = slh.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
@@ -120,6 +132,7 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.fund(ml_multi, 3)
         txid = ml_multi.sendtoaddress(receiver.getnewaddress(), Decimal("0.25"))
         self.check_rate(txid, 1)
+        self.check_weight_input(ml_multi, receiver.getnewaddress(), 9000)
         self.mine()
         txid = ml_multi.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
         self.check_rate(txid, 5)

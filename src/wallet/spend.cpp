@@ -256,6 +256,27 @@ static std::unique_ptr<Descriptor> GetDescriptor(const CWallet* wallet, const CC
     return InferDescriptor(script_pubkey, *provider);
 }
 
+/** Sigop cost of an input whose weight the caller provided. A weight says nothing about
+ *  sigops, and relay policy charges a P2MR spend for whichever is larger, so take the
+ *  sigops from the leaf this wallet would sign with, or else from the known leaves. */
+static int64_t GetSigOpsForProvidedWeight(const CWallet& wallet, const CCoinControl& coin_control,
+                                          const COutPoint& outpoint, const CScript& script_pubkey)
+{
+    if (const auto sigops = coin_control.GetInputSigOps(outpoint)) return *sigops;
+    if (!IsP2MROutput(script_pubkey)) return 0;
+    const auto provider{GetP2MRSigningProvider(&wallet, &coin_control, script_pubkey)};
+    int64_t sigop_cost{0};
+    if (const auto leaf = coin_control.GetP2MRLeaf(outpoint)) {
+        return CalculateSpecificP2MRLeafInputWeight(script_pubkey, *provider, leaf->index, leaf->script,
+                                                    coin_control.m_preferred_pq_signing_algo,
+                                                    /*allow_watch_only=*/true, &sigop_cost) ? sigop_cost : 0;
+    }
+    if (CalculateSelectedP2MRInputWeight(script_pubkey, *provider, coin_control.m_preferred_pq_signing_algo, &sigop_cost)) return sigop_cost;
+    if (HasGenericP2MRSigningPath(script_pubkey, *provider) &&
+        CalculateMaximumP2MRInputWeight(script_pubkey, *provider, &sigop_cost)) return sigop_cost;
+    return 0;
+}
+
 /** Infer the maximum size of this input after it will be signed. */
 static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const CCoinControl* coin_control,
                                                   const CTxIn& txin, const CTxOut& txo, const bool tx_is_segwit,
@@ -265,9 +286,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
     // If weight was provided, use that.
     std::optional<int64_t> weight;
     if (coin_control && (weight = coin_control->GetInputWeight(txin.prevout))) {
-        if (const auto sigops = coin_control->GetInputSigOps(txin.prevout)) {
-            sigop_cost = *sigops;
-        }
+        sigop_cost = GetSigOpsForProvidedWeight(*wallet, *coin_control, txin.prevout, txo.scriptPubKey);
         return weight.value();
     }
 
@@ -458,10 +477,6 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
     }
     for (const COutPoint& outpoint : selected_inputs) {
         int64_t input_bytes = coin_control.GetInputWeight(outpoint).value_or(-1);
-        if (input_bytes != -1) {
-            const int64_t sigop_cost = coin_control.GetInputSigOps(outpoint).value_or(0);
-            input_bytes = GetVirtualTransactionSize(input_bytes, sigop_cost, BytesPerSigOp(&wallet));
-        }
         CTxOut txout;
         if (auto ptr_wtx = wallet.GetWalletTx(outpoint.hash)) {
             // Clearly invalid input, fail
@@ -480,6 +495,11 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
             }
 
             txout = *out;
+        }
+
+        if (coin_control.GetInputWeight(outpoint)) {
+            const int64_t sigop_cost{GetSigOpsForProvidedWeight(wallet, coin_control, outpoint, txout.scriptPubKey)};
+            input_bytes = GetVirtualTransactionSize(input_bytes, sigop_cost, BytesPerSigOp(&wallet));
         }
 
         if (input_bytes == -1) {
