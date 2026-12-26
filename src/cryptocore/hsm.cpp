@@ -54,8 +54,8 @@ Bytes read_module(const std::string& file){
  }
  if(st.st_size<=0||st.st_size>256*1024*1024)fail(ErrorCode::LimitExceeded,"HSM module size invalid");
  Bytes result(st.st_size);std::size_t done=0;
- while(done<result.size()){ssize_t n=::read(holder.value,result.data()+done,result.size()-done);if(n<=0)fail(ErrorCode::Integrity,"HSM module read changed");done+=n;}
- unsigned char extra=0;if(::read(holder.value,&extra,1)!=0)fail(ErrorCode::Integrity,"HSM module size changed");return result;
+ while(done<result.size()){ssize_t n=::read(holder.value,result.data()+done,result.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)fail(ErrorCode::Integrity,"HSM module read changed");done+=static_cast<std::size_t>(n);}
+ unsigned char extra=0;ssize_t tail=0;do{tail=::read(holder.value,&extra,1);}while(tail<0&&errno==EINTR);if(tail!=0)fail(ErrorCode::Integrity,"HSM module size changed");return result;
 #endif
 }
 Bytes pin_aad(const HsmQualification&r){Bytes out;append_text(out,"BTX/HsmPin/v1");append_text(out,r.module_sha256);append_text(out,r.key_uri);append_text(out,r.public_key_sha384);return out;}

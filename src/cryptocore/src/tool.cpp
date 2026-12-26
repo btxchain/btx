@@ -8,6 +8,7 @@ int main(int argc,char** argv){
         auto bytes=readfile(argv[3],1024*1024);auto manifest=parse({bytes.begin(),bytes.end()});auto cfg=config(manifest);
         if(cfg.mode==Mode::Approved){bytes=readfile(argv[3],1024*1024,false,true);manifest=parse({bytes.begin(),bytes.end()});cfg=config(manifest);}
         Provider p(cfg);std::string input;std::array<char,65536> buf{};
+        struct WipeInput{std::string& s;~WipeInput(){if(!s.empty())OPENSSL_cleanse(s.data(),s.size());}} wipe_input{input};
         while(std::cin){std::cin.read(buf.data(),buf.size());auto n=std::cin.gcount();require(input.size()+n<=MAX_JSON,"request limit");input.append(buf.data(),n);}auto request=parse(input);shape(request,{"version","op","args"});require(num(request,"version")==1,"request version");
         // Validate qualification before any operation can mutate state or use a key.
         auto before=evidence(p,manifest);auto operation=str(request,"op");
@@ -18,6 +19,6 @@ int main(int argc,char** argv){
             require(qualified,"operation is not in deployment qualification scope");
         }
         auto result=execute(p,manifest,operation,request["args"]);p.require_healthy();UniValue response(UniValue::VOBJ);
-        response.pushKV("version",1);response.pushKV("ok",true);response.pushKV("result",result);response.pushKV("evidence",evidence(p,manifest));std::cout<<response.write()<<'\n';OPENSSL_cleanse(input.data(),input.size());return 0;
+        response.pushKV("version",1);response.pushKV("ok",true);response.pushKV("result",result);response.pushKV("evidence",evidence(p,manifest));std::cout<<response.write()<<'\n';return 0;
     }catch(const std::exception& e){std::cerr<<"CryptoCore request rejected: "<<e.what()<<'\n';return 1;}
 }
