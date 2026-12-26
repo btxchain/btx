@@ -68,10 +68,14 @@ struct Gateway {
         require(now>=0&&num(document,"version")==1&&str(document,"organization")==expected.organization&&num(document,"expires_at")>static_cast<std::uint64_t>(now)&&document["entries"].isArray()&&document["entries"].size()<=4096,"enrollment snapshot stale/mismatched");
         auto next=num(document,"epoch");require(next>=epoch&&next>=expected.revocation_epoch,"enrollment epoch rollback");
         auto observed_hash=provider->hash(Digest::Sha384,bytes_of(canonical(document)));
-        checkpoint->accept(expected.organization,next,observed_hash);
         std::vector<Enrollment> entries;for(const auto& row:document["entries"].getValues())entries.push_back(enrollment(row));
-        if(next==epoch)require(constant_time_equal(snapshot_hash,observed_hash),"enrollment snapshot equivocation");
-        else {
+        if(next==epoch){
+            require(constant_time_equal(snapshot_hash,observed_hash),"enrollment snapshot equivocation");
+            checkpoint->accept(expected.organization,next,observed_hash);
+        } else {
+            // Validate entries and advance the durable checkpoint before
+            // replacing trust state so malformed snapshots never advance epoch.
+            checkpoint->accept(expected.organization,next,observed_hash);
             // Install revocation even when no current peer remains. Keeping the
             // accepted epoch/hash in sync permits a future-dated enrolled key
             // to become usable later without treating the same file as replay.
@@ -188,9 +192,14 @@ int main(int argc,char**argv){try{
         struct ClientCloser{SOCKET n;~ClientCloser(){if(n!=INVALID_SOCKET)closesocket(n);}SOCKET release(){SOCKET out=n;n=INVALID_SOCKET;return out;}} accepted{client};
         if(handshakes.load()>=8||workers.size()>=16)continue;
         SetHandleInformation(reinterpret_cast<HANDLE>(client),HANDLE_FLAG_INHERIT,0);
-        const int native=narrow_socket(accepted.release());
-        ++handshakes;
-        workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
+        try{
+            const int native=narrow_socket(accepted.n);
+            ++handshakes;
+            try{
+                workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
+                accepted.release();
+            }catch(const std::exception&){--handshakes;throw;}
+        }catch(const std::exception&){}
     }
     for(auto& worker:workers)worker.get();return 0;
 #endif
@@ -215,9 +224,12 @@ int main(int argc,char**argv){try{
         Fd accepted(client);
         if(handshakes.load()>=8||workers.size()>=16)continue;
         fcntl(accepted.n,F_SETFD,FD_CLOEXEC);
-        const int native=accepted.n;accepted.n=-1;
+        const int native=accepted.n;
         ++handshakes;
-        workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
+        try{
+            workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
+            accepted.n=-1;
+        }catch(const std::exception&){--handshakes;}
     }
     for(auto& worker:workers)worker.get();return 0;
 #endif
