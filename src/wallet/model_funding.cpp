@@ -4,6 +4,7 @@
 
 #include <wallet/model_funding.h>
 
+#include <deque>
 #include <addresstype.h>
 #include <coins.h>
 #include <consensus/amount.h>
@@ -67,8 +68,10 @@ struct StoredFundingSkeleton {
     int64_t amount_atoms{0};
 };
 
+constexpr size_t MAX_FUNDING_SKELETONS = 1024;
 std::mutex g_funding_skeletons_mu;
 std::map<std::string, StoredFundingSkeleton> g_funding_skeletons;
+std::deque<std::string> g_funding_skeleton_order;
 
 bool RefundKeyBytes(const std::string& normalized, std::vector<unsigned char>& out, std::string& err)
 {
@@ -125,7 +128,16 @@ void RememberFundingSkeleton(const CWallet& wallet, const FrozenFundingQuote& q)
     stored.unsigned_txid = q.unsigned_txid;
     stored.amount_atoms = q.amount_atoms;
     std::lock_guard<std::mutex> lock(g_funding_skeletons_mu);
-    g_funding_skeletons[FundingSkeletonKey(wallet, q)] = std::move(stored);
+    const std::string key = FundingSkeletonKey(wallet, q);
+    const bool inserted = g_funding_skeletons.find(key) == g_funding_skeletons.end();
+    g_funding_skeletons[key] = std::move(stored);
+    if (inserted) {
+        g_funding_skeleton_order.push_back(key);
+        while (g_funding_skeleton_order.size() > MAX_FUNDING_SKELETONS) {
+            g_funding_skeletons.erase(g_funding_skeleton_order.front());
+            g_funding_skeleton_order.pop_front();
+        }
+    }
 }
 
 std::optional<StoredFundingSkeleton> LookupFundingSkeleton(const CWallet& wallet, const FrozenFundingQuote& q)
@@ -444,19 +456,35 @@ bool ParseFrozenFundingQuote(const UniValue& options, FrozenFundingQuote& q, std
     if (!RejectForbiddenHtlc(options, err)) return false;
     if (!RejectAutoPay(options, err)) return false;
 
-    if (const UniValue* v = FindField(options, {"release_id"})) q.release_id = v->get_str();
-    if (const UniValue* v = FindField(options, {"key_hash"})) q.key_hash_hex = ToLower(v->get_str());
-    if (const UniValue* v = FindField(options, {"claimant", "claimant_pubkey"})) q.claimant_key = v->get_str();
-    if (const UniValue* v = FindField(options, {"refund_pubkey", "refund_key"})) q.refund_key = v->get_str();
-    if (const UniValue* v = FindField(options, {"descriptor"})) q.descriptor = v->get_str();
-    if (const UniValue* v = FindField(options, {"unsigned_hex"})) q.unsigned_hex = v->get_str();
+    auto read_str_field = [&](std::initializer_list<const char*> names, const char* label, std::string& out_str, bool lower = false) -> bool {
+        if (const UniValue* v = FindField(options, names)) {
+            if (!v->isStr()) {
+                err = std::string(label) + " must be a string";
+                return false;
+            }
+            out_str = lower ? ToLower(v->get_str()) : v->get_str();
+        }
+        return true;
+    };
+    if (!read_str_field({"release_id"}, "release_id", q.release_id)) return false;
+    if (!read_str_field({"key_hash"}, "key_hash", q.key_hash_hex, /*lower=*/true)) return false;
+    if (!read_str_field({"claimant", "claimant_pubkey"}, "claimant", q.claimant_key)) return false;
+    if (!read_str_field({"refund_pubkey", "refund_key"}, "refund_pubkey", q.refund_key)) return false;
+    if (!read_str_field({"descriptor"}, "descriptor", q.descriptor)) return false;
+    if (!read_str_field({"unsigned_hex"}, "unsigned_hex", q.unsigned_hex)) return false;
 
     if (const UniValue* v = FindField(options, {"refund_height"})) {
         if (!v->isNum()) {
             err = "refund_height must be an integer";
             return false;
         }
-        const int64_t h = v->getInt<int64_t>();
+        int64_t h = 0;
+        try {
+            h = v->getInt<int64_t>();
+        } catch (const std::exception&) {
+            err = "refund_height must be an integer";
+            return false;
+        }
         if (h <= 0 || h > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
             err = "refund_height out of range";
             return false;
@@ -491,6 +519,10 @@ bool ParseFrozenFundingQuote(const UniValue& options, FrozenFundingQuote& q, std
         q.output_script = CScript(raw.begin(), raw.end());
     }
     if (const UniValue* v = FindField(options, {"unsigned_txid"})) {
+        if (!v->isStr()) {
+            err = "unsigned_txid must be 32-byte hex";
+            return false;
+        }
         const auto parsed = uint256::FromHex(v->get_str());
         if (!parsed) {
             err = "unsigned_txid must be 32-byte hex";

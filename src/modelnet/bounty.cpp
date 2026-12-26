@@ -1168,7 +1168,27 @@ bool BountyStore::Load(std::string& err)
     const bool load_chain{m_chain_dir != m_dir};
     m_chain_dir = m_dir;
     // Facts of another directory must not be saved into this one.
-    if (load_chain) m_chain.Clear();
+    if (load_chain) {
+        m_chain.Clear();
+        m_epoch = 0;
+        m_seq = 0;
+        m_drafts.clear();
+        m_bounties.clear();
+        m_rounds.clear();
+        m_submissions.clear();
+        m_eval_jobs.clear();
+        m_awards.clear();
+        m_watches.clear();
+        m_mandates.clear();
+        m_budgets.clear();
+        m_terms.clear();
+        m_pledges.clear();
+        m_noms.clear();
+        m_appointments.clear();
+        m_eval_plans.clear();
+        m_eval_reports.clear();
+        m_challenges.clear();
+    }
     // A missing file is an empty store. One that is there but cannot be read
     // or is not an object may hold bounties, mandates and spent budgets: keep
     // it, and refuse to save over it (PersistLocked) until it is repaired. A
