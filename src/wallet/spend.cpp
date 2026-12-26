@@ -159,13 +159,15 @@ static bool IsP2MROutput(const CScript& script_pubkey)
 }
 
 static bool AllowWatchOnlyP2MRSizingFallback(
-    const CCoinControl* coin_control)
+    const CCoinControl* coin_control, const COutPoint& outpoint)
 {
     // Descriptor wallets classify a known descriptor as spendable even when
     // it contains no private keys, so IsMine() cannot distinguish this case.
-    // Only an explicit watch-only funding request may use the conservative
-    // structural maximum when no locally signable P2MR path is available.
-    return coin_control && coin_control->fAllowWatchOnly;
+    // Only an explicit watch-only funding request, or an external input that
+    // the caller selected and whose signer is not this wallet, may use the
+    // conservative structural maximum when no locally signable P2MR path is
+    // available.
+    return coin_control && (coin_control->fAllowWatchOnly || coin_control->IsExternalSelected(outpoint));
 }
 
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, bool can_grind_r, const CCoinControl* coin_control, unsigned int bytes_per_sigop)
@@ -179,7 +181,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoin
                 const auto weight{CalculateSpecificP2MRLeafInputWeight(
                     txout.scriptPubKey, *provider, leaf->index, leaf->script,
                     coin_control->m_preferred_pq_signing_algo,
-                    AllowWatchOnlyP2MRSizingFallback(coin_control), &sigop_cost)};
+                    AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint), &sigop_cost)};
                 return weight ? static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, bytes_per_sigop)) : -1;
             }
         }
@@ -220,7 +222,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoi
                 if (const auto weight = CalculateSpecificP2MRLeafInputWeight(
                         txout.scriptPubKey, *signing_provider, leaf->index, leaf->script,
                         coin_control->m_preferred_pq_signing_algo,
-                        AllowWatchOnlyP2MRSizingFallback(coin_control), &sigop_cost)) {
+                        AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint), &sigop_cost)) {
                     return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
                 }
                 return -1;
@@ -235,7 +237,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoi
             // on this input's share of the sigop-adjusted transaction vsize.
             return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
         }
-        if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
+        if (AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint) &&
             HasGenericP2MRSigningPath(txout.scriptPubKey, *signing_provider)) {
             if (const auto weight = CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *signing_provider, &sigop_cost)) {
                 return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
@@ -278,7 +280,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
                 return CalculateSpecificP2MRLeafInputWeight(
                     txo.scriptPubKey, *signing_provider, leaf->index, leaf->script,
                     coin_control->m_preferred_pq_signing_algo,
-                    AllowWatchOnlyP2MRSizingFallback(coin_control), &sigop_cost);
+                    AllowWatchOnlyP2MRSizingFallback(coin_control, txin.prevout), &sigop_cost);
             }
         }
         if (const auto selected_weight = CalculateSelectedP2MRInputWeight(
@@ -288,7 +290,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
                 &sigop_cost)) {
             return selected_weight;
         }
-        if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
+        if (AllowWatchOnlyP2MRSizingFallback(coin_control, txin.prevout) &&
             HasGenericP2MRSigningPath(txo.scriptPubKey, *signing_provider)) {
             const auto maximum_weight = CalculateMaximumP2MRInputWeight(txo.scriptPubKey, *signing_provider, &sigop_cost);
             if (!maximum_weight) return {};
