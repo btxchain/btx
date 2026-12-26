@@ -934,7 +934,7 @@ void SubscriptionBudget::Unreserve(const Reservation& r)
 {
     std::lock_guard<std::mutex> lock(m_mu);
     auto it = m_by_event.find(r.event_id);
-    if (it == m_by_event.end() || it->second.reservation_id != r.reservation_id) return;
+    if (it == m_by_event.end() || it->second.reservation_id != r.reservation_id || it->second.broadcast) return;
     m_by_event.erase(it);
     m_used_principal -= r.principal_atoms;
     m_used_fees -= r.fee_atoms;
