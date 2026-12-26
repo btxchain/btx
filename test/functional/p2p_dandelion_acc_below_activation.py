@@ -109,6 +109,11 @@ class DandelionAccBelowActivationTest(BitcoinTestFramework):
         with open(self.nodes[i].debug_log_path, encoding="utf-8", errors="replace") as f:
             return [l.strip() for l in f if needle in l]
 
+    def arrived(self, txid):
+        # A keeps the stem, or fluffs it at once when the sender is its only relay.
+        return (len(self.log_lines(0, f"accepted stem tx {txid[:12]}")) > 0
+                or txid in self.nodes[0].getrawmempool())
+
     def nmis(self):
         return len(self.log_lines(0, "dltx from non-dandelion peer"))
 
@@ -132,7 +137,7 @@ class DandelionAccBelowActivationTest(BitcoinTestFramework):
         tx1 = newtx()
         self.log.info(f"B (height {B.getblockcount()}) broadcasts tx1 {tx1['txid']} via sendrawtransaction")
         B.sendrawtransaction(tx1["hex"])
-        self.wait_until(lambda: len(self.log_lines(0, f"accepted stem tx {tx1['txid'][:12]}")) > 0
+        self.wait_until(lambda: self.arrived(tx1["txid"])
                         or self.nmis() > base, timeout=30)
         time.sleep(2)
         p1_mis = self.nmis() - base
@@ -150,14 +155,14 @@ class DandelionAccBelowActivationTest(BitcoinTestFramework):
         tx2 = newtx()
         self.log.info(f"B broadcasts tx2 {tx2['txid']} via sendrawtransaction")
         B.sendrawtransaction(tx2["hex"])
-        self.wait_until(lambda: len(self.log_lines(0, f"accepted stem tx {tx2['txid'][:12]}")) > 0
+        self.wait_until(lambda: self.arrived(tx2["txid"])
                         or self.nmis() > base, timeout=30)
         time.sleep(2)
         p2_mis = self.nmis() - base
         p2_links = len(self.links_to(1, 0))
-        p2_stem = len(self.log_lines(0, f"accepted stem tx {tx2['txid'][:12]}"))
+        p2_arrived = self.arrived(tx2["txid"])
         self.log.info(f"RESULT phase2 A_misbehaving_dltx={p2_mis} B_outbound_to_A_after={p2_links} "
-                      f"A_accepted_stem_tx2={p2_stem}")
+                      f"A_got_tx2={p2_arrived}")
 
         # ---------------- Phase 3 (forwarding variant) ----------------
         self.log.info("Phase 3: C connects to A while C is below activation; C later forwards P's DLTX")
@@ -173,7 +178,7 @@ class DandelionAccBelowActivationTest(BitcoinTestFramework):
             p.sync_with_ping()
             tx3 = newtx()
             p.send_message(msg_dltx(tx3["tx"]))
-            accepted = lambda: len(self.log_lines(0, f"accepted stem tx {tx3['txid'][:12]}")) > 0
+            accepted = lambda: self.arrived(tx3["txid"])
             self.wait_until(lambda: self.nmis() > base or p.dltx_received > 0 or accepted(), timeout=30)
             if self.nmis() > base or accepted():
                 break
@@ -197,7 +202,7 @@ class DandelionAccBelowActivationTest(BitcoinTestFramework):
             self.log.info(f"A LOG: {line[-110:]}")
 
         assert p1_mis == 0 and p1_links == 1, "phase1: honest B was punished for its stem"
-        assert p2_mis == 0 and p2_links == 1 and p2_stem >= 1, "phase2: stem above the activation height failed"
+        assert p2_mis == 0 and p2_links == 1 and p2_arrived, "phase2: stem above the activation height failed"
         assert c_stem >= 1 and p3_mis == 0 and p3_links == 1, "phase3: forwarding C was punished"
 
 
