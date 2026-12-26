@@ -1946,8 +1946,16 @@ UniValue HcpEngine::AcceptHandoff(const HcpEnvelope& env, std::string& err_code,
         return {};
     }
     int64_t exp = 0, iss = 0;
-    ParseAtomString(env.body["expires_at_ms"].get_str(), exp, err);
-    ParseAtomString(env.body["issued_at_ms"].get_str(), iss, err);
+    if (!env.body.exists("expires_at_ms") || !env.body["expires_at_ms"].isStr() ||
+        !ParseAtomString(env.body["expires_at_ms"].get_str(), exp, err)) {
+        err_code = "HANDOFF_TIMESTAMP";
+        return {};
+    }
+    if (!env.body.exists("issued_at_ms") || !env.body["issued_at_ms"].isStr() ||
+        !ParseAtomString(env.body["issued_at_ms"].get_str(), iss, err)) {
+        err_code = "HANDOFF_TIMESTAMP";
+        return {};
+    }
     if (m->cfg.clock_ms >= exp) {
         err_code = "HANDOFF_EXPIRED";
         return {};
@@ -3351,7 +3359,13 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
     const auto c = bind.find(':');
     if (c != std::string::npos) {
         host = bind.substr(0, c);
-        port = static_cast<uint16_t>(std::stoi(bind.substr(c + 1)));
+        const std::string port_str = bind.substr(c + 1);
+        const auto parsed_port = ToIntegral<uint16_t>(port_str);
+        if (!parsed_port || *parsed_port == 0) {
+            std::fprintf(stderr, "btx-hcpd: invalid bind port: %s\n", port_str.c_str());
+            return 2;
+        }
+        port = *parsed_port;
     }
     if (!CanonicalizeHcpBindHost(host)) {
         std::fprintf(stderr, "btx-hcpd: bind must be 127.0.0.1\n");
@@ -3484,7 +3498,16 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
         }
         os << "\r\n" << resp.body;
         const std::string out = os.str();
-        send(cfd, out.data(), out.size(), 0);
+        size_t sent = 0;
+        while (sent < out.size()) {
+            const ssize_t wn = send(cfd, out.data() + sent, out.size() - sent, MSG_NOSIGNAL);
+            if (wn < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (wn == 0) break;
+            sent += static_cast<size_t>(wn);
+        }
         close(cfd);
     }
     close(fd);

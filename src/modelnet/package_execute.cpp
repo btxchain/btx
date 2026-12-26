@@ -161,12 +161,23 @@ bool ExclusiveNofollowWrite(const fs::path& root, const std::string& dest_path, 
         return Fail(err_code, err, (errno == EEXIST) ? "OVERWRITE_REFUSED" : "IO_ERROR",
                     (errno == EEXIST) ? "overwrite refused" : "open failed");
     }
-    const ssize_t n = ::write(fd, bytes.data(), bytes.size());
-    ::close(fd);
-    if (n < 0 || static_cast<size_t>(n) != bytes.size()) {
-        ::unlink(dest.c_str());
-        return Fail(err_code, err, "IO_ERROR", "write failed");
+    size_t written = 0;
+    while (written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.data() + written, bytes.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            ::unlink(dest.c_str());
+            return Fail(err_code, err, "IO_ERROR", "write failed");
+        }
+        if (n == 0) {
+            ::close(fd);
+            ::unlink(dest.c_str());
+            return Fail(err_code, err, "IO_ERROR", "write failed");
+        }
+        written += static_cast<size_t>(n);
     }
+    ::close(fd);
     return true;
 }
 
