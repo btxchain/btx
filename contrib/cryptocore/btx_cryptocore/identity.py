@@ -511,10 +511,12 @@ class TrustStore:
                 except FileNotFoundError:
                     pass
 
-        snapshot_dir = parent(snapshot_path)
-        checkpoint_dir = parent(checkpoint_path)
+        snapshot_dir = -1
+        checkpoint_dir = -1
         lock = -1
         try:
+            snapshot_dir = parent(snapshot_path)
+            checkpoint_dir = parent(checkpoint_path)
             lock = os.open(checkpoint_path.name + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
                            0o600, dir_fd=checkpoint_dir)
             st = os.fstat(lock)
@@ -543,8 +545,10 @@ class TrustStore:
         finally:
             if lock >= 0:
                 os.close(lock)
-            os.close(snapshot_dir)
-            os.close(checkpoint_dir)
+            if snapshot_dir >= 0:
+                os.close(snapshot_dir)
+            if checkpoint_dir >= 0:
+                os.close(checkpoint_dir)
 
 
 def _checkpoint_bytes(organization_id: str, epoch: int, digest: str) -> bytes:

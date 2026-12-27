@@ -123,9 +123,11 @@ class Dispatcher:
                       "profile_id": self.service.policy.route_policy.profile_id, "broadcast_enabled": False}
         elif method == "authorize":
             exact_fields(params, {"authorization"})
-            if params["authorization"].get("body", {}).get("actor_id") != actor:
+            authorization = params["authorization"]
+            body = authorization.get("body") if isinstance(authorization, dict) else None
+            if not isinstance(body, dict) or body.get("actor_id") != actor:
                 raise IPCError("AUTHORIZATION_CALLER_SCOPE")
-            result = {"authorization_id": self.service.policy.install_authorization(params["authorization"])}
+            result = {"authorization_id": self.service.policy.install_authorization(authorization)}
         elif method == "prepare":
             result = self.service.prepare(params, actor_id=actor)
         elif method == "approve":
@@ -186,14 +188,28 @@ class UnixServer:
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="btxcc-ipc")
         self.slots = threading.BoundedSemaphore(workers)
         self.stop_event = threading.Event()
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(self.path))
-        if group is not None:
-            os.chown(self.path, -1, group)
-        os.chmod(self.path, 0o660 if group is not None else 0o600)
-        self.inode = self.path.lstat().st_ino
-        self.listener.listen(workers)
-        self.listener.settimeout(0.2)
+        self.listener = None
+        bound = False
+        try:
+            self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.listener.bind(str(self.path))
+            bound = True
+            if group is not None:
+                os.chown(self.path, -1, group)
+            os.chmod(self.path, 0o660 if group is not None else 0o600)
+            self.inode = self.path.lstat().st_ino
+            self.listener.listen(workers)
+            self.listener.settimeout(0.2)
+        except BaseException:
+            if self.listener is not None:
+                self.listener.close()
+            self.pool.shutdown(wait=True, cancel_futures=True)
+            if bound:
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
 
     def _connection(self, connection: socket.socket):
         request_id = "invalid"

@@ -105,7 +105,10 @@ class RemoteClient(Client):
                 for event, mask in selector.select(min(remaining, 0.2)):
                     stream = event.fileobj
                     if mask & selectors.EVENT_WRITE:
-                        offset += os.write(stream.fileno(), request[offset:offset + 65536])
+                        try:
+                            offset += os.write(stream.fileno(), request[offset:offset + 65536])
+                        except BrokenPipeError as exc:
+                            raise IPCError("REMOTE_REQUEST_REJECTED") from exc
                         if offset == len(request):
                             selector.unregister(stream)
                             stream.close()
@@ -119,7 +122,11 @@ class RemoteClient(Client):
                             target.extend(chunk)
                             if len(target) > (MAX_FRAME + 1 if stream is process.stdout else 4096):
                                 raise IPCError("REMOTE_REPLY_LIMIT")
-            if process.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
+            try:
+                returncode = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise IPCError("REMOTE_REQUEST_TIMEOUT") from exc
+            if returncode != 0:
                 raise IPCError("REMOTE_GATEWAY_REJECTED_REQUEST")
         except BaseException:
             process.kill()
