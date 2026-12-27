@@ -10,6 +10,8 @@ the PSBT at that point (walletprocesspsbt, send with an external input,
 descriptorprocesspsbt) must get it back with complete=false, not the error
 "multi-leaf P2MR input: no leaf selected". Once every spent output is known,
 an unsigned multi-leaf input with no selected leaf keeps that error.
+
+analyzepsbt reports the size and the fee rate of a signed P2MR input.
 """
 from decimal import Decimal
 
@@ -59,6 +61,7 @@ class WalletP2MRMultipartyPSBTTest(BitcoinTestFramework):
         self.test_walletprocesspsbt()
         self.test_send_with_external_input()
         self.test_descriptorprocesspsbt()
+        self.test_analyzepsbt()
 
     def make_parties(self, tag):
         """Two wallets, each funded by a third wallet, so neither has the other's UTXO."""
@@ -149,6 +152,25 @@ class WalletP2MRMultipartyPSBTTest(BitcoinTestFramework):
         psbt = node.createpsbt([own_input], [{self.funder.getnewaddress(): Decimal("2.99")}])
         assert_raises_rpc_error(-25, "multi-leaf P2MR input: no leaf selected", node.descriptorprocesspsbt, psbt, public_descs)
         assert_equal(node.descriptorprocesspsbt(psbt, private_descs)["complete"], True)
+
+    def test_analyzepsbt(self):
+        self.log.info("analyzepsbt estimates the size and the fee rate of signed P2MR inputs")
+        node = self.nodes[0]
+        party_a, party_b, utxo_a, utxo_b = self.make_parties("analyze")
+        psbt = node.createpsbt([{"txid": u["txid"], "vout": u["vout"]} for u in (utxo_a, utxo_b)],
+                               [{self.funder.getnewaddress(): Decimal("6.99")}])
+        psbt = party_b.walletprocesspsbt(party_a.walletprocesspsbt(psbt)["psbt"], True, "ALL", True, False)["psbt"]
+        assert "estimated_vsize" not in node.analyzepsbt(psbt)  # one input is still unsigned
+        signed = party_a.walletprocesspsbt(psbt, True, "ALL", True, False)["psbt"]
+        final = node.finalizepsbt(signed, False)["psbt"]
+        accepted = node.testmempoolaccept([node.finalizepsbt(signed)["hex"]])[0]
+        assert_equal(accepted["allowed"], True)
+        for stage, next_role in ((signed, "finalizer"), (final, "extractor")):
+            analyzed = node.analyzepsbt(stage)
+            assert_equal(analyzed["next"], next_role)
+            assert_equal(analyzed["fee"], Decimal("0.01"))
+            assert_equal(analyzed["estimated_vsize"], accepted["vsize"])
+            assert_equal(analyzed["estimated_feerate"], accepted["fees"]["effective-feerate"])
 
 
 if __name__ == "__main__":
