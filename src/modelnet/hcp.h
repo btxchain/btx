@@ -140,6 +140,8 @@ public:
     ~HcpEngine();
 
     HcpHttpResponse Handle(const HcpHttpRequest& req);
+    /** Handle, then save a changed state. If it cannot be saved, the change is undone and the answer is 500. */
+    HcpHttpResponse HandleAndPersist(const HcpHttpRequest& req);
     void SetClock(int64_t ms);
     int64_t Now() const;
     const HcpConfig& Cfg() const;
