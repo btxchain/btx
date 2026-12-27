@@ -13443,10 +13443,18 @@ bool ChainstateManager::DeepForkAutoResolveMayAct(
     // override or duplicate a quorum / attested-abandon / shallow-recovery
     // decision. Observation is only the SECOND layer when neither fork has a
     // deterministic tiebreak (the 201633 shape: both signers on the loser).
+    // A consensus node with a key signs the tips it connects. If nobody else did,
+    // that quorum says nothing about which fork the network keeps, and it must
+    // not hold the node on the losing one.
+    const bool tip_quorum{
+        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight) &&
+        !(m_options.matmul_validation_mode ==
+              kernel::MatMulValidationMode::CONSENSUS &&
+          node::matmul_trusted::HasOnlyOwnQuorum(tip->GetBlockHash(), tip->nHeight))};
     if (IsAutomaticReorgRecoveryCandidate(candidate) ||
         IsAttestedAbandonForkCandidate(candidate) ||
         node::matmul_trusted::HasQuorum(candidate->GetBlockHash(), candidate->nHeight) ||
-        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight)) {
+        tip_quorum) {
         return finish(false);
     }
     v.no_deterministic_tiebreak = true;

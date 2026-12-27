@@ -1960,6 +1960,24 @@ bool HasQuorum(const uint256& block_hash, int32_t block_height)
                                            block_hash, block_height);
 }
 
+bool HasOnlyOwnQuorum(const uint256& block_hash, int32_t block_height)
+{
+    auto store{Store()};
+    if (!store || !HasLocalSigner() || !HasQuorum(block_hash, block_height)) {
+        return false;
+    }
+    // Look at both sources: the hot cache may have lost another signer's vote
+    // that the durable history still has.
+    return !store->HasPinVoteFromAnotherSigner(
+               store->GetAttestations(block_hash, block_height),
+               store->GetPqAttestations(block_hash, block_height),
+               block_hash, block_height) &&
+           !store->HasPinVoteFromAnotherSigner(
+               ReadDurableAttestations(block_hash, block_height),
+               ReadDurablePqAttestations(block_hash, block_height),
+               block_hash, block_height);
+}
+
 bool HasQuorumInMemory(const uint256& block_hash, int32_t block_height)
 {
     auto store{Store()};
