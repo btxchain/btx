@@ -136,8 +136,8 @@ def load_exclusions(
     if path.is_symlink():
         return {}, [f"exclusion registry {path}: symbolic links are not allowed"]
     try:
-        payload = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return {}, [f"exclusion registry {path}: unreadable JSON ({exc})"]
     if payload.get("schema_version") != 1 or not isinstance(
         payload.get("exclusions"), list
@@ -227,8 +227,8 @@ def main() -> int:
         if path in evidence_symlinks:
             continue
         try:
-            payload = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             failures.append(f"{path.relative_to(root)}: unreadable JSON ({exc})")
             continue
 
