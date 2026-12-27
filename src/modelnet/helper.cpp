@@ -4999,13 +4999,9 @@ struct RetrieveJob {
 
 std::mutex g_retrieve_mu;
 std::map<std::string, std::shared_ptr<RetrieveJob>> g_retrieve_jobs;
-fs::path g_retrieve_jobs_dir;
+fs::path g_retrieve_jobs_dir; // guarded by g_retrieve_mu
 
-void SetRetrieveJobsDir(const fs::path& dir)
-{
-    g_retrieve_jobs_dir = dir;
-}
-
+/** Caller holds g_retrieve_mu. */
 fs::path RetrieveJobsPath()
 {
     return g_retrieve_jobs_dir / "retrieve_jobs.json";
@@ -5081,11 +5077,12 @@ void PersistRetrieveJobs()
 
 void LoadRetrieveJobs(ModelCatalog& cat)
 {
-    SetRetrieveJobsDir(HelperDir(cat));
+    // This runs before every helper RPC, on several threads at once.
+    std::lock_guard<std::mutex> lock(g_retrieve_mu);
+    g_retrieve_jobs_dir = HelperDir(cat);
     UniValue root;
     if (!ReadJsonFile(RetrieveJobsPath(), root) || !root.isObject()) return;
     if (!root.exists("jobs") || !root["jobs"].isArray()) return;
-    std::lock_guard<std::mutex> lock(g_retrieve_mu);
     bool skipped{false};
     for (const auto& j : root["jobs"].getValues()) {
         if (!j.isObject() || !j.exists("job_id") || !j["job_id"].isStr()) continue;
