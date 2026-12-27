@@ -560,9 +560,11 @@ void Book::Follow(const std::filesystem::path& file) noexcept
     try {
         RefuseUnsafeBookPath(file);
         const std::string version = FileVersion(file);
+        // btxd writes the book at every start. A missing file is an error, not
+        // an empty allowlist, so refuse until a book is back.
+        if (version.empty()) throw std::runtime_error("commercial book is missing");
         if (version == state.followed && !state.storage_unavailable) return;
-        LoadBook(version.empty() ? SerializeBook(decltype(state.allowlists){}, decltype(state.bindings){}, Price{}) : ReadBook(file),
-                 state.allowlists, state.bindings, state.price);
+        LoadBook(ReadBook(file), state.allowlists, state.bindings, state.price);
         state.followed = version;
         state.storage_unavailable = false;
     } catch (...) {
