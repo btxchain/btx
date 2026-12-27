@@ -199,26 +199,37 @@ if true; then
 fi
 
 IFS=',' read -r -a BACKEND_LIST <<< "${BACKENDS}"
+declare -a REQUESTED_BACKENDS=()
+for be in "${BACKEND_LIST[@]}"; do
+  be="$(echo "${be}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
+  [[ -n "${be}" ]] || continue
+  case "${be}" in
+    cuda|metal|hip) ;;
+    cpu) die "cpu is not an accepted production golden backend" ;;
+    *) die "unsupported backend: ${be}" ;;
+  esac
+  REQUESTED_BACKENDS+=("${be}")
+done
+[[ ${#REQUESTED_BACKENDS[@]} -ge 1 ]] || die "no valid backends specified in --backends"
+
 declare -a OK_BACKENDS=()
 declare -a RAW_JSONS=()
 
 if [[ ${COMPARE_ONLY} -eq 1 ]]; then
-  for be in cuda metal hip; do
+  for be in "${REQUESTED_BACKENDS[@]}"; do
     out_json="${OUT_DIR}/raw/profile1-${be}-${EPISODES}.json"
     if [[ -f "${out_json}" ]]; then
       OK_BACKENDS+=("${be}")
       RAW_JSONS+=("${out_json}")
+    else
+      echo "multi-gpu-golden-corpus: missing raw artifact for requested backend ${be}: ${out_json}" >&2
+      if [[ ${ALLOW_PARTIAL} -eq 0 ]]; then
+        die "missing raw artifact for requested backend ${be}: ${out_json}"
+      fi
     fi
   done
 else
-  for be in "${BACKEND_LIST[@]}"; do
-    be="$(echo "${be}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')"
-    [[ -n "${be}" ]] || continue
-    case "${be}" in
-      cuda|metal|hip) ;;
-      cpu) die "cpu is not an accepted production golden backend" ;;
-      *) die "unsupported backend: ${be}" ;;
-    esac
+  for be in "${REQUESTED_BACKENDS[@]}"; do
     out_json="${OUT_DIR}/raw/profile1-${be}-${EPISODES}.json"
     echo "multi-gpu-golden-corpus: running backend=${be} episodes=${EPISODES}"
     set +e
@@ -262,7 +273,8 @@ fi
 [[ ${#OK_BACKENDS[@]} -ge 1 ]] || die "no backend succeeded"
 
 MERGE_OUT="${OUT_DIR}/multi-gpu-digest-compare.json"
-python3 - "${MERGE_OUT}" "${TIP_SHA}" "${SOURCE_TREE_FINGERPRINT}" "${NONCE_START}" "${EPISODES}" "${ALLOW_PARTIAL}" "${OK_BACKENDS[@]}" -- "${RAW_JSONS[@]}" <<'PY'
+REQUESTED_CSV="$(IFS=,; echo "${REQUESTED_BACKENDS[*]}")"
+python3 - "${MERGE_OUT}" "${TIP_SHA}" "${SOURCE_TREE_FINGERPRINT}" "${NONCE_START}" "${EPISODES}" "${ALLOW_PARTIAL}" "${REQUESTED_CSV}" "${OK_BACKENDS[@]}" -- "${RAW_JSONS[@]}" <<'PY'
 import json, sys
 import re
 from pathlib import Path
@@ -273,8 +285,9 @@ source_tree_fingerprint = sys.argv[3]
 nonce_start = int(sys.argv[4])
 episodes = int(sys.argv[5])
 allow_partial = int(sys.argv[6])
+requested_backends = [b for b in sys.argv[7].split(",") if b]
 sep = sys.argv.index("--")
-backends = sys.argv[7:sep]
+backends = sys.argv[8:sep]
 raw_paths = [Path(p) for p in sys.argv[sep + 1:]]
 
 def load_frozen(path: Path):
@@ -437,7 +450,7 @@ for be in backends[1:]:
             if record.get(field) != ref_record.get(field) or record.get(field) is None:
                 mismatches.append({"nonce": n, "backend": be, "reason": f"{field}_mismatch"})
 
-required = set(backends)
+required = set(requested_backends)
 present = set(backends)
 cuda_metal_present = {"cuda", "metal"}.issubset(present)
 cuda_metal_failures = [
@@ -461,7 +474,7 @@ payload = {
     "tip_sha": tip_sha,
     "source_tree_fingerprint": source_tree_fingerprint,
     "canary_nonce_start": nonce_start,
-    "backends_requested": backends,
+    "backends_requested": requested_backends,
     "backends_succeeded": backends,
     "required_for_manifest": sorted(required),
     "complete_multi_gpu_match": complete_match,

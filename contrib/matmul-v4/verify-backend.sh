@@ -66,7 +66,11 @@ shift || true
 PROFILE="v41"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --profile) PROFILE="${2:-}"; shift 2 ;;
+    --profile)
+      [ "$#" -ge 2 ] || { echo "missing value for --profile (want v41 or bmx4c)"; exit 2; }
+      PROFILE="$2"
+      shift 2
+      ;;
     *) echo "unknown argument: $1"; exit 2 ;;
   esac
 done
@@ -99,7 +103,7 @@ if [ "$PROFILE" = "bmx4c" ]; then
   echo "-- building matmul-v4-report"
   cmake --build "$BUILD" --target matmul-v4-report -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)" \
     || { echo "BUILD FAILED"; exit 2; }
-  BIN="$(find "$BUILD" -type f -name matmul-v4-report | head -1)"
+  BIN="$(find "$BUILD" -type f -name matmul-v4-report -print -quit)"
   [ -n "$BIN" ] || { echo "could not locate matmul-v4-report binary"; exit 2; }
 
   echo "-- running $BIN --backend $BACKEND --profile bmx4c --mt24"
@@ -118,7 +122,7 @@ if [ "$PROFILE" = "bmx4c" ]; then
   # native tensor path executed -- NEVER on a CPU-only / emulated run (which now
   # exits non-zero and prints NOT-CERTIFIED). Without this marker a green exit
   # code from a CPU harness self-test can never be mistaken for a device PASS.
-  MARKER="$(echo "$OUT" | grep -oE "DEVICE_BMX4C_MT24_PASS:${BACKEND}:[^[:space:]]*" | head -1)"
+  MARKER="$(echo "$OUT" | grep -oE "DEVICE_BMX4C_MT24_PASS:${BACKEND}:[^[:space:]]*" | head -1 || true)"
 
   if [ "$CODE" -eq 0 ] && [ -n "$MARKER" ]; then
     echo "RESULT: PASS ($BACKEND) -- BMX4-C bit-exact vs the CPU reference AND M-t24 PASS: the"
@@ -152,7 +156,8 @@ cmake -S "$ROOT" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF \
 echo "-- building test_btx"
 cmake --build "$BUILD" --target test_btx -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)" >/dev/null || { echo "BUILD FAILED"; exit 2; }
 
-BIN="$(find "$BUILD" -type f -name test_btx | head -1)"
+BIN="$(find "$BUILD" -type f -name test_btx -print -quit)"
+[ -n "$BIN" ] || { echo "could not locate test_btx binary"; exit 2; }
 echo "-- running $SUITE (device-vs-CPU determinism + C-1 high-magnitude marker)"
 # --log_level=test_suite so executed suite/case names appear AND so the
 # harness's runtime marker line is captured in $OUT. The C-1 gate below does
