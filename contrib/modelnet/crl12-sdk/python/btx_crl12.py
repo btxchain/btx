@@ -115,7 +115,9 @@ class Crl12Error(RuntimeError):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
-        raise Crl12Error("REDIRECT_REQUIRES_EXPLICIT_PROVIDER_POLICY", newurl or "")
+        if fp is not None:
+            fp.close()
+        raise Crl12Error("REDIRECT_REQUIRES_EXPLICIT_PROVIDER_POLICY", newurl or "", code)
 
 
 def canonical_body(body: dict) -> bytes:
@@ -378,8 +380,11 @@ class Crl12Client:
         except TimeoutError as e:
             raise Crl12Error("UNKNOWN", "timeout", 0) from e
         except urllib.error.HTTPError as e:
-            raw = e.read(4194305)
-            status = e.code
+            try:
+                raw = e.read(4194305)
+                status = e.code
+            finally:
+                e.close()
         except urllib.error.URLError as e:
             reason = e.reason
             if isinstance(reason, TimeoutError) or "timed out" in str(e).lower():
@@ -393,10 +398,15 @@ class Crl12Client:
             if not 200 <= status < 300:
                 raise Crl12Error("HTTP", raw[:512].decode("utf-8", errors="replace"), status)
             return raw
-        value = json.loads(raw.decode("utf-8"))
-        self.validate(o["response_schema"] if 200 <= status < 300 else "Error", value)
         if not 200 <= status < 300:
+            try:
+                value = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise Crl12Error("HTTP", raw[:512].decode("utf-8", errors="replace"), status)
+            self.validate("Error", value)
             raise Crl12Error("HTTP", json.dumps(value, separators=(",", ":")), status)
+        value = json.loads(raw.decode("utf-8"))
+        self.validate(o["response_schema"], value)
         if isinstance(value, dict) and "object_type" in value and self.verifier:
             self.verifier(value)
         return value
