@@ -10806,7 +10806,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 pindexOldTip->nHeight, pindexFork->nHeight, pindexMostWork->nHeight,
                 park ? _("Parking the branch and staying on the current chain pending operator action.")
                      : deep_fork_auto_resolve
-                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork.")
+                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork except this node's own on its tip.")
                      : recovery_escape
                          ? _("Activating the uniquely authenticated shallow-race recovery branch.")
                          : _("Following the most-work chain (warn-only)."));
