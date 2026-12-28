@@ -23,7 +23,10 @@ a request body above 64 MiB, and it refuses a serialized block above
 24,000,000 bytes. Atlas keeps its own request and reply budgets.
 Atlas itself does not change consensus. A consensus node with only its own
 attestation key can follow a strictly heavier deep fork under
-`-deepforkautoresolve`. A set ModelNet or SwapNet allowlist
+`-deepforkautoresolve`. After connecting a tip, stored HAVE_DATA descendants
+are re-offered as block-index candidates. A trusted mirror whose tip already
+has quorum stays on that tip when a competing attested branch is off the
+signed frontier and has equal or lower work. A set ModelNet or SwapNet allowlist
 limits who the local node serves. An empty list stays open. A missing
 commercial book refuses ModelNet downloads. A set SwapNet list refuses an
 unlisted `swprov` advertisement.

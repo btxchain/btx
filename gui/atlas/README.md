@@ -10,7 +10,11 @@ Atlas in this source tree is on unpublished branch `release-0.34.19`.
 v0.34.18 remains the shipped release. The node refuses a serialized block
 above 24,000,000 bytes. Atlas talks to that node. Atlas itself does not
 change consensus. A consensus node with only its own attestation key can
-follow a strictly heavier deep fork under `-deepforkautoresolve`. A missing
+follow a strictly heavier deep fork under `-deepforkautoresolve`. After
+connecting a tip, stored HAVE_DATA descendants are re-offered as block-index
+candidates. A trusted mirror whose tip already has quorum stays on that tip
+when a competing attested branch is off the signed frontier and has equal or
+lower work. A missing
 commercial book refuses ModelNet downloads.
 A set SwapNet list refuses an unlisted `swprov` advertisement. The original
 overlay was based on PR #245 / `btx-035/swarm`, commit
