@@ -158,6 +158,7 @@ public:
     const LedgerConfig& Config() const { return m_config; }
 private:
     struct State;
+    struct Change;
     std::shared_ptr<CryptoContext> m_crypto;
     LedgerConfig m_config;
     std::unique_ptr<State> m_state;

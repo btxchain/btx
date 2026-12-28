@@ -77,8 +77,10 @@ private:
     void OpenAndReplay();
     void Append(std::span<const std::uint8_t> payload);
     static std::size_t AdmissionLimit(Kind kind) noexcept;
-    ApplyResult StoreTo(State& state, const Envelope& envelope, bool outgoing,
-                        std::uint64_t now_ms, bool replay);
+    ApplyResult Validate(const State& state, const Envelope& envelope, bool outgoing,
+                         std::uint64_t now_ms, bool replay) const;
+    static void Commit(State& state, const Id& id, const Envelope& envelope, bool outgoing,
+                       std::uint64_t now_ms);
     void ValidateHistory(const State& state, const Envelope& envelope, bool outgoing) const;
     void CheckProviderQuota(const State& state, const Envelope& envelope) const;
     friend struct HistoryWalk;
