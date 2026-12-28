@@ -13155,6 +13155,16 @@ const CBlockIndex* ChainstateManager::FindUniqueCompetingAttestedIndex() const
         if (!trusted_mirror && idx->nChainWork < tip->nChainWork) {
             return;
         }
+        // A trusted mirror whose active tip already carries quorum must not
+        // roll back to an equal-or-lower-work competing branch that is not on
+        // the current signed-frontier chain (e.g. a stale attested losing
+        // sibling still within lca_depth <= 6 while newer frontier bodies are
+        // still downloading).
+        if (trusted_mirror && tip_has_quorum &&
+            !source_on_signed_frontier_chain &&
+            idx->nChainWork <= tip->nChainWork) {
+            return;
+        }
         // On-chain attested ancestors are not competing. Do this before
         // the HEADER_ONLY-hole pprev walk: LastCommonAncestor(tip, idx)
         // is idx, so walking idx->pprev never hits the LCA and runs to
