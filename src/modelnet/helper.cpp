@@ -8338,9 +8338,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "INVALID_PARAMETER";
             return false;
         }
+        // Stop seeding also when the pin could not be removed, and report that.
         std::string perr;
-        (void)cat.PinModel(id, false, perr);
-        if (!cat.Seed(id, false, err)) {
+        const bool unpinned = cat.PinModel(id, false, perr);
+        const bool unseeded = cat.Seed(id, false, err);
+        if (!unpinned || !unseeded) {
+            if (unseeded) err = perr;
             err_code = "NOT_FOUND";
             return false;
         }
