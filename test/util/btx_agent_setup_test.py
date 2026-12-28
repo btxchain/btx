@@ -1470,6 +1470,55 @@ class BTXAgentSetupTest(unittest.TestCase):
             self.assertIsNone(self.module.headers_for_source(url, headers), url)
         self.assertIsNone(self.module.headers_for_source("https://github.com/x", None))
 
+    def test_redirect_to_another_host_drops_authorization(self):
+        handler = self.module._StripAuthOnHostChange()
+        request = self.module.urllib.request.Request(
+            "https://api.github.com/repos/example/btx/releases/assets/2",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        redirected = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://objects.githubusercontent.com/example/snapshot.dat",
+        )
+        self.assertIsNotNone(redirected)
+        self.assertIsNone(redirected.get_header("Authorization"))
+
+        same_host = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com/repos/example/btx/releases/assets/3",
+        )
+        self.assertEqual(same_host.get_header("Authorization"), "Bearer test-token")
+
+        downgraded_scheme = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "http://api.github.com/repos/example/btx/releases/assets/3",
+        )
+        self.assertIsNotNone(downgraded_scheme)
+        self.assertIsNone(downgraded_scheme.get_header("Authorization"))
+
+        changed_port = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com:8443/repos/example/btx/releases/assets/3",
+        )
+        self.assertIsNotNone(changed_port)
+        self.assertIsNone(changed_port.get_header("Authorization"))
+
     def test_github_download_headers_include_binary_asset_headers(self):
         headers = self.module.github_download_headers("secret-token")
         self.assertEqual(headers["Authorization"], "Bearer secret-token")
@@ -1489,6 +1538,49 @@ class BTXAgentSetupTest(unittest.TestCase):
                     root / "copied.txt",
                     "00" * 32,
                 )
+
+    def test_download_and_verify_asset_requires_checksum(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            source = root / "source.txt"
+            source.write_text("hello\n", encoding="utf-8")
+            destination = root / "copied.txt"
+
+            for missing in (None, ""):
+                with self.subTest(missing=missing):
+                    with self.assertRaisesRegex(ValueError, "SHA256 is required"):
+                        self.module.download_and_verify_asset(
+                            str(source),
+                            destination,
+                            missing,
+                        )
+                    self.assertFalse(destination.exists())
+
+    def test_main_refuses_manifest_missing_from_sha256sums(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            archive_path = self._build_fake_archive(root)
+            manifest_path = self._write_manifest(root, archive_path)
+            checksum_path = root / "SHA256SUMS"
+            remaining = [
+                line
+                for line in checksum_path.read_text(encoding="utf-8").splitlines()
+                if not line.endswith(f"  {manifest_path.name}")
+            ]
+            checksum_path.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(KeyError, f"{manifest_path.name} is missing from SHA256SUMS"):
+                self.module.main(
+                    [
+                        "--release-manifest",
+                        str(manifest_path),
+                        "--platform",
+                        "linux-x86_64",
+                        "--install-dir",
+                        str(root / "install"),
+                    ]
+                )
+            self.assertFalse((root / "install").exists())
 
     def test_failed_asset_refresh_preserves_verified_cache(self):
         module = self.module
@@ -1683,6 +1775,26 @@ class BTXAgentSetupTest(unittest.TestCase):
             invalid_archive.write_text("not an archive\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "unsupported archive format"):
                 self.module.extract_archive(invalid_archive, root / "invalid")
+
+    def test_extract_archive_rejects_special_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            archive_path = root / "special.tar.gz"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                fifo = tarfile.TarInfo("btx/fifo")
+                fifo.type = tarfile.FIFOTYPE
+                archive.addfile(fifo)
+            with self.assertRaisesRegex(ValueError, "unsupported special entry"):
+                self.module.extract_archive(archive_path, root / "out")
+
+            zip_path = root / "special.zip"
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                info = zipfile.ZipInfo("btx/link")
+                info.create_system = 3
+                info.external_attr = 0o120777 << 16
+                archive.writestr(info, "target")
+            with self.assertRaisesRegex(ValueError, "unsupported special entry"):
+                self.module.extract_archive(zip_path, root / "zip-out")
 
     def test_extract_archive_rejects_path_traversal(self):
         with tempfile.TemporaryDirectory() as tmpdir:

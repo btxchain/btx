@@ -15,6 +15,7 @@
 #include <modelnet/catalog.h>
 #include <modelnet/helper.h>
 #include <modelnet/pq1_runtime.h>
+#include <modelnet/protocol.h>
 #include <modelnet/transport_pq.h>
 #include <modelnet/types.h>
 #include <test/util/setup_common.h>
@@ -623,6 +624,45 @@ BOOST_AUTO_TEST_CASE(worker_share_policy)
             BOOST_REQUIRE_LE(++handovers, modelnet::PQ1_HTTP_WORKERS * modelnet::PQ1_HTTP_WORKERS);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(abandoned_relay_connect_gives_its_connection_back)
+{
+    using namespace modelnet;
+    Helper h(m_args.GetDataDirBase() / "relay-abandoned", [](HelperConfig& cfg) { cfg.relay = true; });
+    ModelCatalog cat{m_args.GetDataDirBase() / "relay-abandoned-catalog", 1 << 20};
+    NativeRequest req;
+    req.method = "POST";
+    req.peer_addr = "203.0.113.1";
+    req.peer_netgroup = "relay-abandoned";
+    req.path = std::string(MODEL_HTTP_ROOT) + "ext/relay/reserve";
+    req.body = "{\"relay_endpoint\":\"203.0.113.1:29447\"}";
+    NativeResponse reserved;
+    BOOST_REQUIRE(HandleNativeRequest(cat, req, reserved));
+    BOOST_REQUIRE_MESSAGE(reserved.status == 200, reserved.body);
+    UniValue o;
+    BOOST_REQUIRE(o.read(reserved.body));
+
+    UniValue connect(UniValue::VOBJ);
+    connect.pushKV("endpoint", "203.0.113.1:29447");
+    connect.pushKV("reservation_id", o["reservation_id"].get_str());
+    req.path = std::string(MODEL_HTTP_ROOT) + "ext/relay/connect";
+    req.body = connect.write();
+    // The peer is gone before each answer is sent, so no splice starts.
+    for (int i = 0; i < 10; ++i) {
+        NativeResponse abandoned;
+        BOOST_REQUIRE(HandleNativeRequest(cat, req, abandoned));
+        BOOST_CHECK_MESSAGE(abandoned.status == 200, "connect " << i << ": " << abandoned.body);
+    }
+    // Answers still held keep counting against the reservation's ceiling of 4.
+    std::vector<NativeResponse> held(4);
+    for (auto& resp : held) {
+        BOOST_REQUIRE(HandleNativeRequest(cat, req, resp));
+        BOOST_CHECK_EQUAL(resp.status, 200);
+    }
+    NativeResponse over;
+    BOOST_REQUIRE(HandleNativeRequest(cat, req, over));
+    BOOST_CHECK_EQUAL(over.status, 403);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

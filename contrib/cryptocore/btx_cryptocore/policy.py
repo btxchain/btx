@@ -261,7 +261,9 @@ class PolicyEngine:
         return credential.key_id
 
     def approve(self, envelope: dict, *, actor_id: str) -> dict:
-        operation_id = envelope.get("body", {}).get("operation_id", "")
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("body"), dict):
+            raise PolicyError("INVALID_APPROVAL_ENVELOPE")
+        operation_id = envelope["body"].get("operation_id", "")
         with self.lock, immediate(self.db):
             row = self._operation(operation_id, actor_id)
             if row["state"] not in {"RESERVED", "APPROVED"}:

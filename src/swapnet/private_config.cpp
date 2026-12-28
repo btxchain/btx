@@ -129,27 +129,31 @@ std::string LoadPrivateRecoveryConfig(const std::string& path,const std::string&
     result.pushKV("required",true);result.pushKV("local_identity",local);result.pushKV("peers",peers);result.pushKV("settlement_policy",document["settlement_policy"]);result.pushKV("high_assurance",false);return result.write();
 }
 std::shared_ptr<PrivateRouter> LoadPrivateRouter(const std::string& path,const std::string& network,bool regtest) {
-    auto document=routing_document(path,false);
-    require(num(document,"version")==1&&str(document,"network")==network&&document["endpoints"].isArray()&&
-            document["endpoints"].size()>0&&document["endpoints"].size()<=32,"SwapNet private route manifest rejected");
-    std::vector<PrivateEndpoint> endpoints;
-    bool approved=false;
-    for(const auto& row:document["endpoints"].getValues()){
-        shape(row,{"peer_id","identity","manifest_file"});
-        auto state=std::make_shared<EndpointState>(str(row,"manifest_file"),regtest);
-        approved=approved||state->provider->mode()==Mode::Approved;
-        PrivateEndpoint endpoint;
-        const auto peer_id=num(row,"peer_id");require(peer_id>=PRIVATE_PEER_BASE&&peer_id<PRIVATE_PEER_BASE+65536,"SwapNet private peer id range");
-        endpoint.peer=static_cast<PeerId>(peer_id);endpoint.identity=str(row,"identity");
-        endpoint.ip=str(state->config,"ip");const auto port=num(state->config,"port");require(port>0&&port<=65535,"SwapNet private port range");endpoint.port=port;
-        const auto mode=str(state->config,"mode");require(mode=="connect"||mode=="listen","SwapNet private endpoint mode");endpoint.listen=mode=="listen";
-        endpoint.context=state->context;endpoint.trust=state->trust;endpoint.refresh=[state]{return state->refresh();};
-        endpoints.push_back(std::move(endpoint));
-    }
-    if(approved||!regtest){
-        document=routing_document(path,true);
+    auto load_endpoints=[&](const UniValue& document,bool& approved){
         require(num(document,"version")==1&&str(document,"network")==network&&document["endpoints"].isArray()&&
                 document["endpoints"].size()>0&&document["endpoints"].size()<=32,"SwapNet private route manifest rejected");
+        std::vector<PrivateEndpoint> endpoints;
+        approved=false;
+        for(const auto& row:document["endpoints"].getValues()){
+            shape(row,{"peer_id","identity","manifest_file"});
+            auto state=std::make_shared<EndpointState>(str(row,"manifest_file"),regtest);
+            approved=approved||state->provider->mode()==Mode::Approved;
+            PrivateEndpoint endpoint;
+            const auto peer_id=num(row,"peer_id");require(peer_id>=PRIVATE_PEER_BASE&&peer_id<PRIVATE_PEER_BASE+65536,"SwapNet private peer id range");
+            endpoint.peer=static_cast<PeerId>(peer_id);endpoint.identity=str(row,"identity");
+            endpoint.ip=str(state->config,"ip");const auto port=num(state->config,"port");require(port>0&&port<=65535,"SwapNet private port range");endpoint.port=port;
+            const auto mode=str(state->config,"mode");require(mode=="connect"||mode=="listen","SwapNet private endpoint mode");endpoint.listen=mode=="listen";
+            endpoint.context=state->context;endpoint.trust=state->trust;endpoint.refresh=[state]{return state->refresh();};
+            endpoints.push_back(std::move(endpoint));
+        }
+        return endpoints;
+    };
+    auto document=routing_document(path,false);
+    bool approved=false;
+    auto endpoints=load_endpoints(document,approved);
+    if(approved||!regtest){
+        document=routing_document(path,true);
+        endpoints=load_endpoints(document,approved);
     }
     return std::make_shared<PrivateRouter>(network,str(document,"local_identity"),std::move(endpoints),document["settlement_policy"].write());
 }

@@ -6,23 +6,34 @@
 #include <core_io.h>
 #include <key_io.h>
 #include <node/types.h>
+#include <policy/policy.h>
+#include <primitives/transaction.h>
 #include <rpc/util.h>
 #include <util/result.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
 #include <wallet/bcp1_watchonly.h>
 #include <wallet/coincontrol.h>
+#include <wallet/fees.h>
 #include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
 
+#include <algorithm>
+#include <tuple>
+#include <vector>
+
 using common::TransactionErrorString;
 using node::TransactionError;
 
 namespace wallet {
 namespace {
+
+//! Weight of the sweep transaction without its inputs: header, counts and one
+//! P2MR output, rounded up.
+constexpr int64_t SWEEP_BASE_WEIGHT{100};
 
 std::optional<PQAlgorithm> ParsePreferredPQSigningAlgo(const UniValue& preferred_pq_algo)
 {
@@ -56,6 +67,8 @@ RPCHelpMan sweeptoself()
         "sweeptoself",
         "Spend all available transparent UTXOs from this wallet to a newly generated wallet-controlled address.\n"
         "This RPC is intended for batched migration operations (for example, emergency PQ leaf preference transitions).\n"
+        "One call creates one transaction. If the wallet has more UTXOs than fit in it, confirmed and larger ones are swept\n"
+        "first and inputs_remaining is not 0: call again, with minconf=1 to leave out the output of the previous sweep.\n"
         + HELP_REQUIRING_PASSPHRASE,
         {
             {"options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "",
@@ -75,6 +88,7 @@ RPCHelpMan sweeptoself()
                     {RPCResult::Type::STR_HEX, "txid", "The transaction id for the sweep transaction."},
                     {RPCResult::Type::STR, "destination", "The newly generated wallet address receiving swept funds."},
                     {RPCResult::Type::NUM, "inputs_swept", "Number of inputs included in the sweep."},
+                    {RPCResult::Type::NUM, "inputs_remaining", "Number of matching UTXOs left out because the transaction would exceed the standard size or sigop limit or -maxtxfee."},
                     {RPCResult::Type::STR_AMOUNT, "fee", "The fee paid by the sweep transaction."},
                 }
         },
@@ -137,6 +151,7 @@ RPCHelpMan sweeptoself()
 
             std::vector<COutPoint> selected_inputs;
             CAmount total_input_value{0};
+            size_t inputs_remaining{0};
             {
                 LOCK(pwallet->cs_wallet);
                 CoinFilterParams params;
@@ -145,7 +160,30 @@ RPCHelpMan sweeptoself()
                 if (!available_coins_res) {
                     throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(available_coins_res).original);
                 }
-                for (const COutput& output : available_coins_res->All()) {
+                std::vector<COutput> coins{available_coins_res->All()};
+                std::sort(coins.begin(), coins.end(), [](const COutput& a, const COutput& b) {
+                    return std::make_tuple(a.depth > 0, a.txout.nValue, a.outpoint) > std::make_tuple(b.depth > 0, b.txout.nValue, b.outpoint);
+                });
+                // Size the inputs for the leaf CreateTransaction() signs with.
+                CCoinControl size_control{coin_control};
+                size_control.m_preferred_pq_signing_algo = pwallet->PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo);
+                const CFeeRate fee_rate{GetMinimumFeeRate(*pwallet, size_control, /*feeCalc=*/nullptr)};
+                const unsigned int bytes_per_sigop{pwallet->chain().bytesPerSigOp()};
+                int64_t weight{SWEEP_BASE_WEIGHT};
+                int64_t sigop_cost{0};
+                for (const COutput& output : coins) {
+                    // Each input is sized as a transaction of its own, so the
+                    // sum is an upper bound for the inputs of the sweep.
+                    CMutableTransaction single;
+                    single.vin.emplace_back(output.outpoint);
+                    const TxSize size{CalculateMaximumSignedTxSize(CTransaction{single}, pwallet.get(), std::vector<CTxOut>{output.txout}, &size_control)};
+                    weight += std::max<int64_t>(size.weight, 0);
+                    sigop_cost += std::max<int64_t>(size.sigop_cost, 0);
+                    const CAmount fee{fee_rate.GetFee(GetVirtualTransactionSize(weight, sigop_cost, bytes_per_sigop))};
+                    if (!selected_inputs.empty() && (weight > MAX_STANDARD_TX_WEIGHT || sigop_cost > MAX_STANDARD_TX_SIGOPS_COST || fee > pwallet->m_default_max_tx_fee)) {
+                        inputs_remaining = coins.size() - selected_inputs.size();
+                        break;
+                    }
                     selected_inputs.push_back(output.outpoint);
                     coin_control.Select(output.outpoint);
                     total_input_value += output.txout.nValue;
@@ -194,6 +232,7 @@ RPCHelpMan sweeptoself()
             result.pushKV("txid", tx_result_val.tx->GetHash().GetHex());
             result.pushKV("destination", EncodeDestination(*destination_result));
             result.pushKV("inputs_swept", static_cast<int>(selected_inputs.size()));
+            result.pushKV("inputs_remaining", static_cast<int>(inputs_remaining));
             result.pushKV("fee", ValueFromAmount(tx_result_val.fee));
             return result;
         }

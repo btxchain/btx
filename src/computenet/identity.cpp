@@ -29,7 +29,11 @@ LocalIdentity LoadLocalIdentity(const std::string& path, const Id& genesis, bool
     auto options = ::config(state->manifest);
     require(options.mode == btx::cryptocore::Mode::Approved || regtest,
             "ComputeNet PUBLIC_TEST identity is regtest-only");
-    if (options.mode == btx::cryptocore::Mode::Approved) (void)readfile(path, 1024 * 1024, false, true);
+    if (options.mode == btx::cryptocore::Mode::Approved) {
+        raw = readfile(path, 1024 * 1024, false, true);
+        state->manifest = parse({raw.begin(), raw.end()});
+        options = ::config(state->manifest);
+    }
     state->provider = std::make_shared<btx::cryptocore::Provider>(options);
     btx::cryptocore::RequireQualifiedService(*state->provider, state->manifest, "computenet_verify");
     const auto settings = state->manifest["computenet"];

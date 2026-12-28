@@ -291,6 +291,16 @@ void ResourceGovernor::SetMiningConsent(bool on)
     MaybeTransition(m_last_tick_ms);
 }
 
+void ResourceGovernor::SetAutoSchedule(bool on)
+{
+    LOCK(m_mutex);
+    if (m_auto_schedule == on) return;
+    m_auto_schedule = on;
+    ++m_generation;
+    ++m_status_seq;
+    MaybeTransition(m_last_tick_ms);
+}
+
 void ResourceGovernor::SetUnavailable(bool on)
 {
     LOCK(m_mutex);
@@ -469,6 +479,10 @@ void ResourceGovernor::MaybeTransition(int64_t now_ms)
         }
     }
 
+    const int cap = ModeMiningCap(m_mode, p.mining_max_intensity);
+    if (mine_r == PauseReason::NONE && cap <= 0) {
+        mine_r = PauseReason::USER_DISABLED;
+    }
     const bool want_mine = (mine_r == PauseReason::NONE);
     if (want_mine != m_mining_active) {
         m_mining_active = want_mine;
@@ -477,13 +491,15 @@ void ResourceGovernor::MaybeTransition(int64_t now_ms)
         ++m_generation;
         if (want_mine) {
             m_last_resume_ms = now_ms;
-            m_intensity = 25;
+            int initial_target = m_auto_schedule ? 25 : cap;
+            if (s.gpu.thermal == ThermalState::WARM) initial_target = std::min(initial_target, 50);
+            if (m_mode == GovernorMode::ECO) initial_target = std::min(initial_target, 25);
+            m_intensity = std::min(cap, std::max(0, initial_target));
         } else {
             m_last_pause_ms = now_ms;
             m_intensity = 0;
         }
     } else if (m_mining_active) {
-        const int cap = ModeMiningCap(m_mode, p.mining_max_intensity);
         int64_t idle_for = m_last_resume_ms >= 0 ? now_ms - m_last_resume_ms : 0;
         int target = 25;
         if (!gpu_unknown) {
@@ -507,8 +523,12 @@ void ResourceGovernor::MaybeTransition(int64_t now_ms)
     if (s.metered && !p.background_on_metered) auto_ceil = 0;
     if (!s.on_ac && !p.battery_background_allowed) auto_ceil = std::min(auto_ceil, p.background_upload_floor_bps);
 
-    if (p.latency_backoff_enabled && s.latency_baseline_ms > 0 && s.latency_current_ms > 0 &&
-        s.latency_current_ms > s.latency_baseline_ms * 2 + 20) {
+    if (m_mode == GovernorMode::OFF || m_user_pause) {
+        m_seed_reason = PauseReason::USER_DISABLED;
+    } else if (s.metered && !p.background_on_metered) {
+        m_seed_reason = PauseReason::METERED_NETWORK;
+    } else if (p.latency_backoff_enabled && s.latency_baseline_ms > 0 && s.latency_current_ms > 0 &&
+               s.latency_current_ms > s.latency_baseline_ms * 2 + 20) {
         auto_ceil /= 4;
         m_seed_reason = PauseReason::LATENCY_PRESSURE;
     } else if (s.egress_bps > 0 && s.egress_bps > auto_ceil * 65 / 100 && auto_ceil > 0) {
@@ -517,10 +537,6 @@ void ResourceGovernor::MaybeTransition(int64_t now_ms)
     } else if (user_dl) {
         auto_ceil = std::max(p.background_upload_floor_bps, auto_ceil / 4);
         m_seed_reason = PauseReason::USER_TRANSFER_PRIORITY;
-    } else if (m_mode == GovernorMode::OFF || m_user_pause) {
-        m_seed_reason = PauseReason::USER_DISABLED;
-    } else if (s.metered && !p.background_on_metered) {
-        m_seed_reason = PauseReason::METERED_NETWORK;
     } else {
         m_seed_reason = PauseReason::NONE;
         if (s.egress_bps < auto_ceil * 25 / 100) {
@@ -625,10 +641,15 @@ BackgroundPermit ResourceGovernor::Permit(GovernorJob job) const
         return out;
     }
     case GovernorJob::SEARCH_MAINTENANCE:
-        out.allowed = m_mode != GovernorMode::OFF && !m_user_pause &&
-                      m_sig.cpu_pressure != PressureState::CRITICAL;
         out.max_concurrency = 1;
-        out.reason = out.allowed ? PauseReason::NONE : PauseReason::POWER_POLICY;
+        if (m_unavailable) {
+            out.allowed = false;
+            out.reason = PauseReason::GOVERNOR_UNAVAILABLE;
+        } else {
+            out.allowed = m_mode != GovernorMode::OFF && !m_user_pause &&
+                          m_sig.cpu_pressure != PressureState::CRITICAL;
+            out.reason = out.allowed ? PauseReason::NONE : PauseReason::POWER_POLICY;
+        }
         return out;
     case GovernorJob::HOSTED_COMPUTE:
         // Provider consent is independent of mining consent. Optional hosted CPU
@@ -931,12 +952,13 @@ SystemSignals SampleHostSignals()
     }
     {
         std::ifstream f("/proc/meminfo");
-        std::string k;
+        std::string line;
         int64_t avail = -1, total = -1, swap_free = -1, swap_total = -1;
-        while (f >> k) {
+        while (std::getline(f, line)) {
+            std::istringstream iss(line);
+            std::string k;
             int64_t v = 0;
-            std::string unit;
-            f >> v >> unit;
+            if (!(iss >> k >> v)) continue;
             if (k == "MemAvailable:") avail = v * 1024;
             else if (k == "MemTotal:") total = v * 1024;
             else if (k == "SwapFree:") swap_free = v * 1024;
@@ -968,10 +990,12 @@ SystemSignals SampleHostSignals()
     s.gpu.utilization_pct = -1; // NVML optional; conservative if mining gated on unknown
     const char* nv_en = std::getenv("BTX_GOV_NVIDIA_SAMPLE");
     const bool want_nv = nv_en && nv_en[0] == '1';
-    static int64_t nv_next_ms = 0;
-    static AcceleratorSample nv_cache;
-    static bool nv_have = false;
+    static Mutex nv_mutex;
+    static int64_t nv_next_ms GUARDED_BY(nv_mutex) = 0;
+    static AcceleratorSample nv_cache GUARDED_BY(nv_mutex);
+    static bool nv_have GUARDED_BY(nv_mutex) = false;
     if (want_nv) {
+        LOCK(nv_mutex);
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now().time_since_epoch())
                               .count();
@@ -1005,13 +1029,20 @@ SystemSignals SampleHostSignals()
         buf << f.rdbuf();
         UniValue j;
         if (j.read(buf.str()) && j.isObject()) {
+            auto read_int = [&](const char* key, auto&& assign) {
+                if (!j.exists(key) || !j[key].isNum()) return;
+                try {
+                    assign(j[key].getInt<int>());
+                } catch (const std::exception&) {
+                }
+            };
             if (j.exists("on_ac") && j["on_ac"].isBool()) s.on_ac = j["on_ac"].get_bool();
-            if (j.exists("battery_percent")) s.battery_percent = ClampInt(j["battery_percent"].getInt<int>(), 0, 100);
+            read_int("battery_percent", [&](int v) { s.battery_percent = ClampInt(v, 0, 100); });
             if (j.exists("gpu_type") && j["gpu_type"].isStr()) s.gpu.type = j["gpu_type"].get_str();
-            if (j.exists("gpu_utilization_pct")) s.gpu.utilization_pct = ClampInt(j["gpu_utilization_pct"].getInt<int>(), 0, 100);
-            if (j.exists("gpu_temperature_c")) s.gpu.temperature_c = j["gpu_temperature_c"].getInt<int>();
-            if (j.exists("latency_baseline_ms")) s.latency_baseline_ms = j["latency_baseline_ms"].getInt<int>();
-            if (j.exists("latency_current_ms")) s.latency_current_ms = j["latency_current_ms"].getInt<int>();
+            read_int("gpu_utilization_pct", [&](int v) { s.gpu.utilization_pct = ClampInt(v, 0, 100); });
+            read_int("gpu_temperature_c", [&](int v) { s.gpu.temperature_c = v; });
+            read_int("latency_baseline_ms", [&](int v) { s.latency_baseline_ms = v; });
+            read_int("latency_current_ms", [&](int v) { s.latency_current_ms = v; });
             if (j.exists("validation_active") && j["validation_active"].isBool()) s.validation_active = j["validation_active"].get_bool();
             if (j.exists("foreground_ai") && j["foreground_ai"].isBool()) s.foreground_ai = j["foreground_ai"].get_bool();
         }

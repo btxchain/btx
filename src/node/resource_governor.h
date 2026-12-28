@@ -164,7 +164,7 @@ public:
     void ResetPolicy();
     void SetMiningConsent(bool on);
     bool MiningConsent() const { LOCK(m_mutex); return m_mining_consent; }
-    void SetAutoSchedule(bool on) { LOCK(m_mutex); m_auto_schedule = on; }
+    void SetAutoSchedule(bool on);
     bool AutoSchedule() const { LOCK(m_mutex); return m_auto_schedule; }
     void SetUnavailable(bool on);
 

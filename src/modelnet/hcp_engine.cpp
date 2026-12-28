@@ -230,9 +230,8 @@ bool IsCrl12StageRequest(const std::string& method, const std::string& path)
 
 } // namespace
 
-struct HcpEngine::Impl {
+struct HcpEngineState {
     HcpConfig cfg;
-    mutable std::mutex mu;
     std::vector<unsigned char> root_pk, root_sk, op_pk, op_sk, dpop_pk, dpop_sk, dpop_other_pk, dpop_other_sk;
     int64_t key_sequence{1};
     std::string current_op_key_id{"op-1"};
@@ -463,7 +462,13 @@ struct HcpEngine::Impl {
         std::string last_job;
         bool source_unavailable{false};
     } crl12;
+};
 
+struct HcpEngine::Impl : HcpEngineState {
+    mutable std::mutex mu;
+    std::string saved; //!< state that HandleAndPersist last saw on disk
+
+    bool PersistLocked(const std::string& state);
     HcpHttpResponse HandleLocked(const HcpHttpRequest& req);
     HcpHttpResponse HandleCr11Locked(const HcpHttpRequest& req);
     HcpHttpResponse HandleCrl12Locked(const HcpHttpRequest& req);
@@ -692,6 +697,33 @@ HcpHttpResponse HcpEngine::Handle(const HcpHttpRequest& req)
     } catch (const std::exception&) {
         return Err(400, "SCHEMA", "malformed request");
     }
+}
+
+HcpHttpResponse HcpEngine::HandleAndPersist(const HcpHttpRequest& req)
+{
+    std::lock_guard<std::mutex> lock(m->mu);
+    if (m->saved.empty()) m->saved = m->PersistObj().write();
+    HcpEngineState snapshot{*m};
+    HcpHttpResponse resp;
+    try {
+        resp = m->HandleLocked(req);
+    } catch (const std::exception&) {
+        resp = Err(400, "SCHEMA", "malformed request");
+    }
+    // A request that changes nothing to save, such as a read or a refused
+    // request, needs no write and is answered even when the disk is full.
+    std::string state = m->PersistObj().write();
+    if (state == m->saved) return resp;
+    if (m->PersistLocked(state)) {
+        m->saved = std::move(state);
+        return resp;
+    }
+    // The change is not on disk and would be gone after a restart. Take it back
+    // and say so. A proof that was already used stays used.
+    auto used_jti = std::move(m->used_jti);
+    static_cast<HcpEngineState&>(*m) = std::move(snapshot);
+    m->used_jti = std::move(used_jti);
+    return Err(500, "PERSIST_FAILED", "the change could not be saved");
 }
 
 HcpHttpResponse HcpEngine::Impl::HandleLocked(const HcpHttpRequest& req)
@@ -1946,8 +1978,16 @@ UniValue HcpEngine::AcceptHandoff(const HcpEnvelope& env, std::string& err_code,
         return {};
     }
     int64_t exp = 0, iss = 0;
-    ParseAtomString(env.body["expires_at_ms"].get_str(), exp, err);
-    ParseAtomString(env.body["issued_at_ms"].get_str(), iss, err);
+    if (!env.body.exists("expires_at_ms") || !env.body["expires_at_ms"].isStr() ||
+        !ParseAtomString(env.body["expires_at_ms"].get_str(), exp, err)) {
+        err_code = "HANDOFF_TIMESTAMP";
+        return {};
+    }
+    if (!env.body.exists("issued_at_ms") || !env.body["issued_at_ms"].isStr() ||
+        !ParseAtomString(env.body["issued_at_ms"].get_str(), iss, err)) {
+        err_code = "HANDOFF_TIMESTAMP";
+        return {};
+    }
     if (m->cfg.clock_ms >= exp) {
         err_code = "HANDOFF_EXPIRED";
         return {};
@@ -2224,21 +2264,20 @@ UniValue HcpEngine::Impl::PersistObj() const
     return o;
 }
 
-bool HcpEngine::Persist()
+bool HcpEngine::Impl::PersistLocked(const std::string& state)
 {
-    std::lock_guard<std::mutex> lock(m->mu);
-    if (m->migration_crash) return false;
-    if (m->cfg.persist_dir.empty()) return true;
+    if (migration_crash) return false;
+    if (cfg.persist_dir.empty()) return true;
     // Write a temp file, check it after close and rename it over the state, so
     // a write that a full disk cuts short keeps the previous state instead of
     // leaving a file Restore cannot read.
-    const fs::path path = m->cfg.persist_dir / "hcp-state.json";
+    const fs::path path = cfg.persist_dir / "hcp-state.json";
     const fs::path tmp = fs::PathFromString(fs::PathToString(path) + ".tmp");
     std::error_code ec;
     {
         std::ofstream out(tmp, std::ios::trunc);
         if (out) {
-            out << m->PersistObj().write();
+            out << state;
             out.close();
         }
         if (!out) {
@@ -2252,6 +2291,12 @@ bool HcpEngine::Persist()
         return false;
     }
     return true;
+}
+
+bool HcpEngine::Persist()
+{
+    std::lock_guard<std::mutex> lock(m->mu);
+    return m->PersistLocked(m->PersistObj().write());
 }
 
 bool HcpEngine::Restore()
@@ -3351,7 +3396,13 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
     const auto c = bind.find(':');
     if (c != std::string::npos) {
         host = bind.substr(0, c);
-        port = static_cast<uint16_t>(std::stoi(bind.substr(c + 1)));
+        const std::string port_str = bind.substr(c + 1);
+        const auto parsed_port = ToIntegral<uint16_t>(port_str);
+        if (!parsed_port || *parsed_port == 0) {
+            std::fprintf(stderr, "btx-hcpd: invalid bind port: %s\n", port_str.c_str());
+            return 2;
+        }
+        port = *parsed_port;
     }
     if (!CanonicalizeHcpBindHost(host)) {
         std::fprintf(stderr, "btx-hcpd: bind must be 127.0.0.1\n");
@@ -3469,10 +3520,7 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
         if (blank != std::string::npos) {
             hr.body = reqs.substr(blank + 4, content_len ? content_len : std::string::npos);
         }
-        auto resp = eng->Handle(hr);
-        if (!eng->Cfg().persist_dir.empty()) {
-            eng->Persist();
-        }
+        auto resp = eng->Cfg().persist_dir.empty() ? eng->Handle(hr) : eng->HandleAndPersist(hr);
         std::ostringstream os;
         os << "HTTP/1.1 " << resp.status << " X\r\nContent-Type: " << resp.content_type
            << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n";
@@ -3484,7 +3532,16 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
         }
         os << "\r\n" << resp.body;
         const std::string out = os.str();
-        send(cfd, out.data(), out.size(), 0);
+        size_t sent = 0;
+        while (sent < out.size()) {
+            const ssize_t wn = send(cfd, out.data() + sent, out.size() - sent, MSG_NOSIGNAL);
+            if (wn < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (wn == 0) break;
+            sent += static_cast<size_t>(wn);
+        }
         close(cfd);
     }
     close(fd);

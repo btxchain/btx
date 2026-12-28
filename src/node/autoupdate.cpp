@@ -488,6 +488,7 @@ public:
 import base64
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -495,6 +496,7 @@ import urllib.request
 url = sys.argv[1]
 max_bytes = int(sys.argv[2])
 timeout = float(sys.argv[3])
+deadline = time.monotonic() + timeout
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -507,9 +509,24 @@ try:
     request = urllib.request.Request(url, headers={"User-Agent": "BTX-AutoUpdate/0.32"})
     opener = urllib.request.build_opener(NoRedirect)
     with opener.open(request, timeout=timeout) as response:
-        body = response.read(max_bytes + 1)
-        if len(body) > max_bytes:
+        raw_fp = getattr(response, "fp", None)
+        raw_sock = getattr(getattr(raw_fp, "raw", None), "_sock", None)
+        chunks = []
+        total = 0
+        while total <= max_bytes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("download timed out")
+            if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+                raw_sock.settimeout(max(0.1, remaining))
+            chunk = response.read(min(16384, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > max_bytes:
             raise RuntimeError("response too large")
+        body = b"".join(chunks)
         print(json.dumps({
             "ok": True,
             "status": int(response.getcode() or 0),
@@ -824,7 +841,7 @@ private:
                 dup2(null_fd, STDERR_FILENO);
                 if (null_fd > STDERR_FILENO) close(null_fd);
             }
-            for (int fd = STDERR_FILENO + 1; fd < 1024; ++fd) close(fd);
+            subprocess::detail::subprocess_close_all_fds(/*except_fd=*/-1);
 
             // Direct exec relies on the script's shebang; prefer bash for the bash-only syntax,
             // falling back to /bin/sh. All three carry the explicit, pre-built envp.
@@ -837,7 +854,11 @@ private:
         }
 
         int status{0};
-        if (waitpid(first, &status, 0) != first) return false;
+        pid_t waited{-1};
+        do {
+            waited = waitpid(first, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != first) return false;
         return WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
 #endif
@@ -1235,13 +1256,6 @@ AutoUpdateCheckResult CheckForAutoUpdate(const AutoUpdateConfig& config,
 
     std::optional<std::string> highest_accepted;
     if (!config.datadir.empty()) {
-        // Pin the verified body before any later decision so a refetch of the
-        // manifest URL cannot replace the bytes the installer will read.
-        if (!PinVerifiedAutoUpdateManifest(config.datadir, manifest_fetch.body, *signature, *manifest)) {
-            result.status = AutoUpdateStatus::LAUNCH_FAILED;
-            result.detail = "unable to pin verified manifest";
-            return result;
-        }
         bool corrupt_highest{false};
         highest_accepted = ReadHighestAcceptedVersion(config.datadir, corrupt_highest);
         if (corrupt_highest) {
@@ -1273,6 +1287,13 @@ AutoUpdateCheckResult CheckForAutoUpdate(const AutoUpdateConfig& config,
     }
 
     if (!config.datadir.empty()) {
+        // Pin the verified body before persisting highest_accepted or launching
+        // so a refetch of the manifest URL cannot replace the bytes the installer reads.
+        if (!PinVerifiedAutoUpdateManifest(config.datadir, manifest_fetch.body, *signature, *manifest)) {
+            result.status = AutoUpdateStatus::LAUNCH_FAILED;
+            result.detail = "unable to pin verified manifest";
+            return result;
+        }
         const bool raise = !highest_accepted ||
                            CompareAutoUpdateVersionStrings(*highest_accepted, manifest->version) > 0;
         if (raise && !WriteHighestAcceptedVersion(config.datadir, manifest->version)) {

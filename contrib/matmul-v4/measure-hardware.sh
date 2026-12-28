@@ -45,7 +45,6 @@ set -euo pipefail
 BACKEND="${1:-}"
 shift || true
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BUILD="${BUILD_DIR:-$ROOT/build-measure-$BACKEND}"
 
 # Optional first/extra token `rc` selects the ENC_RC harness explicitly.
 RC_MODE=0
@@ -55,6 +54,7 @@ if [ "$BACKEND" = "rc" ]; then
   BACKEND="${1:-cpu}"
   shift || true
 fi
+BUILD="${BUILD_DIR:-$ROOT/build-measure-$BACKEND}"
 # Also accept `rc` anywhere in remaining args (e.g. measure-hardware.sh cpu rc --toy).
 FILTERED_ARGS=()
 prev=""

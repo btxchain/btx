@@ -118,7 +118,12 @@ UniValue ExecuteRPC(const JSONRPCRequest& request, const std::string& method, co
       caller.owner = g_owners.contains(request.authUser); auto found = g_principals.find(request.authUser); if (found != g_principals.end()) caller.identity = found->second; }
     if (!service) {
         if (method == "getcomputenetstatus" || method == "getcomputenetcapabilities") {
-            StrictObject(parameters, {}); UniValue out(UniValue::VOBJ); out.pushKV("protocol_version", 1); out.pushKV("enabled", false);
+            try {
+                StrictObject(parameters, {});
+            } catch (const Error& error_value) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, std::string(ErrorName(error_value.code())) + ": " + error_value.what());
+            }
+            UniValue out(UniValue::VOBJ); out.pushKV("protocol_version", 1); out.pushKV("enabled", false);
             out.pushKV("status", requested ? "UNAVAILABLE" : "DISABLED"); out.pushKV("error", error); out.pushKV("hosting_enabled", false);
             out.pushKV("automatic_spend_atoms", "0"); out.pushKV("settlement_qualified", false); return out;
         }

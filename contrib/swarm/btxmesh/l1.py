@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlparse
 import aiohttp
-from .codec import integer
+from .codec import integer,read_limited
 from .errors import require,MeshError
 
 READ_METHODS={'getblockchaininfo','getblockhash','getblockcount','gettxout','getmempoolinfo','getrawtransaction','decoderawtransaction'}
@@ -27,7 +27,7 @@ class L1Observer:
         token=base64.b64encode(self.cookie.read_bytes().strip()).decode()
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
             async with session.post(self.url,json={'jsonrpc':'2.0','id':1,'method':method,'params':params or []},headers={'Authorization':'Basic '+token},allow_redirects=False) as response:
-                raw=await response.content.read(4*1024*1024+1);require(len(raw)<=4*1024*1024,'RPC_RESPONSE_LIMIT')
+                raw=await read_limited(response.content,4*1024*1024,'RPC_RESPONSE_LIMIT')
                 result=json.loads(raw,parse_float=Decimal)
                 require(response.status==200 and result.get('error') is None,'NATIVE_RPC',str(result.get('error',''))[:160])
                 return result['result']

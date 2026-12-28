@@ -6,6 +6,7 @@ Transport::Transport(std::string network, bool enabled): m_network(std::move(net
     if (m_network.size()!=64 || !std::all_of(m_network.begin(),m_network.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))
         throw std::invalid_argument("SwapNet requires an exact genesis hash");
 }
+Transport::~Transport() { SetEnabled(false); }
 bool Transport::KnownCommand(const std::string& c) {
     return c=="swhello"||c=="swget"||c=="swprov"||c=="swrfq"||c=="swquote"||c=="swterms"||c=="swreceipt"||c=="swcap"||c=="swoget"||c=="swopage"||c=="swoffer"||c=="sworeq"||c=="swdget"||c=="swdir"||c=="swrget"||c=="swref";
 }
@@ -47,7 +48,10 @@ void Transport::RetryHellos(std::int64_t now) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_enabled) return;
     for (auto& [id, peer] : m_peers) {
-        if (peer.admitted || now - peer.hello_ms < 5000 || m_out.size() >= MAX_QUEUE) continue;
+        const std::uint64_t delta = now > peer.hello_ms
+            ? static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(peer.hello_ms)
+            : 0;
+        if (peer.admitted || delta < 5000 || m_out.size() >= MAX_QUEUE) continue;
         m_out.push_back({id, "swhello", "2:" + m_network});
         peer.hello_ms = now;
     }
@@ -71,26 +75,31 @@ bool Transport::Receive(PeerId id,const std::string& command,const std::string& 
     if (m_private_required && !PublicDiscoveryCommand(command)) return fail();
     auto& p=it->second;
     // Clock rollback earns no credit. Charge before parsing or allocating a queue slot.
-    const auto elapsed=std::max<std::int64_t>(0,now-p.last_ms);
+    const std::uint64_t elapsed=now>p.last_ms
+        ? static_cast<std::uint64_t>(now)-static_cast<std::uint64_t>(p.last_ms)
+        : 0;
     p.tokens=std::min(16.0,p.tokens+static_cast<double>(elapsed)/1000.0);
     p.last_ms=std::max(now,p.last_ms);
     const double cost=1.0+static_cast<double>(payload.size())/8192.0;
     if (p.tokens<cost) return fail();
-    // The shared budget serves every peer: spend it only within this peer's rate.
-    if (btx::p2p::AuthoritativeCore().Running()) {
-        auto shared=m_shared_sessions.find(id);
-        if (shared==m_shared_sessions.end() || !btx::p2p::AuthoritativeCore().Charge(btx::p2p::Service::SwapNet,shared->second,payload.size(),false)) return fail();
-    }
     p.tokens-=cost;
     if (command=="swhello") {
         if (p.admitted||payload!="2:"+m_network)return fail();
         // The peer may have missed our initial hello while its runtime started.
         // Queue one reply before admission; duplicate hellos never generate replies.
         if (m_out.size()>=MAX_QUEUE)return fail();
+    } else {
+        if (!p.admitted||p.queued>=16||m_in.size()>=MAX_QUEUE)return fail();
+    }
+    // The shared budget serves every peer: spend it only on frames this peer's queue accepts.
+    if (btx::p2p::AuthoritativeCore().Running()) {
+        auto shared=m_shared_sessions.find(id);
+        if (shared==m_shared_sessions.end() || !btx::p2p::AuthoritativeCore().Charge(btx::p2p::Service::SwapNet,shared->second,payload.size(),false)) return fail();
+    }
+    if (command=="swhello") {
         m_out.push_back({id,"swhello","2:"+m_network});
         p.admitted=true;return true;
     }
-    if (!p.admitted||p.queued>=16||m_in.size()>=MAX_QUEUE)return fail();
     m_in.push_back({id,command,payload});++p.queued;return true;
 }
 bool Transport::Send(PeerId id,const std::string& command,const std::string& payload) {

@@ -332,9 +332,19 @@ ML-DSA. No shipped network sets a disable height. An explicit preferred
 algorithm is kept.
 
 `bumpfee` counts sigops on an external input. Shielded relay fee size includes
-transparent-input sigops. Block validity is unchanged.
+transparent-input sigops.
 
 `createpsbt` refuses `p2mr_leaf`. Wallet and descriptor RPCs still apply one.
+
+`sweeptoself` creates one transaction. If more UTXOs remain, `inputs_remaining`
+is not 0. Call it again with `minconf=1`. `getaddressinfo` reports an `mr()`
+descriptor for a P2MR address when re-expanding that descriptor matches the
+script. `analyzepsbt` sizes a signed P2MR input from its real witness.
+`psbtbumpfee` can bump a P2MR multisig payment from a cosigner's wallet.
+
+The node refuses a serialized block above 24,000,000 bytes.
+`MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000.
+`automatic_spend_atoms` stays `"0"`.
 
 ### Backup
 

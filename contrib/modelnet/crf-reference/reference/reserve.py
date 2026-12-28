@@ -4,6 +4,7 @@
 """Offline conformance reference. Not an exchange ledger, signer or OAuth server."""
 from __future__ import annotations
 import hashlib, json, re, sqlite3, struct
+from contextlib import closing
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from functools import lru_cache
 from pathlib import Path
@@ -237,7 +238,7 @@ class AtomicLedger:
 
     def __init__(self, path: str):
         self.path = path
-        with self.connect() as c:
+        with closing(self.connect()) as c:
             c.executescript('''PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS accounts(entity TEXT PRIMARY KEY,available INTEGER NOT NULL,protected INTEGER NOT NULL,authority INTEGER NOT NULL,spent INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS operations(entity TEXT NOT NULL,id TEXT NOT NULL,digest TEXT NOT NULL,amount INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(entity,id));
@@ -247,7 +248,7 @@ class AtomicLedger:
         return sqlite3.connect(self.path, timeout=30, isolation_level=None)
 
     def account(self, entity: str, available: int, protected: int, authority: int):
-        with self.connect() as c:
+        with closing(self.connect()) as c:
             c.execute('INSERT INTO accounts(entity,available,protected,authority) VALUES(?,?,?,?)',
                       (entity, atoms(available), atoms(protected), atoms(authority)))
 

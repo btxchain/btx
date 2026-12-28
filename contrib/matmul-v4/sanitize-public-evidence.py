@@ -22,18 +22,20 @@ def redact_text(text: str, *, extra_hosts: tuple[str, ...] = ()) -> str:
     user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
     host = os.uname().nodename if hasattr(os, "uname") else ""
 
-    if home and home != "~":
-        text = text.replace(home, "<redacted-home>")
-    for candidate in (host, *extra_hosts):
-        if candidate:
-            text = re.sub(re.escape(candidate), "<redacted-host>", text, flags=re.I)
-    if user:
-        text = re.sub(rf"\b{re.escape(user)}\b", "<redacted-user>", text)
-
-    # Redact the complete path. Retaining a synthetic creator-home prefix with
-    # only its account segment replaced still leaks path shape and is rejected
-    # by the publication gate.
+    # Redact complete paths first. Replacing only a bare home prefix leaves
+    # subpaths exposed, and running full-path redaction before host/user
+    # replacement prevents partial rewrites from hiding the home prefix.
     terminator = r"[^\s\"']*"
+    if home and home not in ("~", "/", "\\"):
+        normalized_home = home.rstrip("/\\")
+        text = re.sub(
+            re.escape(normalized_home)
+            + r"(?:[\\/]"
+            + terminator
+            + r"|(?![A-Za-z0-9._-]))",
+            "<redacted-path>",
+            text,
+        )
     text = re.sub(
         re.escape(UNIX_HOME_PREFIX) + r"[^/\s\"']+(?:/" + terminator + r")?",
         "<redacted-path>",
@@ -50,6 +52,16 @@ def redact_text(text: str, *, extra_hosts: tuple[str, ...] = ()) -> str:
         text,
         flags=re.I,
     )
+    for candidate in (host, *extra_hosts):
+        if candidate:
+            text = re.sub(
+                rf"(?<![A-Za-z0-9_-]){re.escape(candidate)}(?![A-Za-z0-9_-])",
+                "<redacted-host>",
+                text,
+                flags=re.I,
+            )
+    if user:
+        text = re.sub(rf"\b{re.escape(user)}\b", "<redacted-user>", text)
     return text
 
 

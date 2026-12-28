@@ -134,8 +134,11 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, bool slhdsa_fips205)
             PSBTInput& input = psbtx.inputs[i];
             Coin newcoin;
 
-            if (!SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1, nullptr,
-                               /*finalize=*/true, slhdsa_fips205) ||
+            // A signed P2MR input verifies only with the spent outputs in txdata, and
+            // the dummy signer cannot sign it again. Keep its real witness.
+            if ((!PSBTInputSignedAndVerified(psbtx, i, &txdata, slhdsa_fips205) &&
+                 !SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1, nullptr,
+                                /*finalize=*/true, slhdsa_fips205)) ||
                 !psbtx.GetInputUTXO(newcoin.out, i)) {
                 success = false;
                 break;

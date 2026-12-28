@@ -22,7 +22,9 @@ path can carry a 24 MB `submitblock` request and reply. The node still refuses
 a request body above 64 MiB, and it refuses a serialized block above
 24,000,000 bytes. Atlas keeps its own request and reply budgets.
 Atlas itself does not change consensus. A set ModelNet or SwapNet allowlist
-limits who the local node serves. An empty list stays open.
+limits who the local node serves. An empty list stays open. A missing
+commercial book refuses ModelNet downloads. A set SwapNet list refuses an
+unlisted `swprov` advertisement.
 
 Atlas asks the operator to choose a verified, complete local model before a
 question is sent to that model. The choice is local. It does not spend, and it

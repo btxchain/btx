@@ -7,8 +7,11 @@ confirmation, file access and the bounded local-model session. `btxd` remains th
 monetary, ModelNet and swarm authority.
 
 Atlas in this source tree is on unpublished branch `release-0.34.19`.
-v0.34.18 remains the shipped release. The original overlay was based on
-PR #245 / `btx-035/swarm`, commit
+v0.34.18 remains the shipped release. The node refuses a serialized block
+above 24,000,000 bytes. Atlas talks to that node. Atlas itself does not
+change consensus. A missing commercial book refuses ModelNet downloads.
+A set SwapNet list refuses an unlisted `swprov` advertisement. The original
+overlay was based on PR #245 / `btx-035/swarm`, commit
 `18ea826ee3d82edf65a274c00316bd118ed731d2`; that is historical provenance,
 not the current integration target. Build and qualify the exact branch commit
 being reviewed.

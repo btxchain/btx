@@ -491,6 +491,7 @@ scenario_competing_branch() {
   if [[ "${tip_a}" != "${tip_b}" ]]; then
     connect_peers
     wait_tips_equal 900
+    disconnect_peers
   fi
   # Divergent work while isolated (sequential mines to limit dual-GPU VRAM spike).
   mine_one A 1
@@ -633,7 +634,7 @@ declare -A SCENARIO_COUNTS=(
 
 cleanup() {
   local rc=$?
-  event "cleanup begin rc=${rc}"
+  event "cleanup begin rc=${rc}" || true
   stop_node A || true
   stop_node B || true
   local elapsed=0
@@ -643,17 +644,17 @@ cleanup() {
   export_counts
   SCENARIO_COUNTS_JSON="$(counts_json 2>/dev/null || echo '{}')"
   if [[ ${rc} -eq 0 ]]; then
-    write_status "done" "soak completed"
+    write_status "done" "soak completed" || true
     write_summary "done" "${elapsed}" || true
   else
-    write_status "failed" "soak exited rc=${rc}"
+    write_status "failed" "soak exited rc=${rc}" || true
     write_summary "failed" "${elapsed}" || true
   fi
   if [[ "${KEEP_RUNTIME}" != "1" ]]; then
     rm -rf "${WORKDIR}"
   fi
   release_gpu_lock
-  event "cleanup end"
+  event "cleanup end" || true
 }
 
 # The trap is installed only AFTER the GPU lock is held. Installed before, a

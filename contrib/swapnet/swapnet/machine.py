@@ -78,7 +78,7 @@ def decide(s:Session,a:LegObservation,b:LegObservation,clock_a:ChainClock,clock_
     local_deadline=long if s.role=='initiator' else short
     other_conflict=b.conflicting if s.role=='initiator' else a.conflicting
     if local.refunded and local.settled(local_clock.family,policy,now): return 'refunded'
-    if other_conflict and not local.conflicting and local.present and not local.claimed and not local.refunded:
+    if other_conflict and not local.conflicting and local.present and not local.claimed and not local.refunded and not local.spend_pending:
         if _lock_expired(local_clock,local_deadline): return 'refund_local_leg'
     if a.conflicting or b.conflicting: return 'freeze_and_reconcile'
     if a.claimed and b.claimed and a_ok and b_ok: return 'complete'

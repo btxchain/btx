@@ -122,6 +122,27 @@ def headers_for_source(source: str, headers: dict[str, str] | None) -> dict[str,
     return None
 
 
+class _StripAuthOnHostChange(urllib.request.HTTPRedirectHandler):
+    """A GitHub token stays on the host that was asked. A redirect to another host drops it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        old_origin = (old.scheme.lower(), old.hostname, old.port)
+        new_origin = (new.scheme.lower(), new.hostname, new.port)
+        if old_origin != new_origin or new.scheme.lower() != "https":
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+# Keep urlopen as the call site so existing tests can replace it. The opener
+# still drops Authorization when a redirect leaves the host that was asked.
+urllib.request.install_opener(urllib.request.build_opener(_StripAuthOnHostChange))
+
+
 def open_url(source: str, *, headers: dict[str, str] | None = None):
     headers = headers_for_source(source, headers)
     if headers:
@@ -306,16 +327,17 @@ def download_and_verify_asset(
     *,
     headers: dict[str, str] | None = None,
 ) -> Path:
+    if not expected_sha256:
+        raise ValueError(f"SHA256 is required for {destination.name}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".btx-download-", dir=destination.parent) as staging_dir:
         staged = Path(staging_dir) / destination.name
         download_to_path(source, staged, headers=headers)
-        if expected_sha256 is not None:
-            actual = sha256_file(staged)
-            if actual.lower() != expected_sha256.lower():
-                raise ValueError(
-                    f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
-                )
+        actual = sha256_file(staged)
+        if actual.lower() != expected_sha256.lower():
+            raise ValueError(
+                f"SHA256 mismatch for {destination.name}: expected {expected_sha256}, got {actual}"
+            )
         staged.replace(destination)
     return destination
 
@@ -421,12 +443,18 @@ def extract_archive(archive_path: Path, install_dir: Path) -> None:
                     ensure_safe_extract_path(install_dir, member.linkname)
                 elif member.isfile():
                     regular.add(posixpath.normpath(member.name))
+                elif not member.isdir():
+                    raise ValueError(f"archive contains unsupported special entry: {member.name}")
             archive.extractall(install_dir)
         return
     if suffix.endswith(".zip"):
         with zipfile.ZipFile(archive_path) as archive:
             for member in archive.infolist():
                 ensure_safe_extract_path(install_dir, member.filename)
+                mode = (member.external_attr >> 16) & 0o170000
+                if member.is_dir() or mode in (0, 0o040000, 0o100000):
+                    continue
+                raise ValueError(f"archive contains unsupported special entry: {member.filename}")
             archive.extractall(install_dir)
         return
     raise ValueError(f"unsupported archive format: {archive_path.name}")
@@ -896,10 +924,13 @@ def main(argv: list[str]) -> int:
         headers=github_asset_headers,
     )
     checksums = parse_checksum_file(checksum_path)
+    manifest_sha256 = checksums.get(manifest_filename)
+    if not manifest_sha256:
+        raise KeyError(f"{manifest_filename} is missing from SHA256SUMS")
     manifest_path = download_and_verify_asset(
         manifest_source,
         cache_dir / manifest_filename,
-        checksums.get(manifest_filename),
+        manifest_sha256,
         headers=github_asset_headers,
     )
     signature_name = manifest.get("signature_file")

@@ -967,4 +967,28 @@ BOOST_AUTO_TEST_CASE(local_stem_suppresses_inventory_until_embargo_is_gone)
     connman.ClearTestNodes();
 }
 
+BOOST_FIXTURE_TEST_CASE(select_relay_destination_excludes_sender, TestingSetup)
+{
+    ConnmanTestMsg connman{0x1337, 0x1337, *m_node.addrman, *m_node.netgroupman, Params()};
+    NodeId next_id{0};
+    const NodeId peer_a = AddDandelionPeer(connman, next_id, /*keyed_netgroup=*/81, 0x1A1A1A1A, true)->GetId();
+    const NodeId peer_b = AddDandelionPeer(connman, next_id, /*keyed_netgroup=*/82, 0x1B1B1B1B, true)->GetId();
+
+    Dandelion::DandelionManager manager;
+    manager.Initialize(&connman);
+    BOOST_REQUIRE(RotateUntilStemMode(manager));
+
+    for (int i = 0; i < 16; ++i) {
+        const CTransactionRef tx = CreateTestTx();
+        const size_t tx_size = ::GetSerializeSize(TX_WITH_WITNESS(tx));
+        auto [result, dest] = manager.AcceptStemTransaction(tx, peer_a, tx_size);
+        BOOST_REQUIRE(result == Dandelion::DandelionManager::AcceptResult::ACCEPTED);
+        BOOST_REQUIRE(dest.has_value());
+        BOOST_CHECK_NE(*dest, peer_a);
+        BOOST_CHECK_EQUAL(*dest, peer_b);
+    }
+
+    connman.ClearTestNodes();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

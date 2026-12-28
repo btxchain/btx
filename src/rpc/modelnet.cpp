@@ -2279,7 +2279,14 @@ static RPCHelpMan inspectbountytransaction()
             const UniValue& o = request.params[0];
             if (!wallet::ParseBountyPlan(o, plan, err)) throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             CMutableTransaction tx;
-            const std::string hex = o.exists("hex") ? o["hex"].get_str() : (o.exists("transaction") ? o["transaction"].get_str() : plan.unsigned_hex);
+            std::string hex = plan.unsigned_hex;
+            if (o.exists("hex")) {
+                if (!o["hex"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "hex must be a string");
+                hex = o["hex"].get_str();
+            } else if (o.exists("transaction")) {
+                if (!o["transaction"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "transaction must be a string");
+                hex = o["transaction"].get_str();
+            }
             if (!wallet::DecodeFundingTxHex(hex, tx, err)) throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
             auto pwallet = WalletForModelFunding(request);
             UniValue out;
@@ -2310,7 +2317,12 @@ static RPCHelpMan signbountyfunding()
             const UniValue& o = request.params[0];
             if (!wallet::ParseBountyPlan(o, plan, err)) throw JSONRPCError(RPC_INVALID_PARAMETER, err);
             CMutableTransaction tx;
-            if (!wallet::DecodeFundingTxHex(o.exists("hex") ? o["hex"].get_str() : plan.unsigned_hex, tx, err))
+            std::string hex = plan.unsigned_hex;
+            if (o.exists("hex")) {
+                if (!o["hex"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "hex must be a string");
+                hex = o["hex"].get_str();
+            }
+            if (!wallet::DecodeFundingTxHex(hex, tx, err))
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
             auto pwallet = WalletForModelFunding(request);
             if (!wallet::SignBountyTransaction(*pwallet, plan, tx, err)) throw JSONRPCError(RPC_WALLET_ERROR, err);
@@ -2337,9 +2349,17 @@ static RPCHelpMan NamedBountySubmit(const std::string& name)
             (void)self;
 #ifdef ENABLE_WALLET
             const UniValue& o = request.params[0];
+            if (!o.isObject()) throw JSONRPCError(RPC_INVALID_PARAMETER, "options must be an object");
             std::string err;
             CMutableTransaction mtx;
-            const std::string hex = o.exists("hex") ? o["hex"].get_str() : o.exists("signed_transaction") ? o["signed_transaction"].get_str() : "";
+            std::string hex;
+            if (o.exists("hex")) {
+                if (!o["hex"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "hex must be a string");
+                hex = o["hex"].get_str();
+            } else if (o.exists("signed_transaction")) {
+                if (!o["signed_transaction"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "signed_transaction must be a string");
+                hex = o["signed_transaction"].get_str();
+            }
             if (!wallet::DecodeFundingTxHex(hex, mtx, err)) throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
             // submitbountyfunding may get the plan that signbountyfunding returned.
             // Keep its escrow terms with the wallet transaction, as
@@ -2567,6 +2587,10 @@ static RPCHelpMan preparebountyclaim()
                 }
                 throw JSONRPCError(RPC_WALLET_ERROR, err);
             }
+            if (!plan.claim_preimage.empty()) {
+                memory_cleanse(plan.claim_preimage.data(), plan.claim_preimage.size());
+                plan.claim_preimage.clear();
+            }
             return wallet::BountyPlanToJson(plan);
 #else
             throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet support is not compiled into this btxd");
@@ -2617,6 +2641,10 @@ static RPCHelpMan signbountyclaim()
                     plan.claim_preimage.clear();
                 }
                 throw JSONRPCError(RPC_WALLET_ERROR, err);
+            }
+            if (!plan.claim_preimage.empty()) {
+                memory_cleanse(plan.claim_preimage.data(), plan.claim_preimage.size());
+                plan.claim_preimage.clear();
             }
             return wallet::BountyPlanToJson(plan);
 #else

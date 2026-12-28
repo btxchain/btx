@@ -84,7 +84,7 @@ A 0.34.19 node answers a peer that signed with a wallet signature in that same w
 
 Shielded bundle, v2 payload, and RC carrier deserialize fail closed when a claimed count or length cannot fit the remaining bytes. Nested vectors grow as they are read. A complete well-formed payload still round-trips and still produces the same bytes.
 
-Mining-template packing charges each policy-verify root once. After the evaluation cap it skips further policy-verify candidates and keeps filling the template with candidates that do not need that check. A candidate that cannot enter this template stays failed. A not-ready shielded package stays eligible. Block acceptance is unchanged.
+Mining-template packing charges each policy-verify root once. After the evaluation cap it skips further policy-verify candidates and keeps filling the template with candidates that do not need that check. A candidate that cannot enter this template stays failed. A not-ready shielded package stays eligible.
 
 A `MMATTEST` or `MMATTESTPQ` message clears hammer strikes only after at least one attestation is Accepted, Duplicate, or Heard. An invalid or unknown-hash message leaves earlier strikes in place. A provisional RC compact block that fails Phase-2 is left unpunished. The block is still invalid. Chunked block send no longer holds the message-processing lock. Attested snapshot request buckets refill from the steady clock.
 
@@ -101,3 +101,25 @@ ModelNet lists another node's signed release campaign in a peer's release feed. 
 The Linux resource governor counts `/proc/loadavg` against the number of hardware threads, with a floor of four. A v4 MatMul challenge advertises the v4 dimension bounds. A service challenge refuses an overhead outside the same range redeem already checks. The collocated-signer warning counts a local PQ signer and the PQ pin. `attested_utxo_snapshot.h` includes `cs_main` so a Mac build sees that lock.
 
 An attested OTC offer keeps the bond vault address. The shielded transfer builder uses the chain's 24 MB block weight. A SwapNet journal scan continues past a corrupt row. A local public offer is written durably. A non-durable catalog write restores full sync even when the transaction throws. Swarm peer reads stay bounded and refuse redirects. A worker may read a realm manifest. Autoupdate treats chain flags the way `btxd` does, including a false override such as `-testnet4=0`.
+
+## Later review on this branch
+
+This round applies pull requests 1677 through 1688, 1690 through 1721, and 1723 through 1727. Pull requests 1582 and 1722 stay out because they change chain selection. `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000. `automatic_spend_atoms` stays `"0"`.
+
+A missing `commercial/book.txt` refuses ModelNet downloads. The next allowlist change or a restart of `btxd` writes the book again. An empty list still admits when the book is readable.
+
+A set SwapNet allowlist refuses an unlisted `swprov` advertisement before the catalog stores or relays it. A new quote or proposal from an unlisted counterparty is still refused. A swap already under way still completes or refunds. An empty list stays open.
+
+FastStart drops `Authorization` when a redirect changes scheme, host, or port, or when the next URL is not https. `btx-agent-setup.py` does the same, and it refuses a download that has no SHA-256.
+
+A swap with signed Bitcoin, Litecoin, or BTX funding that was not sent can be cancelled after its mandate expires or is revoked, or after its own lock expires. The node also closes that swap itself, unlocks the inputs, and returns the reserved budget.
+
+`sweeptoself` creates one transaction. If more UTXOs remain, `inputs_remaining` is not 0. Call it again with `minconf=1`. `getaddressinfo` reports an `mr()` descriptor for a P2MR address when re-expanding that descriptor matches the script. `analyzepsbt` sizes a signed P2MR input from its real witness. `psbtbumpfee` can bump a P2MR multisig payment from a cosigner's wallet.
+
+ComputeNet keeps mailbox room so an open lease can still close. An HCP change that cannot be saved is undone and answered with 500.
+
+An Approved SwapNet private identity rereads the manifest as root. The wallet, ComputeNet identity, and SwapNet private router do the same, and they use that root-only parse. A refused SwapNet route is not recorded. `BlobStore.put_stream` keeps the stored artifact when the same bytes arrive again, and it refuses a conflicting manifest.
+
+An archive member that is not a file, a directory, or the published hard link is refused.
+
+Atlas talks to the local node. The node still refuses a serialized block above 24,000,000 bytes. Atlas itself does not change consensus.

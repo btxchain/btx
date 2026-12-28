@@ -485,6 +485,10 @@ btx-cli -named -rpcwallet=mywallet sweeptoself \
   options='{"preferred_pq_algo":"slh_dsa_128s"}'
 ```
 
+One call creates one transaction. When the wallet has more UTXOs than fit in it
+(about 310 ML-DSA or 150 SLH-DSA inputs), the result has `inputs_remaining`
+above 0. Repeat the call with `"minconf": 1` until it is 0.
+
 ---
 
 ## Selective Disclosure (View Grants)

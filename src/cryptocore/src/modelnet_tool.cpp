@@ -51,6 +51,15 @@ void csr(Provider& provider, const std::map<std::string,std::string>& args)
     require(X509_REQ_verify_ex(request.get(),key.native_handle(),provider.libctx(),provider.properties())==1,
             "CSR verification failed");
     std::unique_ptr<BIO, decltype(&BIO_free)> key_bio(BIO_new(BIO_s_mem()), BIO_free), csr_bio(BIO_new(BIO_s_mem()), BIO_free);
+    struct WipeKeyBio {
+        BIO* bio;
+        ~WipeKeyBio() {
+            if (!bio) return;
+            char* data = nullptr;
+            const long len = BIO_get_mem_data(bio, &data);
+            if (data && len > 0) OPENSSL_cleanse(data, static_cast<size_t>(len));
+        }
+    } wipe_key_bio{key_bio.get()};
     require(key_bio && csr_bio && PEM_write_bio_PrivateKey(key_bio.get(),key.native_handle(),nullptr,nullptr,0,nullptr,nullptr)==1 &&
             PEM_write_bio_X509_REQ(csr_bio.get(),request.get())==1, "CSR/key PEM encoding");
     char *key_data = nullptr, *csr_data = nullptr;
@@ -59,26 +68,20 @@ void csr(Provider& provider, const std::map<std::string,std::string>& args)
     std::filesystem::path target(args.at("output-directory"));
     Fd parent(directory(target.parent_path(),false));
     require(mkdirat(parent.n,target.filename().c_str(),0700)==0, "identity output directory already exists or unavailable");
-    try {
-        createfile(target.string(),"key.pem",{reinterpret_cast<unsigned char*>(key_data),static_cast<size_t>(key_length)});
-        createfile(target.string(),"request.pem",{reinterpret_cast<unsigned char*>(csr_data),static_cast<size_t>(csr_length)});
-        UniValue provenance(UniValue::VOBJ);
-        provenance.pushKV("version",1); provenance.pushKV("organization",organization); provenance.pushKV("node",node);
-        provenance.pushKV("algorithm","ML-DSA-44"); provenance.pushKV("purpose","MODELNET_TRANSPORT");
-        provenance.pushKV("origin","PROVIDER_GENERATED"); provenance.pushKV("mode",provider.mode()==Mode::Approved?"APPROVED":"PUBLIC_TEST");
-        provenance.pushKV("provider_version",provider.evidence().provider_version);
-        provenance.pushKV("qualification_id",provider.evidence().deployment_qualification_id);
-        provenance.pushKV("spki_sha384",hex(provider.hash(Digest::Sha384,provider.export_public_der(key))));
-        provenance.pushKV("request_sha384",hex(provider.hash(Digest::Sha384,{reinterpret_cast<unsigned char*>(csr_data),static_cast<size_t>(csr_length)})));
-        provenance.pushKV("enrolled",false);
-        createfile(target.string(),"provenance.json",bytes_of(canonical(provenance)));
-        require(fsync(parent.n)==0,"identity directory durability");
-        std::cout << provenance.write() << '\n';
-    } catch (...) {
-        OPENSSL_cleanse(key_data,key_length);
-        throw; // Preserve the non-public partial directory for explicit recovery; never regenerate silently.
-    }
-    OPENSSL_cleanse(key_data,key_length);
+    createfile(target.string(),"key.pem",{reinterpret_cast<unsigned char*>(key_data),static_cast<size_t>(key_length)});
+    createfile(target.string(),"request.pem",{reinterpret_cast<unsigned char*>(csr_data),static_cast<size_t>(csr_length)});
+    UniValue provenance(UniValue::VOBJ);
+    provenance.pushKV("version",1); provenance.pushKV("organization",organization); provenance.pushKV("node",node);
+    provenance.pushKV("algorithm","ML-DSA-44"); provenance.pushKV("purpose","MODELNET_TRANSPORT");
+    provenance.pushKV("origin","PROVIDER_GENERATED"); provenance.pushKV("mode",provider.mode()==Mode::Approved?"APPROVED":"PUBLIC_TEST");
+    provenance.pushKV("provider_version",provider.evidence().provider_version);
+    provenance.pushKV("qualification_id",provider.evidence().deployment_qualification_id);
+    provenance.pushKV("spki_sha384",hex(provider.hash(Digest::Sha384,provider.export_public_der(key))));
+    provenance.pushKV("request_sha384",hex(provider.hash(Digest::Sha384,{reinterpret_cast<unsigned char*>(csr_data),static_cast<size_t>(csr_length)})));
+    provenance.pushKV("enrolled",false);
+    createfile(target.string(),"provenance.json",bytes_of(canonical(provenance)));
+    require(fsync(parent.n)==0,"identity directory durability");
+    std::cout << provenance.write() << '\n';
 }
 void migrate(Provider& provider, const std::map<std::string,std::string>& args)
 {

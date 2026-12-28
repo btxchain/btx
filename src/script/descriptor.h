@@ -309,6 +309,15 @@ std::string AddChecksum(const std::string& str);
  */
 std::unique_ptr<Descriptor> InferDescriptor(const CScript& script, const SigningProvider& provider);
 
+/** Infer an mr() descriptor for a P2MR output from the leaves the provider knows.
+ *
+ * Returns nullptr when a leaf has no expression, or when the result does not
+ * expand to the same script. This is separate from InferDescriptor() because an
+ * ML-DSA key alone takes 2,624 characters, which is too much for RPCs that list
+ * a descriptor per coin.
+ */
+std::unique_ptr<Descriptor> InferP2MRDescriptor(const CScript& script, const SigningProvider& provider);
+
 /** Unique identifier that may not change over time, unless explicitly marked as not backwards compatible.
 *   This is not part of BIP 380, not guaranteed to be interoperable and should not be exposed to the user.
 */

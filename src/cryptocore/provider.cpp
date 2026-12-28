@@ -122,8 +122,8 @@ Bytes read_trusted_file(const std::string& path, std::size_t limit) {
             if(st.st_size<0||static_cast<std::uint64_t>(st.st_size)>limit)error(ErrorCode::LimitExceeded,"trusted file size");
             Bytes bytes(static_cast<std::size_t>(st.st_size));
             std::size_t done=0;
-            while(done<bytes.size()) { ssize_t n=::read(next,bytes.data()+done,bytes.size()-done);if(n<=0)error(ErrorCode::Integrity,"trusted file truncated");done+=static_cast<std::size_t>(n); }
-            unsigned char extra=0;if(::read(next,&extra,1)!=0)error(ErrorCode::Integrity,"trusted file changed");
+            while(done<bytes.size()) { ssize_t n=::read(next,bytes.data()+done,bytes.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)error(ErrorCode::Integrity,"trusted file truncated");done+=static_cast<std::size_t>(n); }
+            unsigned char extra=0;ssize_t tail=0;do{tail=::read(next,&extra,1);}while(tail<0&&errno==EINTR);if(tail!=0)error(ErrorCode::Integrity,"trusted file changed");
             struct stat after{};
             if(::fstat(next,&after)!=0||after.st_dev!=st.st_dev||after.st_ino!=st.st_ino||after.st_size!=st.st_size||
                after.st_mtime!=st.st_mtime||after.st_ctime!=st.st_ctime)error(ErrorCode::Integrity,"trusted file changed while reading");
@@ -302,7 +302,7 @@ Provider& Provider::operator=(Provider&&) noexcept=default;
 OSSL_LIB_CTX* Provider::libctx() const noexcept{return state_?state_->ctx:nullptr;}
 const char* Provider::properties()const noexcept{return mode()==Mode::Approved?"fips=yes":"provider=default";}
 Mode Provider::mode()const noexcept{return state_?state_->config.mode:Mode::PublicTest;}
-const ProviderEvidence& Provider::evidence()const noexcept{return state_->evidence;}
+const ProviderEvidence& Provider::evidence()const noexcept{static const ProviderEvidence empty{};return state_?state_->evidence:empty;}
 bool Provider::healthy()const noexcept {
     if(!state_||state_->failed.load(std::memory_order_acquire)||!state_->provider)return false;
     unsigned status=0;OSSL_PARAM p[]={OSSL_PARAM_construct_uint(OSSL_PROV_PARAM_STATUS,&status),OSSL_PARAM_construct_end()};

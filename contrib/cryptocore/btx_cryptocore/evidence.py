@@ -149,9 +149,16 @@ def verify_batch_inclusion(backend: CryptoBackend, record: dict, proof: dict, ba
         raise EvidenceError("signed receipt batch required")
     receipt = verify_document(backend, record, resolve_key, now_ms=now_ms,
                               trusted_observed_at_ms=trusted_observed_at_ms)
+    if (not isinstance(proof, dict)
+            or type(body.get("first_sequence")) is not int
+            or type(body.get("last_sequence")) is not int
+            or type(proof.get("index")) is not int
+            or type(receipt.get("sequence")) is not int
+            or not isinstance(body.get("root"), str)):
+        return False
     if (receipt.get("ledger_id") != body.get("ledger_id")
-            or receipt.get("sequence") != body.get("first_sequence", -1) + proof.get("index", -1)
-            or body.get("last_sequence", -1) - body.get("first_sequence", -1) + 1 != body["count"]):
+            or receipt["sequence"] != body["first_sequence"] + proof["index"]
+            or body["last_sequence"] - body["first_sequence"] + 1 != body["count"]):
         return False
     return verify_merkle_proof(backend, record, proof, body["root"], expected_count=body["count"])
 
@@ -189,13 +196,17 @@ class ReceiptLedger:
                  key_ref: str, key_id: str, algorithm: str = "ML-DSA-44",
                  clock: Callable[[], int] = lambda: time.time_ns() // 1_000_000):
         self.db = secure_database(path)
-        self.backend, self.ledger_id = backend, canonical.identifier(ledger_id)
-        self.key_ref, self.key_id, self.algorithm, self.clock = key_ref, key_id, algorithm, clock
-        self.db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        self.db.execute("CREATE TABLE IF NOT EXISTS receipts (sequence INTEGER PRIMARY KEY, operation_id TEXT UNIQUE NOT NULL, request_hash TEXT NOT NULL, record_hash TEXT UNIQUE NOT NULL, record BLOB NOT NULL)")
-        self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('ledger_id', ?)", (ledger_id,))
-        if self.db.execute("SELECT value FROM metadata WHERE key='ledger_id'").fetchone()[0] != ledger_id:
-            raise EvidenceError("ledger identity mismatch")
+        try:
+            self.backend, self.ledger_id = backend, canonical.identifier(ledger_id)
+            self.key_ref, self.key_id, self.algorithm, self.clock = key_ref, key_id, algorithm, clock
+            self.db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS receipts (sequence INTEGER PRIMARY KEY, operation_id TEXT UNIQUE NOT NULL, request_hash TEXT NOT NULL, record_hash TEXT UNIQUE NOT NULL, record BLOB NOT NULL)")
+            self.db.execute("INSERT OR IGNORE INTO metadata VALUES ('ledger_id', ?)", (ledger_id,))
+            if self.db.execute("SELECT value FROM metadata WHERE key='ledger_id'").fetchone()[0] != ledger_id:
+                raise EvidenceError("ledger identity mismatch")
+        except BaseException:
+            self.db.close()
+            raise
 
     def close(self) -> None:
         self.db.close()
@@ -296,7 +307,8 @@ class ReceiptLedger:
             suffix = self.export(body["sequence"] + 1)
             final_hash = verify_chain(self.backend, suffix, resolve_key, now_ms=now_ms,
                                       ledger_id=self.ledger_id, first_sequence=body["sequence"] + 1,
-                                      previous_hash=body["head_hash"])
+                                      previous_hash=body["head_hash"],
+                                      trusted_observed_at_ms=trusted_observed_at_ms)
             if final_hash != (head[1] if head else ZERO_HASH):
                 raise EvidenceError("ledger suffix verification failure")
             self.db.execute("COMMIT")

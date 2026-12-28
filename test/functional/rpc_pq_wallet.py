@@ -105,6 +105,50 @@ class RPCPQWalletTest(BitcoinTestFramework):
         tx = wallet.gettransaction(txid)
         assert tx["confirmations"] >= 1
 
+        self.log.info("check getaddressinfo gives a descriptor for a p2mr address")
+        recipient_info = wallet.getaddressinfo(recipient)
+        assert_equal(recipient_info["solvable"], True)
+        assert_equal(node.deriveaddresses(recipient_info["desc"]), [recipient])
+
+        self.log.info("check a watch-only wallet can fund from that descriptor")
+        node.createwallet(wallet_name="watch", disable_private_keys=True, blank=True)
+        watch = node.get_wallet_rpc("watch")
+        assert_equal(watch.importdescriptors([{"desc": recipient_info["desc"], "timestamp": 0}])[0]["success"], True)
+        assert_equal(watch.getbalance(), Decimal("1.0"))
+        funded = watch.walletcreatefundedpsbt(
+            [], [{mining_address: Decimal("0.5")}], 0, {"changeAddress": recipient, "includeWatching": True})
+        signed = wallet.walletprocesspsbt(funded["psbt"])
+        assert_equal(signed["complete"], True)
+        assert_equal(node.testmempoolaccept([signed["hex"]])[0]["allowed"], True)
+
+        self.log.info("check the other p2mr leaves infer back to the same address")
+        def ml_key():
+            return wallet.exportpqkey(wallet.getnewaddress(), "ml-dsa-44")["key"]
+
+        def slh_key():
+            return wallet.exportpqkey(wallet.getnewaddress(), "slh-dsa-shake-128s")["key"]
+
+        digest = "11" * 32
+        for desc in (
+            f"mr({slh_key()})",
+            f"mr(multi_pq(2,{ml_key()},{ml_key()},{slh_key()}))",
+            f"mr(sortedmulti_pq(2,{ml_key()},{ml_key()}))",
+            f"mr(cltv_multi_pq(500,1,{ml_key()},{ml_key()}),{ml_key()})",
+            f"mr(csv_multi_pq(3,2,{ml_key()},{ml_key()}),{{{ml_key()},multi_pq(1,{ml_key()},{slh_key()})}})",
+            f"mr(htlc_sha256({digest},{ml_key()}),refund(900,{ml_key()}))",
+            f"mr(ctv({digest}),{ml_key()})",
+            f"mr({ml_key()},commit({digest}))",
+        ):
+            desc = node.getdescriptorinfo(desc)["descriptor"]
+            assert_equal(wallet.importdescriptors([{"desc": desc, "timestamp": "now"}])[0]["success"], True)
+            address = node.deriveaddresses(desc)[0]
+            info = wallet.getaddressinfo(address)
+            assert_equal(info["solvable"], True)
+            assert_equal(node.deriveaddresses(info["desc"]), [address])
+
+        self.log.info("check an address with no known leaves stays unsolvable")
+        assert_equal(node.get_wallet_rpc("watch").getaddressinfo(mining_address)["solvable"], False)
+
         self.log.info("check getblocktemplate exposes PQ metadata and 24 MWU capacity")
         tmpl = node.getblocktemplate({"rules": ["segwit"]})
         assert_equal(tmpl["block_capacity"]["max_block_weight"], 24_000_000)

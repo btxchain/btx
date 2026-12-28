@@ -15,7 +15,7 @@ mainnet.
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_greater_than_or_equal
+from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
 
 # bumpfee raises the fee rate by at least the wallet's WALLET_INCREMENTAL_RELAY_FEE.
 WALLET_INCREMENTAL_RELAY_FEE = Decimal(5)
@@ -79,6 +79,17 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.funder.send(outputs=[{wallet.getnewaddress(): 1} for _ in range(count)], options={"fee_rate": 5})
         self.mine()
 
+    def check_weight_input(self, wallet, address, weight):
+        """An input given with its weight still pays for its sigops."""
+        self.log.info("- an input given with its weight pays for its sigops")
+        utxo = next(u for u in wallet.listunspent() if u["amount"] == 1)
+        result = wallet.send(
+            outputs=[{address: Decimal("0.3")}],
+            options={"inputs": [{"txid": utxo["txid"], "vout": utxo["vout"], "weight": weight}], "add_inputs": False, "fee_rate": 1})
+        assert result["complete"], result
+        assert result["txid"] in self.nodes[0].getrawmempool(), "send returned a txid the mempool refuses"
+        self.check_rate(result["txid"], 1)
+
     def run_test(self):
         node = self.nodes[0]
         node.createwallet(wallet_name="funder")
@@ -106,6 +117,7 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.log.info("- sendtoaddress with the default fallback fee relays")
         txid = slh.sendtoaddress(receiver.getnewaddress(), Decimal("0.25"))
         self.check_rate(txid, 1)
+        self.check_weight_input(slh, receiver.getnewaddress(), 8000)
         self.mine()
         self.log.info("- sendall pays the requested rate")
         txid = slh.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
@@ -120,6 +132,7 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         self.fund(ml_multi, 3)
         txid = ml_multi.sendtoaddress(receiver.getnewaddress(), Decimal("0.25"))
         self.check_rate(txid, 1)
+        self.check_weight_input(ml_multi, receiver.getnewaddress(), 9000)
         self.mine()
         txid = ml_multi.sendall(recipients=[receiver.getnewaddress()], options={"fee_rate": 5})["txid"]
         self.check_rate(txid, 5)
@@ -174,6 +187,37 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
             assert_greater_than_or_equal(paid, 1)
             assert paid < Decimal("1.02"), f"overpaid: {paid}"
 
+        self.log.info("An external P2MR input is sized from the descriptor in solving_data")
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        multisig = coordinator.listdescriptors()["descriptors"][0]["desc"]
+        slh_address = receiver.getnewaddress()
+        slh_key = receiver.exportpqkey(slh_address, "slh-dsa-shake-128s")["key"]
+        slh_descriptor = node.getdescriptorinfo(f"mr({slh_key})")["descriptor"]
+        assert receiver.importdescriptors([{"desc": slh_descriptor, "timestamp": "now"}])[0]["success"]
+        self.funder.sendtoaddress(node.deriveaddresses(slh_descriptor)[0], 1)
+        self.mine()
+        for descriptor, owner, signers in ((multisig, coordinator, cosigners[:2]), (slh_descriptor, receiver, [receiver])):
+            external = next(u for u in owner.listunspent() if u["address"] == node.deriveaddresses(descriptor)[0])
+            inputs = [{"txid": external["txid"], "vout": external["vout"]}]
+            outputs = [{receiver.getnewaddress(): Decimal("1.5")}]
+            solving = {"add_inputs": True, "fee_rate": 1, "solving_data": {"descriptors": [descriptor]}}
+            raw = self.funder.fundrawtransaction(node.createrawtransaction(inputs, outputs), solving)
+            for psbt in (self.funder.walletcreatefundedpsbt(inputs, outputs, 0, solving)["psbt"],
+                         self.funder.send(outputs=outputs, options={"inputs": inputs, "psbt": True, "add_to_wallet": False, **solving})["psbt"],
+                         node.converttopsbt(raw["hex"])):
+                psbt = owner.walletprocesspsbt(psbt, sign=False, bip32derivs=True, finalize=False)["psbt"]
+                psbt = self.funder.walletprocesspsbt(psbt, sign=False, bip32derivs=True, finalize=False)["psbt"]
+                parts = [signer.walletprocesspsbt(psbt, finalize=False)["psbt"] for signer in [*signers, self.funder]]
+                final = node.finalizepsbt(node.combinepsbt(parts))
+                assert final["complete"], final
+                result = node.testmempoolaccept([final["hex"]])[0]
+                assert result["allowed"], result.get("reject-reason")
+                paid = Decimal(result["fees"]["base"]) * 100_000_000 / result["vsize"]
+                self.log.info(f"  vsize {result['vsize']}, paid {paid:.3f} sat/vB")
+                assert_greater_than_or_equal(paid, 1)
+                assert paid < Decimal("1.02"), f"overpaid: {paid}"
+
         self.log.info("psbtbumpfee with an external 2-of-3 ML-DSA P2MR input counts its witness sigops")
         # External 2-of-3 ML-DSA input (coordinator/cosigners: 1,050 sigops = 21,000 vB vs ~8,900 weight)
         # + 1 funder input (~3,916 vB) paying funder change at 10 sat/vB (~210,000 sats).
@@ -220,6 +264,40 @@ class WalletPQSigopFeeTest(BitcoinTestFramework):
         assert accept_e["allowed"], accept_e.get("reject-reason")
         paid_e = Decimal(accept_e["fees"]["base"]) * 100_000_000 / orig_entry["vsize"]
         assert_greater_than_or_equal(paid_e, Decimal(12))
+
+        self.log.info("psbtbumpfee works in a wallet that holds one key of a 2-of-3 P2MR multisig")
+        cosigner = cosigners[0]
+        multisig = coordinator.listdescriptors()["descriptors"][0]["desc"]
+        assert cosigner.importdescriptors([{"desc": multisig, "timestamp": "now"}])[0]["success"]
+        self.funder.sendtoaddress(address, 1)
+        self.mine()
+        utxo = next(u for u in cosigner.listunspent() if u["address"] == address and u["amount"] == 1)
+        payee = self.funder.getnewaddress()
+        orig = cosigner.walletcreatefundedpsbt(
+            [{"txid": utxo["txid"], "vout": utxo["vout"]}], [{payee: Decimal("0.4")}], 0,
+            {"changeAddress": address, "add_inputs": False, "fee_rate": 5, "includeWatching": True})
+
+        def cosign_and_send(psbt):
+            parts = [c.walletprocesspsbt(psbt)["psbt"] for c in cosigners[1:3]]
+            final = node.finalizepsbt(node.combinepsbt(parts))
+            assert final["complete"], final
+            return node.sendrawtransaction(final["hex"])
+
+        txid = cosign_and_send(orig["psbt"])
+        for options, rate in (({}, 10), ({"fee_rate": 30}, 30)):
+            bump = cosigner.psbtbumpfee(txid, {"original_change_index": orig["changepos"], **options})
+            assert_equal(node.decodepsbt(bump["psbt"])["tx"]["vin"][0]["txid"], utxo["txid"])
+            txid = cosign_and_send(bump["psbt"])
+            entry = node.getmempoolentry(txid)
+            paid = entry["fees"]["base"] * 100_000_000 / entry["vsize"]
+            self.log.info(f"  {options or 'default rate'}: vsize {entry['vsize']}, paid {paid:.3f} sat/vB")
+            assert_greater_than_or_equal(paid, rate)
+            assert paid < rate + 1, f"overpaid: {paid}"
+            decoded = node.decodepsbt(bump["psbt"])["tx"]
+            orig["changepos"] = next(o["n"] for o in decoded["vout"] if o["scriptPubKey"]["address"] == address)
+        # The wallet cannot sign alone, so bumpfee still refuses.
+        assert_raises_rpc_error(-4, "Can't sign transaction", cosigner.bumpfee, txid,
+                                {"original_change_index": orig["changepos"], "fee_rate": 40})
 
 
 if __name__ == "__main__":

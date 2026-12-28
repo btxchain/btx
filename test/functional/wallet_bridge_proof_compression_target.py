@@ -132,7 +132,7 @@ class WalletBridgeProofCompressionTargetTest(BitcoinTestFramework):
         assert_equal(decoded_da_target["proof_compression_target"], da_target["proof_compression_target"])
         da_estimate = da_target["proof_compression_estimate"]
         assert_equal(da_estimate["achievable"], False)
-        assert_equal(da_estimate["current_capacity"]["users_per_block"], 1920)
+        assert_equal(da_estimate["current_capacity"]["users_per_block"], 3776)
         assert_equal(da_estimate["zero_proof_capacity"]["users_per_block"], 6144)
         assert_equal(da_estimate["zero_proof_capacity"]["binding_limit"], "data_availability")
         assert "required_max_proof_payload_bytes" not in da_estimate
@@ -159,19 +159,19 @@ class WalletBridgeProofCompressionTargetTest(BitcoinTestFramework):
         assert_equal(estimate_12288["achievable"], True)
         assert_equal(estimate_12288["target"]["current_proof_payload_bytes"], 393312)
         assert_equal(estimate_12288["target"]["current_proof_artifact_total_bytes"], 395360)
-        assert_equal(estimate_12288["current_capacity"]["users_per_block"], 1920)
-        assert_equal(estimate_12288["zero_proof_capacity"]["users_per_block"], 208000)
-        assert_equal(estimate_12288["required_max_proof_payload_bytes"], 58808)
-        assert_equal(estimate_12288["required_proof_payload_reduction_bytes"], 334504)
-        assert_equal(estimate_12288["max_proof_payload_bytes_by_serialized_size"], 58808)
+        assert_equal(estimate_12288["current_capacity"]["users_per_block"], 3776)
+        assert_equal(estimate_12288["zero_proof_capacity"]["users_per_block"], 220416)
+        assert_equal(estimate_12288["required_max_proof_payload_bytes"], 118032)
+        assert_equal(estimate_12288["required_proof_payload_reduction_bytes"], 275280)
+        assert_equal(estimate_12288["max_proof_payload_bytes_by_serialized_size"], 121308)
         assert_equal(estimate_12288["max_proof_payload_bytes_by_weight"], 118032)
-        assert_equal(estimate_12288["target_binding_limit"], "serialized_size")
+        assert_equal(estimate_12288["target_binding_limit"], "weight")
         assert_equal(estimate_12288["modeled_target_capacity"]["max_settlements_per_block"], 192)
         assert_equal(estimate_12288["modeled_target_capacity"]["users_per_block"], 12288)
-        assert_approx(estimate_12288["required_proof_payload_remaining_ratio"], 58808 / 393312)
-        assert_approx(estimate_12288["required_proof_payload_remaining_ratio_vs_artifact_total"], 58808 / 395360)
+        assert_approx(estimate_12288["required_proof_payload_remaining_ratio"], 118032 / 393312)
+        assert_approx(estimate_12288["required_proof_payload_remaining_ratio_vs_artifact_total"], 118032 / 395360)
 
-        self.log.info("Recovering the earlier witness-validium upper bound requires a proof envelope near 16 KiB again")
+        self.log.info("Recovering the earlier witness-validium upper bound requires a proof envelope under 24 MB weight")
         validium_target_38208 = build_proof_compression_target(wallet, validium_settlement["aggregate_settlement_hex"], {
             "target_users_per_block": 38208,
             "artifact_bundle_hex": artifact_bundle["artifact_bundle_hex"],
@@ -179,11 +179,11 @@ class WalletBridgeProofCompressionTargetTest(BitcoinTestFramework):
         estimate_38208 = validium_target_38208["proof_compression_estimate"]
         assert_equal(estimate_38208["achievable"], True)
         assert_equal(estimate_38208["target"]["target_settlements_per_block"], 597)
-        assert_equal(estimate_38208["required_max_proof_payload_bytes"], 16408)
-        assert_equal(estimate_38208["required_proof_payload_reduction_bytes"], 376904)
+        assert_equal(estimate_38208["required_max_proof_payload_bytes"], 33233)
+        assert_equal(estimate_38208["required_proof_payload_reduction_bytes"], 360079)
         assert_equal(estimate_38208["modeled_target_capacity"]["max_settlements_per_block"], 597)
         assert_equal(estimate_38208["modeled_target_capacity"]["users_per_block"], 38208)
-        assert_approx(estimate_38208["required_proof_payload_remaining_ratio"], 16408 / 393312)
+        assert_approx(estimate_38208["required_proof_payload_remaining_ratio"], 33233 / 393312)
 
 
 if __name__ == "__main__":

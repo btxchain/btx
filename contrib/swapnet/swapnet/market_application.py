@@ -758,16 +758,15 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
             if not self.alternatives[identity]:del self.alternatives[identity]
 
     def _learn_route(self,identity,peer,expires):
-        super()._learn_route(identity,peer,expires)
-        admitted=True
         if self.shared_core:
             try:self.shared_core('learn',{'identity':identity,'peer':str(peer),'expires_at':expires})
-            except SwapError:admitted=False  # existing obligations retain bounded native-peer fallback
+            except SwapError:return False
+        super()._learn_route(identity,peer,expires)
         if identity not in self.alternatives and len(self.alternatives)>=8192:
             oldest=next(iter(self.alternatives));del self.alternatives[oldest]
         candidates=self.alternatives.setdefault(identity,{})
         if peer in candidates or len(candidates)<4:candidates[peer]=expires
-        return admitted
+        return True
 
     def _route(self,recipient,command,packet,hops=4,exclude=None):
         if self.private_transport:return super()._route(recipient,command,packet,0,exclude)

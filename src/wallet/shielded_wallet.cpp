@@ -2585,6 +2585,7 @@ void CShieldedWallet::ScanBlock(const CBlock& block, int height)
                 note_it->second.spent_height = height;
                 m_spent_nullifiers.insert(nullifier);
                 m_pending_spends.erase(nullifier);
+                m_inflight_spends.erase(nullifier);
             }
             tx_view.spends.push_back(std::move(spend_view));
         }
@@ -2604,6 +2605,8 @@ void CShieldedWallet::ScanBlock(const CBlock& block, int height)
                 m_spent_nullifiers.insert(note_it->first);
                 m_pending_spends.erase(recovery_spend->nullifier);
                 m_pending_spends.erase(note_it->first);
+                m_inflight_spends.erase(recovery_spend->nullifier);
+                m_inflight_spends.erase(note_it->first);
             }
             tx_view.spends.push_back(std::move(spend_view));
         }
@@ -3103,18 +3106,22 @@ void CShieldedWallet::TransactionRemovedFromMempool(const CTransaction& tx)
 
     // Release any pending spend reservations held for this transaction's inputs.
     for (const Nullifier& nullifier : CollectShieldedNullifiers(bundle)) {
+        m_inflight_spends.erase(nullifier);
         if (!NullifierReservedByAnotherMempoolTx(nullifier, txid)) {
             m_pending_spends.erase(nullifier);
         }
     }
     if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
         auto note_it = FindNoteByRecoveryExitSpend(m_notes, *recovery_spend);
+        m_inflight_spends.erase(recovery_spend->nullifier);
         if (!NullifierReservedByAnotherMempoolTx(recovery_spend->nullifier, txid)) {
             m_pending_spends.erase(recovery_spend->nullifier);
         }
-        if (note_it != m_notes.end() &&
-            !NullifierReservedByAnotherMempoolTx(note_it->first, txid)) {
-            m_pending_spends.erase(note_it->first);
+        if (note_it != m_notes.end()) {
+            m_inflight_spends.erase(note_it->first);
+            if (!NullifierReservedByAnotherMempoolTx(note_it->first, txid)) {
+                m_pending_spends.erase(note_it->first);
+            }
         }
     }
 }
@@ -8535,6 +8542,34 @@ void CShieldedWallet::ReleasePendingSpends(const std::vector<Nullifier>& nullifi
         m_inflight_spends.erase(nf);
         if (!NullifierReservedByAnotherMempoolTx(nf)) {
             m_pending_spends.erase(nf);
+        }
+    }
+}
+
+void CShieldedWallet::ReleaseAbandonedTransactionSpends(const CTransaction& tx)
+{
+    AssertLockHeld(cs_shielded);
+    if (!tx.HasShieldedBundle()) return;
+    const uint256 txid = tx.GetHash();
+    const CShieldedBundle& bundle = tx.GetShieldedBundle();
+    m_mempool_spend_index.erase(txid);
+    for (const Nullifier& nullifier : CollectShieldedNullifiers(bundle)) {
+        m_inflight_spends.erase(nullifier);
+        if (!NullifierReservedByAnotherMempoolTx(nullifier, txid)) {
+            m_pending_spends.erase(nullifier);
+        }
+    }
+    if (const auto recovery_spend = TryDeriveRecoveryExitWalletSpend(bundle)) {
+        auto note_it = FindNoteByRecoveryExitSpend(m_notes, *recovery_spend);
+        m_inflight_spends.erase(recovery_spend->nullifier);
+        if (!NullifierReservedByAnotherMempoolTx(recovery_spend->nullifier, txid)) {
+            m_pending_spends.erase(recovery_spend->nullifier);
+        }
+        if (note_it != m_notes.end()) {
+            m_inflight_spends.erase(note_it->first);
+            if (!NullifierReservedByAnotherMempoolTx(note_it->first, txid)) {
+                m_pending_spends.erase(note_it->first);
+            }
         }
     }
 }

@@ -106,6 +106,15 @@ Scope: `trade`.
 
 - `swap_id` — required; string.
 
+A swap with signed Bitcoin, Litecoin or BTX funding that was not sent can be
+cancelled once its mandate has expired or was revoked, or its own lock has expired.
+The node also closes it by itself, unlocks the inputs and returns the reserved budget.
+
+A set SwapNet allowlist refuses an unlisted `swprov` advertisement before the
+catalog stores or relays it. A new quote or proposal from an unlisted
+counterparty is still refused. A swap already under way still completes or
+refunds. An empty list stays open.
+
 ## getswaptranscript
 
 Scope: `audit`.

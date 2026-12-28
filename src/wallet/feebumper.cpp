@@ -9,6 +9,7 @@
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <script/interpreter.h>
+#include <script/sign.h>
 #include <util/moneystr.h>
 #include <util/rbf.h>
 #include <util/translation.h>
@@ -246,6 +247,18 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
             }
             input_sigops += static_cast<int64_t>(CountWitnessSigOps(txin.scriptSig, coin.out.scriptPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS));
             new_coin_control.SetInputSigOps(txin.prevout, input_sigops);
+        } else if (CalculateMaximumSignedInputSize(coin.out, txin.prevout, &wallet, &new_coin_control) == -1) {
+            // A wallet with some of the keys of a P2MR multisig cannot sign this
+            // input alone, but its cosigners can. Size it at the maximum, as a
+            // watch-only coordinator does, so the replacement can be a PSBT.
+            const auto provider{wallet.GetSolvingProvider(coin.out.scriptPubKey)};
+            int64_t input_sigops{0};
+            if (provider && HasGenericP2MRSigningPath(coin.out.scriptPubKey, *provider)) {
+                if (const auto weight{CalculateMaximumP2MRInputWeight(coin.out.scriptPubKey, *provider, &input_sigops)}) {
+                    new_coin_control.SetInputWeight(txin.prevout, *weight);
+                    new_coin_control.SetInputSigOps(txin.prevout, input_sigops);
+                }
+            }
         }
     }
 

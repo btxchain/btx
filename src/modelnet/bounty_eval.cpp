@@ -167,7 +167,8 @@ bool RunEvaluationJob(UniValue& job, std::string& err)
         if (spec.exists("required_files") && spec["required_files"].isArray()) {
             for (const auto& f : spec["required_files"].getValues()) {
                 UniValue t(UniValue::VOBJ);
-                const std::string name = f.isStr() ? f.get_str() : (f.exists("name") ? f["name"].get_str() : "");
+                const std::string name = f.isStr() ? f.get_str()
+                                                   : (f.isObject() && f.exists("name") && f["name"].isStr() ? f["name"].get_str() : "");
                 t.pushKV("name", name);
                 Digest48 h;
                 uint64_t sz = 0;
@@ -184,14 +185,23 @@ bool RunEvaluationJob(UniValue& job, std::string& err)
                 } else {
                     t.pushKV("sha384", h.Hex());
                     t.pushKV("size", static_cast<int64_t>(sz));
-                    if (f.isObject() && f.exists("sha384") && f["sha384"].get_str() != h.Hex()) {
+                    if (f.isObject() && f.exists("sha384") && (!f["sha384"].isStr() || f["sha384"].get_str() != h.Hex())) {
                         t.pushKV("ok", false);
                         t.pushKV("error", "hash mismatch");
                         ok = false;
-                    } else if (f.isObject() && f.exists("max_bytes") && sz > static_cast<uint64_t>(f["max_bytes"].getInt<int64_t>())) {
-                        t.pushKV("ok", false);
-                        t.pushKV("error", "size");
-                        ok = false;
+                    } else if (f.isObject() && f.exists("max_bytes")) {
+                        int64_t max_b = -1;
+                        bool valid_max = f["max_bytes"].isNum();
+                        if (valid_max) {
+                            try { max_b = f["max_bytes"].getInt<int64_t>(); } catch (const std::exception&) { valid_max = false; }
+                        }
+                        if (!valid_max || max_b < 0 || sz > static_cast<uint64_t>(max_b)) {
+                            t.pushKV("ok", false);
+                            t.pushKV("error", "size");
+                            ok = false;
+                        } else {
+                            t.pushKV("ok", true);
+                        }
                     } else {
                         t.pushKV("ok", true);
                     }

@@ -63,7 +63,7 @@ class HcpError(RuntimeError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.status = status
-        self.unknown = status == 202
+        self.unknown = status == 202 or code == "UNKNOWN"
 
 
 def canonical_body(value: dict) -> bytes:
@@ -104,11 +104,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect())
 
 
+def _unknown_202(raw: bytes) -> dict[str, Any]:
+    if not raw:
+        return {"status": 202, "unknown": True}
+    try:
+        value: Any = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"status": 202, "unknown": True}
+    if isinstance(value, dict):
+        out = dict(value)
+        out["unknown"] = True
+        out.setdefault("status", 202)
+        return out
+    return {"status": 202, "unknown": True, "detail": value}
+
+
 class HcpClient:
-    def __init__(self, base: str, access_token: str | None = None, dpop: str | None = None):
+    def __init__(
+        self,
+        base: str,
+        access_token: str | None = None,
+        dpop: str | None = None,
+        *,
+        timeout: float = 30,
+    ):
         self.base = base.rstrip("/")
         self.access_token = access_token
         self.dpop = dpop
+        self.timeout = timeout
         self.automatic_spend_atoms = HCP_AUTOMATIC_SPEND_ATOMS
 
     def _req(self, method: str, path: str, body: dict | None = None, *, binary: bool = False) -> Any:
@@ -122,17 +145,27 @@ class HcpClient:
             headers["DPoP"] = self.dpop
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
-            with _OPENER.open(req, timeout=30) as r:
+            with _OPENER.open(req, timeout=self.timeout) as r:
                 raw = r.read()
                 if binary:
                     return raw
                 if r.status == 202:
                     # UNKNOWN / accepted async — never auto-submit.
-                    return json.loads(raw.decode()) if raw else {"status": 202, "unknown": True}
+                    return _unknown_202(raw)
                 return json.loads(raw.decode()) if raw else {}
+        except TimeoutError as e:
+            raise HcpError("UNKNOWN", "timeout", 0) from e
         except urllib.error.HTTPError as e:
-            payload = e.read().decode()
+            try:
+                payload = e.read().decode("utf-8", errors="replace")
+            finally:
+                e.close()
             raise HcpError("HTTP", payload, e.code) from e
+        except urllib.error.URLError as e:
+            reason = e.reason
+            if isinstance(reason, TimeoutError) or "timed out" in str(e).lower():
+                raise HcpError("UNKNOWN", "timeout", 0) from e
+            raise
 
     def get_profile(self) -> dict:
         return self._req("GET", "/profile")

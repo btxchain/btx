@@ -147,6 +147,12 @@ public:
     /** Return the amount of work in the chain received during the PRESYNC phase. */
     arith_uint256 GetPresyncWork() const { return m_current_chain_work; }
 
+    /** Return the newest synthetic CBlockIndex of the current phase (tests). */
+    const CBlockIndex* GetSyntheticTip() const
+    {
+        return m_download_state == State::PRESYNC ? m_presync_last_index : m_redownload_last_index;
+    }
+
     /** Return the number of synthetic CBlockIndex entries held for MatMul
      *  difficulty replay (presync and redownload windows together). Used by
      *  tests to check per-peer memory. */

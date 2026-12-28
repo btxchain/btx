@@ -136,7 +136,7 @@ std::shared_ptr<btx::cryptocore::Provider> WalletCryptoCoreProvider(const std::s
             loaded_manifest.clear();provider=std::move(candidate);
         }else{
             auto raw=::readfile(path,1024*1024);auto manifest=::parse({raw.begin(),raw.end()});auto cfg=::config(manifest);
-            if(cfg.mode==btx::cryptocore::Mode::Approved)(void)::readfile(path,1024*1024,false,true);
+            if(cfg.mode==btx::cryptocore::Mode::Approved){raw=::readfile(path,1024*1024,false,true);manifest=::parse({raw.begin(),raw.end()});cfg=::config(manifest);}
             else must(gArgs.GetChainType()==ChainType::REGTEST&&gArgs.GetBoolArg("-walletcryptocoretest",false),"unqualified wallet protection is regtest-only");
             auto candidate=std::make_shared<btx::cryptocore::Provider>(cfg);
             provider_manifest=std::move(manifest);loaded_manifest=path;provider=std::move(candidate);

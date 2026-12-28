@@ -155,7 +155,10 @@ class NativeBackend:
                         limit = self.maximum_output if stream is process.stdout else 4096
                         if len(target) > limit:
                             raise CryptoError("native output limit")
-            result_code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            try:
+                result_code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise CryptoError("native operation timeout") from exc
             if result_code != 0:
                 raise CryptoError("native cryptographic service failed")
         except BaseException:

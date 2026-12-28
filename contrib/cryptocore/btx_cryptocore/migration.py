@@ -302,10 +302,20 @@ class MigrationManager:
             raise MigrationError("migration directory must be owner-only")
         self.backend, self.kek_ref, self.checkpoint = backend, kek_ref, checkpoint
         self.directory_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        self.lock_fd = os.open(".cryptocore-migration.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=self.directory_fd)
-        self._check_fd(self.lock_fd)
-        self.db = secure_database(str(self.root / ".cryptocore-migrations.sqlite"))
-        self.db.execute("CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, source_digest TEXT NOT NULL, source_format TEXT NOT NULL, state TEXT NOT NULL, result BLOB)")
+        self.lock_fd = -1
+        self.db = None
+        try:
+            self.lock_fd = os.open(".cryptocore-migration.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=self.directory_fd)
+            self._check_fd(self.lock_fd)
+            self.db = secure_database(str(self.root / ".cryptocore-migrations.sqlite"))
+            self.db.execute("CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, source_digest TEXT NOT NULL, source_format TEXT NOT NULL, state TEXT NOT NULL, result BLOB)")
+        except BaseException:
+            if self.db is not None:
+                self.db.close()
+            if self.lock_fd >= 0:
+                os.close(self.lock_fd)
+            os.close(self.directory_fd)
+            raise
 
     def close(self) -> None:
         self.db.close()

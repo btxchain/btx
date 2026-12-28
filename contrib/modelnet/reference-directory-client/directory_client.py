@@ -28,20 +28,19 @@ def rpc(method: str, params: list[Any] | None = None, *, timeout: float = 30.0) 
         "method": method,
         "params": params if params is not None else [],
     }
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    sock.connect(_sock_path())
-    sock.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
-    sock.shutdown(socket.SHUT_WR)
-    data = b""
-    while True:
-        chunk = sock.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-        if b"\n" in data:
-            break
-    sock.close()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(_sock_path())
+        sock.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
+        sock.shutdown(socket.SHUT_WR)
+        data = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if b"\n" in data:
+                break
     if not data:
         raise RuntimeError(f"{method}: empty reply")
     reply = json.loads(data.decode())
@@ -201,13 +200,31 @@ def _model_id_arg(model_id: str) -> list[Any]:
     return [model_id]
 
 
-def _paged(method: str, body: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+MAX_PAGES = 1000
+
+
+def _cursor_key(cursor: Any) -> Any:
+    if isinstance(cursor, (str, int, float, bool)):
+        return cursor
+    return json.dumps(cursor, sort_keys=True, separators=(",", ":"))
+
+
+def _paged(
+    method: str,
+    body: dict[str, Any] | None = None,
+    *,
+    max_pages: int = MAX_PAGES,
+) -> list[dict[str, Any]]:
     """Follow opaque cursor tokens when the helper returns them."""
     params_obj = dict(body or {})
     if "limit" not in params_obj:
         params_obj["limit"] = DEFAULT_LIMIT
     collected: list[dict[str, Any]] = []
-    while True:
+    seen_cursors: set[Any] = set()
+    initial_cursor = params_obj.get("cursor")
+    if initial_cursor and initial_cursor not in ("", "0", 0):
+        seen_cursors.add(_cursor_key(initial_cursor))
+    for _ in range(max_pages):
         page = rpc(method, [params_obj])
         if not isinstance(page, dict):
             break
@@ -221,8 +238,10 @@ def _paged(method: str, body: dict[str, Any] | None = None) -> list[dict[str, An
         cursor = page.get("cursor")
         if not cursor or cursor in ("", "0", 0):
             break
-        if page.get("truncated") is False and not cursor:
+        key = _cursor_key(cursor)
+        if key in seen_cursors:
             break
+        seen_cursors.add(key)
         params_obj["cursor"] = cursor
     return collected
 

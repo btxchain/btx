@@ -241,6 +241,10 @@ With `BTX_AUTO_RESTART=0`, an upgrade does not stop a node that is already
 serving the release current points at. A failed cold start restores the
 previous launcher and does not start a node the operator had left stopped.
 
+FastStart drops `Authorization` when a redirect changes scheme, host, or port,
+or when the next URL is not https. `btx-agent-setup.py` does the same, and it
+refuses a download that has no SHA-256.
+
 The published download is v0.34.18. This source tree is 0.34.19 and has no
 published archive.
 

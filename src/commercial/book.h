@@ -56,8 +56,8 @@ public:
     // empty. Later mutations replace the file. Unsafe paths throw std::runtime_error.
     void SetStorage(const std::filesystem::path& file);
     // For a process that reads the book of another one, such as btx-modeld: load
-    // the file when it changed since the last call and never write it. A missing
-    // file is an empty book. A file that cannot be used admits nobody.
+    // the file when it changed since the last call and never write it. A file
+    // that is missing or cannot be used admits nobody until it is back.
     void Follow(const std::filesystem::path& file) noexcept;
     // False after a failed SetStorage. The book then admits nobody, and
     // changes and Export throw std::runtime_error until SetStorage succeeds.

@@ -494,6 +494,28 @@ class BTXFaststartTest(unittest.TestCase):
         )
         self.assertEqual(same_host.get_header("Authorization"), "Bearer test-token")
 
+        downgraded_scheme = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "http://api.github.com/repos/example/btx/releases/assets/3",
+        )
+        self.assertIsNotNone(downgraded_scheme)
+        self.assertIsNone(downgraded_scheme.get_header("Authorization"))
+
+        changed_port = handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.github.com:8443/repos/example/btx/releases/assets/3",
+        )
+        self.assertIsNotNone(changed_port)
+        self.assertIsNone(changed_port.get_header("Authorization"))
+
     def test_download_snapshot_falls_back_to_curl_for_github_asset_disconnect(self):
         token = "ghp_argv_must_not_show_this"
         original_open_url = self.module.open_url

@@ -36,6 +36,9 @@ def splice(a: socket.socket, b: socket.socket) -> None:
                 pass
 
 
+CONNECT_TIMEOUT_S = 10.0
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--listen", required=True, help="host:port")
@@ -44,19 +47,30 @@ def main() -> int:
     lh, lp = args.listen.rsplit(":", 1)
     th, tp = args.to.rsplit(":", 1)
     ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    ls.bind((lh, int(lp)))
-    ls.listen(16)
-    print(f"userspace_relay listen {lh}:{lp} -> {th}:{tp}", flush=True)
-    while True:
-        c, _ = ls.accept()
-        d = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            d.connect((th, int(tp)))
-        except OSError:
-            c.close()
-            continue
-        threading.Thread(target=splice, args=(c, d), daemon=True).start()
+    try:
+        ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ls.bind((lh, int(lp)))
+        ls.listen(16)
+        actual_port = ls.getsockname()[1]
+        print(f"userspace_relay listen {lh}:{actual_port} -> {th}:{tp}", flush=True)
+        while True:
+            c, _ = ls.accept()
+            d = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                d.settimeout(CONNECT_TIMEOUT_S)
+                d.connect((th, int(tp)))
+                d.settimeout(None)
+            except OSError:
+                try:
+                    d.close()
+                finally:
+                    c.close()
+                continue
+            threading.Thread(target=splice, args=(c, d), daemon=True).start()
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        ls.close()
 
 
 if __name__ == "__main__":

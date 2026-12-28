@@ -447,6 +447,7 @@ def build_refund(rpc_wallet: Rpc, descriptor_with_checksum: str, deposit: Deposi
     The output is only spendable once the chain tip is at/after `locktime` (the refund leaf's
     timelock); the node sets nLockTime/sequence accordingly. Returns the signed raw tx hex.
     """
+    require_block_height_locktime(locktime, "locktime")
     try:
         res = rpc_wallet("buildhtlcrefund", descriptor_with_checksum,
                          {"txid": deposit.txid, "vout": deposit.vout},

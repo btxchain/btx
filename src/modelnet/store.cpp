@@ -202,7 +202,11 @@ std::vector<Digest48> PieceProof(const std::vector<std::vector<Digest48>>& rows,
     std::vector<Digest48> result;
     uint64_t i = index;
     for (size_t level = 0; level + 1 < rows.size(); ++level) {
-        result.push_back(rows[level][i ^ 1]);
+        const uint64_t sib = i ^ 1;
+        if (sib >= rows[level].size()) {
+            return {};
+        }
+        result.push_back(rows[level][sib]);
         i /= 2;
     }
     return result;
@@ -458,17 +462,20 @@ bool ModelStore::DeletePiece(const Digest48& artifact, uint32_t file_index, uint
 bool ModelStore::Pin(const Digest48& model_id, std::string& err)
 {
     (void)err;
+    std::lock_guard<std::mutex> lock(m_mu);
     m_pinned.insert(model_id.Hex());
     return true;
 }
 
 bool ModelStore::Unpin(const Digest48& model_id)
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     return m_pinned.erase(model_id.Hex()) > 0;
 }
 
 bool ModelStore::IsPinned(const Digest48& model_id) const
 {
+    std::lock_guard<std::mutex> lock(m_mu);
     return m_pinned.count(model_id.Hex()) > 0;
 }
 
@@ -480,6 +487,11 @@ void ModelStore::SetQuotaBytes(uint64_t bytes)
 
 void ModelStore::EvictUnpinned()
 {
+    std::set<std::string> pinned_snapshot;
+    {
+        std::lock_guard<std::mutex> lock(m_mu);
+        pinned_snapshot = m_pinned;
+    }
     std::error_code ec;
     const auto now = std::chrono::file_clock::now();
     const fs::path tmp = m_root / "tmp";
@@ -501,7 +513,7 @@ void ModelStore::EvictUnpinned()
              it != end && !ec; it.increment(ec)) {
             if (!it->is_directory(ec) || ec) continue;
             const std::string hex = fs::PathToString(it->path().filename());
-            if (m_pinned.count(hex)) continue;
+            if (pinned_snapshot.count(hex)) continue;
             const auto ftime = std::filesystem::last_write_time(it->path(), ec);
             if (ec) continue;
             const auto age = std::chrono::duration_cast<std::chrono::hours>(now - ftime);
@@ -599,9 +611,24 @@ bool ModelStore::LoadPieceIndex(const Digest48& artifact, uint32_t file_index, P
         err = "piece index json";
         return false;
     }
-    idx.file_size = obj["file_size"].getInt<uint64_t>();
+    if (!obj.exists("file_size") || !obj["file_size"].isNum() ||
+        !obj.exists("pieces_root") || !obj["pieces_root"].isStr() ||
+        !obj.exists("leaves") || !obj["leaves"].isArray()) {
+        err = "piece index json";
+        return false;
+    }
+    try {
+        idx.file_size = obj["file_size"].getInt<uint64_t>();
+    } catch (const std::exception&) {
+        err = "piece index json";
+        return false;
+    }
     if (!Digest48::FromHex(obj["pieces_root"].get_str(), idx.pieces_root, err)) return false;
     for (const auto& leaf : obj["leaves"].getValues()) {
+        if (!leaf.isStr()) {
+            err = "piece index json";
+            return false;
+        }
         Digest48 d;
         if (!Digest48::FromHex(leaf.get_str(), d, err)) return false;
         idx.leaves.push_back(d);
@@ -648,10 +675,24 @@ bool ModelStore::LoadPieceProof(const Digest48& artifact, uint32_t file_index, u
         err = "piece proof json";
         return false;
     }
-    file_size = obj["file_size"].getInt<uint64_t>();
+    if (!obj.exists("file_size") || !obj["file_size"].isNum() ||
+        !obj.exists("pieces_root") || !obj["pieces_root"].isStr()) {
+        err = "piece proof json";
+        return false;
+    }
+    try {
+        file_size = obj["file_size"].getInt<uint64_t>();
+    } catch (const std::exception&) {
+        err = "piece proof json";
+        return false;
+    }
     if (!Digest48::FromHex(obj["pieces_root"].get_str(), pieces_root, err)) return false;
     if (obj.exists("siblings") && obj["siblings"].isArray()) {
         for (const auto& s : obj["siblings"].getValues()) {
+            if (!s.isStr()) {
+                err = "piece proof json";
+                return false;
+            }
             Digest48 d;
             if (!Digest48::FromHex(s.get_str(), d, err)) return false;
             siblings.push_back(d);

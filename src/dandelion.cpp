@@ -187,6 +187,7 @@ NodeId DandelionManager::SelectRelayDestination(NodeId from_peer, const uint256&
     std::vector<NodeId> connected_relays;
     connected_relays.reserve(m_relay_destinations.size());
     for (const NodeId relay_id : m_relay_destinations) {
+        if (relay_id == from_peer) continue;
         if (IsRelayPeerConnected(relay_id)) {
             connected_relays.push_back(relay_id);
         }

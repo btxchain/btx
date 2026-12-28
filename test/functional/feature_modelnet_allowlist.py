@@ -7,7 +7,7 @@
 setmodelnetallowlist stores the list in btxd, and btx-modeld serves the pieces.
 A peer outside the list gets nothing, a peer whose address is bound to a listed
 identity gets the model, and a change needs no restart. A commercial book that
-cannot be read refuses every download.
+cannot be read, or that is missing, refuses every download.
 """
 
 import os
@@ -79,7 +79,7 @@ class ModelnetAllowlistTest(BitcoinTestFramework):
         host, peer = self.nodes
         for node in self.nodes:
             self.wait_for_helper(node)
-        models = [self.host(f"allowlist{i}") for i in range(5)]
+        models = [self.host(f"allowlist{i}") for i in range(9)]
         assert_equal(peer.addmodelnode(f"127.0.0.1:{self.model_ports[0]}")["ok"], True)
 
         self.log.info("An empty list admits every peer")
@@ -108,6 +108,35 @@ class ModelnetAllowlistTest(BitcoinTestFramework):
         self.start_node(0)
         self.wait_for_helper(host)
         assert not self.download(models[4])
+
+        self.log.info("Moving the damaged book away does not admit everyone")
+        book_path = host.chain_path / "commercial" / "book.txt"
+        os.rename(book_path, host.chain_path / "commercial" / "book.damaged")
+        assert not self.download(models[5])
+        assert "HTTP 403" in str(self.last_job) and REFUSAL in str(self.last_job), self.last_job
+
+        self.log.info("A restart writes a new book with an empty list")
+        self.restart_node(0)
+        self.wait_for_helper(host)
+        assert self.download(models[6])
+
+        self.log.info("Removing a book with a list does not admit everyone")
+        host.setmodelnetallowlist({"identities": ["cd" * 32]})
+        os.remove(book_path)
+        assert not self.download(models[7])
+        assert "HTTP 403" in str(self.last_job) and REFUSAL in str(self.last_job), self.last_job
+
+        self.log.info("The next change writes the book again and applies at once")
+        host.setmodelnetallowlist({"identities": []})
+        assert self.download(models[7])
+
+        self.log.info("A book removed before the helper first reads it does not admit everyone")
+        host.setmodelnetallowlist({"identities": ["cd" * 32]})
+        self.restart_node(0)
+        self.wait_for_helper(host)
+        os.remove(book_path)
+        assert not self.download(models[8])
+        assert "HTTP 403" in str(self.last_job) and REFUSAL in str(self.last_job), self.last_job
 
 
 if __name__ == "__main__":

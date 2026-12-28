@@ -124,9 +124,11 @@ class _StripAuthOnHostChange(urllib.request.HTTPRedirectHandler):
         redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
         if redirected is None:
             return None
-        old_host = urllib.parse.urlparse(req.full_url).hostname
-        new_host = urllib.parse.urlparse(newurl).hostname
-        if old_host != new_host:
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        old_origin = (old.scheme.lower(), old.hostname, old.port)
+        new_origin = (new.scheme.lower(), new.hostname, new.port)
+        if old_origin != new_origin or new.scheme.lower() != "https":
             redirected.remove_header("Authorization")
         return redirected
 

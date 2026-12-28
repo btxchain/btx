@@ -11,7 +11,9 @@
 #include <test/util/setup_common.h>
 #include <util/time.h>
 #include <validation.h>
+#include <iterator>
 #include <list>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -595,6 +597,138 @@ BOOST_AUTO_TEST_CASE(headers_sync_state_presync_survives_v4_bmx4c_and_half_life_
     BOOST_CHECK_EQUAL(
         hss.GetPresyncHeight(),
         static_cast<int64_t>(synthetic_chain_start.nHeight + static_cast<int>(HEADER_COUNT)));
+}
+
+namespace {
+//! Consensus rules with an ASERT anchor at 50,000, and optionally two later ones.
+Consensus::Params AnchorConsensus(int32_t retune, int32_t retune2)
+{
+    Consensus::Params consensus = Params().GetConsensus();
+    consensus.fPowNoRetargeting = false;
+    consensus.fPowAllowMinDifficultyBlocks = false;
+    consensus.nFastMineHeight = 50'000;
+    consensus.nMatMulAsertHeight = 50'000;
+    consensus.nMatMulAsertRetuneHeight = retune;
+    consensus.nMatMulAsertRetune2Height = retune2;
+    // The regtest heights of later re-anchors lie below 50,000, which ASERT
+    // treats as an invalid config and answers with the hardest target.
+    consensus.nMatMulV4Height = std::numeric_limits<int32_t>::max();
+    consensus.nMatMulBMX4CHeight = std::numeric_limits<int32_t>::max();
+    consensus.nMatMulDRLTHeight = std::numeric_limits<int32_t>::max();
+    consensus.nMatMulRCHeight = std::numeric_limits<int32_t>::max();
+    consensus.nMatMulAsertHalfLifeUpgradeHeight = std::numeric_limits<int32_t>::max();
+    return consensus;
+}
+
+//! Append schedule-valid headers on top of `start`, and their fully linked index.
+void ExtendWithSkips(CBlockIndex& start, size_t count, const Consensus::Params& consensus,
+                     std::vector<CBlockHeader>& headers, std::list<CBlockIndex>& reference)
+{
+    const CBlockHeader genesis_header{Params().GenesisBlock()};
+    CBlockIndex* previous{&start};
+    uint256 prev_hash{start.GetBlockHash()};
+    for (size_t i = 0; i < count; ++i) {
+        CBlockHeader header{genesis_header};
+        header.hashPrevBlock = prev_hash;
+        header.nTime = previous->GetBlockTime() + consensus.nPowTargetSpacingNormal;
+        header.nBits = GetNextWorkRequired(previous, &header, consensus);
+        header.nNonce = static_cast<uint32_t>(i + 1);
+        header.nNonce64 = i + 1;
+        headers.push_back(header);
+        prev_hash = header.GetHash();
+
+        CBlockIndex& index{reference.emplace_back(header)};
+        index.nHeight = previous->nHeight + 1;
+        index.pprev = previous;
+        index.BuildSkip();
+        previous = &index;
+    }
+}
+
+//! Every retained entry must have the skip of a normal block index, except when
+//! that skip would leave the range from `floor` to the tip.
+size_t CheckSkips(const CBlockIndex* tip, const CBlockIndex& start, int floor, const std::list<CBlockIndex>& reference)
+{
+    std::set<const CBlockIndex*> retained{&start};
+    for (const CBlockIndex* p = tip; p != nullptr && p != &start; p = p->pprev) retained.insert(p);
+    size_t with_skip{0};
+    size_t wrong{0};
+    auto expected = reference.begin();
+    std::advance(expected, tip->nHeight - start.nHeight - 1);
+    for (const CBlockIndex* p = tip; p->nHeight > floor; p = p->pprev, --expected) {
+        const bool want{expected->pskip != nullptr && expected->pskip->nHeight >= floor};
+        // Look at the pointer only after it is known to be a live entry.
+        const bool live{p->pskip != nullptr && retained.contains(p->pskip)};
+        if (want != (p->pskip != nullptr) || (want && !(live && p->pskip->nHeight == expected->pskip->nHeight))) ++wrong;
+        if (live) ++with_skip;
+    }
+    // Entries below the floor may outlive the ones they pointed to.
+    for (const CBlockIndex* p = tip->GetAncestor(floor)->pprev; p != nullptr && p != &start; p = p->pprev) {
+        if (p->pskip != nullptr) ++wrong;
+    }
+    BOOST_CHECK_EQUAL(wrong, 0U);
+    return with_skip;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(headers_sync_state_builds_skips_above_asert_anchor)
+{
+    if (!Params().GetConsensus().fMatMulPOW) return;
+
+    const CBlockHeader genesis_header{Params().GenesisBlock()};
+    const uint256 start_hash{genesis_header.GetHash()};
+    CBlockIndex start{genesis_header};
+    start.phashBlock = &start_hash;
+    start.nHeight = 50'000;
+
+    constexpr int32_t never{std::numeric_limits<int32_t>::max()};
+    const Consensus::Params consensus{AnchorConsensus(never, never)};
+    std::vector<CBlockHeader> headers;
+    std::list<CBlockIndex> reference;
+    ExtendWithSkips(start, /*count=*/4000, consensus, headers, reference);
+
+    arith_uint256 total_work{};
+    for (const auto& header : headers) total_work += GetBlockProof(CBlockIndex{header});
+
+    HeadersSyncState hss(/*id=*/0, consensus, &start, total_work);
+    const std::vector<CBlockHeader> most(headers.begin(), headers.end() - 1);
+    BOOST_REQUIRE(hss.ProcessNextHeaders(most, /*full_headers_message=*/true).success);
+    BOOST_REQUIRE(hss.GetState() == HeadersSyncState::State::PRESYNC);
+    BOOST_REQUIRE_EQUAL(hss.GetSyntheticTip()->nHeight, 53'999);
+    BOOST_CHECK_GT(CheckSkips(hss.GetSyntheticTip(), start, 50'000, reference), 3'900U);
+
+    BOOST_REQUIRE(hss.ProcessNextHeaders({headers.back()}, /*full_headers_message=*/true).success);
+    BOOST_REQUIRE(hss.GetState() == HeadersSyncState::State::REDOWNLOAD);
+    BOOST_REQUIRE(hss.ProcessNextHeaders(most, /*full_headers_message=*/true).success);
+    BOOST_REQUIRE(hss.GetState() == HeadersSyncState::State::REDOWNLOAD);
+    BOOST_REQUIRE_EQUAL(hss.GetSyntheticTip()->nHeight, 53'999);
+    BOOST_CHECK_GT(CheckSkips(hss.GetSyntheticTip(), start, 50'000, reference), 3'900U);
+}
+
+BOOST_AUTO_TEST_CASE(headers_sync_state_skips_stay_inside_window_after_reanchor)
+{
+    if (!Params().GetConsensus().fMatMulPOW) return;
+
+    const CBlockHeader genesis_header{Params().GenesisBlock()};
+    const uint256 start_hash{genesis_header.GetHash()};
+    CBlockIndex start{genesis_header};
+    start.phashBlock = &start_hash;
+    start.nHeight = 50'000;
+
+    const Consensus::Params consensus{AnchorConsensus(51'000, 52'000)};
+    std::vector<CBlockHeader> headers;
+    std::list<CBlockIndex> reference;
+    ExtendWithSkips(start, /*count=*/3000, consensus, headers, reference);
+
+    HeadersSyncState hss(/*id=*/0, consensus, &start, ~arith_uint256{});
+    for (size_t i = 0; i < headers.size(); i += 10) {
+        const std::vector<CBlockHeader> batch(headers.begin() + i, headers.begin() + i + 10);
+        BOOST_REQUIRE(hss.ProcessNextHeaders(batch, /*full_headers_message=*/true).success);
+        const CBlockIndex* tip{hss.GetSyntheticTip()};
+        const int floor{tip->nHeight >= 52'000 ? 52'000 : tip->nHeight >= 51'000 ? 51'000 : 50'000};
+        CheckSkips(tip, start, floor, reference);
+    }
+    BOOST_CHECK_EQUAL(hss.GetSyntheticIndexEntries(), 1'001U);
 }
 
 BOOST_AUTO_TEST_CASE(headers_sync_state_frees_presync_window_on_redownload)

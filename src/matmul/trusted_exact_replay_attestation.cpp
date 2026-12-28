@@ -247,8 +247,8 @@ std::vector<uint256> ComputeAttestationLogBranch(
 
 bool VerifyAttestationLogInclusion(const AttestationLogProof& proof)
 {
-    if (proof.branch.empty() && proof.leaf != proof.root) {
-        return proof.leaf == proof.root && !proof.leaf.IsNull();
+    if (proof.branch.empty()) {
+        return proof.index == 0 && proof.leaf == proof.root && !proof.leaf.IsNull();
     }
     uint256 hash{proof.leaf};
     uint64_t pos{proof.index};
@@ -260,7 +260,7 @@ bool VerifyAttestationLogInclusion(const AttestationLogProof& proof)
         }
         pos /= 2;
     }
-    return hash == proof.root && !proof.root.IsNull();
+    return pos == 0 && hash == proof.root && !proof.root.IsNull();
 }
 
 VerifyResult VerifyAttestationCrypto(

@@ -526,6 +526,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
     void ReleasePendingSpends(const std::vector<Nullifier>& nullifiers)
         EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
+    void ReleaseAbandonedTransactionSpends(const CTransaction& tx)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_shielded);
 
     /** Return local scan cursor height. */
     [[nodiscard]] int LastScannedHeight() const EXCLUSIVE_LOCKS_REQUIRED(cs_shielded)

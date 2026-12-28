@@ -835,6 +835,7 @@ bool QualificationRegistry::Status(const std::string& challenge_id, int64_t now_
     }
     if (!Load(err)) {
         m_healthy = false;
+        m_error = err;
         err_code = "COMPUTE_CHALLENGE_INVALID";
         return false;
     }

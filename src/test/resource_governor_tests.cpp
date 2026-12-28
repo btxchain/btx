@@ -1179,4 +1179,73 @@ BOOST_AUTO_TEST_CASE(gov_helper_replacing_paused_permit_denies_positive_bytes)
 #endif
 #endif
 
+BOOST_AUTO_TEST_CASE(gov_sample_host_signals_tolerates_malformed_json)
+{
+    const fs::path path = m_path_root / "malformed-gov-signals.json";
+    {
+        std::ofstream out(path);
+        out << R"({"battery_percent":"bad","gpu_utilization_pct":null,"gpu_temperature_c":12.5,"latency_baseline_ms":99999999999999999999,"latency_current_ms":[]})";
+    }
+    const std::string path_str = fs::PathToString(path);
+    setenv("BTX_GOV_SIGNALS_FILE", path_str.c_str(), 1);
+    BOOST_CHECK_NO_THROW((void)SampleHostSignals());
+    unsetenv("BTX_GOV_SIGNALS_FILE");
+}
+
+BOOST_AUTO_TEST_CASE(gov_mining_resume_respects_cap_and_zero_cap)
+{
+    SystemSignals s = QuietDesktop();
+    ResourceGovernor g10;
+    GovernorPolicy p10 = g10.Policy();
+    p10.mining_max_intensity = 10;
+    g10.SetPolicy(p10);
+    g10.SetAutoSchedule(true);
+    g10.SetMiningConsent(true);
+    IdleFor(g10, s, 0, 35);
+    BOOST_CHECK(g10.MiningAllowed());
+    BOOST_CHECK_EQUAL(g10.MiningIntensity(), 10);
+
+    ResourceGovernor g0;
+    GovernorPolicy p0 = g0.Policy();
+    p0.mining_max_intensity = 0;
+    g0.SetPolicy(p0);
+    g0.SetAutoSchedule(true);
+    g0.SetMiningConsent(true);
+    IdleFor(g0, s, 0, 35);
+    BOOST_CHECK(!g0.MiningAllowed());
+    BOOST_CHECK_EQUAL(g0.MiningIntensity(), 0);
+    BOOST_CHECK_EQUAL(g0.Permit(GovernorJob::MINING).reason, PauseReason::USER_DISABLED);
+}
+
+BOOST_AUTO_TEST_CASE(gov_seed_reason_precedence_and_search_unavailable_and_autosched)
+{
+    SystemSignals s = QuietDesktop();
+    s.metered = true;
+    ResourceGovernor gm;
+    gm.SetUserRetrievalActive(true);
+    gm.Observe(s, 1000);
+    BOOST_CHECK_EQUAL(gm.Permit(GovernorJob::MODEL_SEED).reason, PauseReason::METERED_NETWORK);
+
+    ResourceGovernor gp;
+    gp.PauseBackground(1000, 0);
+    gp.SetUserRetrievalActive(true);
+    gp.Observe(QuietDesktop(), 1000);
+    BOOST_CHECK_EQUAL(gp.Permit(GovernorJob::MODEL_SEED).reason, PauseReason::USER_DISABLED);
+
+    ResourceGovernor gu;
+    gu.SetUnavailable(true);
+    const auto search = gu.Permit(GovernorJob::SEARCH_MAINTENANCE);
+    BOOST_CHECK(!search.allowed);
+    BOOST_CHECK_EQUAL(search.reason, PauseReason::GOVERNOR_UNAVAILABLE);
+
+    ResourceGovernor ga;
+    ga.SetAutoSchedule(true);
+    ga.SetMiningConsent(true);
+    BOOST_CHECK(!ga.MiningAllowed());
+    const uint64_t seq = ga.StatusSequence();
+    ga.SetAutoSchedule(false);
+    BOOST_CHECK(ga.MiningAllowed());
+    BOOST_CHECK_GT(ga.StatusSequence(), seq);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

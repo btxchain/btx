@@ -125,7 +125,13 @@ class BlobStore:
                 pinned.append(id);parts.append({"digest":id,"bytes":len(data)})
             artifact=sha.hexdigest()
             manifest={"version":1,"artifact":artifact,"bytes":size,"pieces":parts}
-            with self.db.tx() as c:c.execute("INSERT OR REPLACE INTO artifact VALUES(?,?,?,1)",(realm,artifact,encode(manifest,4*1024*1024).decode()))
+            encoded=encode(manifest,4*1024*1024).decode()
+            with self.db.tx() as c:
+                row=c.execute("SELECT manifest FROM artifact WHERE realm=? AND digest=?",(realm,artifact)).fetchone()
+                if row is not None:
+                    require(row[0]==encoded,"MANIFEST_CONFLICT")
+                    return manifest
+                c.execute("INSERT INTO artifact VALUES(?,?,?,1)",(realm,artifact,encoded))
             return manifest
         finally:
             with self.db.tx() as c:
