@@ -10806,7 +10806,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 pindexOldTip->nHeight, pindexFork->nHeight, pindexMostWork->nHeight,
                 park ? _("Parking the branch and staying on the current chain pending operator action.")
                      : deep_fork_auto_resolve
-                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork.")
+                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork except this node's own on its tip.")
                      : recovery_escape
                          ? _("Activating the uniquely authenticated shallow-race recovery branch.")
                          : _("Following the most-work chain (warn-only)."));
@@ -11024,6 +11024,26 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 // consensus impact.
                 if (m_chain.Tip() != nullptr) {
                     setBlockIndexCandidates.insert(m_chain.Tip());
+                    std::vector<CBlockIndex*> pending{m_chain.Tip()};
+                    while (!pending.empty()) {
+                        CBlockIndex* cur = pending.back();
+                        pending.pop_back();
+                        std::vector<CBlockIndex*> children;
+                        m_blockman.ForEachBlockChild(*cur, [&](CBlockIndex& child) {
+                            if ((child.nStatus & BLOCK_FAILED_MASK) == 0 &&
+                                (child.nStatus & BLOCK_HAVE_DATA) != 0 &&
+                                child.HaveNumChainTxs()) {
+                                children.push_back(&child);
+                            }
+                        });
+                        for (CBlockIndex* child : children) {
+                            const bool was_present{setBlockIndexCandidates.count(child) != 0};
+                            TryAddBlockIndexCandidate(child);
+                            if (!was_present && setBlockIndexCandidates.count(child) != 0) {
+                                pending.push_back(child);
+                            }
+                        }
+                    }
                 }
                 PruneBlockIndexCandidates();
                 if (!pindexOldTip || m_chain.Tip()->nChainWork > pindexOldTip->nChainWork) {
@@ -13443,10 +13463,18 @@ bool ChainstateManager::DeepForkAutoResolveMayAct(
     // override or duplicate a quorum / attested-abandon / shallow-recovery
     // decision. Observation is only the SECOND layer when neither fork has a
     // deterministic tiebreak (the 201633 shape: both signers on the loser).
+    // A consensus node with a key signs the tips it connects. If nobody else did,
+    // that quorum says nothing about which fork the network keeps, and it must
+    // not hold the node on the losing one.
+    const bool tip_quorum{
+        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight) &&
+        !(m_options.matmul_validation_mode ==
+              kernel::MatMulValidationMode::CONSENSUS &&
+          node::matmul_trusted::HasOnlyOwnQuorum(tip->GetBlockHash(), tip->nHeight))};
     if (IsAutomaticReorgRecoveryCandidate(candidate) ||
         IsAttestedAbandonForkCandidate(candidate) ||
         node::matmul_trusted::HasQuorum(candidate->GetBlockHash(), candidate->nHeight) ||
-        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight)) {
+        tip_quorum) {
         return finish(false);
     }
     v.no_deterministic_tiebreak = true;
@@ -14503,12 +14531,17 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
         }
     }
     if (first_changed == nullptr) return;
-    auto consider_best_header = [this](CBlockIndex& candidate)
+    std::vector<CBlockIndex*> candidate_readds;
+    auto consider_best_header = [this, &candidate_readds](CBlockIndex& candidate)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         AssertLockHeld(::cs_main);
         if (candidate.nStatus & BLOCK_FAILED_MASK) return;
         if (Phase1OnlyMatMulHeaderMustNotLead(candidate)) return;
         NoteAuthenticatedRecoveryCandidate(&candidate);
+        if ((candidate.nStatus & BLOCK_HAVE_DATA) != 0 &&
+            candidate.HaveNumChainTxs()) {
+            candidate_readds.push_back(&candidate);
+        }
         if (m_best_header == nullptr ||
             PreferMostWorkHeader(*m_best_header, candidate)) {
             SetBestHeader(&candidate);
@@ -14524,6 +14557,11 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
             m_blockman.ForEachBlockChild(parent, visit);
         },
         consider_best_header);
+    for (CBlockIndex* candidate : candidate_readds) {
+        for (Chainstate* c : GetAll()) {
+            c->TryAddBlockIndexCandidate(candidate);
+        }
+    }
 }
 
 /** Mark a block as having its data received and checked (up to BLOCK_VALID_TRANSACTIONS). */

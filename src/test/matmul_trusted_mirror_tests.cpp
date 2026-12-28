@@ -4118,6 +4118,80 @@ BOOST_AUTO_TEST_CASE(attestations_survive_simulated_restart)
     }
 }
 
+BOOST_AUTO_TEST_CASE(own_votes_alone_are_reported_as_own_quorum)
+{
+    RuntimeReset reset;
+    const CKey own{NewKey()};
+    const CKey other{NewKey()};
+    const PqKey own_pq{MakePqKey(0x5b)};
+    const uint256 chain{Hex256('7')};
+    const uint256 context{Hex256('8')};
+    const uint256 block{Hex256('9')};
+    const fs::path archive{
+        m_args.GetDataDirNet() / "matmul_attestations_own_quorum.dat"};
+
+    auto open = [&](size_t threshold, bool local, bool blocked) {
+        node::matmul_trusted::ResetForTest();
+        matmul::trusted::StoreConfig config;
+        config.chain_id = chain;
+        config.replay_authority_context = context;
+        config.trusted_signers = {own.GetPubKey(), other.GetPubKey()};
+        config.trusted_pq_signers = {own_pq.pk};
+        config.threshold = threshold;
+        if (local) {
+            config.local_signer = own;
+            config.local_pq_pk = own_pq.pk;
+            config.local_pq_sk = own_pq.sk;
+        }
+        if (blocked) config.blocklist = {other.GetPubKey()};
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(node::matmul_trusted::Configure(
+                                  std::move(config), /*trusted_mirror=*/false,
+                                  /*serve=*/false, std::chrono::milliseconds{50}, error),
+                              error);
+        BOOST_REQUIRE_MESSAGE(node::matmul_trusted::OpenPersistence(archive, error), error);
+    };
+
+    open(/*threshold=*/1, /*local=*/true, /*blocked=*/false);
+    BOOST_CHECK(!node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+    BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(block, 77) ==
+                  matmul::trusted::AddResult::Accepted);
+    BOOST_CHECK(node::matmul_trusted::HasQuorum(block, 77));
+    BOOST_CHECK(node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+
+    // The secp256k1 and the ML-DSA-44 key of this process are two votes, but
+    // still one operator.
+    open(/*threshold=*/2, /*local=*/true, /*blocked=*/false);
+    BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(block, 77) ==
+                  matmul::trusted::AddResult::Accepted);
+    BOOST_CHECK(node::matmul_trusted::HasQuorum(block, 77));
+    BOOST_CHECK(node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+
+    // Without its own key the process sees an ordinary quorum.
+    open(/*threshold=*/1, /*local=*/false, /*blocked=*/false);
+    BOOST_CHECK(node::matmul_trusted::HasQuorum(block, 77));
+    BOOST_CHECK(!node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+
+    open(/*threshold=*/1, /*local=*/true, /*blocked=*/false);
+    matmul::trusted::ExactReplayStatement statement;
+    statement.chain_id = chain;
+    statement.block_hash = block;
+    statement.block_height = 77;
+    statement.replay_authority_context = context;
+    const auto vote{matmul::trusted::SignStatement(statement, other)};
+    BOOST_REQUIRE(vote);
+    BOOST_REQUIRE(node::matmul_trusted::Add(*vote, block, 77) ==
+                  matmul::trusted::AddResult::Accepted);
+    BOOST_CHECK(node::matmul_trusted::HasQuorum(block, 77));
+    BOOST_CHECK(!node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+
+    // The other vote also counts after a restart, but not once it is blocked.
+    open(/*threshold=*/1, /*local=*/true, /*blocked=*/false);
+    BOOST_CHECK(!node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+    open(/*threshold=*/1, /*local=*/true, /*blocked=*/true);
+    BOOST_CHECK(node::matmul_trusted::HasOnlyOwnQuorum(block, 77));
+}
+
 BOOST_AUTO_TEST_CASE(local_pq_vote_persists_and_survives_restart)
 {
     // SignAuthoritative writes a local ML-DSA-44 vote through

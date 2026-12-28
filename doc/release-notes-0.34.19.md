@@ -1,6 +1,6 @@
 # 0.34.19
 
-0.34.19 continues from the shipped 0.34.18 tree (`6a971bc6`). Script, issuance, fork choice, and who qualifies are unchanged. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. A new SwapNet BTX lock remains an ML-DSA-44 key inside `mr(htlc_sha256(...), refund(...))`. `production_qualified` stays false.
+0.34.19 continues from the shipped 0.34.18 tree (`6a971bc6`). Script, issuance, and who qualifies are unchanged. Consensus block validity is unchanged. On a consensus node, `-deepforkautoresolve` no longer treats a quorum made only of that node's own secp256k1 and ML-DSA-44 keys as a reason to stay on a losing tip. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. A new SwapNet BTX lock remains an ML-DSA-44 key inside `mr(htlc_sha256(...), refund(...))`. `production_qualified` stays false.
 
 ## CryptoCore
 
@@ -74,7 +74,7 @@ Pause suspends the running ComputeNet worker and does not bill that wall time; a
 
 ## Bounds, replies, and operator paths
 
-Issuance and fork choice are unchanged. Script rules are unchanged. A recovery-exit membership proof is refused when its optional flag is not 0 or 1, or when its parent count is not below the tree depth. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. A new SwapNet BTX lock remains an ML-DSA-44 key inside `mr(htlc_sha256(...), refund(...))`. `production_qualified` stays false. `gpu_qualified` stays false. A node with no pin, attestor, or trusted provider still validates.
+Issuance is unchanged. On a consensus node, `-deepforkautoresolve` no longer treats a quorum made only of that node's own secp256k1 and ML-DSA-44 keys as a reason to stay on a losing tip. Script rules are unchanged. A recovery-exit membership proof is refused when its optional flag is not 0 or 1, or when its parent count is not below the tree depth. `automatic_spend_atoms` remains `"0"`. The shielded pool stays closed. A new SwapNet BTX lock remains an ML-DSA-44 key inside `mr(htlc_sha256(...), refund(...))`. `production_qualified` stays false. `gpu_qualified` stays false. A node with no pin, attestor, or trusted provider still validates.
 
 The HTTP JSON-RPC server still refuses a request body above 64 MiB. `btx-cli` leaves the reply uncapped, so it can read a JSON-RPC reply larger than that request limit. `submitblock` of a 24 MB block still fits the server request. A serialized block above 24,000,000 bytes is refused on `submitblock`, on a block proposal, and on inbound block relay. REST `getutxos` stays capped at 32 MiB.
 
@@ -104,7 +104,9 @@ An attested OTC offer keeps the bond vault address. The shielded transfer builde
 
 ## Later review on this branch
 
-This round applies pull requests 1677 through 1688, 1690 through 1721, and 1723 through 1727. Pull requests 1582 and 1722 stay out because they change chain selection. `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000. `automatic_spend_atoms` stays `"0"`.
+This round applies pull requests 1677 through 1688 and 1690 through 1727. Pull request 1722 landed. Of pull request 1582, only the HAVE_DATA re-admit landed. The 1582 `FindUniqueCompetingAttestedIndex` trusted-mirror rollback guard stays out. `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000. `automatic_spend_atoms` stays `"0"`.
+
+On a consensus node, `-deepforkautoresolve` no longer treats a quorum made only of that node's own secp256k1 and ML-DSA-44 keys as a reason to stay on a losing tip. A vote from another pinned signer still parks the longer branch. The longer branch must still be strictly heavier, stored, and either ExactReplay-verified by this node or seen live. Trusted mirrors are unchanged. Block validity and ExactReplay-before-ConnectTip are unchanged. After connecting a tip, and after authenticated chainwork refresh, stored HAVE_DATA descendants are re-offered to `setBlockIndexCandidates` through `TryAddBlockIndexCandidate`. Park, deferral, and trusted-mirror gates still apply.
 
 A missing `commercial/book.txt` refuses ModelNet downloads. The next allowlist change or a restart of `btxd` writes the book again. An empty list still admits when the book is readable.
 

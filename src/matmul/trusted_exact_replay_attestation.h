@@ -522,6 +522,14 @@ public:
         const uint256& block_hash,
         int32_t block_height) const;
 
+    /** True when the supplied set has a valid pin vote whose key is not one of
+     *  this process's own signing keys. Blocked keys do not count. */
+    [[nodiscard]] bool HasPinVoteFromAnotherSigner(
+        const std::vector<ExactReplayAttestation>& attestations,
+        const std::vector<ExactReplayPqAttestation>& pq_attestations,
+        const uint256& block_hash,
+        int32_t block_height) const;
+
     /**
      * Store a pin/admitted refutation. `expected_height` must be the
      * block-index height of `expected_hash`, not a peer-declared value.
