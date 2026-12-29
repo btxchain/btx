@@ -155,6 +155,10 @@ bool PartiallySignedTransaction::AddInput(const CTxIn& txin, PSBTInput& psbtin)
     }
     tx->vin.push_back(txin);
     psbtin.partial_sigs.clear();
+    psbtin.m_tap_key_sig.clear();
+    psbtin.m_tap_script_sigs.clear();
+    // A CSFS signature commits to a message, not to the transaction: keep it.
+    psbtin.m_p2mr_pq_sigs.clear();
     psbtin.final_script_sig.clear();
     psbtin.final_script_witness.SetNull();
     inputs.push_back(psbtin);
@@ -651,6 +655,7 @@ bool SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& 
     if (out_sigdata) {
         out_sigdata->missing_pubkeys = sigdata.missing_pubkeys;
         out_sigdata->missing_sigs = sigdata.missing_sigs;
+        out_sigdata->missing_p2mr_sig = sigdata.missing_p2mr_sig;
         out_sigdata->missing_redeem_script = sigdata.missing_redeem_script;
         out_sigdata->missing_witness_script = sigdata.missing_witness_script;
     }

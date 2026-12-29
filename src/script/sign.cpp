@@ -261,6 +261,7 @@ static bool CreateP2MRScriptSig(const BaseSignatureCreator& creator,
         sigdata.p2mr_script_sigs[std::move(lookup_key)] = sig_out;
         return true;
     }
+    sigdata.missing_p2mr_sig = true;
     return false;
 }
 
@@ -290,7 +291,10 @@ static bool CreateP2MRCSFSSig(SignatureData& sigdata,
     }
 
     const CPQKey* key = provider.GetPQKey(pubkey);
-    if (key == nullptr || !key->IsValid() || key->GetAlgorithm() != algo) return false;
+    if (key == nullptr || !key->IsValid() || key->GetAlgorithm() != algo) {
+        sigdata.missing_p2mr_sig = true;
+        return false;
+    }
     HashWriter hasher = HASHER_CSFS;
     hasher.write(AsBytes(msg));
     if (!key->Sign(hasher.GetSHA256(), sig_out, slhdsa_fips205)) return false;
