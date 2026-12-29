@@ -2037,9 +2037,6 @@ void ModelNetPage::showFundPlan(const QString& release_id)
     }
     UniValue params(UniValue::VARR);
     params.push_back(release_id.toStdString());
-    UniValue opts(UniValue::VOBJ);
-    opts.pushKV("automatic_spend_atoms", 0);
-    params.push_back(opts);
     QString err;
     const auto result = tryRpc("preparefundmodelrelease", params, &err);
     if (!result) {
@@ -2067,7 +2064,7 @@ void ModelNetPage::showFundPlan(const QString& release_id)
     lines << tr("Hashlock algorithm: %1").arg(result->exists("hashlock_algorithm") ? field("hashlock_algorithm") : field("htlc"));
     lines << tr("Refund height: %1").arg(field("refund_height"));
     lines << tr("Descriptor: %1").arg(field("descriptor"));
-    lines << tr("Next: signmodelfunding, then submitmodelfunding.");
+    lines << tr("Next: preparemodelfunding, then signmodelfunding and submitmodelfunding.");
     lines << QString();
     lines << QString::fromStdString(result->write(2));
     QPointer<ModelNetPage> self(this);
@@ -2137,9 +2134,11 @@ void ModelNetPage::pollCampaign(const QString& id, int attempt, uint64_t generat
     UniValue params(UniValue::VARR);
     params.push_back(id.toStdString());
     const auto status = tryRpc("getmodelreleaseeconomics", params);
-    if (!status || generation != m_campaign_generation) return;
-    ui->modelsOutput->setPlainText(
-        tr("getmodelreleaseeconomics (live; no restart)\n") + QString::fromStdString(status->write(2)));
+    if (generation != m_campaign_generation) return;
+    if (status) {
+        ui->modelsOutput->setPlainText(
+            tr("getmodelreleaseeconomics (live; no restart)\n") + QString::fromStdString(status->write(2)));
+    }
     QTimer::singleShot(1500, this, [this, id, attempt, generation]() {
         pollCampaign(id, attempt + 1, generation);
     });

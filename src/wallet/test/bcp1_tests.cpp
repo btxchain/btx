@@ -414,8 +414,15 @@ BOOST_AUTO_TEST_CASE(derive_path_branch_deposit_change)
     BOOST_CHECK_EQUAL(path[3], bcp1::BRANCH_CHANGE);
 
     BOOST_CHECK(!bcp1::ParseDerivationPath("m/4294967296", path));
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648", path));
     BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648'", path));
     BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648h", path));
+    BOOST_REQUIRE(bcp1::ParseDerivationPath("m/2147483647", path));
+    BOOST_REQUIRE_EQUAL(path.size(), 1U);
+    BOOST_CHECK_EQUAL(path[0], 2147483647U);
+    BOOST_REQUIRE(bcp1::ParseDerivationPath("m/2147483647'", path));
+    BOOST_REQUIRE_EQUAL(path.size(), 1U);
+    BOOST_CHECK_EQUAL(path[0], 2147483647U | bcp1::HARDENED);
     BOOST_REQUIRE(bcp1::ParseDerivationPath("m/0'", path));
     BOOST_REQUIRE_EQUAL(path.size(), 1U);
     BOOST_CHECK_EQUAL(path[0], bcp1::HARDENED);

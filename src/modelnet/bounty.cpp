@@ -1439,7 +1439,83 @@ UniValue BountyStore::Event(const std::string& kind, const std::string& bounty_i
     return e;
 }
 
-void BountyStore::DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain)
+BountyStore::MemorySnapshot BountyStore::CaptureLocked() const
+{
+    MemorySnapshot snap;
+    snap.drafts = m_drafts;
+    snap.terms = m_terms;
+    snap.bounties = m_bounties;
+    snap.noms = m_noms;
+    snap.appointments = m_appointments;
+    snap.pledges = m_pledges;
+    snap.rounds = m_rounds;
+    snap.submissions = m_submissions;
+    snap.eval_plans = m_eval_plans;
+    snap.eval_jobs = m_eval_jobs;
+    snap.eval_reports = m_eval_reports;
+    snap.challenges = m_challenges;
+    snap.awards = m_awards;
+    snap.watches = m_watches;
+    snap.mandates = m_mandates;
+    snap.events = m_events;
+    snap.idem = m_idem;
+    snap.idem_order = m_idem_order;
+    snap.idem_replies = m_idem_replies;
+    snap.idem_reply_bytes = m_idem_reply_bytes;
+    snap.activity = m_activity;
+    snap.revoked_delegations = m_revoked_delegations;
+    snap.seq = m_seq;
+    snap.epoch = m_epoch;
+    snap.event_bytes = m_event_bytes;
+    snap.chain = m_chain;
+    snap.chain_dir = m_chain_dir;
+    snap.unreadable = m_unreadable;
+    snap.budget = m_budget.SaveState();
+    for (const auto& [id, budget] : m_budgets) snap.budgets[id] = budget->SaveState();
+    return snap;
+}
+
+void BountyStore::RestoreLocked(MemorySnapshot snapshot)
+{
+    m_drafts = std::move(snapshot.drafts);
+    m_terms = std::move(snapshot.terms);
+    m_bounties = std::move(snapshot.bounties);
+    m_noms = std::move(snapshot.noms);
+    m_appointments = std::move(snapshot.appointments);
+    m_pledges = std::move(snapshot.pledges);
+    m_rounds = std::move(snapshot.rounds);
+    m_submissions = std::move(snapshot.submissions);
+    m_eval_plans = std::move(snapshot.eval_plans);
+    m_eval_jobs = std::move(snapshot.eval_jobs);
+    m_eval_reports = std::move(snapshot.eval_reports);
+    m_challenges = std::move(snapshot.challenges);
+    m_awards = std::move(snapshot.awards);
+    m_watches = std::move(snapshot.watches);
+    m_mandates = std::move(snapshot.mandates);
+    m_events = std::move(snapshot.events);
+    m_unsaved_events.clear();
+    m_idem = std::move(snapshot.idem);
+    m_idem_order = std::move(snapshot.idem_order);
+    m_idem_replies = std::move(snapshot.idem_replies);
+    m_idem_reply_bytes = snapshot.idem_reply_bytes;
+    m_activity = std::move(snapshot.activity);
+    m_revoked_delegations = std::move(snapshot.revoked_delegations);
+    m_seq = snapshot.seq;
+    m_epoch = snapshot.epoch;
+    m_event_bytes = snapshot.event_bytes;
+    m_chain = std::move(snapshot.chain);
+    m_chain_dir = std::move(snapshot.chain_dir);
+    m_unreadable = snapshot.unreadable;
+    std::string ignored;
+    (void)m_budget.LoadState(snapshot.budget, ignored);
+    m_budgets.clear();
+    for (const auto& [id, state] : snapshot.budgets) {
+        auto slot = std::make_unique<MandateBudget>();
+        if (slot->LoadState(state, ignored)) m_budgets[id] = std::move(slot);
+    }
+}
+
+void BountyStore::DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain, MemorySnapshot before)
 {
     // The events of this request are the newest ones.
     for (size_t n = m_unsaved_events.size(); n > 0 && !m_events.empty(); --n) {
@@ -1454,8 +1530,13 @@ void BountyStore::DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chai
     m_chain_dir.clear();
     std::string ignored;
     (void)Load(ignored);
-    // The next Bind() reads the facts of a file that could not be read now.
-    if (!m_unreadable) m_chain = std::move(chain);
+    // An unreadable file cannot refill the maps Load() just cleared. Keep the
+    // last good in-memory store, aside from this request's unsaved events.
+    if (m_unreadable) {
+        RestoreLocked(std::move(before));
+        return;
+    }
+    m_chain = std::move(chain);
 }
 
 void BountyStore::AppendEventLocked(const UniValue& event)
@@ -1583,6 +1664,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         return false;
     };
     m_unsaved_events.clear();
+    MemorySnapshot before = CaptureLocked();
     std::optional<BountyChainIndex> saved_chain; // set where a method changes the chain facts
     auto ok = [&]() {
         // Report a failed save and drop what it did not save: the next save
@@ -1591,7 +1673,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         // again, and publish the events only then.
         if (!PersistLocked(err)) {
             const std::string save_err = err;
-            DropUnsavedLocked(std::move(saved_chain));
+            DropUnsavedLocked(std::move(saved_chain), std::move(before));
             return fail("IO", save_err);
         }
         for (const auto& event : m_unsaved_events) PublishBountyEvent(event);

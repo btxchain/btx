@@ -52,8 +52,8 @@ export function walletView(app,{tab}={}){
    else if(current==='Addresses'){
     const labels=await read('listlabels',[],target);
     if(!isCurrent())return;
-    const list=Array.isArray(labels)?labels:[];
-    content.append(table(list.map(label=>({label})),['label'],{onSelect:r=>operationDialog(app,'getaddressesbylabel',[r.label])}),button('Set address label',()=>operationDialog(app,'setlabel')));
+    if(!Array.isArray(labels))throw Error('listlabels did not return a list');
+    content.append(table(labels.map(label=>({label})),['label'],{onSelect:r=>operationDialog(app,'getaddressesbylabel',[r.label])}),button('Set address label',()=>operationDialog(app,'setlabel')));
    }else if(current==='Sign / Verify')content.append(signVerifyForm());
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));

@@ -1010,6 +1010,44 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_is_not_replaced)
     BOOST_CHECK(read().find(bounty_id) != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-unreadable-memory";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    BOOST_REQUIRE_MESSAGE(store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err), err);
+    const auto draft_count = [&] {
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("listbountydrafts", UniValue(UniValue::VOBJ), result, code, err), err);
+        return result["drafts"].size();
+    };
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+
+    {
+        std::ofstream out{file, std::ios::trunc};
+        out << "{";
+    }
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    BOOST_CHECK(!store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err));
+    BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    std::ifstream in{file, std::ios::binary};
+    BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), "{");
+}
+
 // A bounty-store.json that parses as JSON but holds a field of the wrong type
 // threw out of Load (and so out of Bind), past the unreadable-file handling
 // above. A signed record whose signature is not a string threw in

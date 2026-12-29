@@ -305,8 +305,10 @@ bool ParseDerivationPath(const std::string& path, std::vector<uint32_t>& out)
             ++i;
         }
         if (!any) return false;
+        // BIP-32 rejects any component at or above 2^31. An unhardened
+        // 2147483648 is the same stored index as m/0'.
+        if (v >= HARDENED) return false;
         if (i < path.size() && (path[i] == 'h' || path[i] == 'H' || path[i] == '\'')) {
-            if (v >= HARDENED) return false;
             v |= HARDENED;
             ++i;
         }

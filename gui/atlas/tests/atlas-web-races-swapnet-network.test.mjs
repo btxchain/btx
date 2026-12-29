@@ -81,9 +81,10 @@ test('wallet Addresses tab handles non-array listlabels response without throwin
   doc.body.append(root);
   await settle();
 
-  assert.ok(buttonNamed(root, 'Set address label'), 'Addresses tab should still render cleanly');
   const alerts = findAll(root, n => n.getAttribute('role') === 'alert');
-  assert.equal(alerts.length, 0, 'non-array listlabels must not throw a TypeError alert');
+  assert.equal(alerts.length, 1, 'non-array listlabels should show one error');
+  assert.match(alerts[0].textContent, /listlabels did not return a list/);
+  assert.doesNotMatch(alerts[0].textContent, /TypeError/);
 });
 
 test('wallet Address book pins target wallet and cancels stale writes across awaits', async () => {
