@@ -1126,11 +1126,37 @@ static bool HasExplicitLeafSigningKeys(const P2MRLeafInfo& info, const SigningPr
     }
 }
 
+using P2MRScriptEntry = decltype(P2MRSpendData::scripts)::value_type;
+
+/** The order in which SignP2MR tries the leaves: preferred checksig leaves first.
+ *  The script map is ordered by bytes, and an SLH-DSA leaf sorts before ML-DSA.
+ *  Signing that leaf first computes a signature that is thrown away when the
+ *  preferred leaf succeeds. */
+static std::vector<const P2MRScriptEntry*> OrderP2MRLeavesForSigning(const P2MRSpendData& spenddata, PQAlgorithm preferred_algo)
+{
+    std::vector<const P2MRScriptEntry*> leaf_order;
+    std::vector<const P2MRScriptEntry*> deferred_leaves;
+    leaf_order.reserve(spenddata.scripts.size());
+    for (const auto& entry : spenddata.scripts) {
+        P2MRLeafInfo info;
+        const bool preferred_checksig =
+            ExtractP2MRLeafInfo(entry.first, info) &&
+            (info.type == P2MRLeafType::CHECKSIG ||
+             info.type == P2MRLeafType::CLTV_CHECKSIG ||
+             info.type == P2MRLeafType::CTV_CHECKSIG) &&
+            info.algo == preferred_algo;
+        (preferred_checksig ? leaf_order : deferred_leaves).push_back(&entry);
+    }
+    leaf_order.insert(leaf_order.end(), deferred_leaves.begin(), deferred_leaves.end());
+    return leaf_order;
+}
+
 std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     const CScript& script_pubkey,
     const SigningProvider& provider,
     std::optional<PQAlgorithm> preferred_algo,
-    int64_t* sigop_cost)
+    int64_t* sigop_cost,
+    std::vector<unsigned char>* selected_leaf)
 {
     std::vector<unsigned char> program;
     P2MRSpendData spenddata;
@@ -1142,7 +1168,8 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     int best_priority{0};
     int64_t best_weight{0};
     int64_t best_sigops{0};
-    for (const auto& [script, controls] : spenddata.scripts) {
+    for (const auto* entry : OrderP2MRLeavesForSigning(spenddata, preferred)) {
+        const auto& [script, controls] = *entry;
         const std::vector<unsigned char>* control{&*controls.begin()};
 
         P2MRLeafInfo info;
@@ -1154,9 +1181,10 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
         const int64_t weight{FinalizeP2MRWeightAndSigOps(script_pubkey, std::move(*witness), script, *control, &sigops)};
 
         // SignP2MR immediately accepts a fully preferred checksig/multisig leaf
-        // in provider map order; otherwise it retains the lowest priority.
+        // in this order; otherwise it retains the lowest priority.
         if (priority == 0) {
             if (sigop_cost) *sigop_cost = sigops;
+            if (selected_leaf) *selected_leaf = script;
             return weight;
         }
         if (!have_best || priority < best_priority) {
@@ -1164,6 +1192,7 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
             best_priority = priority;
             best_weight = weight;
             best_sigops = sigops;
+            if (selected_leaf) *selected_leaf = script;
         }
     }
     if (!have_best) return std::nullopt;
@@ -1327,24 +1356,7 @@ static bool SignP2MR(const SigningProvider& provider,
     }
     if (sigdata.p2mr_spenddata.scripts.empty()) return false;
 
-    // Preferred checksig leaves first. The script map is ordered by bytes, and
-    // an SLH-DSA leaf sorts before ML-DSA. Signing that leaf first computes a
-    // signature that is thrown away when the preferred leaf succeeds.
-    using ScriptMap = std::decay_t<decltype(sigdata.p2mr_spenddata.scripts)>;
-    std::vector<const ScriptMap::value_type*> leaf_order;
-    std::vector<const ScriptMap::value_type*> deferred_leaves;
-    leaf_order.reserve(sigdata.p2mr_spenddata.scripts.size());
-    for (const auto& entry : sigdata.p2mr_spenddata.scripts) {
-        P2MRLeafInfo info;
-        const bool preferred_checksig =
-            ExtractP2MRLeafInfo(entry.first, info) &&
-            (info.type == P2MRLeafType::CHECKSIG ||
-             info.type == P2MRLeafType::CLTV_CHECKSIG ||
-             info.type == P2MRLeafType::CTV_CHECKSIG) &&
-            info.algo == preferred_algo;
-        (preferred_checksig ? leaf_order : deferred_leaves).push_back(&entry);
-    }
-    leaf_order.insert(leaf_order.end(), deferred_leaves.begin(), deferred_leaves.end());
+    const auto leaf_order{OrderP2MRLeavesForSigning(sigdata.p2mr_spenddata, preferred_algo)};
 
     bool have_best{false};
     int best_priority{0};
@@ -2172,6 +2184,16 @@ void AssignP2MRTimelockError(const std::vector<P2MRTimelockedInput>& inputs,
 }
 
 } // namespace
+
+P2MRLeafTimelock GetP2MRLeafTimelock(Span<const unsigned char> leaf_script)
+{
+    P2MRLeafTimelock timelock;
+    ParsedP2MRTimelockRequirement requirement;
+    if (!GetP2MRTimelockRequirement(leaf_script, requirement)) return timelock;
+    if (requirement.type == ParsedP2MRTimelockType::CLTV) timelock.cltv = requirement.value;
+    if (requirement.type == ParsedP2MRTimelockType::CSV) timelock.csv = requirement.value;
+    return timelock;
+}
 
 bool CheckP2MRTimelockedTransaction(const CTransaction& tx, Span<const P2MRTimelockedInput> inputs, bilingual_str& error)
 {
