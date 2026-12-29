@@ -14,11 +14,15 @@ CAmount ShieldedUnshieldVelocity::WindowCap(CAmount pool_balance, uint32_t cap_b
 {
     const CAmount floor = std::max<CAmount>(0, min_cap);
     if (pool_balance <= 0 || cap_bps == 0) return floor;
-    // cap_bps/10000 * pool, split into whole+fractional parts so intermediates stay <= MAX_MONEY.
-    const CAmount whole = (pool_balance / 10000) * static_cast<CAmount>(cap_bps);
-    const CAmount frac = ((pool_balance % 10000) * static_cast<CAmount>(cap_bps)) / 10000;
-    CAmount cap = whole + frac;
-    if (cap < 0 || cap > MAX_MONEY) cap = MAX_MONEY;
+    // cap_bps/10000 * pool, guarding multiplication and addition against signed int64 overflow.
+    const CAmount bps = static_cast<CAmount>(cap_bps);
+    const CAmount whole_units = pool_balance / 10000;
+    if (whole_units > MAX_MONEY / bps) {
+        return std::max(MAX_MONEY, floor);
+    }
+    const CAmount whole = whole_units * bps;
+    const CAmount frac = ((pool_balance % 10000) * bps) / 10000;
+    const CAmount cap = (frac > MAX_MONEY - whole) ? MAX_MONEY : (whole + frac);
     return std::max(cap, floor);
 }
 

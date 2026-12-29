@@ -954,4 +954,61 @@ BOOST_AUTO_TEST_CASE(settlement_anchor_replay_double_mint_poc)
     BOOST_CHECK_EQUAL(pool.GetBalance(), 6 * N);  // 300,000 BTX minted from a single real settlement
 }
 
+BOOST_AUTO_TEST_CASE(netting_manifest_and_recovery_exit_concurrent_lookup_insert)
+{
+    NullifierSet ns(m_args.GetDataDirNet() / "test_nf_concurrent_miss_cache", 1 << 20,
+                    /*memory_only=*/true, /*wipe_data=*/true);
+
+    auto make_id = [](uint64_t v) {
+        uint256 id;
+        std::fill(id.begin(), id.end(), 0);
+        for (int i = 0; i < 8; ++i) {
+            id.data()[i] = static_cast<unsigned char>((v >> (8 * i)) & 0xFF);
+        }
+        id.data()[31] = 1;
+        return id;
+    };
+
+    constexpr int kCount = 200;
+    std::atomic<int> current_idx{0};
+    std::atomic<bool> done{false};
+
+    std::thread manifest_reader([&]() {
+        while (!done.load(std::memory_order_acquire)) {
+            const uint256 mid = make_id(1000 + current_idx.load(std::memory_order_acquire));
+            (void)ns.ContainsNettingManifest(mid);
+            (void)ns.GetNettingManifestState(mid);
+        }
+    });
+    std::thread recovery_reader([&]() {
+        while (!done.load(std::memory_order_acquire)) {
+            const uint256 rcm = make_id(2000 + current_idx.load(std::memory_order_acquire));
+            (void)ns.ContainsRecoveryExitCommitment(rcm);
+        }
+    });
+
+    for (int i = 0; i < kCount; ++i) {
+        current_idx.store(i, std::memory_order_release);
+        const uint256 mid = make_id(1000 + i);
+        const uint256 rcm = make_id(2000 + i);
+        ConfirmedNettingManifestState st;
+        st.manifest_id = mid;
+        st.created_height = 100 + i;
+        st.settlement_window = 50;
+
+        BOOST_REQUIRE(ns.InsertNettingManifests({st}));
+        BOOST_REQUIRE(ns.InsertRecoveryExitCommitments({rcm}));
+
+        BOOST_CHECK(ns.ContainsNettingManifest(mid));
+        const auto got = ns.GetNettingManifestState(mid);
+        BOOST_REQUIRE(got.has_value());
+        BOOST_CHECK_EQUAL(got->manifest_id, mid);
+        BOOST_CHECK(ns.ContainsRecoveryExitCommitment(rcm));
+    }
+
+    done.store(true, std::memory_order_release);
+    manifest_reader.join();
+    recovery_reader.join();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

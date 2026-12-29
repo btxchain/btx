@@ -9,6 +9,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 BOOST_AUTO_TEST_SUITE(shielded_unshield_velocity_tests)
 
 namespace {
@@ -25,6 +27,14 @@ BOOST_AUTO_TEST_CASE(window_cap_is_pct_of_pool)
     BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(POOL * 2, BPS), 200 * COIN); // auto-scales
     BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(POOL, BPS, 250 * COIN), 250 * COIN);
     BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(0, BPS, 250 * COIN), 250 * COIN);
+}
+
+BOOST_AUTO_TEST_CASE(window_cap_saturates_without_overflow)
+{
+    BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(MAX_MONEY, 87841639U), MAX_MONEY);
+    BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(MAX_MONEY, std::numeric_limits<uint32_t>::max()), MAX_MONEY);
+    BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(MAX_MONEY, 10000U), MAX_MONEY);
+    BOOST_CHECK_EQUAL(ShieldedUnshieldVelocity::WindowCap(MAX_MONEY, 10001U), MAX_MONEY);
 }
 
 BOOST_AUTO_TEST_CASE(window_sum_and_cap_enforcement)

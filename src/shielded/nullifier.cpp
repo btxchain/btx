@@ -680,7 +680,8 @@ bool NullifierSet::ContainsNettingManifest(const uint256& manifest_id) const
     std::shared_ptr<NettingManifestCache> old_generation_release;
     {
         std::unique_lock lock(m_rwlock);
-        if (CacheContains(m_netting_manifest_cache_current, m_netting_manifest_cache_previous, manifest_id)) {
+        if (CacheContains(m_netting_manifest_cache_current, m_netting_manifest_cache_previous, manifest_id) ||
+            NettingManifestExistsInDB(manifest_id)) {
             return true;
         }
         if (!CacheContains(m_netting_manifest_miss_cache_current,
@@ -717,17 +718,28 @@ std::optional<ConfirmedNettingManifestState> NullifierSet::GetNettingManifestSta
             lock.unlock();
             std::shared_ptr<NettingManifestCache> old_generation_release;
             std::unique_lock miss_lock(m_rwlock);
-            if (!CacheContains(m_netting_manifest_miss_cache_current,
-                               m_netting_manifest_miss_cache_previous,
-                               manifest_id)) {
-                RememberMissInCache(m_netting_manifest_miss_cache_current,
-                                    m_netting_manifest_miss_cache_previous,
-                                    old_generation_release,
-                                    manifest_id);
+            const bool in_positive_cache = CacheContains(m_netting_manifest_cache_current,
+                                                         m_netting_manifest_cache_previous,
+                                                         manifest_id);
+            const bool loaded_from_db =
+                m_db->Read(std::make_pair(DB_NETTING_MANIFEST, manifest_id), manifest_state);
+            if (loaded_from_db) {
+                miss_lock.unlock();
+            } else if (in_positive_cache) {
+                return std::nullopt;
+            } else {
+                if (!CacheContains(m_netting_manifest_miss_cache_current,
+                                   m_netting_manifest_miss_cache_previous,
+                                   manifest_id)) {
+                    RememberMissInCache(m_netting_manifest_miss_cache_current,
+                                        m_netting_manifest_miss_cache_previous,
+                                        old_generation_release,
+                                        manifest_id);
+                }
+                miss_lock.unlock();
+                old_generation_release.reset();
+                return std::nullopt;
             }
-            miss_lock.unlock();
-            old_generation_release.reset();
-            return std::nullopt;
         }
     }
     if (manifest_state.manifest_id.IsNull()) {
@@ -736,7 +748,10 @@ std::optional<ConfirmedNettingManifestState> NullifierSet::GetNettingManifestSta
     if (manifest_state.manifest_id != manifest_id || !manifest_state.IsValid()) {
         std::shared_ptr<NettingManifestCache> old_generation_release;
         std::unique_lock lock(m_rwlock);
-        if (!CacheContains(m_netting_manifest_miss_cache_current,
+        if (!CacheContains(m_netting_manifest_cache_current,
+                           m_netting_manifest_cache_previous,
+                           manifest_id) &&
+            !CacheContains(m_netting_manifest_miss_cache_current,
                            m_netting_manifest_miss_cache_previous,
                            manifest_id)) {
             RememberMissInCache(m_netting_manifest_miss_cache_current,
@@ -852,7 +867,8 @@ bool NullifierSet::ContainsRecoveryExitCommitment(const uint256& cm) const
         std::unique_lock lock(m_rwlock);
         if (CacheContains(m_recovery_exit_commitment_cache_current,
                           m_recovery_exit_commitment_cache_previous,
-                          cm)) {
+                          cm) ||
+            RecoveryExitCommitmentExistsInDB(cm)) {
             return true;
         }
         if (!CacheContains(m_recovery_exit_commitment_miss_cache_current,

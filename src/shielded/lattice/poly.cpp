@@ -90,7 +90,7 @@ int32_t Poly256::InfNorm() const
         const uint32_t u = static_cast<uint32_t>(coeff);
         const uint32_t mask = static_cast<uint32_t>(coeff >> 31);
         const uint32_t abs_v = (u ^ mask) - mask; // branchless abs, safe for INT32_MIN
-        const int32_t abs_val = static_cast<int32_t>(abs_v & 0x7FFFFFFFU); // clamp to non-negative
+        const int32_t abs_val = static_cast<int32_t>(abs_v - (abs_v >> 31)); // constant-time saturate INT32_MIN -> INT32_MAX
         // Constant-time max
         const int32_t diff = max_abs - abs_val;
         const int32_t select = diff >> 31; // -1 if max_abs < abs_val, 0 otherwise
