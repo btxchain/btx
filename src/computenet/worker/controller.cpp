@@ -371,7 +371,9 @@ public:
     }
     void Load(){
         Fd copied(fcntl(directory.get(),F_DUPFD_CLOEXEC,16));
-        DIR* raw=fdopendir(copied.release());if(!raw)Refuse("RECOVERY_REQUIRED","cannot enumerate worker store");
+        if(copied.get()<0)Refuse("RECOVERY_REQUIRED","cannot enumerate worker store");
+        DIR* raw=fdopendir(copied.get());if(!raw)Refuse("RECOVERY_REQUIRED","cannot enumerate worker store");
+        copied.release();
         const auto close_directory=[](DIR* value){closedir(value);};
         std::unique_ptr<DIR,decltype(close_directory)> listing(raw,close_directory);std::set<std::string> requests,events;
         while(const auto* item=readdir(listing.get())){

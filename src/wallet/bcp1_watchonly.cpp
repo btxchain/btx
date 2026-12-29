@@ -697,7 +697,7 @@ Bcp1Readiness EvaluateBcp1Readiness(const CWallet& wallet, const ArgsManager& ar
     r.descriptors_ok = wallet.IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS);
     r.watchonly_ok = wallet.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
                      !WITH_LOCK(wallet.cs_wallet, return WalletContainsPQSeeds(wallet));
-    r.synced_ok = !wallet.chain().isInitialBlockDownload();
+    r.synced_ok = wallet.HaveChain() && !wallet.chain().isInitialBlockDownload();
     r.deposits_ok = WalletHasDepositMaterial(wallet);
     r.signer_health = CommandSignerHealthReport(args);
     r.signer_ok = r.signer_health.exists("available") && r.signer_health["available"].isTrue();
