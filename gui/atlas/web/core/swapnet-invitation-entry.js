@@ -36,15 +36,19 @@ function showNext() {
    const dns=node('input');dns.type='checkbox';const dnsLabel=node('label',' Permit DNS resolution of a hostname after review');dnsLabel.prepend(dns);
    const local=node('input');local.type='checkbox';const localLabel=node('label',' Permit a private-network endpoint after review');localLabel.prepend(local);
    const review=action('Review one connection attempt',async()=>{
+    if(review.disabled)return;
     review.disabled=true;
     try{
      const operation=await prepareReviewed(bridge,'connectswapinvite',{uri,endpoint_index:Number(select.value),allow_dns:dns.checked,allow_private:local.checked});
      if(closed){try{await bridge.cancel(previewId(operation));}catch{}return;}
      prepared=previewId(operation);status.textContent=JSON.stringify(operation,null,2);
      const execute=action('Confirm the reviewed connection attempt',async()=>{
+      if(execute.disabled||!prepared||closed)return;
       execute.disabled=true;
-      try{const value=await bridge.execute(prepared);prepared=null;if(!closed)status.textContent=JSON.stringify(value,null,2);}
-      catch(e){if(!closed)status.textContent=e.message;execute.disabled=false;}
+      const id=prepared;
+      prepared=null;
+      try{const value=await bridge.execute(id);if(!closed)status.textContent=JSON.stringify(value,null,2);}
+      catch(e){if(!closed){status.textContent=e.message;execute.remove();review.disabled=false;}}
      });controls.append(execute);
     }catch(e){if(!closed)status.textContent=e.message;review.disabled=false;}
    });
