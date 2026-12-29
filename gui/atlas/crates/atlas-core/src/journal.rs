@@ -150,6 +150,13 @@ impl Journal {
         &self.last
     }
 }
+pub fn failure_phase(error: &Error) -> &'static str {
+    if error.outcome_unknown {
+        "UNKNOWN"
+    } else {
+        "REJECTED"
+    }
+}
 fn entry_hash(e: &Entry) -> String {
     hash(
         format!(
@@ -173,6 +180,36 @@ mod tests {
         assert!(j.unresolved().is_empty());
         let r = Journal::open(p).unwrap();
         assert_eq!(j.checkpoint(), r.checkpoint());
+    }
+    #[test]
+    fn clean_rejection_clears_unresolved_while_unknown_remains_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("audit.jsonl");
+        let mut j = Journal::open(p).unwrap();
+
+        let clean_err = Error::new("RPC_-6", "Insufficient funds");
+        assert_eq!(failure_phase(&clean_err), "REJECTED");
+        j.append("op-clean", "sendrawtransaction", "SUBMITTED")
+            .unwrap();
+        assert_eq!(j.unresolved().len(), 1);
+        j.append("op-clean", "sendrawtransaction", failure_phase(&clean_err))
+            .unwrap();
+        assert!(j.unresolved().is_empty());
+
+        let unknown_err = Error::unknown("RPC deadline expired");
+        assert_eq!(failure_phase(&unknown_err), "UNKNOWN");
+        j.append("op-unknown", "sendrawtransaction", "SUBMITTED")
+            .unwrap();
+        j.append(
+            "op-unknown",
+            "sendrawtransaction",
+            failure_phase(&unknown_err),
+        )
+        .unwrap();
+        let unresolved = j.unresolved();
+        assert_eq!(unresolved.len(), 1);
+        assert_eq!(unresolved[0].operation_id, "op-unknown");
+        assert_eq!(unresolved[0].phase, "UNKNOWN");
     }
     #[test]
     fn corrupt() {

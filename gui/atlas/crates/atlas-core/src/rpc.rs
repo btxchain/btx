@@ -85,39 +85,45 @@ impl Rpc {
             .map_err(|_| {
                 Error::unknown("Request delivery failed; do not automatically retry a mutation")
             })?;
-        let mut response = Vec::with_capacity(8192);
-        let mut buf = [0u8; 8192];
-        loop {
-            if Instant::now() >= deadline {
-                return Err(Error::unknown(
-                    "RPC deadline expired; the native operation may still be running",
-                ));
-            }
-            match stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if response.len() + n > strict_json::MAX_RESPONSE + 32768 {
-                        return Err(Error::unknown("RPC response exceeded the byte budget"));
-                    }
-                    response.extend_from_slice(&buf[..n]);
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue
-                }
-                Err(_) => {
-                    return Err(Error::unknown(
-                        "Connection ended without a complete RPC response",
-                    ))
-                }
-            }
-        }
+        let response = read_response(&mut stream, deadline)?;
         decode_response(&response, id)
     }
+}
+fn read_response<R: Read>(stream: &mut R, deadline: Instant) -> Result<Vec<u8>> {
+    let mut response = Vec::with_capacity(8192);
+    let mut buf = [0u8; 8192];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(Error::unknown(
+                "RPC deadline expired; the native operation may still be running",
+            ));
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if response.len() + n > strict_json::MAX_RESPONSE + 32768 {
+                    return Err(Error::unknown("RPC response exceeded the byte budget"));
+                }
+                response.extend_from_slice(&buf[..n]);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue
+            }
+            Err(_) => {
+                return Err(Error::unknown(
+                    "Connection ended without a complete RPC response",
+                ))
+            }
+        }
+    }
+    Ok(response)
 }
 pub fn wallet_label(wallet: Option<&str>) -> String {
     match wallet {
@@ -319,5 +325,69 @@ mod tests {
             .code,
             "REDIRECT_REFUSED"
         );
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<std::io::Result<Vec<u8>>>,
+    }
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(Ok(chunk)) => {
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    if n < chunk.len() {
+                        self.steps.push_front(Ok(chunk[n..].to_vec()));
+                    }
+                    Ok(n)
+                }
+                Some(Err(e)) => Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn read_response_retries_eintr_and_transient_timeouts() {
+        let body = b"{\"result\":{\"ok\":true},\"error\":null,\"id\":7}";
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let mut reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "signal interrupted read",
+                )),
+                Ok(head.into_bytes()),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "would block",
+                )),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "second signal interrupted read",
+                )),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "read poll slice elapsed",
+                )),
+                Ok(body.to_vec()),
+            ]),
+        };
+        let raw = read_response(&mut reader, Instant::now() + Duration::from_secs(5)).unwrap();
+        let val = decode_response(&raw, 7).unwrap();
+        assert_eq!(val["ok"], true);
+    }
+
+    #[test]
+    fn read_response_aborts_on_connection_reset_as_unknown() {
+        let mut reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "peer reset",
+            ))]),
+        };
+        let err = read_response(&mut reader, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(err.outcome_unknown);
+        assert_eq!(err.code, "OUTCOME_UNKNOWN");
     }
 }

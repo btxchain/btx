@@ -628,7 +628,10 @@ pub async fn atlas_neuronlab(
    let path=r.store.join("capsules").join(format!("{id}.safetensors"));
    confirm(&app,"Serve public intervention data",format!("Profile: {id}\nCapsule SHA-384: {}\n\nServe this PUBLIC data-only SafeTensors capsule using the connected BTX node. It is not a model checkpoint, execution grant, or spend. Search-card publication is disabled; share the resulting BTX resource URI explicitly.",plan.get("capsule_sha384").and_then(Value::as_str).unwrap_or("unknown")))?;
    let c=h.connected()?;h.recheck(&c)?;h.audit(&operation_id,"neuronlab.publish","SUBMITTED")?;
-   let result=c.rpc.call("hostmodel",&json!([path.to_string_lossy(),{"pin":true,"publish":false}]),None,180)?;
+   let result=match c.rpc.call("hostmodel",&json!([path.to_string_lossy(),{"pin":true,"publish":false}]),None,180){
+    Ok(result)=>result,
+    Err(e)=>{let _=h.audit(&operation_id,"neuronlab.publish",atlas_core::journal::failure_phase(&e));return Err(e);}
+   };
    h.recheck(&c)?;h.audit(&operation_id,"neuronlab.publish","SUCCEEDED")?;
    return Ok(json!({"profile_id":id,"native_result":result,"activation_authorized":false,"automatic_spend_atoms":"0"}));
   }
@@ -636,7 +639,10 @@ pub async fn atlas_neuronlab(
    only_keys(&p,&["uri"])?;let resource=uri(&p)?;
    confirm(&app,"Retrieve intervention bytes",format!("Resource: {resource}\n\nUse FREE_ONLY retrieval. This may acquire and serve bytes under your existing node storage policy. Downloading does not trust a publisher or apply neuron settings."))?;
    let c=h.connected()?;h.recheck(&c)?;h.audit(&operation_id,"neuronlab.acquire","SUBMITTED")?;
-   let result=c.rpc.call("getmodel",&json!([resource,{"mode":"FREE_ONLY"}]),None,180)?;
+   let result=match c.rpc.call("getmodel",&json!([resource,{"mode":"FREE_ONLY"}]),None,180){
+    Ok(result)=>result,
+    Err(e)=>{let _=h.audit(&operation_id,"neuronlab.acquire",atlas_core::journal::failure_phase(&e));return Err(e);}
+   };
    h.recheck(&c)?;h.audit(&operation_id,"neuronlab.acquire","ACCEPTED_NOT_COMPLETED")?;
    return Ok(json!({"native_result":result,"complete":"CHECK_NATIVE_JOB","activation_authorized":false}));
   }
@@ -657,7 +663,8 @@ pub async fn atlas_neuronlab(
    p["path"]=json!(path.to_string_lossy());
   }
   if action=="export"{only_keys(&p,&["profile_id"])?;digest(string(&p,"profile_id")?)?;let path=pick(&app,true,"Save capsule to a NEW .safetensors file")?;p["path"]=json!(path.to_string_lossy());}
-  if !READS.contains(&action.as_str()){
+  let is_mutation=!READS.contains(&action.as_str());
+  if is_mutation{
    let pretty=serde_json::to_string_pretty(&p).map_err(|_|err("LAB_JSON","Review serialization failed"))?;
    let mut operators=None;
    if ["compare","generate","activate"].contains(&action.as_str()){
@@ -669,8 +676,14 @@ pub async fn atlas_neuronlab(
    if action=="revoke"||action=="deactivate"{CANCEL.fetch_add(1,Ordering::SeqCst);}
    h.audit(&operation_id,&format!("neuronlab.{action}"),"SUBMITTED")?;
   }
-  let result=run_stream(&r,&action,p,&operation_id,Some(app.clone()))?;
-  if !READS.contains(&action.as_str()){h.audit(&operation_id,&format!("neuronlab.{action}"),"SUCCEEDED")?;}
+  let result=match run_stream(&r,&action,p,&operation_id,Some(app.clone())){
+   Ok(result)=>result,
+   Err(e)=>{
+    if is_mutation{let _=h.audit(&operation_id,&format!("neuronlab.{action}"),atlas_core::journal::failure_phase(&e));}
+    return Err(e);
+   }
+  };
+  if is_mutation{h.audit(&operation_id,&format!("neuronlab.{action}"),"SUCCEEDED")?;}
   Ok(result)
  }).await
 }
