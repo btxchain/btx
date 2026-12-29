@@ -628,52 +628,64 @@ bool ModelWatchStore::LoadLocked(std::string& err)
         UniValue o;
         const bool readable = ReadJson(m_watch_path, o) && o.isObject();
         m_watches_unreadable = !readable;
-        if (readable && o.exists("watches") && o["watches"].isArray()) {
-            for (const auto& wj : o["watches"].getValues()) {
-                if (!wj.isObject()) continue;
-                ModelWatch w;
-                w.watch_id = JsonStr(wj, "watch_id");
-                if (w.watch_id.empty()) continue;
-                if (wj.exists("kind")) ParseWatchKind(wj["kind"].get_str(), w.kind);
-                if (wj.exists("action")) ParseActionPolicy(wj["action"].get_str(), w.action);
-                w.publisher_id = JsonStr(wj, "publisher_id");
-                w.collection_id = JsonStr(wj, "collection_id");
-                w.model_id = JsonStr(wj, "model_id");
-                w.query_text = JsonStr(wj, "query_text");
-                w.mandate_id = JsonStr(wj, "mandate_id");
-                if (wj.exists("keep_n") && wj["keep_n"].isNum()) w.keep_n = wj["keep_n"].getInt<int>();
-                if (wj.exists("created_at")) w.created_at = wj["created_at"].getInt<int64_t>();
-                if (wj.exists("filters") && wj["filters"].isObject()) {
-                    SearchQuery q;
-                    UniValue qo(UniValue::VOBJ);
-                    qo.pushKV("filters", wj["filters"]);
-                    std::string perr;
-                    (void)ParseSearchQuery(qo, q, perr);
-                    w.filters = q.filters;
+        // A field of the wrong type throws. It makes the file unreadable like a
+        // file that is not JSON, and must not stop the helper at start.
+        try {
+            if (readable && o.exists("watches") && o["watches"].isArray()) {
+                for (const auto& wj : o["watches"].getValues()) {
+                    if (!wj.isObject()) continue;
+                    ModelWatch w;
+                    w.watch_id = JsonStr(wj, "watch_id");
+                    if (w.watch_id.empty()) continue;
+                    if (wj.exists("kind")) ParseWatchKind(wj["kind"].get_str(), w.kind);
+                    if (wj.exists("action")) ParseActionPolicy(wj["action"].get_str(), w.action);
+                    w.publisher_id = JsonStr(wj, "publisher_id");
+                    w.collection_id = JsonStr(wj, "collection_id");
+                    w.model_id = JsonStr(wj, "model_id");
+                    w.query_text = JsonStr(wj, "query_text");
+                    w.mandate_id = JsonStr(wj, "mandate_id");
+                    if (wj.exists("keep_n") && wj["keep_n"].isNum()) w.keep_n = wj["keep_n"].getInt<int>();
+                    if (wj.exists("created_at")) w.created_at = wj["created_at"].getInt<int64_t>();
+                    if (wj.exists("filters") && wj["filters"].isObject()) {
+                        SearchQuery q;
+                        UniValue qo(UniValue::VOBJ);
+                        qo.pushKV("filters", wj["filters"]);
+                        std::string perr;
+                        (void)ParseSearchQuery(qo, q, perr);
+                        w.filters = q.filters;
+                    }
+                    m_watches[w.watch_id] = std::move(w);
                 }
-                m_watches[w.watch_id] = std::move(w);
             }
+        } catch (const std::exception&) {
+            m_watches.clear();
+            m_watches_unreadable = true;
         }
     }
     if (!m_channel_path.empty() && fs::exists(m_channel_path)) {
         UniValue o;
         const bool readable = ReadJson(m_channel_path, o) && o.isObject();
         m_channels_unreadable = !readable;
-        if (readable && o.exists("channels") && o["channels"].isArray()) {
-            for (const auto& cj : o["channels"].getValues()) {
-                if (!cj.isObject()) continue;
-                SignedChannel ch;
-                ch.publisher_id = JsonStr(cj, "publisher_id");
-                ch.name = JsonStr(cj, "name");
-                ch.channel = JsonStr(cj, "channel");
-                ch.target_uri = JsonStr(cj, "target_uri");
-                if (cj.exists("sequence")) ch.sequence = static_cast<uint64_t>(cj["sequence"].getInt<int64_t>());
-                if (cj.exists("expiry")) ch.expiry = cj["expiry"].getInt<int64_t>();
-                ch.signature_ok = cj.exists("signature_ok") && cj["signature_ok"].get_bool();
-                if (cj.exists("pubkey")) ch.pubkey = ParseHex(cj["pubkey"].get_str());
-                if (cj.exists("signature")) ch.sig = ParseHex(cj["signature"].get_str());
-                m_channels[ChannelObjectId(ch)] = std::move(ch);
+        try {
+            if (readable && o.exists("channels") && o["channels"].isArray()) {
+                for (const auto& cj : o["channels"].getValues()) {
+                    if (!cj.isObject()) continue;
+                    SignedChannel ch;
+                    ch.publisher_id = JsonStr(cj, "publisher_id");
+                    ch.name = JsonStr(cj, "name");
+                    ch.channel = JsonStr(cj, "channel");
+                    ch.target_uri = JsonStr(cj, "target_uri");
+                    if (cj.exists("sequence")) ch.sequence = static_cast<uint64_t>(cj["sequence"].getInt<int64_t>());
+                    if (cj.exists("expiry")) ch.expiry = cj["expiry"].getInt<int64_t>();
+                    ch.signature_ok = cj.exists("signature_ok") && cj["signature_ok"].get_bool();
+                    if (cj.exists("pubkey")) ch.pubkey = ParseHex(cj["pubkey"].get_str());
+                    if (cj.exists("signature")) ch.sig = ParseHex(cj["signature"].get_str());
+                    m_channels[ChannelObjectId(ch)] = std::move(ch);
+                }
             }
+        } catch (const std::exception&) {
+            m_channels.clear();
+            m_channels_unreadable = true;
         }
     }
     (void)err;

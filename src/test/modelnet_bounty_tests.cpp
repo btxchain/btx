@@ -1066,6 +1066,62 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
     BOOST_CHECK_EQUAL(draft_count(), 1U);
 }
 
+// The same for a file that is JSON but holds a record that does not parse: its
+// other records must not be merged into the last good memory.
+BOOST_AUTO_TEST_CASE(malformed_bounty_record_keeps_last_good_memory)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-malformed-memory";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    UniValue params(UniValue::VARR);
+    params.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(store.Dispatch("createbountydraft", params, result, code, err), err);
+    const auto drafts = [&] {
+        store.Bind(dir, ZeroNet());
+        result = UniValue(UniValue::VOBJ);
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("listbountydrafts", UniValue(UniValue::VOBJ), result, code, err), err);
+        return result["drafts"].write();
+    };
+    const auto write = [&](const std::string& text) {
+        std::ofstream out{file, std::ios::trunc | std::ios::binary};
+        out << text;
+    };
+    const std::string good = drafts();
+    std::string saved;
+    {
+        std::ifstream in{file, std::ios::binary};
+        saved.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const std::string other{R"("drafts":{"other":{"draft_id":"other"}})"};
+    for (const std::string& bad : std::vector<std::string>{
+             "{" + other + R"(,"terms":{"broken":5}})",
+             "{" + other + R"(,"challenges":{"broken":5}})",
+             "{" + other + R"(,"nominations":{"n":["broken"]}})",
+             "{" + other + R"(,"seq":"x"})",
+             "{" + other + R"(,"epoch":"x"})"}) {
+        for (const bool after_unreadable : {false, true}) {
+            if (after_unreadable) {
+                write("{");
+                BOOST_CHECK_EQUAL(drafts(), good);
+            }
+            write(bad);
+            for (int i = 0; i < 3; ++i) BOOST_CHECK_MESSAGE(drafts() == good, bad);
+            BOOST_CHECK(!store.Dispatch("createbountydraft", params, result, code, err));
+            BOOST_CHECK_EQUAL(drafts(), good);
+            std::ifstream in{file, std::ios::binary};
+            BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), bad);
+            write(saved);
+            BOOST_CHECK_EQUAL(drafts(), good);
+        }
+    }
+    BOOST_CHECK_MESSAGE(store.Dispatch("createbountydraft", params, result, code, err), err);
+}
+
 // A bounty-store.json that parses as JSON but holds a field of the wrong type
 // threw out of Load (and so out of Bind), past the unreadable-file handling
 // above. A signed record whose signature is not a string threw in

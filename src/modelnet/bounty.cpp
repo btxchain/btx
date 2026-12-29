@@ -1211,92 +1211,101 @@ bool BountyStore::Load(std::string& err)
         m_reload_after_unreadable = false;
         return true;
     }
-    const bool keep_last_good{!load_chain && m_reload_after_unreadable};
-    MemorySnapshot last_good;
-    if (keep_last_good) last_good = CaptureLocked();
-    if (m_reload_after_unreadable && !load_chain) clear_maps();
     // A record of the wrong type, or a signed record that does not parse,
     // makes the file unreadable like a file that is not JSON: keep it and
     // refuse to save over it, rather than drop the record at the next save.
+    // Parse what can fail first, so that such a file does not change the
+    // last good memory.
     bool malformed{false};
+    std::optional<int64_t> epoch, seq;
+    using Envelopes = std::map<std::string, SignedEnvelope>;
+    using EnvelopeLists = std::map<std::string, std::vector<SignedEnvelope>>;
+    Envelopes terms, pledges, eval_reports, challenges;
+    EnvelopeLists noms, appointments;
     try {
-        if (o.exists("epoch")) m_epoch = o["epoch"].getInt<int64_t>();
-        if (o.exists("seq")) m_seq = o["seq"].getInt<int64_t>();
-        auto load_map = [&](const char* k, auto& dst) {
-            if (!o.exists(k) || !o[k].isObject()) return;
-            for (const auto& key : o[k].getKeys()) dst[key] = o[k][key];
+        if (o.exists("epoch")) epoch = o["epoch"].getInt<int64_t>();
+        if (o.exists("seq")) seq = o["seq"].getInt<int64_t>();
+        const auto parse = [&](const UniValue& j, SignedEnvelope& env) {
+            if (EnvelopeFromJson(j, env, err)) return true;
+            malformed = true;
+            return false;
         };
-        load_map("drafts", m_drafts);
-        load_map("bounties", m_bounties);
-        load_map("rounds", m_rounds);
-        load_map("submissions", m_submissions);
-        load_map("eval_jobs", m_eval_jobs);
-        load_map("awards", m_awards);
-        load_map("watches", m_watches);
-        load_map("mandates", m_mandates);
-        // A mandate whose budget is missing or unreadable keeps no budget, so
-        // reservemandate refuses it rather than starting from zero.
-        if (o.exists("mandate_budgets") && o["mandate_budgets"].isObject()) {
-            for (const auto& id : o["mandate_budgets"].getKeys()) {
-                if (!m_mandates.count(id)) continue;
-                auto slot = std::make_unique<MandateBudget>();
-                std::string budget_err;
-                if (slot->LoadState(o["mandate_budgets"][id], budget_err)) m_budgets[id] = std::move(slot);
-            }
-        }
-        if (o.exists("terms") && o["terms"].isObject()) {
-            for (const auto& key : o["terms"].getKeys()) {
-                SignedEnvelope env;
-                if (EnvelopeFromJson(o["terms"][key], env, err)) m_terms[key] = env;
-                else malformed = true;
-            }
-        }
-        // The signed pledges, nominations, appointments, evaluation reports and
-        // challenges and the evaluation plans are loaded like the terms.
-        auto load_envelopes = [&](const char* k, std::map<std::string, SignedEnvelope>& dst) {
+        const auto parse_envelopes = [&](const char* k, Envelopes& dst) {
             if (!o.exists(k) || !o[k].isObject()) return;
             for (const auto& key : o[k].getKeys()) {
                 SignedEnvelope env;
-                if (EnvelopeFromJson(o[k][key], env, err)) dst[key] = env;
-                else malformed = true;
+                if (parse(o[k][key], env)) dst[key] = std::move(env);
             }
         };
-        auto load_envelope_lists = [&](const char* k, std::map<std::string, std::vector<SignedEnvelope>>& dst) {
+        const auto parse_envelope_lists = [&](const char* k, EnvelopeLists& dst) {
             if (!o.exists(k) || !o[k].isObject()) return;
             for (const auto& key : o[k].getKeys()) {
                 if (!o[k][key].isArray()) continue;
                 auto& list = dst[key];
-                list.clear();
                 for (const auto& j : o[k][key].getValues()) {
                     SignedEnvelope env;
-                    if (EnvelopeFromJson(j, env, err)) list.push_back(env);
-                    else malformed = true;
+                    if (parse(j, env)) list.push_back(std::move(env));
                 }
             }
         };
-        load_envelopes("pledges", m_pledges);
-        load_envelope_lists("nominations", m_noms);
-        load_envelope_lists("appointments", m_appointments);
-        load_envelopes("eval_reports", m_eval_reports);
-        load_envelopes("challenges", m_challenges);
-        load_map("eval_plans", m_eval_plans);
-        // A store written before the chain facts were saved has no "chain" entry;
-        // an unreadable one leaves the facts empty, as before.
-        if ((load_chain || m_reload_after_unreadable) && o.exists("chain")) {
-            std::string chain_err;
-            (void)m_chain.LoadState(o["chain"], chain_err);
-        }
+        parse_envelopes("terms", terms);
+        parse_envelopes("pledges", pledges);
+        parse_envelope_lists("nominations", noms);
+        parse_envelope_lists("appointments", appointments);
+        parse_envelopes("eval_reports", eval_reports);
+        parse_envelopes("challenges", challenges);
     } catch (const std::exception& e) {
         err = e.what();
         malformed = true;
     }
+    const bool reload{m_reload_after_unreadable};
+    m_reload_after_unreadable = malformed;
     if (malformed) {
-        if (keep_last_good) RestoreLocked(std::move(last_good));
         m_unreadable = true;
-        m_reload_after_unreadable = true;
-        return true;
+        // The first read of a directory has no last good memory: show what parsed.
+        if (!load_chain) return true;
     }
-    m_reload_after_unreadable = false;
+    if (reload && !load_chain) clear_maps();
+    if (epoch) m_epoch = *epoch;
+    if (seq) m_seq = *seq;
+    auto load_map = [&](const char* k, auto& dst) {
+        if (!o.exists(k) || !o[k].isObject()) return;
+        for (const auto& key : o[k].getKeys()) dst[key] = o[k][key];
+    };
+    load_map("drafts", m_drafts);
+    load_map("bounties", m_bounties);
+    load_map("rounds", m_rounds);
+    load_map("submissions", m_submissions);
+    load_map("eval_jobs", m_eval_jobs);
+    load_map("awards", m_awards);
+    load_map("watches", m_watches);
+    load_map("mandates", m_mandates);
+    load_map("eval_plans", m_eval_plans);
+    // A mandate whose budget is missing or unreadable keeps no budget, so
+    // reservemandate refuses it rather than starting from zero.
+    if (o.exists("mandate_budgets") && o["mandate_budgets"].isObject()) {
+        for (const auto& id : o["mandate_budgets"].getKeys()) {
+            if (!m_mandates.count(id)) continue;
+            auto slot = std::make_unique<MandateBudget>();
+            std::string budget_err;
+            if (slot->LoadState(o["mandate_budgets"][id], budget_err)) m_budgets[id] = std::move(slot);
+        }
+    }
+    const auto merge = [](auto& src, auto& dst) {
+        for (auto& [key, value] : src) dst[key] = std::move(value);
+    };
+    merge(terms, m_terms);
+    merge(pledges, m_pledges);
+    merge(noms, m_noms);
+    merge(appointments, m_appointments);
+    merge(eval_reports, m_eval_reports);
+    merge(challenges, m_challenges);
+    // A store written before the chain facts were saved has no "chain" entry;
+    // an unreadable one leaves the facts empty, as before.
+    if ((load_chain || reload) && o.exists("chain")) {
+        std::string chain_err;
+        (void)m_chain.LoadState(o["chain"], chain_err);
+    }
     return true;
 }
 

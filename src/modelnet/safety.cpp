@@ -239,13 +239,21 @@ void SafetyRegistry::LoadLocked()
             a.record_id = x.exists("record_id") && x["record_id"].isStr() ? x["record_id"].get_str() : "";
             a.target_id = ToLower(x["target_id"].get_str());
             if (!Hex96(a.target_id)) continue;
-            a.target_kind = x.exists("target_kind") ? static_cast<uint8_t>(x["target_kind"].getInt<int>()) : SAFETY_TARGET_MODEL;
-            a.severity = x.exists("severity") ? static_cast<uint8_t>(x["severity"].getInt<int>()) : SAFETY_MALWARE;
-            a.reason_code = x.exists("reason_code") ? static_cast<uint16_t>(x["reason_code"].getInt<int>()) : 0;
-            a.content_sha384 = x.exists("content_sha384") && x["content_sha384"].isStr() ? ToLower(x["content_sha384"].get_str()) : std::string(96, '0');
-            a.note = x.exists("note") && x["note"].isStr() ? x["note"].get_str() : "";
-            a.expires_at = x.exists("expires_at") ? x["expires_at"].getInt<int64_t>() : 0;
-            a.local = x.exists("local") && x["local"].isTrue();
+            // An advisory with a field of the wrong type is skipped, and the
+            // file is kept: the others still apply, and the next save must not
+            // drop this one.
+            try {
+                a.target_kind = x.exists("target_kind") ? static_cast<uint8_t>(x["target_kind"].getInt<int>()) : SAFETY_TARGET_MODEL;
+                a.severity = x.exists("severity") ? static_cast<uint8_t>(x["severity"].getInt<int>()) : SAFETY_MALWARE;
+                a.reason_code = x.exists("reason_code") ? static_cast<uint16_t>(x["reason_code"].getInt<int>()) : 0;
+                a.content_sha384 = x.exists("content_sha384") && x["content_sha384"].isStr() ? ToLower(x["content_sha384"].get_str()) : std::string(96, '0');
+                a.note = x.exists("note") && x["note"].isStr() ? x["note"].get_str() : "";
+                a.expires_at = x.exists("expires_at") ? x["expires_at"].getInt<int64_t>() : 0;
+                a.local = x.exists("local") && x["local"].isTrue();
+            } catch (const std::exception&) {
+                m_advisories_unreadable = true;
+                continue;
+            }
             dest.push_back(std::move(a));
         }
     };
