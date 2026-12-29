@@ -173,6 +173,10 @@ inline constexpr size_t NATIVE_JSON_BODY_MAX{256 * 1024};
 int NextGossipSearchOffset(int offset, size_t returned, bool truncated);
 
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp);
+/** Whether a whole-file stream of `artifact` to `peer` may send its next piece.
+ *  Applies the checks that a GET of that piece would apply now, so that a
+ *  withdrawn model or a peer taken off the allowlist ends a running stream. */
+bool FileStreamMayContinue(ModelCatalog& cat, const Digest48& artifact, const std::string& peer);
 
 /** ISO-01: native HTTP is served only after a verified PQ1 session (HandlePq1Fd). */
 bool NativeHttpRequiresVerifiedPq1();
