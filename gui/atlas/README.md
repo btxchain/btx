@@ -6,8 +6,8 @@ Rust/Tauri host owns node authentication, exact financial operations, native
 confirmation, file access and the bounded local-model session. `btxd` remains the
 monetary, ModelNet and swarm authority.
 
-Atlas in this source tree is on unpublished branch `release-0.34.19`.
-v0.34.18 remains the shipped release. The node refuses a serialized block
+Atlas in this source tree is the 0.34.19 source.
+v0.34.19 is the shipped release. The node refuses a serialized block
 above 24,000,000 bytes. Atlas talks to that node. Atlas itself does not
 change consensus. A consensus node with only its own attestation key can
 follow a strictly heavier deep fork under `-deepforkautoresolve`. After

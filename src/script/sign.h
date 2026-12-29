@@ -118,6 +118,7 @@ struct SignatureData {
     std::optional<PQAlgorithm> preferred_pq_signing_algo; ///< Preferred PQ algorithm for P2MR leaf selection.
     std::vector<CKeyID> missing_pubkeys; ///< KeyIDs of pubkeys which could not be found
     std::vector<CKeyID> missing_sigs; ///< KeyIDs of pubkeys for signatures which could not be found
+    bool missing_p2mr_sig{false}; ///< Whether a P2MR leaf that has everything else lacks a signature
     uint160 missing_redeem_script; ///< ScriptID of the missing redeemScript (if any)
     uint256 missing_witness_script; ///< SHA256 of the missing witnessScript (if any)
     std::map<std::vector<uint8_t>, std::vector<uint8_t>> sha256_preimages; ///< Mapping from a SHA256 hash to its preimage provided to solve a Script

@@ -75,7 +75,7 @@ reach tip and keep advancing on ExactReplay alone.
 
 `CLIENT_VERSION` in this tree is **0.34.19**
 (`CLIENT_VERSION_MINOR` 34, `CLIENT_VERSION_BUILD` 19, `CLIENT_VERSION_RC` 0,
-`CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.18**.
+`CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.19**.
 Do not recut **v0.34.18** or earlier tags.
 See [release-notes-0.34.19.md](release-notes-0.34.19.md). The 0.35.0rc1
 candidate is described in
@@ -98,7 +98,7 @@ is locally ExactReplay-verified — un-park that majority fork with no
 operator action. See
 [release-notes-0.34.5.md](release-notes/release-notes-0.34.5.md).
 
-**0.34.19** is this unpublished source. Published archives remain **v0.34.18**. `automatic_spend_atoms` stays `"0"`. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
+**0.34.19** is this release. Published archives are **v0.34.19**. `automatic_spend_atoms` stays `"0"`. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
 
 **0.34.7** adds the isolated Native Model Network model plane
 (`btx-modeld`); it is **not** a monetary seal and does not change ExactReplay

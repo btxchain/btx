@@ -20,4 +20,4 @@ Do not compile (`cmake`, `ninja`, `cmake --build`) unless the operator asked.
 Do not commit or push unless asked. Default posture is read-only.
 
 This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE` true, `CLIENT_VERSION_RC` 0, `CLIENT_VERSION_BUILD` 19).
-The shipped release is **v0.34.18**. `btxd -version` prints `v0.34.19`. Full agent rules: AGENTS.md.
+The shipped release is **v0.34.19**. `btxd -version` prints `v0.34.19`. Full agent rules: AGENTS.md.

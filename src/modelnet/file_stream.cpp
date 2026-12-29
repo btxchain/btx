@@ -87,8 +87,9 @@ bool WholeFileStreamShouldFallBack(uint64_t file_bytes, uint64_t got_bytes, int6
     if (deadline_ms <= 0) return true;
     if (elapsed_ms >= deadline_ms) return true;
     if (got_bytes >= file_bytes) return false;
-    if (got_bytes == 0) {
-        // No sample yet. A silent stream must not consume the transfer deadline.
+    if (got_bytes < PIECE_SIZE) {
+        // A TLS record is not a rate sample. Keep the shortcut until one piece
+        // has arrived, or until the silent-stream bound.
         return elapsed_ms >= std::min<int64_t>(deadline_ms, 30000);
     }
     if (elapsed_ms <= 0) return false;

@@ -3510,6 +3510,25 @@ bool PeerMaySeeBountyRecord(const ModelSearchRecord& rec)
 }
 } // namespace
 
+bool FileStreamMayContinue(ModelCatalog& cat, const Digest48& artifact, const std::string& peer)
+{
+    // HandlePq1Fd catches what HandleNativeRequest throws, but not what the
+    // stream loop throws.
+    try {
+        CatalogEntry entry;
+        std::string admission_code;
+        return cat.Find(artifact, entry) &&
+               LivePathAllowed(entry.model_id.Hex(), false, admission_code) &&
+               entry.seeded && !entry.incomplete && entry.bytes_verified &&
+               !GlobalSafety().SubjectBlocked(entry.model_id.Hex()) &&
+               !GlobalSafety().SubjectBlocked(entry.artifact_id.Hex()) &&
+               PlaintextServeAllowed(cat, entry) &&
+               ModelNetAllowlistAdmits(peer);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResponse& resp)
 {
     resp = {};
@@ -13638,6 +13657,11 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                     break;
                 }
                 if (!AllowModelSeedBytes(cat, bytes.size())) {
+                    stream_ok = false;
+                    break;
+                }
+                // Check after the pacing above, which can wait for seconds.
+                if (!FileStreamMayContinue(cat, nresp.stream_artifact, ModelNetAllowlistPeer(nreq))) {
                     stream_ok = false;
                     break;
                 }

@@ -1,8 +1,8 @@
 # BTX Download-and-Go Guide
 
-> **Downloads:** [v0.34.16 stable](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-> and [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18).
-> [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease.
+> **Downloads:** [v0.34.19](https://github.com/btxchain/btx/releases/tag/v0.34.19).
+> [v0.34.18](https://github.com/btxchain/btx/releases/tag/v0.34.18) is the previous shipped release.
+> [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is a historical prerelease.
 > Start with the [manual archive verification](#download-and-verify-the-archive).
 > For a fresh mainnet chainstate, use the compiled
 > [assumeutxo-228000](https://github.com/btxchain/btx/releases/tag/assumeutxo-228000)
@@ -50,26 +50,23 @@ paths, see [BTX Mining Node Snapshot Runbook](btx-mining-node-snapshot-runbook.m
 
 ### Download and verify the archive
 
-The published download is v0.34.18. This source tree is 0.34.19 and has no
-published archive.
+The published download is v0.34.19.
 
-The stable page offers Linux x86-64 CPU and CUDA 13 archives. The v0.34.18
-prerelease offers the Linux x86-64 CPU archive, and a CUDA 13 archive when
-that asset is on the page. The uploads omit Qt, macOS and Windows binaries.
-The stable upload also explicitly omits Atlas. CUDA 13 requires a compatible
-NVIDIA driver on the host. The v0.34.18 prerelease requires GLIBC 2.38,
-GLIBCXX 3.4.32 and CXXABI 1.3.15. Ubuntu 22.04 is below that glibc floor.
-Review the compatibility notes on the release page for the exact asset. The
-CUDA binary does not embed the commit.
+The release page offers the Linux x86-64 CPU archive, a CUDA 13 archive, and
+an Apple Silicon archive. The uploads omit Qt and Windows binaries. Atlas
+remains a source candidate. CUDA 13 requires a compatible NVIDIA driver on
+the host. The Linux archives require GLIBC 2.38, GLIBCXX 3.4.32 and
+CXXABI 1.3.15. Ubuntu 22.04 is below that glibc floor. Review the
+compatibility notes on the release page for the exact asset. The CUDA binary
+does not embed the commit. `SHA256SUMS` is unsigned.
 
 Run the example in a fresh download directory to keep archive contents separate.
-It selects the stable CPU archive. To test the prerelease, change
-`release_tag` to `v0.34.18`. For a CUDA 13 archive, set `archive_variant=-cuda13`.
+It selects the CPU archive. For a CUDA 13 archive, set `archive_variant=-cuda13`.
 
 ```bash
 (
   set -eu
-  release_tag=v0.34.16
+  release_tag=v0.34.19
   archive_variant=""
   asset="btx-${release_tag#v}-x86_64-linux-gnu${archive_variant}.tar.gz"
   release_url="https://github.com/btxchain/btx/releases/download/$release_tag"
@@ -82,10 +79,10 @@ It selects the stable CPU archive. To test the prerelease, change
 )
 ```
 
-Both `SHA256SUMS` files are unsigned. A matching checksum checks that the
+`SHA256SUMS` is unsigned. A matching checksum checks that the
 file matches GitHub's published bytes. It does not authenticate a signer.
-The stable upload has no release manifest. The prerelease has a manifest
-with no detached checksum signature. Use the manual steps for either upload.
+The v0.34.19 upload includes `btx-release-manifest.json` with no detached
+checksum signature. Use the manual steps.
 Run the shipped `bin/btxd` and `bin/btx-cli` from the extracted directory.
 The following examples assume that directory’s `bin/` is on your path.
 

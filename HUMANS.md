@@ -1,6 +1,6 @@
 # HUMANS.md
 
-**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.18**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.19**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 ## CryptoCore and ComputeNet
 
@@ -122,11 +122,11 @@ path. Machine sequences belong in [AGENTS.md](AGENTS.md).
 ### 1. Run the current line
 
 This tree reports **v0.34.19**. Install the
-[v0.34.18 release](https://github.com/btxchain/btx/releases/tag/v0.34.18).
-This source is not published. For a fresh mainnet chainstate, the fast-start snapshot is
+[v0.34.19 release](https://github.com/btxchain/btx/releases/tag/v0.34.19).
+For a fresh mainnet chainstate, the fast-start snapshot is
 **assumeutxo-228000**. [Install and first-run guide](doc/btx-download-and-go.md).
 
-Release notes: [0.34.19](doc/release-notes-0.34.19.md). The shipped release notes are
+Release notes: [0.34.19](doc/release-notes-0.34.19.md). The previous shipped release notes are
 [0.34.18](doc/release-notes-0.34.18.md). Historical notes:
 [0.34.17](doc/release-notes-0.34.17.md),
 [0.35.0rc1](doc/release-notes/release-notes-0.35.0.md),
@@ -332,7 +332,7 @@ search when you do not want the query to leave this node.
 
 ## Current line
 
-- **Candidate:** **0.34.19**; shipped release **v0.34.18**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
+- **Candidate:** **0.34.19**; shipped release **v0.34.19**; native release qualification is separate. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
   Model Network first-run, HCP, JIT capability, search, release campaigns,
   and creation bounties remain.
 - Host / seed / search / share / watch / doctor / load / generate / bounty:

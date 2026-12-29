@@ -1,7 +1,7 @@
 # BTX Atlas
 
-The new standalone application lives in `gui/atlas` in this source tree, on
-unpublished branch `release-0.34.19`. v0.34.18 remains the shipped release.
+The new standalone application lives in `gui/atlas` in this 0.34.19 source tree.
+v0.34.19 is the shipped release.
 Start with its README, AGENT_HANDOFF, BUILD, FEATURE_PARITY, ARCHITECTURE and
 SECURITY_ASSURANCE documents. It is a source candidate and is not a qualified
 Qt replacement. Qt retirement depends on full native/functional parity

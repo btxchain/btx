@@ -543,6 +543,28 @@ BOOST_AUTO_TEST_CASE(whole_file_stream_refuses_files_over_the_stream_cap)
     BOOST_CHECK(small_resp.stream_verified_file);
 }
 
+BOOST_AUTO_TEST_CASE(running_file_stream_ends_when_the_model_is_withdrawn)
+{
+    // The stream asks this before each piece. It follows the piece route.
+    const fs::path tmp = m_path_root / "authz-stream-withdrawn";
+    modelnet::ModelCatalog cat{tmp, 8 << 20};
+    const auto model = ImportTiny(cat);
+    const std::string peer = "192.0.2.7";
+    std::string err;
+    BOOST_CHECK(modelnet::FileStreamMayContinue(cat, model.artifact_id, peer));
+
+    BOOST_REQUIRE(cat.Seed(model.model_id, false, err));
+    BOOST_CHECK(!modelnet::FileStreamMayContinue(cat, model.artifact_id, peer));
+    BOOST_REQUIRE(cat.Seed(model.model_id, true, err));
+    BOOST_CHECK(modelnet::FileStreamMayContinue(cat, model.artifact_id, peer));
+
+    BOOST_REQUIRE(cat.MarkIncomplete(model.model_id, true, err));
+    BOOST_CHECK(!modelnet::FileStreamMayContinue(cat, model.artifact_id, peer));
+
+    modelnet::Digest48 unknown;
+    BOOST_CHECK(!modelnet::FileStreamMayContinue(cat, unknown, peer));
+}
+
 BOOST_AUTO_TEST_CASE(typed_record_signer_must_match_key)
 {
     std::vector<unsigned char> victim_pk, victim_sk, att_pk, att_sk;

@@ -1,6 +1,6 @@
 # BTX Node
 
-**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.18**. `v0.34.17` was a prerelease. The last final tag before that is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. `v0.34.17` was a prerelease. A release-build flag is not native qualification. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 BTX is **hard money** — MatMul proof of work, independently validated by
 **ExactReplay** — plus an isolated **Native Model Network**.
@@ -35,7 +35,7 @@ infrastructure, Native Model Network helper, and test suites.
 This working tree is **0.34.19** (`CLIENT_VERSION_MINOR=34`,
 `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`,
 `CLIENT_VERSION_IS_RELEASE=true`). `btxd -version` prints `v0.34.19`.
-The shipped release is **v0.34.18**. Do not recut `v0.34.18` or earlier tags.
+The shipped release is **v0.34.19**. Do not recut `v0.34.18` or earlier tags.
 
 Notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
 Structure: [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
@@ -116,8 +116,8 @@ manual and not the long essay.
 
 ## This tree — 0.34.19
 
-**This branch reports v0.34.19.** It is local source. The shipped release is
-v0.34.18. `btxd` is the monetary node and, by default, the
+**This branch reports v0.34.19.** The shipped release is
+v0.34.19. `btxd` is the monetary node and, by default, the
 swarm participant. With Modelnet compiled, `-modelnet` is on. `btxd` starts
 `btx-modeld` and the swarm observer thread. The observer supervises the
 packaged `btx-guardd` over private inherited stdio and records readiness in
@@ -135,15 +135,14 @@ Earlier releases: [doc/release-history.md](doc/release-history.md).
 
 ## What 0.34.19 adds
 
-Published archives remain **v0.34.18**. This source is unpublished **0.34.19**. `automatic_spend_atoms` stays `"0"`.
+Published archives are **v0.34.19**. This source is **0.34.19**. `automatic_spend_atoms` stays `"0"`.
 
 The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until set. Wallet, ModelNet, SwapNet, launcher, and meter limits are in [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md). `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
 
 ## Get a node
 
-1. **Install** the [v0.34.18 release](https://github.com/btxchain/btx/releases/tag/v0.34.18).
+1. **Install** the [v0.34.19 release](https://github.com/btxchain/btx/releases/tag/v0.34.19).
    That page has the Linux x86-64 CPU archive, a CUDA 13 archive, and an Apple Silicon archive.
-   This source tree is 0.34.19 and is not published.
    See [Download-and-Go](doc/btx-download-and-go.md#download-and-verify-the-archive)
    for compatibility and checksum verification, or [build from source](doc/btx-node-guide.md#building-from-source)
    if you need a different platform or the Qt desktop.
@@ -178,7 +177,7 @@ Ordinary free model retrieval does not require buying BTX.
 
 ## Contributing
 
-**This tree is 0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=19`). The shipped release is **v0.34.18**. `btxd -version` prints `v0.34.19`. The **0.34.1 monetary handover** still
+**This tree is 0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=19`). The shipped release is **v0.34.19**. `btxd -version` prints `v0.34.19`. The **0.34.1 monetary handover** still
 stands: further monetary-consensus work is expected from community forks,
 not from a continuing operator release schedule on this line. The Native
 Model Network is an isolated in-tree plane on the 0.34.6 monetary baseline;

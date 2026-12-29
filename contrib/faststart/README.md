@@ -245,8 +245,7 @@ FastStart drops `Authorization` when a redirect changes scheme, host, or port,
 or when the next URL is not https. `btx-agent-setup.py` does the same, and it
 refuses a download that has no SHA-256.
 
-The published download is v0.34.18. This source tree is 0.34.19 and has no
-published archive.
+The published download is v0.34.19.
 
 Machine-readable install summary
 

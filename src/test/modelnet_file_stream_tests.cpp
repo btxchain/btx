@@ -502,12 +502,17 @@ BOOST_AUTO_TEST_CASE(whole_file_fallback_keeps_a_piece_and_does_not_wait_out_the
     constexpr int64_t deadline_ms = 600000;
     const uint64_t file_bytes = FULL_FILE_STREAM_MAX_BYTES;
     BOOST_CHECK(!WholeFileStreamShouldFallBack(file_bytes, 0, 0, deadline_ms));
-    // ~0.25 Mbit/s: 4 KiB in 128 ms cannot finish 64 MiB inside 600 s.
-    BOOST_CHECK(WholeFileStreamShouldFallBack(file_bytes, 4096, 128, deadline_ms));
-    // A fast sample still fits, so the whole-file shortcut may continue.
+    // A TLS record is not a rate sample. 4 KiB in 128 ms keeps the shortcut.
+    BOOST_CHECK(!WholeFileStreamShouldFallBack(file_bytes, 4096, 128, deadline_ms));
+    BOOST_CHECK(!WholeFileStreamShouldFallBack(file_bytes, 512, 45, deadline_ms));
+    // One slow piece cannot finish 64 MiB inside 600 s.
+    BOOST_CHECK(WholeFileStreamShouldFallBack(file_bytes, PIECE_SIZE, 200000, deadline_ms));
+    // A fast piece still fits, so the whole-file shortcut may continue.
+    BOOST_CHECK(!WholeFileStreamShouldFallBack(file_bytes, PIECE_SIZE, 1000, deadline_ms));
     BOOST_CHECK(!WholeFileStreamShouldFallBack(file_bytes, 1ull << 20, 50, deadline_ms));
-    // Silence must not consume the transfer deadline.
+    // Silence, or a partial piece that sits for 30s, must not consume the transfer deadline.
     BOOST_CHECK(WholeFileStreamShouldFallBack(file_bytes, 0, 30000, deadline_ms));
+    BOOST_CHECK(WholeFileStreamShouldFallBack(file_bytes, 4096, 30000, deadline_ms));
     BOOST_CHECK(WholeFileStreamShouldFallBack(file_bytes, file_bytes / 2, deadline_ms, deadline_ms));
 
     std::vector<unsigned char> piece(PIECE_SIZE, 0x44);

@@ -42,9 +42,9 @@ Best practices:
 - Keep the mining reward wallet backed up with descriptors, not just the SQLite wallet file.
 - Prefer `btxd` / `btx-cli` in automation and service files.
 - For production-scale mining, use `getblocktemplate` / `submitblock` and external workers. The scripts here are mainly for solo mining and operator automation.
-- For a first-run install of the v0.34.18 prerelease, extract the release
+- For a first-run install of the v0.34.19 release, extract the release
   CPU archive and follow the shell supervisor quick start below. `--preset miner` stops on
-  that prerelease: the preset requires `snapshot_manifest`, and v0.34.18 does
+  that release: the preset requires `snapshot_manifest`, and v0.34.19 does
   not publish one.
 - For idle-time mining on workstations, use the supervisor scripts so the
   node can opportunistically mine while the GPU
@@ -112,7 +112,7 @@ Best practices:
 
 Quick start:
 
-For the v0.34.18 Linux CPU archive, install `jq` and start your node normally.
+For the v0.34.19 Linux CPU archive, install `jq` and start your node normally.
 Once it is synced and answering RPC, run the following from the extracted
 archive root, using the same datadir as your node. This starts mining and can
 create or load the `miner` wallet and generate its payout address.
@@ -123,7 +123,7 @@ contrib/mining/start-live-mining.sh \
   --datadir="$HOME/.btx" --wallet=miner
 ```
 
-The v0.34.18 prerelease does not publish `snapshot_manifest`, so the
+The v0.34.19 release does not publish `snapshot_manifest`, so the
 `--preset miner` examples below apply to other releases supplying one.
 
 For a release that does publish `snapshot_manifest`, the verified install,

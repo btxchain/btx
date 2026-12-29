@@ -5,7 +5,7 @@ Humans: read [HUMANS.md](HUMANS.md), then ignore this file. Product overview:
 research agents, and automation on this branch, BTX **0.34.19**
 (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`,
 `IS_RELEASE=true`). `btxd -version` prints `v0.34.19`. The shipped release is
-**v0.34.18**. `v0.34.17` was a prerelease. Structure:
+**v0.34.19**. `v0.34.18` is the previous shipped release. `v0.34.17` was a prerelease. Structure:
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
 Default posture is **read-only**. Do not compile, commit, push, spend, evaluate,
@@ -266,7 +266,7 @@ do not advertise them in `getbountycapabilities` until execution is real.
 
 This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`,
 `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=19`). `btxd -version` prints
-`v0.34.19`. The shipped release is **v0.34.18**. Do not recut `v0.34.18` or earlier
+`v0.34.19`. The shipped release is **v0.34.19**. Do not recut `v0.34.18` or earlier
 final tags.
 
 - No unapproved git push, merge, or `CLIENT_VERSION` bump.
