@@ -335,9 +335,21 @@ bool SafetyRegistry::PinPublisher(const std::string& publisher_id_hex, const std
         err = "too many safety publishers";
         return false;
     }
+    const auto saved_publishers = m_publishers;
     m_publishers[id] = CutUtf8(label, 96);
     RebuildLocked(0);
-    return PersistLocked(err);
+    // Only the publisher list changes, so only its file is written, as
+    // UnpinPublisher already does. PersistLocked writes that file first; if
+    // the advisories write then failed, the new pin would be on disk while
+    // this rollback restored memory.
+    if (!PersistPublishersLocked(err)) {
+        // The file still has the previous pin list. Keep memory the same, as
+        // UnpinPublisher already does when its save fails.
+        m_publishers = saved_publishers;
+        RebuildLocked(0);
+        return false;
+    }
+    return true;
 }
 
 bool SafetyRegistry::UnpinPublisher(const std::string& publisher_id_hex, std::string& err)
@@ -392,11 +404,17 @@ bool SafetyRegistry::LocalReport(const std::string& target_hex, uint8_t target_k
     a.local = true;
     a.content_sha384 = std::string(96, '0');
     std::lock_guard<std::mutex> lock(m_mu);
+    const auto saved_advisories = m_advisories;
     for (auto& ex : m_advisories) {
         if (ex.local && ex.target_id == tid) {
             ex = a;
             RebuildLocked(now);
-            return PersistLocked(err);
+            if (!PersistLocked(err)) {
+                m_advisories = saved_advisories;
+                RebuildLocked(now);
+                return false;
+            }
+            return true;
         }
     }
     if (!MakeRoomForAdvisory(m_advisories, MAX_SAFETY_ADVISORIES, now)) {
@@ -405,7 +423,15 @@ bool SafetyRegistry::LocalReport(const std::string& target_hex, uint8_t target_k
     }
     m_advisories.push_back(std::move(a));
     RebuildLocked(now);
-    return PersistLocked(err);
+    if (!PersistLocked(err)) {
+        // MakeRoomForAdvisory may already have dropped expired or signed
+        // entries. Restore the list and the deny/quarantine sets from before
+        // this report.
+        m_advisories = saved_advisories;
+        RebuildLocked(now);
+        return false;
+    }
+    return true;
 }
 
 bool SafetyRegistry::IngestSigned(const UniValue& body, const std::string& signer_id, const std::string& record_id,
@@ -448,6 +474,8 @@ bool SafetyRegistry::IngestSigned(const UniValue& body, const std::string& signe
             return true;
         }
     }
+    const auto saved_advisories = m_advisories;
+    const auto saved_warnings = m_warnings;
     if (!MakeRoomForAdvisory(dest, cap, now)) {
         err = "advisory cap";
         return false;
@@ -457,7 +485,14 @@ bool SafetyRegistry::IngestSigned(const UniValue& body, const std::string& signe
         RebuildLocked(now);
         applied = true;
     }
-    return PersistLocked(err);
+    if (!PersistLocked(err)) {
+        m_advisories = saved_advisories;
+        m_warnings = saved_warnings;
+        if (pinned) RebuildLocked(now);
+        applied = false;
+        return false;
+    }
+    return true;
 }
 
 bool SafetyRegistry::SubjectBlocked(const std::string& hex_id) const

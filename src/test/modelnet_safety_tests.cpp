@@ -1008,6 +1008,102 @@ BOOST_AUTO_TEST_CASE(unpin_reports_a_failed_save)
     BOOST_REQUIRE(unpin(code));
     BOOST_CHECK(result["removed"].isFalse());
 }
+
+BOOST_AUTO_TEST_CASE(failed_safety_save_rolls_back_memory)
+{
+    // A pin, operator report, or signed advisory that could not be saved must
+    // not stay in memory. Unpin already restores the publisher when its save
+    // fails; these writes used to keep the unsaved change until restart.
+    SafetyReset reset;
+    const fs::path tmp = m_path_root / "safety-failed-save-rollback";
+    modelnet::GlobalSafety().Bind(tmp);
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(pk, sk, err));
+    const std::string pinned = modelnet::ResearchIdentityId(pk).Hex();
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(pk, sk, err));
+    const std::string other = modelnet::ResearchIdentityId(pk).Hex();
+    BOOST_REQUIRE(modelnet::GlobalSafety().PinPublisher(pinned, "vendor", err));
+    const std::string first(96, 'a');
+    const std::string second(96, 'b');
+    const std::string third(96, 'c');
+    BOOST_REQUIRE(modelnet::GlobalSafety().LocalReport(first, modelnet::SAFETY_TARGET_MODEL, modelnet::SAFETY_MALWARE, "first", 0, err));
+    BOOST_REQUIRE(modelnet::GlobalSafety().PublisherPinned(pinned));
+    BOOST_REQUIRE(modelnet::GlobalSafety().SubjectBlocked(first));
+
+    const fs::path pubs_blocker = tmp / "safety_publishers.json.tmp";
+    fs::create_directories(pubs_blocker);
+    BOOST_CHECK(!modelnet::GlobalSafety().PinPublisher(other, "other", err));
+    BOOST_CHECK(!modelnet::GlobalSafety().PublisherPinned(other));
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(pinned));
+    fs::remove(pubs_blocker);
+
+    const fs::path ads_blocker = tmp / "safety_advisories.json.tmp";
+    fs::create_directories(ads_blocker);
+    BOOST_CHECK(!modelnet::GlobalSafety().LocalReport(second, modelnet::SAFETY_TARGET_MODEL, modelnet::SAFETY_MALWARE, "second", 0, err));
+    BOOST_CHECK(!modelnet::GlobalSafety().SubjectBlocked(second));
+    BOOST_CHECK(!modelnet::GlobalSafety().SubjectQuarantined(second));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("target_kind", modelnet::SAFETY_TARGET_MODEL);
+    body.pushKV("target_id", third);
+    body.pushKV("severity", modelnet::SAFETY_MALWARE);
+    body.pushKV("reason_code", 1);
+    body.pushKV("content_sha384", std::string(96, '0'));
+    body.pushKV("note", "signed");
+    body.pushKV("expires_at", 2000000000);
+    bool applied = true;
+    BOOST_CHECK(!modelnet::GlobalSafety().IngestSigned(body, pinned, std::string(96, 'd'), 1700000000, applied, err));
+    BOOST_CHECK(!applied);
+    BOOST_CHECK(!modelnet::GlobalSafety().SubjectBlocked(third));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+    fs::remove(ads_blocker);
+
+    modelnet::GlobalSafety().ResetForTests();
+    modelnet::GlobalSafety().Bind(tmp);
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(pinned));
+    BOOST_CHECK(!modelnet::GlobalSafety().PublisherPinned(other));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+    BOOST_CHECK(!modelnet::GlobalSafety().SubjectBlocked(second));
+    BOOST_CHECK(!modelnet::GlobalSafety().SubjectBlocked(third));
+}
+
+BOOST_AUTO_TEST_CASE(pin_succeeds_when_advisories_tmp_is_blocked)
+{
+    // Pinning only changes the publisher list. PersistLocked writes that
+    // file first, so a blocked advisories temp file used to fail the pin
+    // after the new publisher was already on disk. Unpin already writes
+    // only the publisher list; pin must do the same.
+    SafetyReset reset;
+    const fs::path tmp = m_path_root / "safety-pin-advisories-tmp";
+    modelnet::GlobalSafety().Bind(tmp);
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(pk, sk, err));
+    const std::string pinned = modelnet::ResearchIdentityId(pk).Hex();
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(pk, sk, err));
+    const std::string other = modelnet::ResearchIdentityId(pk).Hex();
+    BOOST_REQUIRE(modelnet::GlobalSafety().PinPublisher(pinned, "vendor", err));
+    const std::string first(96, 'a');
+    BOOST_REQUIRE(modelnet::GlobalSafety().LocalReport(first, modelnet::SAFETY_TARGET_MODEL, modelnet::SAFETY_MALWARE, "first", 0, err));
+    BOOST_REQUIRE(modelnet::GlobalSafety().PublisherPinned(pinned));
+    BOOST_REQUIRE(modelnet::GlobalSafety().SubjectBlocked(first));
+
+    const fs::path ads_blocker = tmp / "safety_advisories.json.tmp";
+    fs::create_directories(ads_blocker);
+    BOOST_REQUIRE(modelnet::GlobalSafety().PinPublisher(other, "other", err));
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(other));
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(pinned));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+    fs::remove(ads_blocker);
+
+    modelnet::GlobalSafety().ResetForTests();
+    modelnet::GlobalSafety().Bind(tmp);
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(pinned));
+    BOOST_CHECK(modelnet::GlobalSafety().PublisherPinned(other));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+}
 #endif
 
 BOOST_AUTO_TEST_CASE(addpeer_cap_is_visible)
