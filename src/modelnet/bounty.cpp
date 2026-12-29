@@ -1204,11 +1204,14 @@ bool BountyStore::Load(std::string& err)
     // to make the next Bind treat the directory as new and empty the maps.
     // The next successful read reloads the repaired file.
     if (m_unreadable) {
-        m_reload_after_unreadable = true;
+        m_reload_file = true;
         return true;
     }
+    // A file that appears later was put back: read all of it, the chain facts
+    // too, before a change saves over it. PersistLocked() ends this when the
+    // store writes the file itself.
     if (!present) {
-        m_reload_after_unreadable = false;
+        m_reload_file = true;
         return true;
     }
     // A record of the wrong type, or a signed record that does not parse,
@@ -1258,8 +1261,8 @@ bool BountyStore::Load(std::string& err)
         err = e.what();
         malformed = true;
     }
-    const bool reload{m_reload_after_unreadable};
-    m_reload_after_unreadable = malformed;
+    const bool reload{m_reload_file};
+    m_reload_file = malformed;
     if (malformed) {
         m_unreadable = true;
         // The first read of a directory has no last good memory: show what parsed.
@@ -1361,7 +1364,9 @@ bool BountyStore::PersistLocked(std::string& err) const
     // Watch-only chain facts (observebountychain, importbountyrecovery); without
     // them getbountyfunding and exportbountyrecovery were empty after a restart.
     o.pushKV("chain", m_chain.SaveState());
-    return WriteJson(m_dir / "bounty-store.json", o, err);
+    if (!WriteJson(m_dir / "bounty-store.json", o, err)) return false;
+    m_reload_file = false;
+    return true;
 }
 
 bool BountyStore::Save(std::string& err) const
@@ -1495,7 +1500,7 @@ BountyStore::MemorySnapshot BountyStore::CaptureLocked() const
     snap.chain = m_chain;
     snap.chain_dir = m_chain_dir;
     snap.unreadable = m_unreadable;
-    snap.reload_after_unreadable = m_reload_after_unreadable;
+    snap.reload_file = m_reload_file;
     snap.budget = m_budget.SaveState();
     for (const auto& [id, budget] : m_budgets) snap.budgets[id] = budget->SaveState();
     return snap;
@@ -1532,7 +1537,7 @@ void BountyStore::RestoreLocked(MemorySnapshot snapshot)
     m_chain = std::move(snapshot.chain);
     m_chain_dir = std::move(snapshot.chain_dir);
     m_unreadable = snapshot.unreadable;
-    m_reload_after_unreadable = snapshot.reload_after_unreadable;
+    m_reload_file = snapshot.reload_file;
     std::string ignored;
     (void)m_budget.LoadState(snapshot.budget, ignored);
     m_budgets.clear();

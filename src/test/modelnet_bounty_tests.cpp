@@ -1066,6 +1066,76 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
     BOOST_CHECK_EQUAL(draft_count(), 1U);
 }
 
+// The store may start while its file is missing or unreadable. When the file is
+// put back, its chain facts must be read before the next change saves over them.
+BOOST_AUTO_TEST_CASE(restored_bounty_store_keeps_its_chain_facts)
+{
+    using namespace modelnet;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    UniValue result;
+    std::string code, err;
+    for (const bool cut_short : {false, true}) {
+        const fs::path dir = m_path_root / (cut_short ? "bounty-restored-cut" : "bounty-restored-missing");
+        fs::create_directories(dir);
+        const fs::path file = dir / "bounty-store.json";
+        // The helper binds before every bounty RPC.
+        const auto call = [&](BountyStore& store, const std::string& method, const UniValue& params) {
+            store.Bind(dir, ZeroNet());
+            code.clear();
+            err.clear();
+            BOOST_REQUIRE_MESSAGE(store.Dispatch(method, params, result, code, err), method + ": " + err);
+        };
+        const auto fact = [](char c) {
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("outpoint", std::string(64, c) + ":0");
+            o.pushKV("bounty_id", "b");
+            o.pushKV("lot_id", std::string{c});
+            o.pushKV("amount_atoms", "100000");
+            o.pushKV("confirmations", 6);
+            o.pushKV("height", 120);
+            return o;
+        };
+        UniValue id(UniValue::VARR);
+        id.push_back("b");
+        const auto facts = [&](BountyStore& store) {
+            call(store, "getbountyfunding", id);
+            return result["facts"].isArray() ? result["facts"].size() : 0;
+        };
+        {
+            BountyStore store;
+            call(store, "observebountychain", one(fact('a')));
+            call(store, "observebountychain", one(fact('c')));
+            BOOST_REQUIRE_EQUAL(facts(store), 2U);
+        }
+        const fs::path good = dir / "good.json";
+        fs::rename(file, good);
+        BountyStore store;
+        if (cut_short) {
+            std::ofstream{file} << "{";
+            call(store, "listbountydrafts", UniValue(UniValue::VOBJ));
+            fs::remove(file);
+        }
+        call(store, "listbountydrafts", UniValue(UniValue::VOBJ));
+        fs::copy_file(good, file, fs::copy_options::overwrite_existing);
+        BOOST_CHECK_EQUAL(facts(store), 2U);
+        call(store, "createbountydraft", one(DefaultTerms(ZeroNet())));
+        BountyStore restarted;
+        BOOST_CHECK_EQUAL(facts(restarted), 2U);
+
+        // Saving the first file of a store is not a repair: the undo steps stay.
+        fs::remove(file);
+        BountyStore fresh;
+        call(fresh, "observebountychain", one(fact('d')));
+        BOOST_CHECK_EQUAL(facts(fresh), 1U);
+        call(fresh, "reorgbountychain", UniValue(UniValue::VARR));
+        BOOST_CHECK_EQUAL(facts(fresh), 0U);
+    }
+}
+
 // The same for a file that is JSON but holds a record that does not parse: its
 // other records must not be merged into the last good memory.
 BOOST_AUTO_TEST_CASE(malformed_bounty_record_keeps_last_good_memory)
