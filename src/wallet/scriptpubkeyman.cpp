@@ -3029,6 +3029,19 @@ std::unique_ptr<FlatSigningProvider> DescriptorScriptPubKeyMan::GetP2MRSizingPro
     return provider;
 }
 
+bool DescriptorScriptPubKeyMan::HasCachedPQSigningKey(PQAlgorithm algo, Span<const unsigned char> pq_pubkey) const
+{
+    LOCK(cs_desc_man);
+
+    const auto index{m_wallet_descriptor.cache.FindDerivedPQPubKeyIndex(algo, pq_pubkey)};
+    if (!index) return false;
+
+    decltype(FlatSigningProvider::pq_signing_key_availability) available;
+    m_wallet_descriptor.descriptor->ExpandP2MRSigningKeyAvailability(
+        static_cast<int32_t>(*index), m_wallet_descriptor.cache, available);
+    return available.count(std::vector<unsigned char>(pq_pubkey.begin(), pq_pubkey.end())) > 0;
+}
+
 std::unique_ptr<FlatSigningProvider> DescriptorScriptPubKeyMan::GetSigningProvider(const CPubKey& pubkey) const
 {
     LOCK(cs_desc_man);

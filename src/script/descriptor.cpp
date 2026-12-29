@@ -4709,3 +4709,13 @@ PQPubKeyExprMap DescriptorCache::GetCachedDerivedPQPubKeys(PQAlgorithm algo) con
 {
     return (algo == PQAlgorithm::ML_DSA_44) ? m_pq_pubkeys_mldsa : m_pq_pubkeys_slh;
 }
+
+std::optional<uint32_t> DescriptorCache::FindDerivedPQPubKeyIndex(PQAlgorithm algo, Span<const unsigned char> pubkey) const
+{
+    for (const auto& [_, derived] : (algo == PQAlgorithm::ML_DSA_44) ? m_pq_pubkeys_mldsa : m_pq_pubkeys_slh) {
+        for (const auto& [der_index, cached] : derived) {
+            if (std::equal(cached.begin(), cached.end(), pubkey.begin(), pubkey.end())) return der_index;
+        }
+    }
+    return std::nullopt;
+}
