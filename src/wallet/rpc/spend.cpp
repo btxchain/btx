@@ -297,6 +297,67 @@ static const UniValue& GetSubtractFeeFromOutputsOption(const UniValue& options)
         options["subtractFeeFromOutputs"];
 }
 
+// Raising a P2MR timelock must not drop a lock the caller set in the other unit
+// (block height or time). Not for transactions the wallet builds itself: there
+// nLockTime can hold an anti-fee-sniping height.
+static void RefuseReplacedTimelock(const CMutableTransaction& before, const CMutableTransaction& after)
+{
+    if (before.nLockTime != 0 && (before.nLockTime < LOCKTIME_THRESHOLD) != (after.nLockTime < LOCKTIME_THRESHOLD)) {
+        throw JSONRPCError(RPC_TRANSACTION_ERROR,
+                           strprintf("Selected P2MR leaf needs nLockTime %u, but the transaction already has nLockTime %u, which is in the other unit (block height or time)",
+                                     after.nLockTime, before.nLockTime));
+    }
+    if (before.version < 2) return; // Relative locks are not enforced.
+    for (size_t i = 0; i < before.vin.size(); ++i) {
+        const uint32_t old_sequence = before.vin[i].nSequence;
+        const uint32_t new_sequence = after.vin.at(i).nSequence;
+        // A relative lock of zero blocks or zero seconds locks nothing.
+        if ((old_sequence & CTxIn::SEQUENCE_LOCKTIME_DISABLE_FLAG) != 0 || (old_sequence & CTxIn::SEQUENCE_LOCKTIME_MASK) == 0) continue;
+        if (((old_sequence ^ new_sequence) & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG) != 0) {
+            throw JSONRPCError(RPC_TRANSACTION_ERROR,
+                               strprintf("Selected P2MR leaf needs nSequence %u, but input %u already has nSequence %u, which is in the other unit (blocks or time)",
+                                         new_sequence, i, old_sequence));
+        }
+    }
+}
+
+// Whether an input has no selected P2MR leaf yet, but could still be signed with
+// a leaf that needs a timestamp in nLockTime.
+static bool MayNeedTimestampLock(const CWallet& wallet, const PartiallySignedTransaction& psbt) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    const FlatSigningProvider provider = WalletInputProvider(wallet, psbt);
+    for (unsigned int i = 0; i < psbt.inputs.size(); ++i) {
+        if (!psbt.inputs[i].m_p2mr_leaf_script.empty()) continue;
+        int witver{0};
+        std::vector<unsigned char> program;
+        P2MRSpendData spend;
+        if (!PsbtPrevoutScript(psbt, i).IsWitnessProgram(witver, program) || witver != 2 || program.size() != 32 ||
+            !provider.GetP2MRSpendData(WitnessV2P2MR{uint256{program}}, spend)) continue;
+        for (const auto& leaf : spend.ordered_leaf_scripts) {
+            CMutableTransaction probe{*psbt.tx};
+            probe.nLockTime = 0;
+            const std::vector<P2MRTimelockedInput> input{{i, leaf}};
+            bilingual_str error;
+            if (PrepareP2MRTimelockedTransaction(probe, input, error) && probe.nLockTime >= LOCKTIME_THRESHOLD) return true;
+        }
+    }
+    return false;
+}
+
+// Set the anti-fee-sniping height after the selected P2MR leaves have set
+// nLockTime. Never lower the value they need, and do not set a height that
+// would conflict with a timestamp leaf selected later.
+static void DiscourageFeeSnipingAfterLeafLocks(const CWallet& wallet, PartiallySignedTransaction& psbt)
+{
+    CMutableTransaction& tx = *psbt.tx;
+    const uint32_t leaf_locktime = tx.nLockTime;
+    if (leaf_locktime >= LOCKTIME_THRESHOLD) return;
+    LOCK(wallet.cs_wallet);
+    if (MayNeedTimestampLock(wallet, psbt)) return;
+    MaybeDiscourageFeeSniping2(wallet, tx);
+    tx.nLockTime = std::max(tx.nLockTime, leaf_locktime);
+}
+
 static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const UniValue& options, CMutableTransaction& rawTx, std::optional<PQAlgorithm> preferred_pq_signing_algo)
 {
     // send / sendall attempt in-process signing below (FillPSBT with
@@ -314,18 +375,17 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
         EnsureWalletIsUnlocked(*pwallet);
     }
 
-    if (!options.exists("locktime")) {
-        LOCK(pwallet->cs_wallet);
-        MaybeDiscourageFeeSniping2(*pwallet, rawTx);
-    }
-
     // Make a blank psbt
     PartiallySignedTransaction psbtx(rawTx);
 
     // First fill transaction with our data without signing,
     // so external signers are not asked to sign more than once.
     bool complete;
-    pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/false, /*bip32derivs=*/true);
+    pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/false, /*bip32derivs=*/true,
+                      /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true);
+    if (!options.exists("locktime")) {
+        DiscourageFeeSnipingAfterLeafLocks(*pwallet, psbtx);
+    }
     // Sign the P2MR leaf the fee was sized for (preferred_pq_algo).
     const auto err{pwallet->FillPSBT(psbtx, complete, SIGHASH_DEFAULT, /*sign=*/allow_inprocess_sign, /*bip32derivs=*/false,
                                      /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true, /*error_detail=*/nullptr,
@@ -333,6 +393,7 @@ static UniValue FinishTransaction(const std::shared_ptr<CWallet> pwallet, const 
     if (err) {
         throw JSONRPCPSBTError(*err);
     }
+    RefuseReplacedTimelock(rawTx, *psbtx.tx);
 
     CMutableTransaction mtx;
     complete = FinalizeAndExtractPSBT(psbtx, mtx, pwallet->SlhdsaFips205ForNextBlock());
@@ -1284,7 +1345,7 @@ RPCHelpMan signrawtransactionwithwallet()
             "       \"ALL|ANYONECANPAY\"\n"
             "       \"NONE|ANYONECANPAY\"\n"
             "       \"SINGLE|ANYONECANPAY\""},
-                    {"adjust_timelocks", RPCArg::Type::BOOL, RPCArg::Default{false}, "When true, raise nSequence, nLockTime, and version so a selected csv, cltv, or refund leaf can be signed, and return timelock_adjustment with the previous and new txid, nLockTime, version, and nSequence. When false, refuse instead of rewriting those fields. The error names the required value."},
+                    {"adjust_timelocks", RPCArg::Type::BOOL, RPCArg::Default{false}, "When true, raise nSequence, nLockTime, and version so a selected csv, cltv, or refund leaf can be signed, and return timelock_adjustment with the previous and new txid, nLockTime, version, and nSequence. A lock that is already set in the other unit (block height or time) is refused, not replaced. When false, refuse instead of rewriting those fields. The error names the required value."},
                     {"preferred_pq_algo", RPCArg::Type::STR, RPCArg::DefaultHint{"wallet default"}, "Preferred post-quantum algorithm for selecting spend leaves in P2MR scripts. Valid values: \"ml_dsa_44\", \"slh_dsa_128s\".\n"
                         "Pass the value given to fundrawtransaction, which sized the fee for that leaf."},
                 },
@@ -1358,7 +1419,9 @@ RPCHelpMan signrawtransactionwithwallet()
     std::optional<CAmount> inputs_amount_sum;
     P2MRTimelockAdjustment timelock_adjustment;
 
+    const CMutableTransaction original_tx{mtx};
     bool complete = pwallet->SignTransaction(mtx, coins, nHashType, input_errors, &inputs_amount_sum, preferred_pq_signing_algo, adjust_timelocks, &timelock_adjustment);
+    RefuseReplacedTimelock(original_tx, mtx);
     UniValue result(UniValue::VOBJ);
     SignTransactionResultToJSON(mtx, complete, coins, input_errors, result, inputs_amount_sum);
     AppendTimelockAdjustment(result, timelock_adjustment);
@@ -2089,7 +2152,7 @@ RPCHelpMan walletprocesspsbt()
                                 RPCArgOptions{.also_positional = true}},
                             {"bip32derivs", RPCArg::Type::BOOL, RPCArg::Default{true}, "Include BIP 32 derivation paths for public keys if we know them", RPCArgOptions{.also_positional = true}},
                             {"finalize", RPCArg::Type::BOOL, RPCArg::Default{true}, "Also finalize inputs if possible", RPCArgOptions{.also_positional = true}},
-                            {"adjust_timelocks", RPCArg::Type::BOOL, RPCArg::Default{false}, "When true, raise nSequence, nLockTime, and version so a selected csv, cltv, or refund leaf can be signed, and return timelock_adjustment with the previous and new txid, nLockTime, version, and nSequence. When false, refuse instead of rewriting those fields. The error names the required value."},
+                            {"adjust_timelocks", RPCArg::Type::BOOL, RPCArg::Default{false}, "When true, raise nSequence, nLockTime, and version so a selected csv, cltv, or refund leaf can be signed, and return timelock_adjustment with the previous and new txid, nLockTime, version, and nSequence. A lock that is already set in the other unit (block height or time) is refused, not replaced. When false, refuse instead of rewriting those fields. The error names the required value."},
                             {"p2mr_leaf", RPCArg::Type::OBJ_USER_KEYS, RPCArg::Optional::OMITTED, "Map of \"txid:vout\" to a P2MR leaf index or leaf-script hex. A single-leaf descriptor still fills the leaf when this is omitted. Signing a multi-leaf input with no leaf selected is an error.",
                                 {
                                     {"txid:vout", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Leaf index or leaf script hex", RPCArgOptions{.skip_type_check = true}},
@@ -2260,6 +2323,7 @@ RPCHelpMan walletprocesspsbt()
 
     bilingual_str error_detail;
     P2MRTimelockAdjustment timelock_adjustment;
+    const CMutableTransaction original_tx{*psbtx.tx};
     const auto err{wallet.FillPSBT(psbtx, complete, nHashType, sign, bip32derivs, nullptr, finalize, adjust_timelocks, &error_detail, &timelock_adjustment,
         [&](PartiallySignedTransaction& prepared, bilingual_str& leaf_error) {
             {
@@ -2272,6 +2336,7 @@ RPCHelpMan walletprocesspsbt()
     if (err) {
         ThrowPSBTError(*err, error_detail);
     }
+    RefuseReplacedTimelock(original_tx, *psbtx.tx);
 
     UniValue result(UniValue::VOBJ);
     DataStream ssTx{};
@@ -2412,11 +2477,6 @@ RPCHelpMan walletcreatefundedpsbt()
     auto txr = FundTransaction(wallet, rawTx, recipients, options, coin_control, /*override_min_fee=*/true);
     rawTx = CMutableTransaction(*txr.tx);
 
-    if (request.params[2].isNull()) {
-        LOCK(pwallet->cs_wallet);
-        MaybeDiscourageFeeSniping2(*pwallet, rawTx);
-    }
-
     // Make a blank psbt
     PartiallySignedTransaction psbtx(rawTx);
 
@@ -2431,6 +2491,10 @@ RPCHelpMan walletcreatefundedpsbt()
         })};
     if (err) {
         ThrowPSBTError(*err, error_detail);
+    }
+    RefuseReplacedTimelock(rawTx, *psbtx.tx);
+    if (request.params[2].isNull()) {
+        DiscourageFeeSnipingAfterLeafLocks(*pwallet, psbtx);
     }
 
     // Serialize the PSBT
