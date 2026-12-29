@@ -912,6 +912,62 @@ BOOST_AUTO_TEST_CASE(seed_takes_the_artifact_id_and_skips_an_incomplete_replica)
     BOOST_CHECK(e.admission != modelnet::AdmissionLevel::SEEDING);
 }
 
+// pinmodel, unpinmodel and seedmodel report a failed save. The model keeps the
+// pin and the seeding it had, or the next save would write the change after all.
+// Seeding is stopped even then: a safety report stops it the same way.
+BOOST_AUTO_TEST_CASE(pin_and_seed_are_unchanged_when_the_save_fails)
+{
+    const fs::path tmp = m_path_root / "pin-seed-save-failed";
+    const fs::path cat_dir = tmp / "cat";
+    std::string err;
+    modelnet::ModelCatalog cat{cat_dir, 1 << 20};
+    const auto id = ImportTiny(cat, tmp / "src", 0x73, false).model_id;
+    BOOST_REQUIRE_MESSAGE(cat.Seed(id, false, err), err);
+    modelnet::CatalogEntry before;
+    BOOST_REQUIRE(cat.Find(id, before));
+
+    // A directory at the temp path fails the save of catalog.json only.
+    const fs::path blocker = cat_dir / "catalog.json.tmp";
+    const auto check = [&](const std::string& step, bool pinned, bool seeded, modelnet::AdmissionLevel admission) {
+        modelnet::CatalogEntry now;
+        BOOST_REQUIRE(cat.Find(id, now));
+        BOOST_CHECK_MESSAGE(now.pinned == pinned, step + ": pinned");
+        BOOST_CHECK_MESSAGE(now.seeded == seeded, step + ": seeded");
+        BOOST_CHECK_MESSAGE(now.admission == admission, step + ": admission");
+        BOOST_CHECK_MESSAGE(cat.Store().IsPinned(now.artifact_id) == pinned, step + ": store pin");
+    };
+    fs::create_directory(blocker);
+    BOOST_CHECK(!cat.PinModel(id, true, err));
+    check("failed pin", false, false, before.admission);
+    BOOST_CHECK(!cat.Seed(id, true, err));
+    check("failed seed", false, false, before.admission);
+    fs::remove(blocker);
+
+    BOOST_REQUIRE_MESSAGE(cat.Seed(id, true, err), err);
+    BOOST_REQUIRE_MESSAGE(cat.PinModel(id, true, err), err);
+    check("pinned", true, true, modelnet::AdmissionLevel::PINNED);
+    fs::create_directory(blocker);
+    BOOST_CHECK(!cat.PinModel(id, false, err));
+    check("failed unpin", true, true, modelnet::AdmissionLevel::PINNED);
+
+    // unhostmodel stops seeding and reports that the pin is still there.
+    UniValue request(UniValue::VOBJ);
+    request.pushKV("method", "unhostmodel");
+    UniValue params(UniValue::VARR);
+    params.push_back(id.Hex());
+    request.pushKV("params", params);
+    UniValue result;
+    std::string code;
+    err.clear();
+    BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, request, result, code, err));
+    BOOST_CHECK_EQUAL(err, "catalog write failed");
+    check("failed unhost", true, false, modelnet::AdmissionLevel::PINNED);
+    fs::remove(blocker);
+
+    BOOST_REQUIRE_MESSAGE(cat.PinModel(id, false, err), err);
+    check("unpinned", false, false, modelnet::AdmissionLevel::STRUCTURE_VERIFIED);
+}
+
 BOOST_AUTO_TEST_CASE(demand_seed_skips_incomplete_replica)
 {
     const fs::path tmp = m_path_root / "demand-seed-incomplete";

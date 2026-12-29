@@ -1435,8 +1435,27 @@ UniValue BountyStore::Event(const std::string& kind, const std::string& bounty_i
 {
     UniValue e = MakeBountyEvent(kind, bounty_id, payload, m_seq, m_epoch);
     AppendEventLocked(e);
-    PublishBountyEvent(e);
+    m_unsaved_events.push_back(e);
     return e;
+}
+
+void BountyStore::DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain)
+{
+    // The events of this request are the newest ones.
+    for (size_t n = m_unsaved_events.size(); n > 0 && !m_events.empty(); --n) {
+        m_event_bytes -= std::min(m_event_bytes, m_events.back().write().size());
+        m_events.pop_back();
+    }
+    m_unsaved_events.clear();
+    // Load() clears the store and reads the file again when the directory is
+    // new. It would also drop the undo stack that reorgbountychain uses, so
+    // the chain facts are kept here as they were before the change.
+    BountyChainIndex chain = saved_chain ? std::move(*saved_chain) : std::move(m_chain);
+    m_chain_dir.clear();
+    std::string ignored;
+    (void)Load(ignored);
+    // The next Bind() reads the facts of a file that could not be read now.
+    if (!m_unreadable) m_chain = std::move(chain);
 }
 
 void BountyStore::AppendEventLocked(const UniValue& event)
@@ -1563,10 +1582,20 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         err = e;
         return false;
     };
+    m_unsaved_events.clear();
+    std::optional<BountyChainIndex> saved_chain; // set where a method changes the chain facts
     auto ok = [&]() {
-        // Report a failed save. Remember the result only once it is saved, so
-        // a retry with the same request saves again.
-        if (!PersistLocked(err)) return fail("IO", err);
+        // Report a failed save and drop what it did not save: the next save
+        // would write it although the caller was told it failed. Remember the
+        // result only once it is saved, so a retry with the same request saves
+        // again, and publish the events only then.
+        if (!PersistLocked(err)) {
+            const std::string save_err = err;
+            DropUnsavedLocked(std::move(saved_chain));
+            return fail("IO", save_err);
+        }
+        for (const auto& event : m_unsaved_events) PublishBountyEvent(event);
+        m_unsaved_events.clear();
         if (!skip_idem) Remember(method, idem_key, idem_request, result);
         return true;
     };
@@ -2696,11 +2725,12 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         act.pushKV("key", a["idempotency_key"]);
         act.pushKV("amount_atoms", std::to_string(amount));
         act.pushKV("mandate_id", mid);
-        m_activity[a["idempotency_key"].get_str()] = act;
         result.setObject();
         result.pushKV("reserved", amount);
         result.pushKV("used", bit->second->Used());
-        return ok();
+        if (!ok()) return false;
+        m_activity[a["idempotency_key"].get_str()] = act;
+        return true;
     }
 
     if (method == "observebountychain") {
@@ -2734,6 +2764,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
             if (!AddMoneyAtoms(confirmed, f.amount_atoms, err))
                 return fail("INVALID_PARAMETER", err.empty() ? "total MoneyRange" : err);
         }
+        saved_chain = m_chain;
         m_chain.Observe(f);
         result = m_chain.Snapshot(f.bounty_id);
         return ok();
@@ -2801,6 +2832,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
     if (method == "importbountyrecovery") {
         const UniValue a = ObjArg(params, 0);
         const UniValue man = a.exists("manifest") ? a["manifest"] : a;
+        saved_chain = m_chain;
         if (!m_chain.ImportManifest(man, err)) return fail("REJECTED", err);
         result.setObject();
         result.pushKV("imported", true);

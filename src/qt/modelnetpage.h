@@ -62,7 +62,7 @@ private:
     ClientModel* m_client_model{nullptr};
 
     QString callRpc(const std::string& method, const UniValue& params = UniValue(UniValue::VARR)) const;
-    std::optional<UniValue> tryRpc(const std::string& method, const UniValue& params) const;
+    std::optional<UniValue> tryRpc(const std::string& method, const UniValue& params, QString* error_out = nullptr) const;
     void refreshConsent();
     void refreshResourceGovernorStatus();
     void refreshSetupStatus();
@@ -84,7 +84,7 @@ private:
     void showModelDetails(const QString& full_uri);
     void showFundPlan(const QString& release_id);
     void showCachePlan(const QString& release_id);
-    void pollCampaign(const QString& id, int attempt);
+    void pollCampaign(const QString& id, int attempt, uint64_t generation);
     void pollFeedSequence();
     void refreshCapabilities();
     void onCapabilityEnsure();
@@ -112,6 +112,7 @@ private:
     int m_last_results_returned{0};
     int64_t m_feed_sequence{0};
     uint64_t m_search_generation{0};
+    uint64_t m_campaign_generation{0};
 };
 
 #endif // BITCOIN_QT_MODELNETPAGE_H

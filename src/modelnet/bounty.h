@@ -160,6 +160,8 @@ class BountyStore {
     std::map<std::string, UniValue> m_watches;
     std::map<std::string, UniValue> m_mandates;
     std::vector<UniValue> m_events;
+    //! Events of the running request; published once the store is saved.
+    std::vector<UniValue> m_unsaved_events;
     //! What an idempotency key keeps: a hash of the request it answered and the
     //! reply as JSON text, which goes first when the reply budget is used up.
     struct KeptIdem {
@@ -199,6 +201,10 @@ class BountyStore {
     UniValue BountyEntryLocked(const std::string& bounty_id) const;
     void AppendEventLocked(const UniValue& event);
     void TrimEventsLocked();
+    //! After a failed save: drop the events of the running request and read the
+    //! saved store again. `saved_chain` holds the chain facts from before the
+    //! change if the request touched them.
+    void DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain);
 
 public:
     void Bind(const fs::path& dir, const NetworkId& network);

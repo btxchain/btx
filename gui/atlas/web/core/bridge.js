@@ -4,7 +4,7 @@ import {demoReply, demoGraphSources} from '../fixtures/demo.js';
 export const isNative=!!globalThis.__TAURI__?.core?.invoke;
 export class Bridge{
  constructor(){this.mode=isNative?'native':'disconnected';this.connected=false;this.epoch=0;this.available=null;}
- async invoke(command,args={}){if(!isNative)throw Object.assign(Error('This operation requires the native BTX Atlas application. Browser mode never connects to RPC.'),{code:'NATIVE_REQUIRED'});try{return await globalThis.__TAURI__.core.invoke(command,args);}catch(e){if(typeof e==='object')throw Object.assign(Error(e.message||e.code||'Native request failed'),e);throw Error(String(e));}}
+ async invoke(command,args={}){if(!isNative)throw Object.assign(Error('This operation requires the native BTX Atlas application. Browser mode never connects to RPC.'),{code:'NATIVE_REQUIRED'});try{return await globalThis.__TAURI__.core.invoke(command,args);}catch(e){if(e!==null&&typeof e==='object')throw Object.assign(Error(e.message||e.code||'Native request failed'),e);throw Error(String(e));}}
  demo(){if(isNative)throw Error('Synthetic data is excluded from the native connected application');this.mode='demo';this.connected=true;this.epoch++;this.available=new Set(BY_METHOD.keys());return demoGraphSources();}
  async copy(text){if(new TextEncoder().encode(text).length>65536)throw Error("Clipboard text exceeds 64 KiB");if(isNative)return this.invoke("atlas_copy",{text});return navigator.clipboard.writeText(text);}
  async status(){if(!isNative)return{connected:this.connected,mode:this.mode};const s=await this.invoke('atlas_status');this.connected=s.connected;this.epoch=s.epoch??0;return s;}

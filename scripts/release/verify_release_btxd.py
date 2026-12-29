@@ -63,6 +63,11 @@ receive descriptor must derive the wallet's first address, twice. The
 v0.34.15 macOS btxd linked libsodium's randombytes into ML-DSA keygen and
 failed this (#253); `test_btx` is a separate link and cannot show it. It
 needs a gate host that can run the binary.
+
+A macOS archive also fails when a Mach-O minos is 27.0 or newer, or when a
+`libexec/metal` library is Metal 4.1 or carries a deployment target newer
+than the library's floor. Those libraries were refused on macOS 26, and a
+daemon then fell back to runtime compilation.
 """
 
 from __future__ import annotations
@@ -214,9 +219,160 @@ def macos_archive_load_problems(path: Path, label: str) -> list[str]:
     ]
 
 
+def _packed_macos_version(value: int) -> tuple[int, int, int]:
+    return (value >> 16, (value >> 8) & 0xFF, value & 0xFF)
+
+
+def macho_minos_versions(path: Path) -> list[tuple[int, int, int]]:
+    """Return each slice's macOS minimum, from LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX."""
+    versions: list[tuple[int, int, int]] = []
+    for data in macho_slices(path.read_bytes()):
+        magic = data[:4]
+        order = ">" if magic[:1] == b"\xfe" else "<"
+        header_size = 32 if b"\xcf" in magic else 28
+        if magic not in MACHO_THIN_MAGICS or len(data) < header_size:
+            raise VerifyError("invalid Mach-O slice header")
+        count, command_bytes = struct.unpack_from(order + "II", data, 16)
+        end = header_size + command_bytes
+        if end > len(data):
+            raise VerifyError("truncated Mach-O load commands")
+        offset = header_size
+        found = None
+        for _ in range(count):
+            if offset + 8 > end:
+                raise VerifyError("truncated Mach-O load command")
+            cmd, size = struct.unpack_from(order + "II", data, offset)
+            if size < 8 or offset + size > end:
+                raise VerifyError("invalid Mach-O load command size")
+            cmd &= ~LC_REQ_DYLD
+            if cmd == LC_BUILD_VERSION:
+                if size < 24:
+                    raise VerifyError("truncated LC_BUILD_VERSION")
+                platform, minos = struct.unpack_from(order + "II", data, offset + 8)
+                if platform == 1:
+                    found = _packed_macos_version(minos)
+            elif cmd == LC_VERSION_MIN_MACOSX and found is None:
+                if size < 16:
+                    raise VerifyError("truncated LC_VERSION_MIN_MACOSX")
+                minos, = struct.unpack_from(order + "I", data, offset + 8)
+                found = _packed_macos_version(minos)
+            offset += size
+        if offset != end:
+            raise VerifyError("inconsistent Mach-O load command table")
+        if found is not None:
+            versions.append(found)
+    return versions
+
+
+def macho_minos_problems(path: Path, label: str) -> list[str]:
+    try:
+        versions = macho_minos_versions(path)
+    except (VerifyError, struct.error) as exc:
+        return [f"{label}: unreadable Mach-O minos: {exc}"]
+    problems = []
+    for version in versions:
+        if version >= MACHO_MINOS_CEILING:
+            rendered = ".".join(str(part) for part in version)
+            problems.append(
+                f"{label}: Mach-O minos {rendered} is newer than macOS 26; "
+                "rebuild with CMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+            )
+    return problems
+
+
+def _metallib_versions(data: bytes) -> tuple[tuple[int, int], list[tuple[int, int]]]:
+    if len(data) < 88 or data[:4] != b"MTLB":
+        raise VerifyError("not a Metal library")
+    deploy = struct.unpack_from("<HH", data, 12)
+    function_off, function_size = struct.unpack_from("<QQ", data, 24)
+    end = function_off + function_size
+    if function_off < 88 or end > len(data) or function_size < 4:
+        raise VerifyError("truncated Metal function list")
+    count, = struct.unpack_from("<I", data, function_off)
+    offset = function_off + 4
+    languages: list[tuple[int, int]] = []
+    # Apple metallib records store a size that includes the 4-byte length
+    # field. The header function-list size stops at the last record's ENDT,
+    # so the final record ends four bytes past that declared size.
+    record_limit = min(len(data), end + 4)
+    for _ in range(count):
+        if offset + 4 > record_limit:
+            raise VerifyError("truncated Metal function record")
+        record_size, = struct.unpack_from("<I", data, offset)
+        record_end = offset + record_size
+        if record_size < 8 or record_end > record_limit:
+            raise VerifyError("invalid Metal function record")
+        cursor = offset + 4
+        language = None
+        while cursor + 4 <= record_end:
+            tag = data[cursor:cursor + 4]
+            if tag == b"ENDT":
+                break
+            if cursor + 6 > record_end:
+                raise VerifyError("truncated Metal function tag")
+            tag_size, = struct.unpack_from("<H", data, cursor + 4)
+            payload = cursor + 6
+            if payload + tag_size > record_end:
+                raise VerifyError("truncated Metal function tag payload")
+            if tag == b"VERS":
+                if tag_size < 8:
+                    raise VerifyError("truncated Metal VERS tag")
+                _air_major, _air_minor, lang_major, lang_minor = struct.unpack_from(
+                    "<HHHH", data, payload)
+                language = (lang_major, lang_minor)
+            cursor = payload + tag_size
+        if language is None:
+            raise VerifyError("Metal function record has no VERS tag")
+        languages.append(language)
+        offset = record_end
+    if not languages:
+        raise VerifyError("Metal library has no functions")
+    return deploy, languages
+
+
+def metallib_problems(path: Path, label: str) -> list[str]:
+    try:
+        deploy, languages = _metallib_versions(path.read_bytes())
+    except (VerifyError, struct.error, OSError) as exc:
+        return [f"{label}: unreadable Metal library: {exc}"]
+    metal4 = path.name in METAL4_METALLIB_NAMES
+    deploy_max = METAL4_METALLIB_DEPLOY_MAX if metal4 else PORTABLE_METALLIB_DEPLOY_MAX
+    problems = []
+    if deploy > deploy_max:
+        problems.append(
+            f"{label}: deployment target {deploy[0]}.{deploy[1]} is newer than "
+            f"{deploy_max[0]}.{deploy_max[1]}"
+        )
+    for language in dict.fromkeys(languages):
+        if metal4:
+            if language != METAL4_METALLIB_LANGUAGE:
+                problems.append(
+                    f"{label}: language version {language[0]}.{language[1]} is not Metal 4.0"
+                )
+        elif language > PORTABLE_METALLIB_LANGUAGE_MAX:
+            problems.append(
+                f"{label}: language version {language[0]}.{language[1]} is newer than Metal 3.0"
+            )
+    return problems
+
+
 LC_SYMTAB = 0x2
+LC_VERSION_MIN_MACOSX = 0x24
+LC_BUILD_VERSION = 0x32
 N_STAB = 0xE0
 N_TYPE = 0x0E
+# Portable metallibs stay on the published macOS 13 floor and Metal 3.0.
+# TensorOps metallibs stay on Metal 4.0 and the macOS 26.4 TensorOps floor.
+METAL4_METALLIB_NAMES = {
+    "matmul_v4_accel_kernels_metal4.metallib",
+    "matmul_v4_bmx4_accel_kernels_metal4.metallib",
+    "matmul_v4_lt_tensor_gemm.metallib",
+}
+MACHO_MINOS_CEILING = (27, 0, 0)
+PORTABLE_METALLIB_DEPLOY_MAX = (13, 0)
+PORTABLE_METALLIB_LANGUAGE_MAX = (3, 0)
+METAL4_METALLIB_DEPLOY_MAX = (26, 4)
+METAL4_METALLIB_LANGUAGE = (4, 0)
 N_SECT = 0x0E
 # 17c2da89 compiles the ML-DSA sources with randombytes=btx_mldsa_randombytes.
 # A Mach-O that has ML-DSA keygen but not that symbol calls whichever
@@ -1312,6 +1468,7 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
         label = str(path.relative_to(root))
         load_problems = macos_archive_load_problems(path, label)
         problems.extend(load_problems)
+        problems.extend(macho_minos_problems(path, label))
         if read_prefix(path, 4) != b"\xcf\xfa\xed\xfe":
             continue  # the separate PQ symbol reader supports thin 64-bit images
         try:
@@ -1320,6 +1477,10 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
             problem = f"{path.relative_to(root)}: unreadable Mach-O: {str(exc).replace(f'{path}: ', '')}"
         if problem:
             problems.append(problem)
+    for path in sorted(root.rglob("*.metallib")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        problems.extend(metallib_problems(path, str(path.relative_to(root))))
     if require_model_helpers:
         present = {p.name for p in root.rglob("*") if p.is_file()}
         missing = [name for name in MODEL_HELPER_BINARIES

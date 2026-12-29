@@ -1002,6 +1002,51 @@ class ArchiveContentGateTest(unittest.TestCase):
             self.assertIn("bin/btxd: codesign --verify --strict failed", macos)
             self.assertEqual(macos.count("codesign --verify --strict failed"), 1)
 
+    def test_macos_metal_library_and_minos_floors(self) -> None:
+        def metallib(deploy, language, name="k"):
+            name_bytes = name.encode() + b"\0"
+            vers = struct.pack("<HHHH", 2, 5, language[0], language[1])
+            body = (
+                b"NAME" + struct.pack("<H", len(name_bytes)) + name_bytes
+                + b"VERS" + struct.pack("<H", 8) + vers
+                + b"ENDT"
+            )
+            # Apple stores the record size including the 4-byte length field.
+            record = struct.pack("<I", 4 + len(body)) + body
+            function_list = struct.pack("<I", 1) + record
+            header = bytearray(88)
+            header[0:4] = b"MTLB"
+            struct.pack_into("<HHH", header, 4, 0x8001, 2, 7)
+            header[10] = 0
+            header[11] = 0x81
+            struct.pack_into("<HH", header, 12, deploy[0], deploy[1])
+            struct.pack_into("<Q", header, 16, 88 + len(function_list))
+            struct.pack_into("<QQ", header, 24, 88, len(function_list))
+            return bytes(header) + function_list
+
+        def macho_minos(major, minor=0, patch=0):
+            minos = (major << 16) | (minor << 8) | patch
+            build = struct.pack("<IIIIII", 0x32, 24, 1, minos, minos, 0)
+            header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 1, len(build), 0, 0)
+            return header + build
+
+        portable = self._write("matmul_accel_kernels.metallib", metallib((13, 0), (3, 0)))
+        self.assertEqual(self.mod.metallib_problems(portable, "portable"), [])
+        stale = self._write("oracle_accel_kernels.metallib", metallib((27, 2), (4, 1)))
+        stale_problems = self.mod.metallib_problems(stale, "stale")
+        self.assertTrue(any("deployment target 27.2" in item for item in stale_problems), stale_problems)
+        self.assertTrue(any("language version 4.1" in item for item in stale_problems), stale_problems)
+        tensor = self._write("matmul_v4_lt_tensor_gemm.metallib", metallib((26, 4), (4, 0)))
+        self.assertEqual(self.mod.metallib_problems(tensor, "tensor"), [])
+        tensor_host = self._write("matmul_v4_accel_kernels_metal4.metallib", metallib((27, 2), (4, 0)))
+        self.assertTrue(any("deployment target 27.2" in item
+                            for item in self.mod.metallib_problems(tensor_host, "tensor-host")))
+
+        current = self._write("btxd-current", macho_minos(26))
+        self.assertEqual(self.mod.macho_minos_problems(current, "btxd-current"), [])
+        host = self._write("btxd-host", macho_minos(27))
+        self.assertIn("minos 27.0.0", self.mod.macho_minos_problems(host, "btxd-host")[0])
+
 
 # A stand-in btxd for --run-wallet-check: regtest-style cookie and JSON-RPC on
 # -rpcport. FAKE_BTXD_MODE picks the behaviour; FAKE_BTXD_LOG records argv.

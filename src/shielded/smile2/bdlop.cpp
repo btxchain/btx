@@ -266,6 +266,7 @@ bool VerifyOpening(const BDLOPCommitmentKey& ck,
                    const std::vector<SmilePoly>& messages,
                    const SmilePolyVec& r)
 {
+    if (com.t0.size() != BDLOP_RAND_DIM_BASE || com.t_msg.size() != ck.n_msg) return false;
     if (messages.size() != ck.n_msg || r.size() != ck.rand_dim()) return false;
 
     std::vector<NttForm> r_ntt(r.size());
@@ -310,6 +311,7 @@ bool VerifyWeakOpening(const BDLOPCommitmentKey& ck,
                        const SmilePoly& c_chal,
                        const std::vector<SmilePoly>& f)
 {
+    if (com.t0.size() != BDLOP_RAND_DIM_BASE || com.t_msg.size() != ck.n_msg) return false;
     if (z.size() != ck.rand_dim()) return false;
     if (w0.size() != BDLOP_RAND_DIM_BASE) return false;
     if (f.size() != ck.n_msg) return false;

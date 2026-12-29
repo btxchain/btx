@@ -29,6 +29,15 @@ endif()
 # set by the user. These are a subset of the CACHE_VARIABLES property.
 get_directory_property(precious_variables CACHE_VARIABLES)
 
+# Native Darwin builds otherwise take the host OS as the minimum. A macOS 27
+# host then emits minos 27.0 and Metal libraries that macOS 26 refuses.
+# depends/hosts/darwin.mk already pins 13.0. An explicit cache or command-line
+# value stays in force.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING
+      "Minimum macOS version for BTX binaries." FORCE)
+endif()
+
 #=============================
 # Project / Package metadata
 #=============================

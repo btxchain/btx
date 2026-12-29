@@ -9,6 +9,7 @@
 #include <primitives/transaction.h>
 #include <modelnet/canonical_codec.h>
 #include <modelnet/crypto.h>
+#include <modelnet/event_journal.h>
 #include <modelnet/helper.h>
 #include <modelnet/http_bridge.h>
 #include <modelnet/identity.h>
@@ -3850,6 +3851,111 @@ BOOST_AUTO_TEST_CASE(bounty_store_keeps_its_state_when_a_save_is_cut_short)
                         "the first draft was lost from bounty-store.json: " + err);
 }
 #endif
+
+// A write that could not be saved is reported as failed. It must not stay in
+// memory either: the next save would write it, and after a restart the store
+// would hold a change its caller was told had failed.
+BOOST_AUTO_TEST_CASE(bounty_store_drops_a_change_that_was_not_saved)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-save-failed";
+    fs::create_directories(dir);
+    BindModelEventJournal(dir);
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    const auto call_on = [&](BountyStore& s, const std::string& method, const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return s.Dispatch(method, params, result, code, err);
+    };
+    const auto call = [&](const std::string& method, const UniValue& obj) { return call_on(store, method, obj); };
+    const auto obj = [](const std::vector<std::pair<std::string, UniValue>>& fields) {
+        UniValue o(UniValue::VOBJ);
+        for (const auto& [key, value] : fields) o.pushKV(key, value);
+        return o;
+    };
+    // A directory at the temp path fails the save of this one file only.
+    const fs::path blocker = dir / "bounty-store.json.tmp";
+    const auto fails_to_save = [&](const std::string& method, const UniValue& request) {
+        fs::create_directory(blocker);
+        const bool done = call(method, request);
+        fs::remove(blocker);
+        BOOST_CHECK_MESSAGE(!done, method + " reported success although nothing was saved");
+        BOOST_CHECK_EQUAL(code, "IO");
+        BOOST_CHECK(!err.empty());
+    };
+    const auto count = [&](const std::string& method, const char* key) {
+        BOOST_REQUIRE_MESSAGE(call(method, UniValue(UniValue::VOBJ)), err);
+        return result[key].size();
+    };
+
+    // The first save of all fails: the store stays empty.
+    fails_to_save("createbountydraft", obj({{"title", "not saved"}}));
+    BOOST_CHECK_EQUAL(count("listbountydrafts", "drafts"), 0U);
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 0U);
+
+    UniValue draft_terms = DefaultTerms(ZeroNet());
+    BOOST_REQUIRE_MESSAGE(call("createbountydraft", draft_terms), err);
+    const std::string draft = result["draft_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(call("createagentmandate", obj({{"owner_approval_ref", "ok"}, {"total_atoms", "1000"}, {"per_action_atoms", "500"}})), err);
+    const std::string mandate = result["mandate_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(call("observebountychain", obj({{"outpoint", "a:0"}, {"bounty_id", "b"}, {"amount_atoms", "100"}})), err);
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 2U);
+    const size_t published = BoundModelEventJournal()->Size();
+
+    fails_to_save("createbountydraft", obj({{"title", "not saved"}}));
+    fails_to_save("deletebountydraft", obj({{"draft_id", draft}}));
+    fails_to_save("publishbounty", obj({{"draft_id", draft}}));
+    fails_to_save("watchbounty", obj({{"bounty_id", "b"}}));
+    fails_to_save("createagentmandate", obj({{"owner_approval_ref", "ok"}, {"total_atoms", "7"}, {"per_action_atoms", "7"}}));
+    const UniValue reserve = obj({{"mandate_id", mandate}, {"idempotency_key", "k"}, {"amount_atoms", 400}});
+    fails_to_save("reservemandate", reserve);
+    fails_to_save("observebountychain", obj({{"outpoint", "a:1"}, {"bounty_id", "b"}, {"amount_atoms", "50"}}));
+    UniValue lots(UniValue::VARR);
+    lots.push_back(obj({{"outpoint", "a:2"}, {"lot_id", "l"}, {"amount_atoms", "50"}}));
+    fails_to_save("importbountyrecovery", obj({{"bounty_id", "b"}, {"lots", lots}}));
+
+    const auto check_saved_state = [&](BountyStore& s) {
+        BOOST_REQUIRE(call_on(s, "listbountydrafts", UniValue(UniValue::VOBJ)));
+        BOOST_REQUIRE_EQUAL(result["drafts"].size(), 1U);
+        BOOST_REQUIRE(call_on(s, "searchbounties", UniValue(UniValue::VOBJ)));
+        BOOST_CHECK_EQUAL(result["results"].size(), 0U);
+        BOOST_REQUIRE(call_on(s, "getagentmandate", obj({{"mandate_id", mandate}})));
+        BOOST_CHECK_EQUAL(result["used_atoms"].get_str(), "400");
+        BOOST_CHECK_EQUAL(s.Chain().ConfirmedAtoms("b"), 100);
+        BOOST_CHECK(s.Chain().Get("a:1") == nullptr);
+        BOOST_CHECK(s.Chain().Get("a:2") == nullptr);
+    };
+    // Nothing of it is listed or published, and the numbering has no gap.
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 2U);
+    BOOST_CHECK_EQUAL(result["cursor"].get_str(), "2");
+    BOOST_CHECK_EQUAL(BoundModelEventJournal()->Size(), published);
+    BOOST_CHECK_EQUAL(count("getagentactivity", "activity"), 0U);
+    BOOST_REQUIRE(call("getagentmandate", obj({{"mandate_id", mandate}})));
+    BOOST_CHECK_EQUAL(result["used_atoms"].get_str(), "0");
+
+    // The same reservation again is done, saved and counted once.
+    BOOST_REQUIRE_MESSAGE(call("reservemandate", reserve), err);
+    check_saved_state(store);
+    // The next save did not write any of it.
+    {
+        BountyStore reloaded;
+        reloaded.Bind(dir, ZeroNet());
+        check_saved_state(reloaded);
+    }
+    // The observed fact can still be undone.
+    BOOST_REQUIRE_MESSAGE(call("reorgbountychain", obj({{"bounty_id", "b"}})), err);
+    BOOST_CHECK_EQUAL(store.Chain().ConfirmedAtoms("b"), 0);
+    // A saved event is published, once.
+    const size_t before_publish = BoundModelEventJournal()->Size();
+    BOOST_REQUIRE_MESSAGE(call("publishbounty", obj({{"draft_id", draft}})), err);
+    BOOST_CHECK_EQUAL(BoundModelEventJournal()->Size(), before_publish + 1);
+}
 
 // The research identity signs this node's bounty, search, safety and service
 // records. A file that is there but cannot be parsed (a write cut short by a

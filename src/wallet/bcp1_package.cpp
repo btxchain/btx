@@ -299,13 +299,14 @@ bool ParseDerivationPath(const std::string& path, std::vector<uint32_t>& out)
         bool any = false;
         while (i < path.size() && std::isdigit(static_cast<unsigned char>(path[i]))) {
             any = true;
-            const uint32_t next = v * 10u + static_cast<uint32_t>(path[i] - '0');
-            if (next < v) return false;
-            v = next;
+            const uint32_t digit = static_cast<uint32_t>(path[i] - '0');
+            if (v > (std::numeric_limits<uint32_t>::max() - digit) / 10u) return false;
+            v = v * 10u + digit;
             ++i;
         }
         if (!any) return false;
         if (i < path.size() && (path[i] == 'h' || path[i] == 'H' || path[i] == '\'')) {
+            if (v >= HARDENED) return false;
             v |= HARDENED;
             ++i;
         }

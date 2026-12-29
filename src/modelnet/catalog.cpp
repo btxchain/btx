@@ -1523,12 +1523,17 @@ bool ModelCatalog::Seed(const Digest48& model_id, bool on, std::string& err)
                     err = "safety";
                     return false;
                 }
+                const CatalogEntry prior = m;
                 m.seeded = true;
                 m.bytes_verified = m.bytes_verified || AdmissionImpliesBytesVerified(m.admission);
                 m.admission = AdmissionLevel::SEEDING;
-            } else {
-                m.seeded = false;
+                if (PersistLocked(err)) return true;
+                m = prior;
+                return false;
             }
+            // Seeding stops even when the save fails: a safety report, a
+            // refused route and a sealed release stop it this way.
+            m.seeded = false;
             return PersistLocked(err);
         }
     }
@@ -1541,6 +1546,7 @@ bool ModelCatalog::PinModel(const Digest48& model_id, bool on, std::string& err)
     std::lock_guard<std::mutex> lock(m_mu);
     for (auto& m : m_models) {
         if (m.model_id == model_id || m.artifact_id == model_id) {
+            const CatalogEntry prior = m;
             m.pinned = on;
             if (m.incomplete) {
                 // PINNED counts as verified bytes; a partial copy keeps FETCHING
@@ -1548,6 +1554,12 @@ bool ModelCatalog::PinModel(const Digest48& model_id, bool on, std::string& err)
                 m.admission = AdmissionLevel::FETCHING;
             } else if (on) {
                 m.admission = AdmissionLevel::PINNED;
+            } else {
+                m.admission = m.seeded ? AdmissionLevel::SEEDING : AdmissionLevel::STRUCTURE_VERIFIED;
+            }
+            if (!PersistLocked(err)) {
+                m = prior;
+                return false;
             }
             if (on) {
                 std::string pin_err;
@@ -1556,9 +1568,8 @@ bool ModelCatalog::PinModel(const Digest48& model_id, bool on, std::string& err)
             } else {
                 m_store.Unpin(m.model_id);
                 m_store.Unpin(m.artifact_id);
-                if (!m.incomplete) m.admission = m.seeded ? AdmissionLevel::SEEDING : AdmissionLevel::STRUCTURE_VERIFIED;
             }
-            return PersistLocked(err);
+            return true;
         }
     }
     err = "unknown model";

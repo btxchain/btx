@@ -18,7 +18,7 @@ export function walletView(app,{tab}={}){
  let viewRevision=0,summaryWallet=null,unnamedWalletOption;
  const tabBar=el('nav',{class:'tabs','aria-label':'Wallet sections'});for(const name of tabs)tabBar.append(button(name,()=>{current=name;show();},'',{dataset:{walletTab:name}}));root.append(tabBar,content);
  function selectedWallet(){return wallet.value===unnamedWalletOption?'':wallet.value||null;}
- async function read(method,params=[]){return(await app.bridge.read(method,params,selectedWallet())).result;}
+ async function read(method,params=[],walletName=selectedWallet()){return(await app.bridge.read(method,params,walletName)).result;}
  function denomination(v){if(v===undefined||v===null)return '—';try{return formatUnit(parseBTX(String(v),{signed:true}),app.preferences.unit);}catch{return 'Invalid native amount';}}
  function mask(v){return app.state.state.privacy?'••••':String(v??'—');}
  function addressShown(v){if(app.preferences.displayAddresses===false||app.state.state.privacy)return '••••';return String(v??'—');}
@@ -48,9 +48,12 @@ export function walletView(app,{tab}={}){
    else if(current==='Receive')content.append(receiveForm());
    else if(current==='History')await historyTab(target,isCurrent);
    else if(current==='Coins'){const pane=el('div');content.append(pane);await coinsTab(pane,target);}
-   else if(current==='Address book')await addressBookTab();
+   else if(current==='Address book')await addressBookTab(target,isCurrent);
    else if(current==='Addresses'){
-    const labels=await read('listlabels');content.append(table(labels.map(label=>({label})),['label'],{onSelect:r=>operationDialog(app,'getaddressesbylabel',[r.label])}),button('Set address label',()=>operationDialog(app,'setlabel')));
+    const labels=await read('listlabels',[],target);
+    if(!isCurrent())return;
+    const list=Array.isArray(labels)?labels:[];
+    content.append(table(list.map(label=>({label})),['label'],{onSelect:r=>operationDialog(app,'getaddressesbylabel',[r.label])}),button('Set address label',()=>operationDialog(app,'setlabel')));
    }else if(current==='Sign / Verify')content.append(signVerifyForm());
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));
@@ -176,38 +179,44 @@ export function walletView(app,{tab}={}){
   }
   pane.append(el('div',{class:'row'},button('Select all',()=>{for(const coin of indexed)chosen.add(coin.index);syncCoins();}),button('Clear selection',()=>{chosen.clear();syncCoins();}),button('Copy selection',()=>{try{const summary=selectionSummary();app.bridge.copy(`${summary.count} ${summary.amount}`).catch(e=>toast(e.message,'danger'));}catch(e){toast(e.message,'danger');}}),button('Use selected inputs',()=>{current='Send';show();}),button('Lock selected',()=>operationDialog(app,'lockunspent',[false,app.selectedCoins||[]])),button('Review locked coins',()=>operationDialog(app,'listlockunspent'))));
  }
- async function addressBookTab(){
+ async function addressBookTab(target,isCurrent){
   const errors=el('div'),detail=el('div'),receivingHost=el('div'),sendingHost=el('div');
   const bookAddress=el('input',{autocomplete:'off',spellcheck:false,'aria-label':'Address book address'}),bookLabel=el('input',{autocomplete:'off','aria-label':'Address book label'});
   content.append(el('h2',{},'Receiving'),note('These are receiving addresses from the wallet. Private keys are not exported.'),receivingHost,el('h2',{},'Sending'),note('A sending entry is a label stored by the wallet. Clearing the label removes that book entry and does not delete a key.'),sendingHost,el('div',{class:'fields'},field('Address',bookAddress),field('Label',bookLabel)),el('div',{class:'row'},button('Save sending label',()=>operationDialog(app,'setlabel',[bookAddress.value.trim(),bookLabel.value])),button('Clear label',()=>operationDialog(app,'setlabel',[bookAddress.value.trim(),'']))),detail,errors);
   const editButton=row=>button('Edit label',ev=>{ev.stopPropagation();operationDialog(app,'setlabel',[row.address,row.label||'']);});
   async function showMine(row){
    try{
-    const info=await read('getaddressinfo',[row.address]);
+    const info=await read('getaddressinfo',[row.address],target);
+    if(!isCurrent())return;
     const ismine=info&&typeof info==='object'&&Object.prototype.hasOwnProperty.call(info,'ismine')?String(info.ismine):'—';
     detail.replaceChildren(note(`ismine: ${ismine}`),jsonView(info,{open:true,title:'Address info'}));
-   }catch(e){detail.replaceChildren(note(e.message,'danger'));}
+   }catch(e){if(isCurrent())detail.replaceChildren(note(e.message,'danger'));}
   }
   try{
-   const listed=await read('listreceivedbyaddress',[0,true,true]);
+   const listed=await read('listreceivedbyaddress',[0,true,true],target);
+   if(!isCurrent())return;
    if(!Array.isArray(listed)){receivingHost.append(note('listreceivedbyaddress did not return a list','danger'));}
    else receivingHost.append(table(listed.map(r=>({label:r.label||'',address:r.address||'',amount:r.amount,confirmations:r.confirmations})),[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'amount',label:'Amount',render:v=>mask(denomination(v))},'confirmations',{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-  }catch(e){receivingHost.append(note(e.message,'danger'));}
+  }catch(e){if(!isCurrent())return;receivingHost.append(note(e.message,'danger'));}
   try{
-   const labels=await read('listlabels',['send']);
+   const labels=await read('listlabels',['send'],target);
+   if(!isCurrent())return;
    const rows=[];
    if(!Array.isArray(labels))throw Error('listlabels did not return a list');
    for(const label of labels){
+    if(!isCurrent())return;
     try{
-     const map=await read('getaddressesbylabel',[label]);
+     const map=await read('getaddressesbylabel',[label],target);
+     if(!isCurrent())return;
      if(!map||typeof map!=='object'||Array.isArray(map))continue;
      for(const [address,meta] of Object.entries(map)){
       if(meta?.purpose==='send')rows.push({address,label:String(label),purpose:meta.purpose});
      }
-    }catch(e){errors.append(note(e.message,'danger'));}
+    }catch(e){if(!isCurrent())return;errors.append(note(e.message,'danger'));}
    }
+   if(!isCurrent())return;
    sendingHost.append(table(rows,[{key:'label',label:'Label'},{key:'address',label:'Address',render:mask},{key:'purpose',label:'Purpose'},{key:'edit',label:'Edit',render:(_v,row)=>editButton(row)}],{onSelect:showMine}));
-  }catch(e){sendingHost.append(note(e.message,'danger'));}
+  }catch(e){if(!isCurrent())return;sendingHost.append(note(e.message,'danger'));}
  }
  function signVerifyForm(){
   const signAddress=el('input',{autocomplete:'off',spellcheck:false}),signMessage=el('textarea',{rows:4,spellcheck:false}),signOut=el('div');
@@ -321,7 +330,22 @@ function sendForm(app,wallet){
  const root=el('section',{class:'panel'}),recipients=el('div'),rows=[],status=el('div'),recipientNotes=el('div');
  const add=(address='',amount='')=>{if(rows.length>=32)return;const addressInput=el('input',{value:address,placeholder:'BTX destination',autocomplete:'off',spellcheck:false}),amountInput=el('input',{value:amount,placeholder:'0.00000000',inputmode:'decimal',autocomplete:'off'});const row=el('div',{class:'recipient'},field('Recipient address',addressInput),field('Amount (BTX)',amountInput));row.append(button('Remove',()=>{const i=rows.findIndex(x=>x.row===row);if(i>=0)rows.splice(i,1);row.remove();}));recipients.append(row);rows.push({row,addressInput,amountInput});};add(app.pendingPayment?.address||'',app.pendingPayment?.amount||'');app.pendingPayment=null;
  const fee=el('input',{value:'0.001',inputmode:'decimal'}),rate=el('input',{value:'2',inputmode:'decimal'}),rbf=el('input',{type:'checkbox',checked:true}),changeAddress=el('input',{placeholder:'Empty lets the wallet choose',autocomplete:'off',spellcheck:false}),subtract=el('input',{type:'checkbox',checked:app.preferences.subtractFee===true}),estimateOut=el('div');let plan=null;
- const showPlan=p=>{plan=p;status.replaceChildren(note(`${p.state} · Chain confirmation is a separate native observation.`),jsonView(p,{open:true,title:'Immutable transaction review'}),el('div',{class:'row'},button('Export PSBT',async()=>{try{await app.bridge.money('export',{id:p.id});}catch(e){toast(e.message,'danger');}}),button('Sign in native wallet',async()=>{try{showPlan(await app.bridge.money('sign',{id:p.id}));}catch(e){status.append(note(e.message,'danger'));}},'warning',{disabled:p.state!=='UNSIGNED'}),button('Broadcast — separate approval',async()=>{try{showPlan(await app.bridge.money('broadcast',{id:p.id}));}catch(e){status.append(note(`${e.message} · Do not repeat an unknown broadcast.`,'danger'));}},'warning',{disabled:p.state!=='SIGNED_NOT_BROADCAST'})));};
+ const showPlan=p=>{
+  plan=p;
+  const signBtn=button('Sign in native wallet',async()=>{
+   if(signBtn.disabled)return;
+   signBtn.disabled=true;
+   try{showPlan(await app.bridge.money('sign',{id:p.id}));}
+   catch(e){status.append(note(e.message,'danger'));signBtn.disabled=p.state!=='UNSIGNED';}
+  },'warning',{disabled:p.state!=='UNSIGNED'});
+  const broadcastBtn=button('Broadcast — separate approval',async()=>{
+   if(broadcastBtn.disabled)return;
+   broadcastBtn.disabled=true;
+   try{showPlan(await app.bridge.money('broadcast',{id:p.id}));}
+   catch(e){status.append(note(`${e.message} · Do not repeat an unknown broadcast.`,'danger'));broadcastBtn.disabled=p.state!=='SIGNED_NOT_BROADCAST';}
+  },'warning',{disabled:p.state!=='SIGNED_NOT_BROADCAST'});
+  status.replaceChildren(note(`${p.state} · Chain confirmation is a separate native observation.`),jsonView(p,{open:true,title:'Immutable transaction review'}),el('div',{class:'row'},button('Export PSBT',async()=>{try{await app.bridge.money('export',{id:p.id});}catch(e){toast(e.message,'danger');}}),signBtn,broadcastBtn));
+ };
  root.append(el('h2',{},'Exact transaction composer'),note('No transaction is signed or broadcast by this form. Native dialogs independently verify the immutable draft. An empty change address lets the wallet choose one. Subtract fee applies only to a single recipient, and the review checks the reduced output plus the fee.'),recipients,el('div',{class:'row'},button('Add recipient',()=>add()),button('Check recipients',async()=>{
   const addresses=rows.map(r=>r.addressInput.value.trim()).filter(address=>address!=='');
   if(!addresses.length){recipientNotes.replaceChildren(note('Enter a recipient address first.'));return;}

@@ -8338,10 +8338,14 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = "INVALID_PARAMETER";
             return false;
         }
+        // Stop seeding also when the pin could not be removed, and report that.
         std::string perr;
-        (void)cat.PinModel(id, false, perr);
-        if (!cat.Seed(id, false, err)) {
-            err_code = "NOT_FOUND";
+        const bool unpinned = cat.PinModel(id, false, perr);
+        const bool unseeded = cat.Seed(id, false, err);
+        if (!unpinned || !unseeded) {
+            if (unseeded) err = perr;
+            // A missing model stays NOT_FOUND. A catalog save that failed is IO.
+            err_code = (err == "unknown model" || perr == "unknown model") ? "NOT_FOUND" : "IO";
             return false;
         }
         result.pushKV("schema_version", 2);
