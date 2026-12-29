@@ -1167,8 +1167,7 @@ bool BountyStore::Load(std::string& err)
     // reorgbountychain uses.
     const bool load_chain{m_chain_dir != m_dir};
     m_chain_dir = m_dir;
-    // Facts of another directory must not be saved into this one.
-    if (load_chain) {
+    auto clear_maps = [&] {
         m_chain.Clear();
         m_epoch = 0;
         m_seq = 0;
@@ -1188,7 +1187,9 @@ bool BountyStore::Load(std::string& err)
         m_eval_plans.clear();
         m_eval_reports.clear();
         m_challenges.clear();
-    }
+    };
+    // Facts of another directory must not be saved into this one.
+    if (load_chain) clear_maps();
     // A missing file is an empty store. One that is there but cannot be read
     // or is not an object may hold bounties, mandates and spent budgets: keep
     // it, and refuse to save over it (PersistLocked) until it is repaired. A
@@ -1199,9 +1200,21 @@ bool BountyStore::Load(std::string& err)
     const bool present = ec ? ec != std::errc::no_such_file_or_directory : fs::exists(st);
     UniValue o;
     m_unreadable = present && (!ReadJson(path, o) || !o.isObject());
-    // Read the chain facts once the file is repaired, or the next save drops them.
-    if (m_unreadable) m_chain_dir.clear();
-    if (!present || m_unreadable) return true;
+    // Keep last-good memory for this directory. Clearing m_chain_dir here used
+    // to make the next Bind treat the directory as new and empty the maps.
+    // The next successful read reloads the repaired file.
+    if (m_unreadable) {
+        m_reload_after_unreadable = true;
+        return true;
+    }
+    if (!present) {
+        m_reload_after_unreadable = false;
+        return true;
+    }
+    const bool keep_last_good{!load_chain && m_reload_after_unreadable};
+    MemorySnapshot last_good;
+    if (keep_last_good) last_good = CaptureLocked();
+    if (m_reload_after_unreadable && !load_chain) clear_maps();
     // A record of the wrong type, or a signed record that does not parse,
     // makes the file unreadable like a file that is not JSON: keep it and
     // refuse to save over it, rather than drop the record at the next save.
@@ -1269,7 +1282,7 @@ bool BountyStore::Load(std::string& err)
         load_map("eval_plans", m_eval_plans);
         // A store written before the chain facts were saved has no "chain" entry;
         // an unreadable one leaves the facts empty, as before.
-        if (load_chain && o.exists("chain")) {
+        if ((load_chain || m_reload_after_unreadable) && o.exists("chain")) {
             std::string chain_err;
             (void)m_chain.LoadState(o["chain"], chain_err);
         }
@@ -1278,9 +1291,12 @@ bool BountyStore::Load(std::string& err)
         malformed = true;
     }
     if (malformed) {
+        if (keep_last_good) RestoreLocked(std::move(last_good));
         m_unreadable = true;
-        m_chain_dir.clear();
+        m_reload_after_unreadable = true;
+        return true;
     }
+    m_reload_after_unreadable = false;
     return true;
 }
 
@@ -1470,6 +1486,7 @@ BountyStore::MemorySnapshot BountyStore::CaptureLocked() const
     snap.chain = m_chain;
     snap.chain_dir = m_chain_dir;
     snap.unreadable = m_unreadable;
+    snap.reload_after_unreadable = m_reload_after_unreadable;
     snap.budget = m_budget.SaveState();
     for (const auto& [id, budget] : m_budgets) snap.budgets[id] = budget->SaveState();
     return snap;
@@ -1506,6 +1523,7 @@ void BountyStore::RestoreLocked(MemorySnapshot snapshot)
     m_chain = std::move(snapshot.chain);
     m_chain_dir = std::move(snapshot.chain_dir);
     m_unreadable = snapshot.unreadable;
+    m_reload_after_unreadable = snapshot.reload_after_unreadable;
     std::string ignored;
     (void)m_budget.LoadState(snapshot.budget, ignored);
     m_budgets.clear();
@@ -2321,7 +2339,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         const std::string sid = a.exists("submission_id") ? a["submission_id"].get_str() : "";
         auto it = m_submissions.find(sid);
         UniValue spec(UniValue::VOBJ);
-        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"].get_str() : "EXACT_CHECKS");
+        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"] : UniValue("EXACT_CHECKS"));
         if (a.exists("required_files")) spec.pushKV("required_files", a["required_files"]);
         UniValue sub = (it != m_submissions.end() && it->second.exists("submission")) ? it->second["submission"] : a;
         UniValue plan;

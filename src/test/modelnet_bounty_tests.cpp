@@ -1034,6 +1034,12 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
         return result["drafts"].size();
     };
     BOOST_CHECK_EQUAL(draft_count(), 1U);
+    std::string saved;
+    {
+        std::ifstream in{file, std::ios::binary};
+        saved.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    BOOST_REQUIRE(!saved.empty());
 
     {
         std::ofstream out{file, std::ios::trunc};
@@ -1041,11 +1047,23 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
     }
     store.Bind(dir, ZeroNet());
     BOOST_CHECK_EQUAL(draft_count(), 1U);
+    // The helper binds before every bounty RPC. Last-good memory must survive
+    // more than the first Bind after the file becomes unreadable.
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
     BOOST_CHECK(!store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err));
     BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
     BOOST_CHECK_EQUAL(draft_count(), 1U);
     std::ifstream in{file, std::ios::binary};
     BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), "{");
+    {
+        std::ofstream out{file, std::ios::trunc | std::ios::binary};
+        out << saved;
+    }
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
 }
 
 // A bounty-store.json that parses as JSON but holds a field of the wrong type

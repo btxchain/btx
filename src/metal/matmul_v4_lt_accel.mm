@@ -73,11 +73,11 @@ kernel void gemm_s8s8(device const signed char* A [[buffer(0)]],
         tile_a[tid.y][tid.x] =
             (row < M && ak < K)
                 ? A[size_t(row) * size_t(K) + size_t(ak)]
-                : signed char(0);
+                : (signed char)0;
         tile_b[tid.y][tid.x] =
             (bk < K && col < N)
                 ? B[size_t(bk) * size_t(N) + size_t(col)]
-                : signed char(0);
+                : (signed char)0;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint t = 0; t < TILE; ++t) {
             // signed char: never promote 0xFF as +255 (unsigned-char trap).

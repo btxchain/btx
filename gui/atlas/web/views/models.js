@@ -7,6 +7,17 @@ import {modelNodeStatus,modelRecordRows} from '../core/model-status.js';
 export function refreshDownloadsOnObservation(selected,change){
  return selected==='Downloads'&&!!change&&typeof change==='object'&&Object.prototype.hasOwnProperty.call(change,'sources');
 }
+const nativeRecord=new WeakMap();
+// Native listmodels reports size as bytes, format under share, and served bytes as useful_bytes_served.
+function catalogueRow(record){
+ if(!record||typeof record!=='object')return record;
+ const row={...record,
+  format:record.format??(record.share?.format||undefined),
+  size_bytes:record.size_bytes??record.bytes,
+  served_bytes:record.served_bytes??record.useful_bytes_served};
+ nativeRecord.set(row,record);
+ return row;
+}
 export function modelsView(app){
  const root=el('div',{class:'page'},heading('Models','Acquire, preserve, inspect and run verified local models. Downloads are not execution grants.'));
  const query=el('input',{type:'search',placeholder:'Search locally known models…','aria-label':'Model search'}),scope=el('select',{},el('option',{value:'LOCAL'},'Local catalogue'),el('option',{value:'NETWORK'},'Network search — explicit disclosure')),results=el('div'),tabs=el('nav',{class:'tabs'});let selected='Catalogue',transferPaint=0;
@@ -80,7 +91,7 @@ export function modelsView(app){
   switch(selected){
    case 'Catalogue':{
     const inventory=modelTable([],row=>row.artifact_id||row.model_id),status=el('div');
-    cataloguePanel={inventory,status,selectRows:sourceRows};
+    cataloguePanel={inventory,status,selectRows:envelope=>sourceRows(envelope).map(catalogueRow)};
     results.append(coverageNote(),status,inventory);
     await loadInventory(cataloguePanel,viewTicket);
     break;
@@ -89,7 +100,7 @@ export function modelsView(app){
    case 'Shared':{
     const inventory=table([],['name','model_id','state','ratio','served_bytes'],{onSelect:m=>modelDetails(app,m)});
     const status=el('div');
-    sharedPanel={inventory,status,selectRows:envelope=>sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING')};
+    sharedPanel={inventory,status,selectRows:envelope=>sourceRows(envelope).filter(row=>row.seeded===true||row.pinned===true||row.state==='SEEDING').map(catalogueRow)};
     results.append(status,inventory,operationButtons(app,['hostmodel','seedmodel','unseedmodel','unhostmodel','getmodelsharecard','exportmodellink']));
     await loadInventory(sharedPanel,viewTicket);
     break;
@@ -162,4 +173,4 @@ function recordObservation(rows,preferred,envelope,title){
  return [view,el('details',{},el('summary',{},'Native record'),jsonView(envelope,{open:true,title}))];
 }
 export function operationButtons(app,methods){return el('div',{class:'actions'},...methods.map(m=>button(m,()=>operationDialog(app,m),'',{disabled:app.bridge.supported(m)===false})));}
-export function modelDetails(app,m){const id=m.model_id||m.id||m.uri||m.share?.uri;if(!id)return;const body=el('div',{class:'surface-stack'},badge(m.bytes_verified===true&&m.incomplete===false?'Verified local bytes':'Verification incomplete / unknown'),note('Byte verification is not quality evaluation, software admission or permission to execute.'),jsonView(m,{open:true}),el('div',{class:'actions'},...['showmodel','getmodel','getmodelavailability','getmodelproviders','getmodelpeercount','getmodeldirectoryentry','getmodelsearchrecord','getmodelsharecard','loadmodel','generatemodel','unloadmodel'].map(method=>button(method,()=>operationDialog(app,method,[id])))),button('Configure local assistant',()=>app.openAssistant(id),'primary'));dialog(m.name||String(id).slice(0,64),body);}
+export function modelDetails(app,m){m=nativeRecord.get(m)??m;const id=m.model_id||m.id||m.uri||m.share?.uri;if(!id)return;const body=el('div',{class:'surface-stack'},badge(m.bytes_verified===true&&m.incomplete===false?'Verified local bytes':'Verification incomplete / unknown'),note('Byte verification is not quality evaluation, software admission or permission to execute.'),jsonView(m,{open:true}),el('div',{class:'actions'},...['showmodel','getmodel','getmodelavailability','getmodelproviders','getmodelpeercount','getmodeldirectoryentry','getmodelsearchrecord','getmodelsharecard','loadmodel','generatemodel','unloadmodel'].map(method=>button(method,()=>operationDialog(app,method,[id])))),button('Configure local assistant',()=>app.openAssistant(id),'primary'));dialog(m.name||String(id).slice(0,64),body);}

@@ -335,9 +335,21 @@ bool SafetyRegistry::PinPublisher(const std::string& publisher_id_hex, const std
         err = "too many safety publishers";
         return false;
     }
+    const auto saved_publishers = m_publishers;
     m_publishers[id] = CutUtf8(label, 96);
     RebuildLocked(0);
-    return PersistLocked(err);
+    // Only the publisher list changes, so only its file is written, as
+    // UnpinPublisher already does. PersistLocked writes that file first; if
+    // the advisories write then failed, the new pin would be on disk while
+    // this call reported failure.
+    if (!PersistPublishersLocked(err)) {
+        // The file still has the previous pin list. Keep memory the same, as
+        // UnpinPublisher already does when its save fails.
+        m_publishers = saved_publishers;
+        RebuildLocked(0);
+        return false;
+    }
+    return true;
 }
 
 bool SafetyRegistry::UnpinPublisher(const std::string& publisher_id_hex, std::string& err)
