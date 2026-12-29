@@ -1882,12 +1882,18 @@ ShieldedAddress CShieldedWallet::GenerateNewAddress(uint32_t account)
     addr.kem_pk_hash = keyset.kem_pk_hash;
     addr.kem_pk = keyset.kem_key.pk;
 
-    m_key_sets[addr] = std::move(keyset);
-    m_address_lifecycles[addr] = ShieldedAddressLifecycle{};
     if (m_next_spending_index >= std::numeric_limits<uint32_t>::max() ||
         m_next_kem_index >= std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error("Shielded address key derivation index limit reached");
     }
+    // Keep what this address and the counters held before, in case the new
+    // address cannot be saved.
+    auto previous_keyset = m_key_sets.extract(addr);
+    auto previous_lifecycle = m_address_lifecycles.extract(addr);
+    const uint32_t previous_spending_index = m_next_spending_index;
+    const uint32_t previous_kem_index = m_next_kem_index;
+    m_key_sets[addr] = std::move(keyset);
+    m_address_lifecycles[addr] = ShieldedAddressLifecycle{};
     ++m_next_spending_index;
     ++m_next_kem_index;
 
@@ -1898,7 +1904,15 @@ ShieldedAddress CShieldedWallet::GenerateNewAddress(uint32_t account)
     }
 
     if (!PersistState()) {
+        // Do not hand out an address that is gone after a restart.
         LogPrintf("CShieldedWallet: failed to persist state after GenerateNewAddress\n");
+        m_key_sets.erase(addr);
+        m_address_lifecycles.erase(addr);
+        m_key_sets.insert(std::move(previous_keyset));
+        m_address_lifecycles.insert(std::move(previous_lifecycle));
+        m_next_spending_index = previous_spending_index;
+        m_next_kem_index = previous_kem_index;
+        throw std::runtime_error("Failed to save the new shielded address to the wallet database");
     }
     // A wallet whose only keys are shielded (a blank wallet) has no other birth
     // time; without one it never scans a new block for this address.
@@ -1940,7 +1954,8 @@ bool CShieldedWallet::ImportViewingKey(const std::vector<unsigned char>& kem_sk,
     addr.kem_pk = keyset.kem_key.pk;
 
     const auto existing = m_key_sets.find(addr);
-    if (existing != m_key_sets.end()) {
+    const bool is_new = existing == m_key_sets.end();
+    if (!is_new) {
         // Never clobber an already-loaded spending-capable entry with a watch-only import.
         if (existing->second.has_spending_key) {
             return true;
@@ -1949,10 +1964,15 @@ bool CShieldedWallet::ImportViewingKey(const std::vector<unsigned char>& kem_sk,
     } else {
         m_key_sets[addr] = std::move(keyset);
     }
+    auto previous_lifecycle = m_address_lifecycles.extract(addr);
     m_address_lifecycles[addr] = ShieldedAddressLifecycle{};
 
     if (!PersistState()) {
         LogPrintf("CShieldedWallet: failed to persist state after ImportViewingKey\n");
+        // The import is reported as failed, so do not keep it.
+        if (is_new) m_key_sets.erase(addr);
+        m_address_lifecycles.erase(addr);
+        m_address_lifecycles.insert(std::move(previous_lifecycle));
         return false;
     }
 

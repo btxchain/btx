@@ -448,6 +448,70 @@ BOOST_AUTO_TEST_CASE(revoked_address_is_rejected_after_postfork_privacy_boundary
     }
 }
 
+BOOST_AUTO_TEST_CASE(address_that_cannot_be_saved_is_not_handed_out)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const auto addresses_before = shielded_wallet->GetAddresses();
+
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK_EXCEPTION(shielded_wallet->GenerateNewAddress(), std::runtime_error,
+                          HasReason("Failed to save the new shielded address"));
+    BOOST_CHECK(shielded_wallet->GetAddresses() == addresses_before);
+
+    // The next address that can be saved survives a reload.
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    const wallet::ShieldedAddress saved = shielded_wallet->GenerateNewAddress();
+    auto expected = addresses_before;
+    expected.push_back(saved);
+    std::sort(expected.begin(), expected.end());
+    BOOST_CHECK(shielded_wallet->GetAddresses() == expected);
+    const auto reloaded = std::make_shared<wallet::CShieldedWallet>(wallet);
+    BOOST_CHECK(WITH_LOCK(reloaded->cs_shielded, return reloaded->GetAddresses()) == expected);
+}
+
+BOOST_AUTO_TEST_CASE(viewing_key_that_cannot_be_saved_is_not_kept)
+{
+    const mlkem::KeyPair key = BuildKeyPair("BTX_ShieldedV2_ChunkScan_Unsaved", 1);
+    const uint256 pk_hash = DeriveUint256("BTX_ShieldedV2_ChunkScan_UnsavedPkHash", 1);
+    const std::vector<unsigned char> sk(key.sk.begin(), key.sk.end());
+    const std::vector<unsigned char> pk(key.pk.begin(), key.pk.end());
+
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const auto addresses_before = shielded_wallet->GetAddresses();
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK(shielded_wallet->GetAddresses() == addresses_before);
+
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    BOOST_CHECK(shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK_EQUAL(shielded_wallet->GetAddresses().size(), addresses_before.size() + 1);
+
+    // A failed second import leaves the saved one in place.
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK_EQUAL(shielded_wallet->GetAddresses().size(), addresses_before.size() + 1);
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+}
+
+BOOST_AUTO_TEST_CASE(sent_revocation_is_kept_until_it_can_be_saved)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const wallet::ShieldedAddress addr = shielded_wallet->GenerateNewAddress();
+
+    // z_revokeaddress applies the state after its transaction was sent. It must
+    // stay in memory so that the next successful save writes it.
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ApplyCommittedAddressRevocation(addr));
+    BOOST_CHECK(shielded_wallet->GetAddressLifecycle(addr)->state == wallet::ShieldedAddressLifecycleState::REVOKED);
+
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    (void)shielded_wallet->GenerateNewAddress();
+    const auto reloaded = std::make_shared<wallet::CShieldedWallet>(wallet);
+    const auto lifecycle = WITH_LOCK(reloaded->cs_shielded, return reloaded->GetAddressLifecycle(addr));
+    BOOST_REQUIRE(lifecycle.has_value());
+    BOOST_CHECK(lifecycle->state == wallet::ShieldedAddressLifecycleState::REVOKED);
+}
+
 BOOST_AUTO_TEST_CASE(block_scan_discovers_owned_egress_output_only_when_chunks_are_canonical)
 {
     const mlkem::KeyPair foreign_recipient_a = BuildKeyPair("BTX_ShieldedV2_ChunkScan_Foreign", 1);
