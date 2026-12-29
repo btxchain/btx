@@ -13,6 +13,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <exception>
 #include <fcntl.h>
 #include <fstream>
 #include <sstream>
@@ -79,6 +80,23 @@ bool EvalArtifactPath(const fs::path& root, const std::string& name, fs::path& o
 } // namespace
 #endif
 
+namespace {
+
+// Read a JSON integer that fits in int64_t. getInt() throws on any other
+// type, on fractions, and on values out of range.
+bool EvalInt64(const UniValue& v, int64_t& out)
+{
+    if (!v.isNum()) return false;
+    try {
+        out = v.getInt<int64_t>();
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 bool EvaluationProfileReady(const std::string& profile_id)
 {
     return profile_id == "EXACT_CHECKS";
@@ -87,6 +105,10 @@ bool EvaluationProfileReady(const std::string& profile_id)
 bool PrepareEvaluation(const UniValue& spec, const UniValue& submission, const UniValue& resources,
                        UniValue& plan, std::string& err)
 {
+    if (spec.exists("profile_id") && !spec["profile_id"].isStr()) {
+        err = "profile not installed or not executed on this node";
+        return false;
+    }
     const std::string profile = spec.exists("profile_id") ? spec["profile_id"].get_str() : "EXACT_CHECKS";
     if (!EvaluationProfileReady(profile)) {
         err = "profile not installed or not executed on this node";
@@ -103,8 +125,14 @@ bool PrepareEvaluation(const UniValue& spec, const UniValue& submission, const U
     }
     int64_t timeout_ms = 15000;
     int64_t mem_bytes = 256 * 1024 * 1024;
-    if (resources.exists("timeout_ms")) timeout_ms = resources["timeout_ms"].getInt<int64_t>();
-    if (resources.exists("memory_bytes")) mem_bytes = resources["memory_bytes"].getInt<int64_t>();
+    if (resources.exists("timeout_ms") && !EvalInt64(resources["timeout_ms"], timeout_ms)) {
+        err = "timeout bound";
+        return false;
+    }
+    if (resources.exists("memory_bytes") && !EvalInt64(resources["memory_bytes"], mem_bytes)) {
+        err = "memory_bytes";
+        return false;
+    }
     if (timeout_ms < 1 || timeout_ms > 600000) {
         err = "timeout bound";
         return false;
@@ -142,10 +170,18 @@ bool RunEvaluationJob(UniValue& job, std::string& err)
     err = "isolated evaluation process is not supported on this platform";
     return false;
 #else
+    int64_t timeout_ms{0};
+    if (!plan["artifact_dir"].isStr() || !EvalInt64(plan["timeout_ms"], timeout_ms)) {
+        err = "plan";
+        return false;
+    }
+    if (job.exists("cancel") && !job["cancel"].isBool()) {
+        err = "cancel";
+        return false;
+    }
     job.pushKV("state", "RUNNING");
     const fs::path dir = fs::PathFromString(plan["artifact_dir"].get_str());
     const UniValue spec = plan.exists("spec") ? plan["spec"] : UniValue(UniValue::VOBJ);
-    const int64_t timeout_ms = plan["timeout_ms"].getInt<int64_t>();
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {

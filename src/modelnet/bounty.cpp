@@ -2321,7 +2321,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         const std::string sid = a.exists("submission_id") ? a["submission_id"].get_str() : "";
         auto it = m_submissions.find(sid);
         UniValue spec(UniValue::VOBJ);
-        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"].get_str() : "EXACT_CHECKS");
+        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"] : UniValue("EXACT_CHECKS"));
         if (a.exists("required_files")) spec.pushKV("required_files", a["required_files"]);
         UniValue sub = (it != m_submissions.end() && it->second.exists("submission")) ? it->second["submission"] : a;
         UniValue plan;
