@@ -517,9 +517,15 @@ try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError("download timed out")
+            # The response closes its socket once the whole body is read, and
+            # settimeout() on a closed socket fails.
+            if response.isclosed():
+                break
             if raw_sock is not None and hasattr(raw_sock, "settimeout"):
                 raw_sock.settimeout(max(0.1, remaining))
-            chunk = response.read(min(16384, max_bytes + 1 - total))
+            # read1() returns what one receive brought. read() waits for all the
+            # bytes, so a slow peer could hold it far past the deadline.
+            chunk = response.read1(min(16384, max_bytes + 1 - total))
             if not chunk:
                 break
             chunks.append(chunk)
