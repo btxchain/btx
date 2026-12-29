@@ -1247,6 +1247,32 @@ BOOST_AUTO_TEST_CASE(metal_matexpand_backend_matches_reference)
     BOOST_REQUIRE(lt::ComputeDigestBMX4CLT(header, kTestDim, ref, ref_payload));
     BOOST_CHECK(results[0].digest == ref);
 }
+
+BOOST_AUTO_TEST_CASE(metal_lt_alu_gemm_kernels_match_reference)
+{
+    // s32xs8 has no TensorOps path on Metal, so this only succeeds when the
+    // inline ALU kernels compiled. Odd dimensions exercise partial tiles.
+    constexpr uint32_t rows{19}, inner{37}, cols{23};
+    std::vector<int8_t> left8(rows * inner);
+    std::vector<int32_t> left32(rows * inner);
+    std::vector<int8_t> right(inner * cols);
+    for (size_t i = 0; i < left8.size(); ++i) {
+        left8[i] = static_cast<int8_t>(lt::FoldInt32ToEmax48(static_cast<int32_t>(i) * 7 - 101));
+        left32[i] = int32_t{left8[i]} * 997 - 12345;
+    }
+    for (size_t i = 0; i < right.size(); ++i) {
+        right[i] = static_cast<int8_t>(lt::FoldInt32ToEmax48(static_cast<int32_t>(i) * 11 + 53));
+    }
+
+    std::vector<int32_t> out32;
+    BOOST_REQUIRE_MESSAGE(matmul_v4::metal::LaunchGemmS32S8(left32, right, rows, inner, cols, out32),
+                          "Metal LT ALU kernels must compile and run");
+    BOOST_CHECK(out32 == lt::ExactGemmS32S8(left32, right, rows, inner, cols));
+
+    std::vector<int32_t> out8;
+    BOOST_REQUIRE(matmul_v4::metal::LaunchGemmS8S8(left8, right, rows, inner, cols, out8));
+    BOOST_CHECK(out8 == lt::ExactGemmS8S8(left8, right, rows, inner, cols));
+}
 #endif
 
 BOOST_AUTO_TEST_CASE(qstar_128_seal_distinct)
