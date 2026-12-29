@@ -226,6 +226,21 @@ class WalletP2MRMultipartyPSBTTest(BitcoinTestFramework):
         psbt = party_b.walletprocesspsbt(psbt, {"finalize": False})["psbt"]
         assert_equal(roles(psbt), (["finalizer"], "finalizer"))
 
+        self.log.info("analyzepsbt: the updater is next while a fully signed multisig waits for its lock")
+        key_c = self.funder.exportpqkey(self.funder.getnewaddress())["pubkey"]
+        locktime = node.getblockcount() + 500
+        locked = fund(f"mr(cltv_multi_pq({locktime},2,{key_a},{key_b},{key_c}))")
+        private = [party.listdescriptors(True)["descriptors"] for party in (party_a, party_b)]
+        for tx_locktime, next_role in ((0, "updater"), (locktime, "finalizer")):
+            psbt = node.createpsbt([{"txid": locked["txid"], "vout": locked["vout"], "sequence": 0xfffffffe}],
+                                   [{self.funder.getnewaddress(): Decimal("0.99")}], tx_locktime)
+            psbt = watch.walletprocesspsbt(psbt, {"sign": False})["psbt"]
+            assert_equal(roles(psbt), (["signer"], "signer"))
+            for i, descs in enumerate(private):
+                psbt = node.descriptorprocesspsbt(psbt, [{"desc": d["desc"], "range": d["range"]} if "range" in d else d["desc"] for d in descs], {"finalize": False})["psbt"]
+                assert_equal(len(node.decodepsbt(psbt)["inputs"][0]["p2mr_partial_signatures"]), i + 1)
+                assert_equal(roles(psbt)[1], "signer" if i == 0 else next_role)
+
         self.log.info("analyzepsbt: the updater is next while an HTLC claim lacks the preimage")
         htlc = fund(f"mr(htlc_sha256({'11' * 32},{key_a}))")
         psbt = watch.walletprocesspsbt(spend(htlc), {"sign": False})["psbt"]

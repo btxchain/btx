@@ -1422,6 +1422,7 @@ static bool SignP2MR(const SigningProvider& provider,
             std::vector<std::vector<unsigned char>> available_sigs;
             available_sigs.reserve(leaf_info.multisig_pubkeys.size());
             size_t available_count{0};
+            const bool missing_before{sigdata.missing_p2mr_sig};
             for (const auto& [algo, pubkey] : leaf_info.multisig_pubkeys) {
                 std::vector<unsigned char> sig;
                 if (CreateP2MRScriptSig(creator, sigdata, provider, sig, pubkey, algo, leaf_hash, SigVersion::P2MR)) {
@@ -1431,6 +1432,8 @@ static bool SignP2MR(const SigningProvider& provider,
             }
 
             if (available_count < leaf_info.multisig_threshold) continue;
+            // The keys beyond the threshold need not sign.
+            sigdata.missing_p2mr_sig = missing_before;
 
             std::vector<std::vector<unsigned char>> selected_sigs(available_sigs.size());
             size_t selected_count{0};
