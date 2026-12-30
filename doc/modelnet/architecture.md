@@ -42,6 +42,8 @@ insert artifact endpoints into AddrMan.
 | `-decode=` | Decode a URI and exit. |
 
 `btxd -modelrpcsocket=` defaults to `<datadir>/modelnet/modeld.sock`.
+A `btx-modeld` that `btxd` started also reports in `debug.log`, on lines that
+begin with `model helper:`: look there when it does not start or does not listen.
 Packaged 0.34.7 `btxd` **starts and supervises** `btx-modeld` (`-modelnet=1`)
 unless `-modelnet=0` or an explicit `-modelrpcsocket` already names an
 external helper. If the owned helper is down, model RPCs fail closed;
