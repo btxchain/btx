@@ -390,6 +390,11 @@ contrib/modelnet/btx-model --json modelpack import @contrib/modelnet/recipes/reg
 contrib/modelnet/btx-model --json mirror --publisher pub-mirror --keep-latest 3 --min-independent-origins 2
 ```
 
+`btx-model` sends a new idempotency key with each `fetch`, `import-plan`,
+`package create` and `erasure prepare`. An `idempotency_key` in the JSON, as in
+this recipe, is sent instead: the same JSON and key return the first result
+while the same helper runs, and the same key with other JSON is refused.
+
 Expect `wallet_required: false`, `publisher_must_republish: false`,
 `automatic_spend_atoms: 0`. `resolve` dumps planned `origins[]`, attached
 `provenance_evidence` (local verify when key material is present; otherwise

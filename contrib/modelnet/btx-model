@@ -248,7 +248,10 @@ verbs:
   import-plan @PLAN.json|status PLAN_ID
                                  executemodelimport / getmodelimport
                                  (staging until VerifiedManifest; live HTTPS only
-                                 with live_wan / BTX_MODELNET_LIVE_WAN=1)
+                                 with live_wan / BTX_MODELNET_LIVE_WAN=1).
+                                 import-plan, fetch, package create and erasure
+                                 prepare send a new idempotency key unless the
+                                 JSON has an "idempotency_key"
   fetch @PLAN.json               alias of import-plan; walletless; monetary plane stays
   resolve @PLAN.json             local origin dump; no wallet, no chain, no fetch
   verify PLAN_ID                 alias of import-plan status
@@ -2626,6 +2629,14 @@ def _json_obj(args: list[str]) -> dict[str, Any]:
     return obj
 
 
+def _write_obj(args: list[str]) -> dict[str, Any]:
+    """The JSON object of a call that btx-modeld refuses without an operation key.
+
+    A key in the object is kept: the same object and key repeat that operation.
+    """
+    return {"idempotency_key": secrets.token_hex(16), **_json_obj(args)}
+
+
 def cmd_import_plan(sock: str, args: list[str]) -> None:
     if args and args[0] in ("status", "get"):
         if len(args) < 2:
@@ -2633,7 +2644,7 @@ def cmd_import_plan(sock: str, args: list[str]) -> None:
         result = _rpc_dev(sock, "getmodelimport", [[{"plan_id": args[1]}]])
         method = "getmodelimport"
     else:
-        result = _rpc_dev(sock, "executemodelimport", [[_json_obj(args)]], timeout=GET_TIMEOUT_S)
+        result = _rpc_dev(sock, "executemodelimport", [[_write_obj(args)]], timeout=GET_TIMEOUT_S)
         method = "executemodelimport"
     src = result if isinstance(result, dict) else {}
     _emit_dev(
@@ -2792,7 +2803,7 @@ def cmd_package(sock: str, args: list[str]) -> None:
             result = _rpc_dev(sock, "inspectbtxpackage", [[{"hex": target}]])
         method = "inspectbtxpackage"
     else:
-        payload = _json_obj(args[1:] if sub == "create" else args)
+        payload = _write_obj(args[1:] if sub == "create" else args)
         result = _rpc_dev(sock, "createbtxpackage", [[payload]])
         method = "createbtxpackage"
     src = result if isinstance(result, dict) else {}
@@ -2807,7 +2818,7 @@ def cmd_package(sock: str, args: list[str]) -> None:
 
 
 def cmd_erasure(sock: str, args: list[str]) -> None:
-    result = _rpc_dev(sock, "preparemodelerasure", [[_json_obj(args[1:] if args and args[0] == "prepare" else args)]])
+    result = _rpc_dev(sock, "preparemodelerasure", [[_write_obj(args[1:] if args and args[0] == "prepare" else args)]])
     src = result if isinstance(result, dict) else {}
     _emit_dev(
         "model_erasure",
