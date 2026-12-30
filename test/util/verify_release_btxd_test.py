@@ -1047,6 +1047,14 @@ class ArchiveContentGateTest(unittest.TestCase):
         host = self._write("btxd-host", macho_minos(27))
         self.assertIn("minos 27.0.0", self.mod.macho_minos_problems(host, "btxd-host")[0])
 
+        gate = self.root / "archive-floors"
+        (gate / "libexec" / "metal").mkdir(parents=True)
+        (gate / "libexec" / "metal" / "oracle_accel_kernels.metallib").write_bytes(metallib((27, 2), (4, 1)))
+        (gate / "libexec" / "btxd.real").write_bytes(macho_minos(27))
+        found = " ".join(self.mod.archive_content_problems(gate, floor={}, require_model_helpers=False))
+        self.assertIn("deployment target 27.2", found)
+        self.assertIn("minos 27.0.0", found)
+
 
 # A stand-in btxd for --run-wallet-check: regtest-style cookie and JSON-RPC on
 # -rpcport. FAKE_BTXD_MODE picks the behaviour; FAKE_BTXD_LOG records argv.

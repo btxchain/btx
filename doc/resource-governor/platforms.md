@@ -1,5 +1,7 @@
 # Platform backends
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+
 | Platform | CPU | Memory | Power | Thermal | GPU util | Notes |
 |---|---|---|---|---|---|---|
 | Linux | `/proc/loadavg` over the number of hardware threads (at least 4) | `/proc/meminfo` | `/sys/class/power_supply` | via GPU sample if present | NVML optional, else UNKNOWN | Never shells out to nvidia-smi in the hot path |

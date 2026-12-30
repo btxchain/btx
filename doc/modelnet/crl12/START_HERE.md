@@ -1,4 +1,7 @@
 # BTX — The Cognitive Reserve Layer
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Framework v1.2 · execution and reading map
 
 Start the implementation only after the current v1.1 work has reached its coordinated handoff. Continue that tree and its evidence. This package adds neutral service roles and institutional portfolio interoperability; it does not replace the money, model or capability systems.

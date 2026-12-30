@@ -1,11 +1,12 @@
 # Native participation, execution and release evidence
 
 Candidate baseline: PR 245 at
-`7f59e41f08e0394b13dd8e9f47015c0e7a3f8753`. This is a source implementation
-and verification handoff for **0.35.0rc1**, not the shipping tag `v0.35.0`.
-The last shipping tag recorded by this candidate is **v0.34.15**.
-`CLIENT_VERSION_IS_RELEASE=true` describes the build version; it does not
-mean that the native acceptance catalogue has passed.
+`7f59e41f08e0394b13dd8e9f47015c0e7a3f8753`. This source tree is **0.34.19**.
+The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped
+release. `CLIENT_VERSION_IS_RELEASE=true` describes the build version; it does
+not mean that the native acceptance catalogue has passed.
+`production_qualified`, `gpu_qualified`, and `physical_two_host_qualified`
+stay false.
 
 ## Default participation in this patch
 
@@ -26,7 +27,10 @@ this patch does not invent public seed operators.
 A fresh headless `auto` store receives a bounded **1 GiB** initial payload
 budget. An explicit zero, saved disabled state, or zero/malformed environment
 override is preserved. Within that budget, verified FREE model acquisition can
-proceed from admitted peers. An empty store without a usable peer or verified
+proceed from admitted peers. Whole-file retrieve progress counts streamed
+bytes, so `getmodeljob` does not stay at 0 percent. A restored retrieve job
+reports `running` once its worker starts. The whole-file shortcut stays until
+one piece has arrived. An empty store without a usable peer or verified
 eligible listing remains empty and reports the missing prerequisite. Acquisition
 does not authorize model execution, training, a private prompt, or payment.
 
@@ -134,7 +138,12 @@ release status.
 
 An explicitly pinned `--model-run` request executes actual
 `hostmodel`/`exportmodelpath`/`loadmodel`/`generatemodel`/`unloadmodel` with
-byte checks and an independently approved output. The distributed GPU workload
+byte checks and an independently approved output. On helper start, a
+`catalog.json` or `watches.json` field of the wrong type is kept. The helper
+starts, and a later save of that damaged file is refused. Whole-file retrieve
+progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent.
+A restored retrieve job reports `running` once its worker starts. The
+whole-file shortcut stays until one piece has arrived. The distributed GPU workload
 exports its actual final trained weights; `checkpoint_bridge.py` feeds those
 same signed bytes to native `Load01::LinearF32`. The WAN driver requires
 owner-enrolled public IPs and PQ1 pins, pre-provisioned local identities, two

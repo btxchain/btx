@@ -2,9 +2,16 @@ Linux Release Build Variants
 ============================
 
 BTX Linux releases publish separate x86_64 archives for CPU-only mining and
-CUDA mining. The CUDA archives are prepackaged release builds: users do not need
-to install the CUDA Toolkit on the target machine, but they do need a compatible
-NVIDIA driver and a supported NVIDIA GPU.
+CUDA mining. v0.34.19 is the shipped release. `v0.34.18` is the previous
+shipped release. It publishes a Linux CPU archive and a CUDA 13 archive.
+The published v0.34.19 CUDA 13 archive is a Blackwell-class build. The
+CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and
+`sm_121`. An RTX 20-series card (`sm_75`) starts and falls back to CPU.
+Ampere and Ada have no matching image in that published archive.
+`gpu_qualified` stays false. The archives include ZeroMQ. `SHA256SUMS`
+is unsigned. The CUDA archives are prepackaged release builds: users do
+not need to install the CUDA Toolkit on the target machine, but they do
+need a compatible NVIDIA driver and a supported NVIDIA GPU.
 
 CUDA mining archives are **unrelated** to Native Model Network remote inference:
 there is no inference endpoint in those bundles. When `-DWITH_MODELNET=ON`, the
@@ -95,23 +102,27 @@ shipped `libexec/btxd.real` is the compatibility boundary.
 |---|---|
 | CPU-only | x86_64 Linux hosts supported by the normal release build. No NVIDIA GPU or NVIDIA driver is required. |
 | CUDA 12 (published native archive) | **Blackwell only.** The v0.34.8-rc3 and v0.34.5 `*-x86_64-linux-gnu-cuda12.tar.gz` archives embed SASS for `sm_100a`, `sm_120`, and `sm_120a`, and **PTX for `sm_120` only**. Toolkit CUDA 12.9 (`cuda_12.9.r12.9`); `libcublasLt.so.12` is bundled next to `btxd`. They are **not** `sm_80` / `sm_86` / `sm_89` / `sm_90`. Ampere, Ada, Hopper, and RTX 4090-class `sm_89` operators must **not** use this tarball. An RTX 3090 (`sm_86`) starts DEGRADED (`no_rc_self_qualified_device_backend`) even when `btx-matmul-backend-info` reports `cuda_runtime` ready. |
-| CUDA 13 | Blackwell-era GPUs covered by a **published** CUDA 13 fatbin when one exists for the tag. The Guix CUDA 13 recipe currently lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`, plus PTX for `compute_100` and `compute_120`. v0.34.8-rc3 did **not** publish a `cuda13` tarball. This flavor also has no Ampere/Ada/Hopper/`sm_90` images; do **not** send those operators to the CUDA 12 archive either. |
+| CUDA 13 (published v0.34.19 archive) | **Blackwell-class.** The published v0.34.19 CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. Ampere and Ada have no matching image in that published archive. Hopper `sm_90` also has no matching image there. v0.34.8-rc3 did **not** publish a `cuda13` tarball. |
 
 Hopper `sm_90` (H100/H200): **no published fatbin**. Source-build with CUDA
 **12.9 or newer** and `-DBTX_CUDA_ARCHITECTURES=90`. The published `cuda12`
 tarball does not contain `sm_90`.
 
-Ampere/Ada (`sm_80`/`86`/`89`, including RTX 3090/4090): there is no matching
-image in any published CUDA archive. A source build that includes those arches
-needs CUDA 12.9+ (see the toolkit note below). That is **not** a published
-ExactReplay admission path: issue 131 closed with the canonical LT IMMA layout
-declined for those devices.
+Ampere/Ada (`sm_80`/`86`/`89`, including RTX 3090/4090): Ampere and Ada have
+no matching image in the published v0.34.19 CUDA 13 archive. A source build
+that includes those arches needs CUDA 12.9+ (see the toolkit note below).
+That is **not** a published ExactReplay admission path: issue 131 closed with
+the canonical LT IMMA layout declined for those devices.
 
-The BTX CUDA runtime probe rejects devices below compute capability 8.0, but
-the embedded CUDA image list is still the final build-time compatibility
-boundary. If a GPU is visible but no kernel image is available for it, the CUDA
-backend can fail when a mining kernel is launched even if basic device probing
-succeeds. `cuda_runtime.reason=ready` is not RC self-qualification.
+An RTX 20-series card (`sm_75`) starts and falls back to CPU. That fallback
+is expected.
+
+The BTX CUDA runtime probe rejects devices below compute capability 8.0.
+That probe is a separate check from the fatbin image list. If a GPU is
+visible but no kernel image is available for it, the CUDA backend can fail
+when a mining kernel is launched even if basic device probing succeeds.
+`cuda_runtime.reason=ready` is not RC self-qualification. `gpu_qualified`
+stays false.
 
 Run these checks on the target host:
 
@@ -142,26 +153,32 @@ driver that supports their GPU and the selected CUDA runtime line.
 Use the CPU archive when the host has no NVIDIA GPU, when the installed driver
 cannot be upgraded, when reproducible CPU-only operation is preferred, or when
 the GPU is Ampere/Ada/Hopper (including RTX 3090/4090 and H100/H200) and you
-are consuming a **published** binary — those cards have no matching image in
-the published CUDA tarballs.
+are consuming a **published** binary. Ampere and Ada have no matching image
+in the published v0.34.19 CUDA 13 archive. An RTX 20-series card (`sm_75`)
+starts and falls back to CPU. That fallback is expected.
 
-Use the published CUDA 12 archive only on Blackwell GPUs that match its fatbin
+v0.34.19 does not publish a CUDA 12 archive. A historical published CUDA
+12 archive is only for Blackwell GPUs that match its fatbin
 (`sm_100a` / `sm_120` / `sm_120a`) and that need the CUDA 12.9 runtime. Do
 **not** use it for Ampere, Ada, Hopper, or RTX 4090 testing.
 
-Use a CUDA 13 archive only when the tag actually publishes one and the host
-has a CUDA 13-capable driver plus a GPU in **that** archive's embedded image
-list. v0.34.8-rc3 did not publish `cuda13`.
+v0.34.19 publishes a CUDA 13 archive. Use that archive when the host has a
+CUDA 13-capable driver plus a GPU in that archive's Blackwell image list.
+The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and
+`sm_121`. v0.34.8-rc3 did not publish `cuda13`.
 
 ### Installer vs prerelease tags
 
 `contrib/faststart/btx-agent-setup.py` selects a platform archive from
 `btx-release-manifest.json` and verifies it against `SHA256SUMS` and
 `SHA256SUMS.asc`. That path is for **signed final releases** that publish
-those files. GitHub prerelease / rc tags (including `v0.34.8-rc3`) currently
-ship the tarball and an unsigned `SHA256SUMS` only:
-`--release-tag v0.34.8-rc3` 404s fetching `btx-release-manifest.json`. For rc
-tags, download the archive from the GitHub release page and unpack it. See
+those files. v0.34.19 publishes `btx-release-manifest.json` and an
+unsigned `SHA256SUMS`. It does not publish `SHA256SUMS.asc`. GitHub
+prerelease / rc tags (including `v0.34.8-rc3`) ship the tarball and an
+unsigned `SHA256SUMS` only:
+`--release-tag v0.34.8-rc3` 404s fetching `btx-release-manifest.json`. For
+v0.34.19 and for rc tags, download the archive from the GitHub release
+page and unpack it. See
 [btx-download-and-go.md](btx-download-and-go.md).
 
 On a signed final that does publish the manifest, the installer can select
@@ -192,10 +209,10 @@ link CUDA 12: `ldd` on its `libexec/btxd.real` reported `libcublasLt.so.13`
 `GLIBCXX_3.4.32`, and `CXXABI_1.3.15`. It therefore could not start on Ubuntu
 22.04 LTS (glibc 2.35) even with a CUDA 12.9 toolkit, a working driver, and
 every runtime package the wrapper hint named. The 0.34.6 archives are not
-being rebuilt. The current matrix instead keeps `cuda12` and `cuda13` as
-distinct platform ids and requires native CUDA tarballs to bundle their
-toolkit runtime libs next to `btxd` (see the
-`bundle_cuda_runtime_libs.py` gate above).
+being rebuilt. The platform ids keep `cuda12` and `cuda13` distinct, and
+native CUDA tarballs must bundle their toolkit runtime libs next to
+`btxd` (see the `bundle_cuda_runtime_libs.py` gate above). v0.34.19
+publishes the CUDA 13 archive.
 
 ## References
 

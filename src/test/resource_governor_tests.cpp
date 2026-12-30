@@ -1123,6 +1123,29 @@ BOOST_AUTO_TEST_CASE(gov_helper_invalid_permit_denies_then_recovers)
     BOOST_CHECK(!modelnet::AllowModelSeedBytes(cat, 1));
 }
 
+BOOST_AUTO_TEST_CASE(gov_helper_noninteger_upload_bps_denies_then_recovers)
+{
+    modelnet::ModelCatalog cat{m_path_root / "gov-permit-upload-bps", 8 << 20};
+    const fs::path dir = cat.Store().Root().parent_path();
+    fs::create_directories(dir);
+    const fs::path path = dir / "governor-permit.json";
+    WriteGovernorControl(path, R"({"seeding_allowed":true,"upload_bps":1048576})");
+    bool integer_allowed{false};
+    BOOST_CHECK_NO_THROW(integer_allowed = modelnet::AllowModelSeedBytes(cat, 1));
+    BOOST_CHECK(integer_allowed);
+    for (const std::string text : {
+             R"({"seeding_allowed":true,"upload_bps":1.5})",
+             R"({"seeding_allowed":true,"upload_bps":1048576.0})",
+             R"({"seeding_allowed":true,"upload_bps":1e6})"}) {
+        WriteGovernorControl(path, text);
+        bool allowed{true};
+        BOOST_CHECK_NO_THROW(allowed = modelnet::AllowModelSeedBytes(cat, 1));
+        BOOST_CHECK_MESSAGE(!allowed, "non-integer upload_bps: " << text);
+        WriteGovernorControl(path, R"({"seeding_allowed":true,"upload_bps":1048576})");
+        BOOST_CHECK(modelnet::AllowModelSeedBytes(cat, 1));
+    }
+}
+
 #ifdef _WIN32
 BOOST_AUTO_TEST_CASE(gov_helper_locked_permit_denies_positive_bytes_then_recovers)
 {

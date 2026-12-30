@@ -1,5 +1,6 @@
 # Recovery walkthrough (B0 DOC-03)
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
 This is an operator walkthrough for **this tree**. It is not a packaged
 `acceptance-matrix.csv` PASS and not a rewrite of B0.
 
@@ -30,6 +31,13 @@ run `btx-model --socket <path> doctor` with its configured socket. See
 [ModelNet service setup](../init.md#native-model-network-helper-separate-process)
 for the two ownership modes.
 
+On helper start, a `catalog.json`, `watches.json`, `channels.json`,
+`safety_advisories.json`, or `bounty-store.json` field of the wrong type is
+kept. The helper starts. Catalog, watch, and channel saves are refused until
+the file is repaired. Safety keeps the other reports and refuses to save over
+the damaged file. A restored `bounty-store.json` reloads chain facts before
+the next change is saved.
+
 Catalog pieces that were committed under `modeldir/store/` survive. Leftover
 `tmp/` files are ignored (STORE-07).
 
@@ -58,7 +66,11 @@ partially signed template.
 
 Keep the fetcher `-modeldir`. Re-run `getmodel` with the same URI. Verified
 pieces stay; corrupt piece bytes are refused. Do not delete scratch on
-failure if you intend to resume.
+failure if you intend to resume. Whole-file retrieve progress counts streamed
+bytes, so `getmodeljob` does not stay at 0 percent, and a helper restart can
+show the bytes already written. A restored retrieve job reports `running`
+once its worker starts. The whole-file shortcut stays until one piece has
+arrived.
 
 Granite-sized fixtures belong on **disk**, never on tmpfs `/tmp`.
 

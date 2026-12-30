@@ -1,4 +1,7 @@
 # Native Acceptance and Customer Journeys
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Cognitive Reserve v1.1 · execution companion
 
 **190 new cases and 20 whole-system journeys.** Preserve the 120 base HCP cases as separate regression coverage. Initial native status is NOT_RUN.

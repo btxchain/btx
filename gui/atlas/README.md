@@ -16,7 +16,18 @@ candidates. A trusted mirror whose tip already has quorum stays on that tip
 when a competing attested branch is off the signed frontier and has equal or
 lower work. A missing
 commercial book refuses ModelNet downloads.
-A set SwapNet list refuses an unlisted `swprov` advertisement. The original
+A set SwapNet list refuses an unlisted `swprov` advertisement. Atlas Models
+reads native `listmodels` size as `bytes`, format as `share.format`, and
+served bytes as `useful_bytes_served`. The journal records a clean RPC
+rejection as `REJECTED` and an unknown outcome as `UNKNOWN`. An interrupted
+RPC read is retried. Atlas web views ignore a stale wallet, SwapNet, or
+network reply after the operator has moved on. On this 0.34.19 tree, a
+ModelNet file with a field of the wrong type is kept at helper start.
+Restored bounty chain facts reload. Whole-file retrieve progress counts
+streamed bytes. A restored retrieve job reports `running` once its worker
+starts. `getmodeljob` reports `bytes_committed`. Atlas Downloads shows
+native `getmodeltransfers` `percent` from those streamed bytes.
+`automatic_spend_atoms` stays `"0"`. The original
 overlay was based on PR #245 / `btx-035/swarm`, commit
 `18ea826ee3d82edf65a274c00316bd118ed731d2`; that is historical provenance,
 not the current integration target. Build and qualify the exact branch commit
@@ -58,8 +69,10 @@ was checked; that is not proof that the implementation refines that model.
   model RPCs that had no template now have one, plus dedicated model panels.
   A template is not evidence of a tested replacement for every Qt interaction.
 * Native-only loopback RPC authentication, strict bounded JSON, separate read
-  allowlist, native immutable approvals, a durable redacted journal, selected-file
+  allowlist, native immutable approvals, a durable redacted journal that records
+  `REJECTED` versus `UNKNOWN`, EINTR retry of an interrupted RPC read, selected-file
   configuration editing with conflict detection and explicit login-start control.
+  Web views drop a stale reply after the operator has moved on.
 * A local-model bridge using the real `generatemodel` contract, limited sessions,
   bounded redacted observations, no wallet/shell/write tools, and no cloud fallback.
   The next question is sent only when the picker matches the authorized local

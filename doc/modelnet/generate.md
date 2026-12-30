@@ -1,9 +1,16 @@
 # Local generate (host-profile match)
 
-**Status:** 0.34.9. `CLIENT_VERSION_IS_RELEASE=true`. Shipping tag
-**v0.34.9**. This page is the operator contract for **local one-shot
-generate** after a replica is complete. It is **not** a remote inference
-marketplace, not a network server, and not CUDA `--hold --smoke`.
+**Status:** this tree is **0.34.19**. The shipped release is **v0.34.19**.
+`v0.34.18` is the previous shipped release. Published archives are
+**v0.34.19**. This page is the operator contract for
+**local one-shot generate** after a replica is complete. It is **not** a
+remote inference marketplace, not a network server, and not CUDA
+`--hold --smoke`. On helper start, a `catalog.json` or `watches.json` field
+of the wrong type is kept. The helper starts, and a later save of that
+damaged file is refused. Whole-file retrieve progress counts streamed bytes,
+so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports
+`running` once its worker starts. The whole-file shortcut stays until one
+piece has arrived.
 
 People: [end-to-end.md](end-to-end.md), [first-run.md](first-run.md) §6.
 Agents: [agent-recipes.md](agent-recipes.md).

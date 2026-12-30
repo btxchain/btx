@@ -109,10 +109,10 @@ ControlNote DecodeControlNote(std::span<const std::uint8_t> bytes,bool journal)
     n.signature=Bytes(bytes.begin()+p,bytes.begin()+p+sig_len);p+=sig_len;Require(p==bytes.size(),bad,"trailing control note bytes");return n;
 }
 
-struct Ledger::State {
+namespace {
+struct Accounts {
     Policy policy;
     bool policy_installed{false};
-    std::map<Id,Envelope> records;
     std::map<Id,Lease> leases;
     std::map<Id,Obligation> obligations;
     std::map<std::pair<Id,Kind>,std::uint64_t> sequences;
@@ -131,6 +131,24 @@ struct Ledger::State {
     std::map<std::pair<Id,std::uint8_t>,std::uint64_t> control_sequences;
     std::uint64_t owner_epoch{0};
     std::uint64_t last_now_ms{0};
+};
+} // namespace
+struct Ledger::State : Accounts {
+    std::map<Id,Envelope> records;
+};
+// Works on a copy of the accounts and borrows the retained records, which can
+// be thousands. A change adds at most one record, and that is taken back unless
+// the change is committed.
+struct Ledger::Change {
+    explicit Change(State& state):current(state) { static_cast<Accounts&>(next)=state;next.records.swap(state.records); }
+    ~Change() { if(committed)return;if(added)next.records.erase(*added);current.records.swap(next.records); }
+    Change(const Change&)=delete;
+    Change& operator=(const Change&)=delete;
+    void Commit() noexcept { current=std::move(next);committed=true; }
+    State& current;
+    State next;
+    std::optional<Id> added;
+    bool committed{false};
 };
 const char* StateName(LeaseState state) noexcept
 {
@@ -240,10 +258,11 @@ std::vector<Lease> Ledger::GetLeases() const {std::lock_guard lock(m_mutex);std:
 std::optional<Lease> Ledger::FindJob(const Id& job) const {std::lock_guard lock(m_mutex);for(const auto& [id,l]:m_state->leases)if(l.job_id==job)return l;return std::nullopt;}
 ApplyResult Ledger::Apply(const Envelope& envelope,std::uint64_t now_ms)
 {
-    std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyTo(next,envelope,now_ms,false);if(result.duplicate)return result;
+    std::lock_guard lock(m_mutex);Check();Change change(*m_state);auto result=ApplyTo(change.next,envelope,now_ms,false);if(result.duplicate)return result;
+    change.added=result.record_id;
     // A fault ends a lease and is written once, so it may use the reserve too.
     const bool safety=envelope.kind==Kind::Revoke||envelope.kind==Kind::Cancel||envelope.kind==Kind::Stop||envelope.kind==Kind::Fault;
-    Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body,safety);*m_state=std::move(next);return result;
+    Bytes body;U64(body,now_ms);auto wire=EncodeEnvelope(envelope);body.insert(body.end(),wire.begin(),wire.end());Append(2,body,safety);change.Commit();return result;
 }
 ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool replay)
 {
@@ -385,7 +404,8 @@ ApplyResult Ledger::ApplyTo(State& s,const Envelope& e,std::uint64_t now_ms,bool
             Require(!IsZero(l.job_id)&&l.execution_started,ErrorCode::InvalidState,"result requires an explicitly started job");Require(IsZero(l.result_id),ErrorCode::Conflict,"result already committed");std::uint64_t cap=0;for(const auto& [key,r]:s.records)if(r.kind==Kind::Job&&IdField(r.fields,"job_id")==l.job_id)cap=Number(r.fields,"max_output_bytes");Require(Number(f,"output_size_bytes")<=cap,ErrorCode::ResourceExhausted,"result exceeds admitted output limit");Require(m_crypto->Hash(ParseHex(Field(f,"output_hex"),32))==IdField(f,"output_digest"),ErrorCode::Conflict,"result output digest does not authenticate supplied public output bytes");l.result_id=id;
         }else Refuse(ErrorCode::InvalidArgument,"unsupported lease record kind");
     }
-    s.records.emplace(id,e);s.sequences[sequence_key]=e.sequence;s.last_now_ms=now_ms;return result;
+    // The record goes in last: if anything before it throws, there is none to take back.
+    s.sequences[sequence_key]=e.sequence;s.last_now_ms=now_ms;s.records.emplace(id,e);return result;
 }
 std::optional<Lease> Ledger::GetLease(const Id& id) const {std::lock_guard lock(m_mutex);auto it=m_state->leases.find(id);return it==m_state->leases.end()?std::nullopt:std::optional<Lease>(it->second);}
 std::optional<Envelope> Ledger::GetRecord(const Id& id) const {std::lock_guard lock(m_mutex);auto it=m_state->records.find(id);return it==m_state->records.end()?std::nullopt:std::optional<Envelope>(it->second);}
@@ -461,8 +481,8 @@ bool Ledger::SupersededRecord(const State& s,const Id& id,const Envelope& record
 }
 ApplyResult Ledger::ApplyControl(const ControlNote& note,std::uint64_t now_ms)
 {
-    std::lock_guard lock(m_mutex);Check();auto next=*m_state;auto result=ApplyControlTo(next,note,now_ms,false);if(result.duplicate)return result;
-    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());const bool safety=note.kind==NoteKind::Pause&&(note.sender==m_config.provider_identity||note.sender==m_config.owner_identity);Append(6,body,safety);*m_state=std::move(next);return result;
+    std::lock_guard lock(m_mutex);Check();Change change(*m_state);auto result=ApplyControlTo(change.next,note,now_ms,false);if(result.duplicate)return result;
+    Bytes body;U64(body,now_ms);auto wire=EncodeControlNote(note);body.insert(body.end(),wire.begin(),wire.end());const bool safety=note.kind==NoteKind::Pause&&(note.sender==m_config.provider_identity||note.sender==m_config.owner_identity);Append(6,body,safety);change.Commit();return result;
 }
 ApplyResult Ledger::ApplyControlTo(State& s,const ControlNote& note,std::uint64_t now_ms,bool replay)
 {

@@ -1,6 +1,8 @@
 # Native ComputeNet protocol v1
 
-This document describes `src/computenet/protocol.*`, `crypto.*`, `ledger.*` and the native transport. Generated field and error catalogs under `contrib/computenet/contracts/native/v1` are checked against the same source. The supplied proposal's JSON/OpenAPI models remain design inputs and do not define the signed bytes.
+v0.34.19 is the shipped release. ComputeNet is already in this tree.
+
+This document describes `src/computenet/protocol.*`, `crypto.*`, `ledger.*` and the native transport. Generated field and error catalogs under `contrib/computenet/contracts/native/v1` are checked against the same source. The supplied proposal's JSON/OpenAPI models remain design inputs and do not define the signed bytes. ComputeNet no longer copies every retained ledger record for each new record. A refused write keeps the earlier records.
 
 ## Canonical envelope
 

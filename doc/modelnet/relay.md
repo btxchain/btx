@@ -1,5 +1,7 @@
 # Model relay
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 A model relay is **connectivity infrastructure only**.
 
 **This build.** `POST /ext/relay/reserve` and `POST /ext/relay/connect` are served when `-modelrelay` is on. A successful connect splices TCP. The helper does not send those posts itself and does not mark a relay healthy. `-modelrelay` defaults off.

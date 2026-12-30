@@ -31,6 +31,19 @@ limits who the local node serves. An empty list stays open. A missing
 commercial book refuses ModelNet downloads. A set SwapNet list refuses an
 unlisted `swprov` advertisement.
 
+Atlas Models reads native `listmodels` size as `bytes`, format as
+`share.format`, and served bytes as `useful_bytes_served`. The journal records
+a clean RPC rejection as `REJECTED` and an unknown outcome as `UNKNOWN`. An
+interrupted RPC read is retried. Atlas web views ignore a stale wallet,
+SwapNet, or network reply after the operator has moved on.
+
+On this 0.34.19 tree, a ModelNet file with a field of the wrong type is kept
+at helper start. Restored bounty chain facts reload. Whole-file retrieve
+progress counts streamed bytes. A restored retrieve job reports `running`
+once its worker starts. `getmodeljob` reports `bytes_committed`. Atlas
+Downloads shows native `getmodeltransfers` `percent` from those streamed
+bytes. `automatic_spend_atoms` stays `"0"`.
+
 Atlas asks the operator to choose a verified, complete local model before a
 question is sent to that model. The choice is local. It does not spend, and it
 is not remote inference.

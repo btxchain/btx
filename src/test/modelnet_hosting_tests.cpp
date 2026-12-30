@@ -960,6 +960,7 @@ BOOST_AUTO_TEST_CASE(pin_and_seed_are_unchanged_when_the_save_fails)
     std::string code;
     err.clear();
     BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, request, result, code, err));
+    BOOST_CHECK_EQUAL(code, "IO");
     BOOST_CHECK_EQUAL(err, "catalog write failed");
     check("failed unhost", true, false, modelnet::AdmissionLevel::PINNED);
     fs::remove(blocker);
@@ -2667,6 +2668,17 @@ BOOST_AUTO_TEST_CASE(import_reservation_and_pin_stay_bounded)
     const auto plain = modelnet::ComputeAutoQuota(fs, params);
     const auto owned = modelnet::ComputeAutoQuota(fs, params, 200);
     BOOST_CHECK(owned.effective_bytes >= plain.effective_bytes);
+}
+
+BOOST_AUTO_TEST_CASE(catalog_wrong_type_does_not_abort)
+{
+    const fs::path dir = m_path_root / "catalog-wrong-type";
+    fs::create_directories(dir);
+    {
+        std::ofstream out{dir / "catalog.json"};
+        out << "{\"models\":[{\"model_id\":5}]}";
+    }
+    BOOST_CHECK_NO_THROW(modelnet::ModelCatalog cat(dir, 8 << 20));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

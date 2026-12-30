@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Collaborative training and research
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-08**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** The swarm thread runs one CPU AdamW step on a sequence-4 hidden-8 network. The GPU step returns `ENGINE_ABSENT`. `qualified_v41()` stays false. Two ranks exchange 4 bytes on one host. An integer replay checks 8 pairs in-process. Full-state resume, a second training process, cohort aggregation, grouped REINFORCE, and wide-area training remain design.

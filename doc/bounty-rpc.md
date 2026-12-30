@@ -8,8 +8,9 @@ Payload shapes:
 
 `btxd` with `-DWITH_MODELNET=ON` proxies model-plane methods to `btx-modeld`
 when `-modelrpcsocket` is set; wallet-side methods execute in the wallet.
-If the helper is down, proxied calls **fail closed**. `CLIENT_VERSION_IS_RELEASE`
-is **true** (0.34.7). Evidence rows live in
+If the helper is down, proxied calls **fail closed**. This source tree is
+**0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous
+shipped release. `CLIENT_VERSION_IS_RELEASE` is **true**. Evidence rows live in
 [contrib/modelnet/bounty/tests/acceptance-matrix.csv](../contrib/modelnet/bounty/tests/acceptance-matrix.csv).
 
 **Authentication:** write paths require caller authentication and caller-scoped
@@ -401,6 +402,10 @@ Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **PREP
 
 Result: `EvaluationPlan`.
 No execution yet; refuse unknown or unsafe harness capability.
+`preparebountyevaluation` refuses `memory_bytes` below 1, the same way it
+refuses a timeout outside 1..600000. A restored `bounty-store.json` keeps
+chain facts and reloads them before the next change is saved.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 
 ## `runbountyevaluation`
 Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **EXECUTE**

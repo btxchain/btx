@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 #include <iterator>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1190,6 +1191,53 @@ BOOST_AUTO_TEST_CASE(addpeer_refuses_endpoint_that_cannot_be_dialed)
 // A pin label is cut to 96 bytes and an operator note to 192. A cut inside a
 // multi-byte character wrote invalid UTF-8, the next load could not parse the
 // file and started from an empty list: every pin or advisory was gone.
+// A field of the wrong type in catalog.json threw out of the constructor, and
+// the helper did not start. The file is kept like one that is not JSON.
+BOOST_AUTO_TEST_CASE(catalog_with_a_wrong_type_is_kept)
+{
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "catalog-wrong-type";
+    fs::create_directories(dir);
+    const std::string id(96, 'a');
+    for (const std::string& bad : std::vector<std::string>{
+             R"({"peers":["192.0.2.1:29447",5],"models":[]})",
+             R"({"peers":5})",
+             R"({"models":[{"model_id":5}]})",
+             R"({"models":[{"model_id":")" + id + R"(","artifact_id":")" + id + R"(","label":"m","seeded":"x"}]})"}) {
+        std::ofstream(dir / "catalog.json", std::ios::binary | std::ios::trunc) << bad;
+        std::unique_ptr<modelnet::ModelCatalog> cat;
+        BOOST_CHECK_NO_THROW(cat = std::make_unique<modelnet::ModelCatalog>(dir, 1 << 20));
+        if (!cat) continue;
+        BOOST_CHECK(!cat->AddPeer("192.0.2.2:29447"));
+        std::ifstream in(dir / "catalog.json", std::ios::binary);
+        BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), bad);
+    }
+}
+
+// One advisory with a field of the wrong type must not take the others away,
+// and the next report must not save over it.
+BOOST_AUTO_TEST_CASE(advisory_with_a_wrong_type_is_kept)
+{
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "safety-wrong-type";
+    fs::create_directories(dir);
+    const std::string first(96, 'a'), broken(96, 'b'), last(96, 'c'), warned(96, 'e');
+    const std::string text{R"({"advisories":[{"target_id":")" + first + R"("},{"target_id":")" + broken +
+                           R"(","severity":"x"},{"target_id":")" + last + R"("}],"warnings":[{"target_id":")" + warned + R"("}]})"};
+    std::ofstream(dir / "safety_advisories.json", std::ios::binary) << text;
+    BOOST_CHECK_NO_THROW(modelnet::GlobalSafety().Bind(dir));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(first));
+    BOOST_CHECK(modelnet::GlobalSafety().SubjectBlocked(last));
+    const UniValue warnings = modelnet::GlobalSafety().WarningsJson(0);
+    BOOST_REQUIRE(warnings["warnings"].isArray() && warnings["warnings"].size() == 1);
+    BOOST_CHECK_EQUAL(warnings["warnings"][0]["target_id"].get_str(), warned);
+    std::string err;
+    BOOST_CHECK(!modelnet::GlobalSafety().LocalReport(std::string(96, 'd'), modelnet::SAFETY_TARGET_MODEL, modelnet::SAFETY_MALWARE, "", 0, err));
+    BOOST_CHECK_EQUAL(err, "safety_advisories.json cannot be read; repair it before changing safety reports");
+    std::ifstream in(dir / "safety_advisories.json", std::ios::binary);
+    BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), text);
+}
+
 BOOST_AUTO_TEST_CASE(non_ascii_pin_label_survives_restart)
 {
     SafetyReset reset;

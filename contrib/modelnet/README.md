@@ -1,7 +1,8 @@
 # contrib/modelnet — reference codecs, schemas, helper smokes
 
 A BTX node already has compute. This directory is **not** an inference
-service. Published archives are still **0.34.18**. This source is **0.34.19**.
+service. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+release. Published archives are **v0.34.19**. This source is **0.34.19**.
 Copy-paste host / search / retrieve / generate / bounty:
 [doc/modelnet/end-to-end.md](../../doc/modelnet/end-to-end.md). It holds:
 
@@ -57,7 +58,15 @@ empty inventory); `cloud add` sends an idempotency key and
 `--idempotency-key` replays the same key; `link` sends a caller-anchored
 export path and reports a helper refusal; `open` previews the token from
 the selected local card.
-`automatic_spend_atoms=0`.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged. On helper start,
+a `catalog.json` or `watches.json` field of the wrong type is kept. The helper
+starts, and a later save of that damaged file is refused. A restored
+`bounty-store.json` keeps chain facts. Whole-file retrieve progress counts
+streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored
+retrieve job reports `running` once its worker starts. The whole-file shortcut
+stays until one piece has arrived. A `governor-permit.json` whose `upload_bps`
+is not an integer is unreadable. `preparebountyevaluation` refuses
+`memory_bytes` below 1.
 
 `run-modeld.sh` sets `LD_LIBRARY_PATH` and `BTX_OPENSSL` when `../lib`
 contains OpenSSL 3.5. Use it on hosts whose system OpenSSL is 3.0.x.

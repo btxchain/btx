@@ -1,4 +1,7 @@
 # Cognitive Capital in the Whole Portfolio
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## An institutional data, risk and workflow integration guide
 ### BTX Cognitive Reserve Layer v1.2
 

@@ -1,5 +1,7 @@
 # Power, thermal, battery
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+
 Thermal states: UNKNOWN, NORMAL, WARM, HOT, CRITICAL.
 
 - NORMAL: opportunistic work

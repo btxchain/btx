@@ -453,8 +453,16 @@ ModelCatalog::ModelCatalog(fs::path dir, uint64_t quota_bytes)
     m_policy.seed_upon_download = true;
     fs::create_directories(m_dir);
     std::string err;
-    // A catalog.json that loaded only in part is not saved over either.
-    if (!LoadLocked(err)) m_unreadable = true;
+    // A catalog.json that loaded only in part is not saved over either. A field
+    // of the wrong type throws; it must not stop the helper at start.
+    try {
+        if (!LoadLocked(err)) m_unreadable = true;
+    } catch (const std::exception&) {
+        m_models.clear();
+        m_peers.clear();
+        m_import_commit.clear();
+        m_unreadable = true;
+    }
 }
 
 size_t ModelCatalog::RemoveLeftoverImportStaging()

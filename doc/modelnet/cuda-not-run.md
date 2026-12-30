@@ -1,5 +1,7 @@
 # CUDA / runtime GPU qualification
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 GPU runtime qualification is **not** a proof of model usefulness or safety.
 `capabilities.cuda_qualification=true` means an **isolated worker** exists
 (`QualifyFile` never `cudaSetDevice`). No `btxd` or `btx-modeld` option turns

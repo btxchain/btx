@@ -107,6 +107,51 @@ BOOST_AUTO_TEST_CASE(prepare_rejects_mistyped_evaluation_fields)
     BOOST_CHECK_EQUAL(plan["memory_bytes"].getInt<int64_t>(), 256 * 1024 * 1024);
 }
 
+// timeout_ms outside 1..600000 is refused. memory_bytes below 1 is refused
+// the same way: 0 and -1 are well-typed integers and must not start a job.
+BOOST_AUTO_TEST_CASE(prepare_rejects_nonpositive_memory_bytes)
+{
+    const fs::path art = m_path_root / "bounty-eval-memory";
+    fs::create_directories(art);
+    UniValue sub(UniValue::VOBJ);
+    sub.pushKV("artifact_dir", fs::PathToString(art));
+    const UniValue none(UniValue::VOBJ);
+
+    const auto rejected = [&](const UniValue& resources) {
+        UniValue plan;
+        std::string err;
+        bool ok{true};
+        BOOST_CHECK_NO_THROW(ok = modelnet::PrepareEvaluation(none, sub, resources, plan, err));
+        BOOST_CHECK(!ok);
+        BOOST_CHECK_EQUAL(err, "memory_bytes");
+        BOOST_CHECK(plan.isNull());
+    };
+    rejected(Json(R"({"memory_bytes":0})"));
+    rejected(Json(R"({"memory_bytes":-1})"));
+
+    UniValue plan;
+    std::string err;
+    BOOST_REQUIRE(modelnet::PrepareEvaluation(none, sub, Json(R"({"memory_bytes":1})"), plan, err));
+    BOOST_CHECK_EQUAL(plan["memory_bytes"].getInt<int64_t>(), 1);
+
+    const fs::path dir = m_path_root / "bounty-eval-memory-store";
+    fs::create_directories(dir);
+    modelnet::BountyStore store;
+    store.Bind(dir, modelnet::NetworkId{});
+    UniValue request(UniValue::VOBJ);
+    request.pushKV("artifact_dir", fs::PathToString(art));
+    request.pushKV("resources", Json(R"({"memory_bytes":0})"));
+    UniValue params(UniValue::VARR);
+    params.push_back(request);
+    UniValue result;
+    std::string code;
+    bool ok{true};
+    BOOST_CHECK_NO_THROW(ok = store.Dispatch("preparebountyevaluation", params, result, code, err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK_EQUAL(code, "REJECTED");
+    BOOST_CHECK_EQUAL(err, "memory_bytes");
+}
+
 #ifndef WIN32
 // A finished evaluation job keeps the pid of its exited child, and the bounty
 // store saves it. Cancelling that job later must not signal the pid: the

@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Direct post quantum payment channel contract
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-11**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** The monotonic voucher, the 2-of-2 funding template, the PSBT refund template, and the worker payout template are constructed in this process. Funding counts only after the refund is bound to the same outpoint. This process does not sign with a spend key and does not broadcast. A broadcast attempt is `BROADCAST_FORBIDDEN`.

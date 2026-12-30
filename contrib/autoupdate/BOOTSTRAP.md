@@ -1,5 +1,10 @@
 # BTX auto-update: release & bootstrap plan
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+release. Auto-update finishes a download from a server that sends
+`Content-Length`. Consensus is unchanged. `automatic_spend_atoms` stays
+`"0"`.
+
 This document is the operator-facing contract for the signed auto-update channel
 implemented by `src/node/autoupdate.*` (the node side) and
 [`install.sh`](./install.sh) (the builder/installer the node launches). It
@@ -85,6 +90,9 @@ can opt out or override the trust root with `-autoupdate=0`,
 Each check is a direct HTTPS connection from the node's host. It does not use
 `-proxy`, `-onion` or `-onlynet`, so the mainnet default is off when `-proxy`
 is set or `-onlynet` excludes ipv4 and ipv6. `-autoupdate=1` turns it back on.
+Auto-update finishes a download from a server that sends `Content-Length`.
+The download loop leaves when the response is closed. Auto-update stays on by
+default on mainnet.
 
 ## Manifest fields
 

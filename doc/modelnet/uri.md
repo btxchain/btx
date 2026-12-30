@@ -1,5 +1,7 @@
 # Canonical `btx://` resource URI
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 See [resource-uri-v1.md](resource-uri-v1.md) for the v1.1 rules.
 
 Canonical form: `btx://` + 85-character Bech32m token (HRP `btx`).

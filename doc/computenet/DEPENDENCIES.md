@@ -1,6 +1,6 @@
 # Dependency and license provenance
 
-This changeset builds on complete BTX source at `92c2a3dee5506cc10908a860c32967eec6884a00`. New ComputeNet source follows BTX's MIT license in root `COPYING`; individual files carry that notice. Existing source and dependency notices remain in their original paths.
+v0.34.19 is the shipped release. ComputeNet is already in this tree. The original package recorded complete BTX source at `92c2a3dee5506cc10908a860c32967eec6884a00` as its historical base. New ComputeNet source follows BTX's MIT license in root `COPYING`; individual files carry that notice. Existing source and dependency notices remain in their original paths.
 
 | Dependency | Use and provenance |
 |---|---|

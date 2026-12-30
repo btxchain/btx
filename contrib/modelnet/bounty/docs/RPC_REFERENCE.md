@@ -1,5 +1,8 @@
 # RPC reference
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
+
 All write actions require caller authentication and caller-scoped idempotency. Public bridge routes are read-only allowlisted views. New monetary amounts are canonical decimal strings. `prepare`, `approve`, `sign` and `submit` are distinct authorities/actions.
 
 ## `searchbounties`
@@ -372,6 +375,9 @@ Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **PREP
 
 Result: `EvaluationPlan`.
 No execution yet; refuse unknown or unsafe harness capability.
+`preparebountyevaluation` refuses `memory_bytes` below 1, the same way it
+refuses a timeout outside 1..600000. A restored `bounty-store.json` keeps
+chain facts and reloads them before the next change is saved.
 
 ## `runbountyevaluation`
 Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **EXECUTE**

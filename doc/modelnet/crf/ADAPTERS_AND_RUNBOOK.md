@@ -1,5 +1,7 @@
 # Adapter and operations contract
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Existing interfaces
 
 Reuse identity, eligibility, ledger, quote, custody, chain observer, native economics, package, audit and reporting. Each maps to an existing account/native operation rather than a generic method-name passthrough. Unknown outcomes are typed.

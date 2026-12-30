@@ -1,8 +1,9 @@
 # First run — host, seed, search, share
 
 See [ModelNet release and evidence](README.md#release-and-evidence) for the
-build version, downloads and scope of the linked evidence. Published archives
-are still **0.34.18**. This source is **0.34.19**.
+build version, downloads and scope of the linked evidence. v0.34.19 is the
+shipped release. `v0.34.18` is the previous shipped release. Published
+archives are **v0.34.19**. This source is **0.34.19**.
 
 This is the **people** walkthrough. You do not need a wallet, coins, mining,
 or a chain sync to host a local model and share its `btx://` URI. Inference
@@ -29,7 +30,13 @@ btx://pqwy06q0q7wwzy70aeq45sxnlvq3mr067yt4jzphzvnfn2c4zc24zxz665zdprf0nwgskvqq9c
 The steps below use the model helper. `btx-modeld` can still be a supervised
 child of packaged `btxd`, and a standalone helper
 (`contrib/modelnet/btx-model init`) is still the catalog and PQ1 door. That
-helper is separate from the swarm thread.
+helper is separate from the swarm thread. On helper start, a `catalog.json`,
+`watches.json`, `channels.json`, `safety_advisories.json`, or
+`bounty-store.json` field of the wrong type is kept. The helper starts.
+Catalog, watch, and channel saves are refused until the file is repaired.
+Safety keeps the other reports and refuses to save over the damaged file. A
+restored `bounty-store.json` reloads chain facts before the next change is
+saved.
 
 The swarm control plane is a thread in `btxd`. `src/init.cpp` calls
 `modelnet::StartSwarmObserver` after the model helper when `-modelnet` is on
@@ -259,7 +266,7 @@ contrib/modelnet/btx-model ls
 | `seeded` / `pinned` | Serving / keep |
 | `bytes` / `complete` | Size and whether pieces are present |
 | `served` / `received` / `ratio` | Useful bytes out / in, and the ratio |
-| `percent` | 0–100 of payload when a retrieve job is live |
+| `percent` | 0–100 of payload when a retrieve job is live. Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports `running` once its worker starts. The whole-file shortcut stays until one piece has arrived |
 | `bytes_per_sec` | Live retrieve rate (omit or `0` when idle) |
 | `eta_s` | Seconds remaining when a rate is known |
 | `job_id` | Live retrieve job id |
@@ -423,7 +430,9 @@ contrib/modelnet/btx-model unload NAME        # helper-spawned CUDA loader only
 `loadmodel` inventories SafeTensors. When `BTX_MODEL_CUDA_LOADER` points at
 `contrib/modelnet/cuda_safetensors_load`, it may keep tensors resident
 (`--hold --smoke`). Flags stay `inference=false`, `remote_inference=false`.
-`unloadmodel` SIGTERMs that child only (never production `btxd`).
+`unloadmodel` SIGTERMs that child only (never production `btxd`). On helper
+start, a `catalog.json` or `watches.json` field of the wrong type is kept.
+The helper starts, and a later save of that damaged file is refused.
 
 `generatemodel` is local one-shot text when the replica matches this host
 profile: GGUF + `BTX_LLAMA_CLI`, an allowlisted SafeTensors architecture +
@@ -453,7 +462,10 @@ contrib/modelnet/btx-model bounty-draft --update '<draft_id>' @./terms.json
 contrib/modelnet/btx-model bounty-draft --delete '<draft_id>'
 ```
 
-`automatic_spend_atoms` remains 0.
+`automatic_spend_atoms` remains 0. A restored `bounty-store.json` reloads
+chain facts, so `getbountyfunding` still sees those facts and the next
+`createbountydraft` does not write them away. A bounty-store field of the
+wrong type is kept.
 
 ## `btx-model` cheat sheet
 

@@ -127,7 +127,8 @@ required for that default. There is no separate `btx-swarmd` or
 `btx-paynetd`, because the swarm is the thread already running inside
 `btxd`.
 
-The candidate is not release-qualified. Automatic spend stays 0. The
+The tree is not release-qualified: `production_qualified`, `gpu_qualified`,
+and `physical_two_host_qualified` stay false. Automatic spend stays 0. The
 process map, the public contract, and the in-process records are in
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 Notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
@@ -135,14 +136,17 @@ Earlier releases: [doc/release-history.md](doc/release-history.md).
 
 ## What 0.34.19 adds
 
-Published archives are **v0.34.19**. This source is **0.34.19**. `automatic_spend_atoms` stays `"0"`.
+Published archives are **v0.34.19**. This source is **0.34.19**. `v0.34.18` is the previous shipped release. `automatic_spend_atoms` stays `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. A new SwapNet BTX lock remains an ML-DSA-44 key.
 
-The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until set. Wallet, ModelNet, SwapNet, launcher, and meter limits are in [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md). `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
+The public CryptoCore provider is on by default. Approved mode and the private gateway stay explicit. ComputeNet compiles by default. `-computenet` and `-computenethost` stay off until set. Wallet, ModelNet, SwapNet, launcher, and meter limits are in [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md). `production_qualified` stays false. `gpu_qualified` stays false. `physical_two_host_qualified` stays false. Funded payment stays false.
+
+This release also finishes an auto-update download from a server that sends `Content-Length`, keeps ModelNet files with a field of the wrong type, restores bounty chain facts from a file that reappears, counts retrieve progress on a whole-file stream, reports a restored retrieve job as running once its worker starts, treats a non-integer governor-permit `upload_bps` as unreadable, refuses a bounty `memory_bytes` below 1, and has `analyzepsbt` name the updater for a fully signed P2MR multisig whose lock is still unmet. ComputeNet no longer copies every retained ledger record for each new record, and a refused write keeps the earlier records. Consensus is unchanged.
 
 ## Get a node
 
 1. **Install** the [v0.34.19 release](https://github.com/btxchain/btx/releases/tag/v0.34.19).
    That page has the Linux x86-64 CPU archive, a CUDA 13 archive, and an Apple Silicon archive.
+   The published CUDA 13 archive needs a matching Blackwell image. An RTX 20-series card falls back to CPU. Ampere and Ada have no matching image in that archive.
    See [Download-and-Go](doc/btx-download-and-go.md#download-and-verify-the-archive)
    for compatibility and checksum verification, or [build from source](doc/btx-node-guide.md#building-from-source)
    if you need a different platform or the Qt desktop.

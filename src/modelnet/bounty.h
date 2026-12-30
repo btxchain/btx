@@ -190,9 +190,9 @@ class BountyStore {
     //! True while bounty-store.json is there but cannot be read (see Load()):
     //! saving would replace it with the part of the store that is in memory.
     bool m_unreadable{false};
-    //! Set when an unreadable file kept last-good memory. The next successful
-    //! read of that directory reloads the repaired file.
-    bool m_reload_after_unreadable{false};
+    //! Set while the file is missing or unreadable. The next successful read of
+    //! that directory reloads the restored or repaired file.
+    mutable bool m_reload_file{false};
     MandateBudget m_budget;
     std::map<std::string, std::unique_ptr<MandateBudget>> m_budgets;
 
@@ -235,7 +235,7 @@ class BountyStore {
         BountyChainIndex chain;
         fs::path chain_dir;
         bool unreadable{false};
-        bool reload_after_unreadable{false};
+        bool reload_file{false};
         UniValue budget{UniValue::VOBJ};
         std::map<std::string, UniValue> budgets;
     };

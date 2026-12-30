@@ -1,5 +1,7 @@
 # Security-v2 wire and record contract
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Canonical signatures
 
 The envelope is `BTX/SecurityEnvelope/v1`, with exactly `schema`, `kind`, `body`,

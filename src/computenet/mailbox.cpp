@@ -256,8 +256,9 @@ void Mailbox::OpenAndReplay()
         std::size_t offset{0}; const auto direction = Read(payload, offset, 1), now = Read(payload, offset, 8);
         Require(direction <= 1, ErrorCode::RecoveryRequired, "invalid mailbox record direction");
         const auto record = DecodeEnvelope(payload.subspan(offset));
-        const auto result = StoreTo(*m_state, record, direction == 1, now, true);
+        const auto result = Validate(*m_state, record, direction == 1, now, true);
         Require(!result.duplicate, ErrorCode::RecoveryRequired, "duplicate evidence was appended to immutable mailbox journal");
+        Commit(*m_state, result.record_id, record, direction == 1, now);
         m_sequence = sequence; m_hash = digest;
     }
     m_size = bytes.size();
@@ -288,7 +289,7 @@ std::size_t Mailbox::AdmissionLimit(Kind kind) noexcept
     default: return MAX_RECORDS;
     }
 }
-ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std::uint64_t now_ms, bool replay)
+ApplyResult Mailbox::Validate(const State& state, const Envelope& e, bool outgoing, std::uint64_t now_ms, bool replay) const
 {
     Require(e.kind != Kind::ChannelHello, ErrorCode::InvalidArgument,
             "ephemeral channel proofs cannot enter durable business storage");
@@ -319,24 +320,31 @@ ApplyResult Mailbox::StoreTo(State& state, const Envelope& e, bool outgoing, std
     // The quota applies on admission only. A journal that already holds more
     // records from one provider must still open.
     if (!outgoing && !replay) CheckProviderQuota(state, e);
+    return result;
+}
+void Mailbox::Commit(State& state, const Id& id, const Envelope& e, bool outgoing, std::uint64_t now_ms)
+{
     // Do not highwater-reject incoming receipt sequences: authenticated usage,
     // READY and STOP can arrive over independent retrying encrypted channels.
     state.records.emplace(id, State::Record{e, outgoing});
-    state.sequences.emplace(sequence, id); state.nonces.emplace(nonce, id);
+    state.sequences.emplace(std::make_tuple(e.sender, e.kind, e.sequence), id);
+    state.nonces.emplace(std::make_pair(e.sender, e.nonce), id);
     if (outgoing) state.local_sequence = std::max(state.local_sequence, e.sequence);
     state.last_now_ms = now_ms;
-    return result;
 }
 ApplyResult Mailbox::Store(const Envelope& envelope, bool outgoing, std::uint64_t now_ms)
 {
     std::lock_guard lock(m_mutex); Check();
     Require(envelope.kind != Kind::ChannelHello, ErrorCode::InvalidArgument,
             "ephemeral channel proofs cannot enter durable business storage");
-    auto next = *m_state; const auto result = StoreTo(next, envelope, outgoing, now_ms, false);
+    const auto result = Validate(*m_state, envelope, outgoing, now_ms, false);
     if (result.duplicate) return result;
     Bytes payload; Put(payload, outgoing ? 1 : 0, 1); Put(payload, now_ms, 8);
     const auto wire = EncodeEnvelope(envelope); payload.insert(payload.end(), wire.begin(), wire.end());
-    Append(payload); *m_state = std::move(next); return result;
+    Append(payload);
+    // The journal is ahead of memory if this fails. Only a reopen reads it again.
+    try { Commit(*m_state, result.record_id, envelope, outgoing, now_ms); } catch (...) { m_fenced = true; throw; }
+    return result;
 }
 RecordPage Mailbox::List(bool outgoing, std::size_t limit, const std::string& cursor) const
 {

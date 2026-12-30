@@ -1,5 +1,7 @@
 # libp2p / IPFS parts-bin audit (BTX 0.34.7 connectivity)
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Study-only. These trees are **not** vendored, linked, or depended on at
 runtime. Identity, PQ1, and model resource IDs stay BTX-native.
 

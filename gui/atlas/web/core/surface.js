@@ -45,6 +45,6 @@ export function redactAgentContext(sources){
   if(net)result.modelnet={enabled:net.enabled,helper_ready:net.helper_ready,pq1_ready:net.pq1_ready,automatic_spend_atoms:String(net.automatic_spend_atoms??'unknown'),release_qualified:net.native_participation?.release_qualified===true};
   const models=sources.listmodels?.result;
   const rows=Array.isArray(models)?models:models?.models||models?.items||[];
-  result.models=rows.slice(0,32).map(m=>({id:String(m.model_id||m.id||'').slice(0,192),bytes_verified:m.bytes_verified===true,incomplete:m.incomplete!==false,format:String(m.format||'').slice(0,24)}));
+  result.models=rows.slice(0,32).map(m=>({id:String(m.model_id||m.id||'').slice(0,192),bytes_verified:m.bytes_verified===true,incomplete:m.incomplete!==false,format:String(m.format||m.share?.format||'').slice(0,24)}));
   result.models_omitted=Math.max(0,rows.length-32);return result;
 }

@@ -1,6 +1,6 @@
 # Swarm
 
-The swarm is a thread inside `btxd`. `src/init.cpp` calls `modelnet::StartSwarmObserver` after the model helper when `-modelnet` defaults on. `-modelnet=0` turns the thread off. A failure is logged and the monetary node continues. `btxd` does not launch `btx-swarmd` or `btx-paynetd`. The reference Python package under `contrib/swarm` is not the running control plane.
+This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The swarm is a thread inside `btxd`. `src/init.cpp` calls `modelnet::StartSwarmObserver` after the model helper when `-modelnet` defaults on. `-modelnet=0` turns the thread off. A failure is logged and the monetary node continues. `btxd` does not launch `btx-swarmd` or `btx-paynetd`. The reference Python package under `contrib/swarm` is not the running control plane.
 
 ## Current behavior
 
@@ -16,7 +16,12 @@ observation. Its expiring `native-participation.json` snapshot feeds observer
 membership and locally verified shared-model families. Fresh headless implicit
 `auto` storage uses a bounded 1 GiB cache; explicit zero, saved refusal and
 owner-selected limits take precedence. Eligible first-model acquisition uses
-the existing verified download worker. Acquiring bytes and observing a family
+the existing verified download worker. Whole-file retrieve progress counts
+streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored
+retrieve job reports `running` once its worker starts. The whole-file shortcut
+stays until one piece has arrived. On helper start, a `catalog.json` or
+`watches.json` field of the wrong type is kept. The helper starts, and a later
+save of that damaged file is refused. Acquiring bytes and observing a family
 do not authorize computation, private data access or spending.
 
 Production observer startup no longer calls `NifObserve::Tick`,

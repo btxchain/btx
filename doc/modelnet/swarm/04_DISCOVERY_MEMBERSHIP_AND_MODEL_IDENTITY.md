@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Discovery membership and model identity
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-04**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** On a normal `btxd` start the swarm thread records catalog entries as observers only. `SwarmFormPlane` forms in-process and does not contact unknown neighbors. Signed LAN discovery, sealed invitations, public WAN rendezvous, and autonomous global joining are later work and are not enabled.

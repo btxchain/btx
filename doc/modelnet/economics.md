@@ -1,5 +1,7 @@
 # Economics — models and money, not inference tariffs
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 The meaningful loop: **BTX can pay for model access and delivery while
 independent nodes preserve content.** Mining is an optional source of
 funds. Hosting does not require mining. Paid delivery is not verified on

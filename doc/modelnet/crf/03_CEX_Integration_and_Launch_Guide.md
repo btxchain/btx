@@ -1,4 +1,7 @@
 # Build the Cognitive Reserve Exchange
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## CEX integration and launch guide
 
 **BTX 0.34.8 · Framework v1.1 · September 2026**

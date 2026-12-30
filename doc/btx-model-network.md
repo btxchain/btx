@@ -1,6 +1,6 @@
 # Native Model Network
 
-Moved from [README.md](../README.md).
+Moved from [README.md](../README.md). This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release.
 
 When Modelnet is compiled, `-modelnet` defaults on. `btxd` starts a
 supervised `btx-modeld` and the swarm observer thread in the same process.

@@ -1,9 +1,9 @@
 # Mirroring (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 **Status:** this tree is **0.34.19**. The shipped release is
-**v0.34.19**. `getmodelmirror` / `setmodelmirror` /
+**v0.34.19**. `v0.34.18` is the previous shipped release. `getmodelmirror` / `setmodelmirror` /
 `setmodelprofile` exist in this helper (keep-N, `automatic_spend_atoms=0`).
 The CLI wrapper **fails closed** if an older helper lacks the method. This
 page is not a PASS and not evidence that a public mirror is running.
@@ -51,6 +51,9 @@ present. Unknown/duplicate fields and nonzero `automatic_spend_atoms` are
 rejected. Storage/quota application is queued to the helper loop; inspect
 the subsequent `getmodelnetworkinfo`/doctor response for the effective quota.
 No profile grants inference, training, private-data access, or payment authority.
+A `governor-permit.json` whose `upload_bps` is not an integer is unreadable.
+The host socket is closed. Profile `upload_bps` stays a nonnegative integer or
+byte-size string.
 
 `INFRASTRUCTURE`: relay + index + host-auto as **independent** roles, larger
 AUTO target. Host advertisement still requires proven reachability and at

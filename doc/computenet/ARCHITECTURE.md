@@ -1,5 +1,7 @@
 # Architecture, ownership and compatibility
 
+v0.34.19 is the shipped release. ComputeNet is already in this tree. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Authority remains explicit
 
 The owner controls capacity and spend limits; a requester identifies the intended work; the provider commits resources and reports observed execution. These are separate identities and records. The provider node uses a dedicated ML-DSA-87 identity from the existing CryptoCore vault, with purpose `IDENTITY` and an explicit ComputeNet signing context. Wallet keys and private RPC credentials do not enter a worker.
@@ -55,7 +57,7 @@ SwapNet's wallet bridge continues to use its private typed HTLC import path and 
 
 ## Persistence and bounded work
 
-The economic journal is separately locked and hash chained, fsynced before acknowledgement, and bound to network/provider/owner identities. Uncertain writes fence the service. It stores policy, canonical signed records, replay progress and trusted physical-stop observations. Recovery replays the actual journal and retains unclosed admitted work as fenced capacity; a process restart does not prove a job stopped.
+The economic journal is separately locked and hash chained, fsynced before acknowledgement, and bound to network/provider/owner identities. Uncertain writes fence the service. ComputeNet no longer copies every retained ledger record for each new record. A refused write keeps the earlier records. It stores policy, canonical signed records, replay progress and trusted physical-stop observations. Recovery replays the actual journal and retains unclosed admitted work as fenced capacity; a process restart does not prove a job stopped.
 
 Public remote discovery uses a distinct bounded catalog. It must not consume the economic journal's record capacity or cause private liabilities to be evicted. Expired discovery entries disappear from active pages while their high-water evidence still blocks old-sequence replay. Journal migration or pruning requires a separately reviewed checkpoint design; deleting records to regain capacity is not an operator recovery procedure.
 

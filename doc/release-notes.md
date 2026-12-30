@@ -76,11 +76,13 @@ reach tip and keep advancing on ExactReplay alone.
 `CLIENT_VERSION` in this tree is **0.34.19**
 (`CLIENT_VERSION_MINOR` 34, `CLIENT_VERSION_BUILD` 19, `CLIENT_VERSION_RC` 0,
 `CLIENT_VERSION_IS_RELEASE=true`). The shipped release is **v0.34.19**.
+`v0.34.18` is the previous shipped release.
 Do not recut **v0.34.18** or earlier tags.
-See [release-notes-0.34.19.md](release-notes-0.34.19.md). The 0.35.0rc1
-candidate is described in
-[release-notes-0.35.0.md](release-notes/release-notes-0.35.0.md)
-and [doc/modelnet/swarm/00_THIS_TREE.md](modelnet/swarm/00_THIS_TREE.md).
+See [release-notes-0.34.19.md](release-notes-0.34.19.md) and
+[release-notes-0.34.18.md](release-notes-0.34.18.md). The process map for
+this tree is [doc/modelnet/swarm/00_THIS_TREE.md](modelnet/swarm/00_THIS_TREE.md).
+Historical 0.35.0rc1 notes stay in
+[release-notes-0.35.0.md](release-notes/release-notes-0.35.0.md).
 Earlier shipping notes: [release-notes-0.34.16.md](release-notes-0.34.16.md) and
 [release-notes-0.34.15.md](release-notes/release-notes-0.34.15.md).
 0.34.14 was the shipping tag before 0.34.15. See
@@ -98,34 +100,38 @@ is locally ExactReplay-verified — un-park that majority fork with no
 operator action. See
 [release-notes-0.34.5.md](release-notes/release-notes-0.34.5.md).
 
-**0.34.19** is this release. Published archives are **v0.34.19**. `automatic_spend_atoms` stays `"0"`. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
+**0.34.19** is this release. Published archives are **v0.34.19**. `v0.34.18` is the previous shipped release. `automatic_spend_atoms` stays `"0"`. The shielded pool stays closed. Stage-3 proof authority stays off. New SwapNet BTX locks stay ML-DSA-44. `production_qualified`, `gpu_qualified`, and `physical_two_host_qualified` stay false. Consensus is unchanged. See [release-notes-0.34.19.md](release-notes-0.34.19.md).
+
+This close-out finishes an auto-update download from a server that sends `Content-Length`, keeps ModelNet files with a field of the wrong type, restores bounty chain facts from a file that reappears, counts retrieve progress on a whole-file stream, treats a non-integer governor-permit `upload_bps` as unreadable, refuses a bounty `memory_bytes` below 1, and has `analyzepsbt` name the updater for a fully signed P2MR multisig whose lock is still unmet.
+
+**0.34.18** is the previous shipped release. See [release-notes-0.34.18.md](release-notes-0.34.18.md).
 
 **0.34.7** adds the isolated Native Model Network model plane
 (`btx-modeld`); it is **not** a monetary seal and does not change ExactReplay
 consensus when the helper is absent. See
 [release-notes-0.34.7.md](release-notes/release-notes-0.34.7.md).
 
-**0.34.12rc1** is this working tree: a node keeps validating an available
+**0.34.12** kept validating an available
 chain when a heavier header tower has no body, a silent peer is not
 serving that body, or a cancelled ExactReplay left a retained body
 without a ticket. See
 [release-notes-0.34.12.md](release-notes/release-notes-0.34.12.md).
-**0.34.11rc1** is the previous candidate: per-tower GETDATA under an
+**0.34.11** added per-tower GETDATA under an
 unavailable honest HEADER_ONLY tip-child. See
 [release-notes-0.34.11.md](release-notes/release-notes-0.34.11.md).
 
-**0.34.10** is the last shipping client (`IS_RELEASE=true` on tag **v0.34.10**):
+**0.34.10** was a shipping client (`IS_RELEASE=true` on tag **v0.34.10**):
 acquisition-escape ExactReplay admits only the unique parent-connectable
 frontier; the followed tip-child yields while that frontier exists;
 `-acquisitionstallseconds` is ignored on mainnet. See
 [release-notes-0.34.10.md](release-notes/release-notes-0.34.10.md).
 
-**0.34.9** remains the previous shipping client (`IS_RELEASE=true` on tag **v0.34.9**):
+**0.34.9** was a shipping client (`IS_RELEASE=true` on tag **v0.34.9**):
 registry independence, host / load / generate, on-chain bounty/WRC
 timelocks, ExactReplay CPU confirmation. See
 [release-notes-0.34.9.md](release-notes/release-notes-0.34.9.md).
 
-**0.34.8** remains the previous line (first-run, JIT capability, HCP,
+**0.34.8** was an earlier line (first-run, JIT capability, HCP,
 Cognitive Reserve). See
 [release-notes-0.34.8.md](release-notes/release-notes-0.34.8.md).
 

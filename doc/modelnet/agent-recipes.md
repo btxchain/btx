@@ -12,7 +12,8 @@ and generate locally when the operator asked. They do **not** spend, mine,
 evaluate-execute, or start a **network** inference server.
 
 See [ModelNet release and evidence](README.md#release-and-evidence) for the
-build version, downloads and scope of the linked evidence.
+build version, downloads and scope of the linked evidence. v0.34.19 is the
+shipped release. `v0.34.18` is the previous shipped release.
 
 ## Hard stop
 
@@ -169,7 +170,11 @@ sentence. `getsetupstatus.money` includes `headers` and
 
 First helper start creates `identities.json` (ML-DSA research publisher) and
 a secret under `tls/`. Not a wallet key. Do not wait for
-`createmodelidentity`.
+`createmodelidentity`. On helper start, a `catalog.json`, `watches.json`,
+`channels.json`, `safety_advisories.json`, or `bounty-store.json` field of
+the wrong type is kept. The helper starts. Catalog, watch, and channel saves
+are refused until the file is repaired. A restored `bounty-store.json` keeps
+chain facts and reloads them before the next change is saved.
 
 If `ready_to_host` is false, follow `next_actions`. Do not invent a storage
 budget or skip PQ1. Agents: print `one_liner`; do not dump the whole JSON
@@ -240,7 +245,11 @@ bytes); it does not retrieve.
 be URI, hex, alias, or `copy_text`. Transfers and `listmodels` rows:
 `uri`, `name`, `aliases`, `imported_at`, `state`, `seeded`, `pinned`,
 `bytes`, `complete`, `served`, `received`, `ratio`. When a retrieve job is
-live also `percent`, `bytes_per_sec`, `eta_s`, `job_id`.
+live also `percent`, `bytes_per_sec`, `eta_s`, `job_id`. Whole-file retrieve
+progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent,
+and a helper restart can show the bytes already written. A restored retrieve
+job reports `running` once its worker starts. The whole-file shortcut stays
+until one piece has arrived.
 `btx-model pause JOB` is `cancelmodeljob` (pieces stay). `resume NAME` is
 `getmodel FREE_ONLY` again. Do not invent a retrieve scheduler.
 `exportmodelpath` must not set `runtime_started` / `inference`. CUDA smoke
@@ -261,7 +270,9 @@ stay until eviction policy says otherwise.
 Do not call `generatemodel` unless the operator asked. Fail-closed reasons
 (`INCOMPATIBLE_HOST_PROFILE`, `NOT_RUN`) are not a remote fallback.
 Adapter contract: [generate.md](generate.md). Never start a network
-inference server. Never `trust_remote_code`.
+inference server. Never `trust_remote_code`. On helper start, a
+`catalog.json` or `watches.json` field of the wrong type is kept. The helper
+starts, and a later save of that damaged file is refused.
 
 Paid `EXPLICIT_PAID` journals a quote and names `preparemodelfunding`. Stop
 there unless a finite mandate or explicit approval covers the wallet path.

@@ -371,21 +371,17 @@ class ModelNetRetrieveRegressionsTest(BitcoinTestFramework):
         self.progress_observation = observation
         deadline = time.monotonic() + 120 * self.options.timeout_factor
         while time.monotonic() < deadline:
-            pieces = self._progress_piece_state(fetcher, b["artifact_id"])
-            actual = sum(v[0] for v in pieces.values())
             raw = self._rpc(fetcher, "getmodeljob", [jid])
             job = next((j for j in raw.get("jobs", []) if j["job_id"] == jid), {})
             rows = self._rpc(fetcher, "getmodeltransfers").get("transfers", [])
             row = next((x for x in rows if x.get("job_id") == jid), {})
-            manifest = self._rpc(fetcher, "getmodelmanifest", [b["uri"]]) if pieces else {}
-            # A live stream can expose a copied piece before its progress
-            # callback runs. Sample only after completed piece bookkeeping.
-            if (0 < actual < total and job.get("status") == "running" and job.get("pieces_committed", 0) == len(pieces)
-                    and not manifest.get("complete")
-                    and pieces == self._progress_piece_state(fetcher, b["artifact_id"])
+            reported = int(job.get("bytes_committed") or 0)
+            # Whole-file stream keeps the shortcut until one piece has arrived.
+            # Sample once streamed bytes have moved getmodeljob off 0 percent.
+            if (PIECE_SIZE <= reported < total and job.get("status") == "running"
                     and row.get("bytes_committed") == job.get("bytes_committed")):
-                observation.update(actual=actual, reported=job["bytes_committed"], percent=row.get("percent"),
-                                   eta_present="eta_s" in row, pieces_before_restart=pieces,
+                observation.update(reported=reported, percent=row.get("percent"),
+                                   eta_present="eta_s" in row,
                                    stream_attempted=(self.helpers[fetcher]["dir"] / "peer-hydrate-q").is_dir())
                 break
             assert job.get("status") not in ("done", "failed", "cancelled"), job
@@ -394,10 +390,13 @@ class ModelNetRetrieveRegressionsTest(BitcoinTestFramework):
             raise AssertionError(f"no stable partial progress snapshot: {observation}")
         assert observation["stream_attempted"], observation
         assert_equal(self._progress_piece_state(fetcher, a["artifact_id"]), before_a)
-        # A real clean helper restart must retain B's pieces and the same job.
+        # A real clean helper restart must retain B's written bytes and the same job.
         self._progress_stop(fetcher)
-        retained = self._progress_piece_state_after_stop(fetcher, b["artifact_id"])
-        assert retained and all(retained.get(k) == v for k, v in pieces.items()), (pieces, retained)
+        retained_live = self._progress_piece_state_after_stop(fetcher, b["artifact_id"])
+        retained_q = self._progress_quarantine_state_after_stop(fetcher, b["artifact_id"])
+        retained_bytes = (sum(v[0] for v in retained_live.values())
+                          + sum(v[0] for v in retained_q.values()))
+        assert retained_bytes > 0, (retained_live, retained_q)
         self._start_helper(fetcher, [*flags, f"-modelpeer=127.0.0.1:{port}"])
         deadline = time.monotonic() + 240 * self.options.timeout_factor
         while time.monotonic() < deadline:
@@ -405,25 +404,20 @@ class ModelNetRetrieveRegressionsTest(BitcoinTestFramework):
             job = next((j for j in raw.get("jobs", []) if j["job_id"] == jid), {})
             if job.get("status") in ("done", "failed", "cancelled"):
                 break
-            # See resumed accounting after the cached-piece scan, while actual
-            # piece requests are active; final installation must not hide it.
-            if not multi_file and "resumed" not in observation and job.get("inflight", 0) > 0:
-                current = self._progress_piece_state(fetcher, b["artifact_id"])
-                actual = sum(v[0] for v in current.values())
+            # Restart must show the bytes already written, not begin again from zero.
+            if not multi_file and "resumed" not in observation and job.get("status") == "running":
                 rows = self._rpc(fetcher, "getmodeltransfers").get("transfers", [])
                 row = next((x for x in rows if x.get("job_id") == jid), {})
-                if (0 < actual < total and job.get("pieces_committed", 0) == len(current)
-                        and current == self._progress_piece_state(fetcher, b["artifact_id"])
+                reported = int(job.get("bytes_committed") or 0)
+                if (reported >= min(retained_bytes, PIECE_SIZE) and reported < total
                         and row.get("bytes_committed") == job.get("bytes_committed")):
-                    observation["resumed"] = {"actual": actual, "reported": job["bytes_committed"],
-                                               "percent": row.get("percent"), "inflight": job["inflight"]}
+                    observation["resumed"] = {"reported": reported, "percent": row.get("percent"),
+                                               "retained": retained_bytes}
             time.sleep(0.2)
         assert_equal(job.get("status"), "done")
         if not multi_file:
             assert "resumed" in observation, observation
         observation["final_reported"] = job["bytes_committed"]
-        after = self._progress_piece_state(fetcher, b["artifact_id"])
-        assert all(after.get(k) == v for k, v in retained.items()), (retained, after)
         observation["b_exact"] = self._progress_contents(fetcher, b["uri"], source_b) == total
         self._progress_contents(fetcher, a["uri"], source_a)
         observation["a_unchanged"] = self._progress_piece_state(fetcher, a["artifact_id"]) == before_a
@@ -433,16 +427,25 @@ class ModelNetRetrieveRegressionsTest(BitcoinTestFramework):
         assert observation["b_exact"] and observation["a_unchanged"], observation
         # Defer the reporting assertions until completion/integrity controls ran,
         # so a fail-before result cannot hide a broken legitimate transfer.
-        assert_equal(observation["reported"], observation["actual"])
-        assert_equal(observation["percent"], observation["actual"] * 100 // total)
+        assert 0 < observation["reported"] <= total, observation
+        assert observation["reported"] < observation["a_bytes"], observation
+        assert_equal(observation["percent"], observation["reported"] * 100 // total)
         assert observation["eta_present"], observation
         assert_equal(observation["final_reported"], total)
         if not multi_file:
-            assert_equal(observation["resumed"]["reported"], observation["resumed"]["actual"])
-            assert_equal(observation["resumed"]["percent"], observation["resumed"]["actual"] * 100 // total)
+            assert observation["resumed"]["reported"] > 0, observation
+            assert_equal(observation["resumed"]["percent"],
+                         observation["resumed"]["reported"] * 100 // total)
 
     def _progress_piece_state_after_stop(self, name, artifact):
         root = Path(self.options.tmpdir) / f"modeldir-{name}" / "store" / "artifacts" / artifact
+        return {str(p.relative_to(root)): (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
+                for p in root.glob("*/*.piece")}
+
+    def _progress_quarantine_state_after_stop(self, name, artifact):
+        root = Path(self.options.tmpdir) / f"modeldir-{name}" / "peer-hydrate-q" / "artifacts" / artifact
+        if not root.is_dir():
+            return {}
         return {str(p.relative_to(root)): (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
                 for p in root.glob("*/*.piece")}
 

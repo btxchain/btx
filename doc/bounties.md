@@ -5,15 +5,19 @@ a model that matches published requirements **before** a winning `model_id`
 exists. Release campaigns (supply-side: disclose an already-encrypted model)
 remain a separate product path — see [modelnet/model-economy.md](modelnet/model-economy.md).
 
-`CLIENT_VERSION_IS_RELEASE` is **true** in this 0.34.9 tree. Shipping tag
-is **v0.34.9**. Schemas and RPC
+This source tree is **0.34.19**. The shipped release is **v0.34.19**.
+`v0.34.18` is the previous shipped release. `CLIENT_VERSION_IS_RELEASE` is
+**true**. Schemas and RPC
 names document the product contract; implementation gates and evidence rows in
 [contrib/modelnet/bounty/tests/acceptance-matrix.csv](../contrib/modelnet/bounty/tests/acceptance-matrix.csv)
 remain the readiness record for bounty methods.
 
 **How to use it from a node.** Search and inspect, then draft locally. Host /
 retrieve / generate of models is a separate path
-([modelnet/end-to-end.md](modelnet/end-to-end.md)). Drafts never spend:
+([modelnet/end-to-end.md](modelnet/end-to-end.md)). Whole-file retrieve
+progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent.
+A restored retrieve job reports `running` once its worker starts. Drafts never
+spend:
 
 ```bash
 btx-cli searchbounties
@@ -166,8 +170,10 @@ Installed profiles only:
 | `REVIEWED_RESEARCH` | Review workflow when installed |
 
 `getbountycapabilities` lists only profiles with real harness support.
-`runbountyevaluation` runs an isolated child process and returns when it exits
-or `timeout_ms` passes, without wallet keys or arbitrary network.
+`preparebountyevaluation` refuses `memory_bytes` below 1. A restored
+`bounty-store.json` keeps chain facts. `runbountyevaluation` runs an isolated
+child process and returns when it exits or `timeout_ms` passes, without wallet
+keys or arbitrary network. `automatic_spend_atoms` stays `"0"`.
 
 ## Contracts and RPCs
 

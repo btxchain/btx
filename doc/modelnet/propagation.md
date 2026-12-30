@@ -1,5 +1,7 @@
 # Propagation — demand default, bounded preserve-rare
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 v1.1 **D11**. Unsolicited fetch of arbitrary advertised models stays off.
 Packaged installs allocate a **bounded AUTO** cache (`-modelstorage=auto`)
 on the model-store filesystem. `-modelstorage=0` is the explicit no-payload

@@ -1,5 +1,7 @@
 # ComputeNet threat model
 
+v0.34.19 is the shipped release. ComputeNet is already in this tree. `production_qualified` stays false.
+
 ## Protected assets and assumptions
 
 The protected assets are monetary-node availability, wallet/custody authority, exact owner resource and spend limits, provider capacity, private control metadata, enrolled identities, authoritative receipt/obligation history and honest operational status. The attacker may control a public peer, advertised provider, requester input, malformed envelope, relayed message, signed but unauthorized role, untrusted filesystem entry or interrupted network connection. The attacker may also retry valid prior records and force crashes between protocol steps.

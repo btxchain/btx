@@ -5276,6 +5276,12 @@ std::string EnqueueRetrieve(ModelCatalog& cat, const Digest48& model_id, std::at
 void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog& cat)
 {
     if (!job || job->worker.joinable()) return;
+    {
+        // A restored job is queued until a worker starts it. getmodeljob
+        // and getmodeltransfers report that worker as running.
+        std::lock_guard<std::mutex> lock(job->mu);
+        if (job->status == "queued") job->status = "running";
+    }
     const Digest48 model_id = job->model_id;
     // DISC-05: re-read catalog peers after a contact dies. Committed pieces
     // stay on disk; RetrieveFreeFromPeer skips them via GetPiece.
@@ -6331,8 +6337,16 @@ bool AllowModelSeedBytes(const ModelCatalog& cat, size_t n)
     }
     if (!seeding_allowed) return false;
     int64_t gov_cap = 0;
-    const bool have_gov = o.exists("upload_bps") && o["upload_bps"].isNum();
-    if (have_gov) gov_cap = o["upload_bps"].getInt<int64_t>();
+    bool have_gov = false;
+    if (o.exists("upload_bps") && o["upload_bps"].isNum()) {
+        // A JSON number that is not an int64 (1.5, 1048576.0, 1e6) is an
+        // unreadable permit. getInt would throw, and the whole-file stream
+        // loop does not catch that, which left the host socket in CLOSE-WAIT.
+        const auto parsed = ToIntegral<int64_t>(o["upload_bps"].getValStr());
+        if (!parsed) return false;
+        gov_cap = *parsed;
+        have_gov = true;
+    }
     if (have_gov && gov_cap <= 0) return false;
     uint64_t cap = 0;
     if (have_gov) {
@@ -8519,6 +8533,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     o.pushKV("state", st == "running" ? "downloading" : st);
                     o.pushKV("job_id", job->id);
                     if (jj.exists("bytes_per_sec")) o.pushKV("bytes_per_sec", jj["bytes_per_sec"]);
+                    if (jj.exists("bytes_committed")) o.pushKV("bytes_committed", jj["bytes_committed"]);
+                    if (jj.exists("pieces_committed")) o.pushKV("pieces_committed", jj["pieces_committed"]);
                     arr.push_back(o);
                 }
             }
@@ -12489,9 +12505,29 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         return true;
     };
 
-    // Rebase once per peer attempt from this artifact's retained live pieces.
-    // UsedBytes() also includes every unrelated model in the catalog.
-    uint64_t model_bytes = progress ? cat.Store().ArtifactBytes(artifact) : 0;
+    // Rebase once per peer attempt from this artifact's retained live pieces
+    // and any whole-file stream bytes already written to quarantine. UsedBytes()
+    // also includes every unrelated model in the catalog.
+    auto retained_retrieve_bytes = [&]() -> uint64_t {
+        uint64_t n = cat.Store().ArtifactBytes(artifact);
+        const fs::path qdir = HelperDir(cat) / "peer-hydrate-q";
+        std::error_code qec;
+        if (fs::is_directory(qdir, qec)) {
+            ModelStore quarantine(qdir, cat.QuotaBytes() ? cat.QuotaBytes() : (64ull << 20));
+            n += quarantine.ArtifactBytes(artifact);
+        }
+        uint64_t total = 0;
+        if (man.exists("files") && man["files"].isArray()) {
+            for (const auto& f : man["files"].getValues()) {
+                if (f.isObject() && f.exists("size") && f["size"].isNum()) {
+                    total += f["size"].getInt<uint64_t>();
+                }
+            }
+        }
+        if (total > 0 && n > total) n = total;
+        return n;
+    };
+    uint64_t model_bytes = progress ? retained_retrieve_bytes() : 0;
     if (progress) {
         NoteRetrieveBytes(progress, model_bytes);
         progress->pieces_committed.store(0);
@@ -12631,6 +12667,7 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
             // back to piece GETs as soon as the measured rate cannot finish in
             // time.
             FileStreamHydration hyd(artifact, fi, size, cat.Store(), quarantine);
+            hyd.SetJobDir(HelperDir(cat));
             if (f.exists("sha384") && f["sha384"].isStr()) {
                 Digest48 sha;
                 if (Digest48::FromHex(f["sha384"].get_str(), sha, gerr)) hyd.SetExpectedSha384(sha);
@@ -12639,30 +12676,66 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                 Digest48 root;
                 if (Digest48::FromHex(f["pieces_root"].get_str(), root, gerr)) hyd.SetExpectedPiecesRoot(root);
             }
-            auto on_body = [&](Span<const unsigned char> chunk, std::string& berr) {
-                if (automatic && !authorize_peer(sess.host, sess.port, sess.transport_pin, berr)) return false;
-                return hyd.Feed(chunk, berr);
-            };
-            // A stream file is capped at 64 MiB (16 pieces). Count only
-            // pieces newly promoted to the live store, never quarantine data.
-            std::vector<uint32_t> absent_pieces;
-            if (progress) {
-                for (uint32_t i = 0; uint64_t{i} * PIECE_SIZE < size; ++i) {
-                    if (!cat.Store().HasPiece(artifact, fi, i)) absent_pieces.push_back(i);
+            FileStreamJobRecord rec;
+            std::string jerr;
+            bool resumed = LoadFileStreamJob(HelperDir(cat), artifact, fi, rec, jerr) && hyd.ApplyRecord(rec, jerr);
+            if (!resumed) {
+                uint32_t next = 0;
+                while (quarantine.HasPiece(artifact, fi, next)) ++next;
+                if (next > 0) {
+                    FileStreamJobRecord scanned;
+                    scanned.artifact = artifact;
+                    scanned.file_index = fi;
+                    scanned.expected_size = size;
+                    scanned.next_piece = next;
+                    scanned.resume_offset = uint64_t{next} * PIECE_SIZE;
+                    resumed = hyd.ApplyRecord(scanned, jerr);
                 }
             }
+            const uint64_t live_before = cat.Store().ArtifactBytes(artifact);
+            uint64_t streamed = std::min(hyd.Progress().bytes_ingested, size);
+            uint64_t skip = resumed ? hyd.ResumeOffset() : 0;
+            if (skip > size) skip = size;
+            if (progress) {
+                model_bytes = live_before + streamed;
+                NoteRetrieveBytes(progress, model_bytes);
+            }
+            auto on_body = [&](Span<const unsigned char> chunk, std::string& berr) {
+                if (automatic && !authorize_peer(sess.host, sess.port, sess.transport_pin, berr)) return false;
+                Span<const unsigned char> body = chunk;
+                if (skip > 0) {
+                    if (static_cast<uint64_t>(body.size()) <= skip) {
+                        skip -= body.size();
+                        return true;
+                    }
+                    body = body.subspan(static_cast<size_t>(skip));
+                    skip = 0;
+                }
+                if (!hyd.Feed(body, berr)) return false;
+                streamed += body.size();
+                if (streamed > size) streamed = size;
+                if (progress) {
+                    model_bytes = live_before + streamed;
+                    NoteRetrieveBytes(progress, model_bytes);
+                }
+                return true;
+            };
+            // After Finish, live pieces are the committed bytes. Streamed
+            // quarantine bytes already moved getmodeljob off 0 percent.
             auto note_stream_pieces = [&]() {
                 if (!progress) return;
-                for (uint32_t i : absent_pieces) {
-                    if (cat.Store().HasPiece(artifact, fi, i)) {
-                        model_bytes += std::min<uint64_t>(PIECE_SIZE, size - uint64_t{i} * PIECE_SIZE);
-                    }
+                model_bytes = cat.Store().ArtifactBytes(artifact);
+                if (model_bytes < live_before + streamed) {
+                    model_bytes = live_before + streamed;
                 }
                 NoteRetrieveBytes(progress, model_bytes);
             };
             int http_status = 0;
             bool fell_back = false;
-            const bool stream_read = sess.ReadFileStream(freq, size, on_body, http_status, fell_back, gerr);
+            bool stream_read = true;
+            if (!(resumed && streamed >= size && size > 0)) {
+                stream_read = sess.ReadFileStream(freq, size, on_body, http_status, fell_back, gerr);
+            }
             (void)http_status;
             if (!stream_read || fell_back) {
                 if (fell_back) LogDebug(BCLog::MODELNET, "ModelNet whole-file fallback: artifact=%s file=%u quarantined_pieces=%u\n", artifact.Hex(), fi, hyd.Progress().next_piece);
@@ -13656,7 +13729,13 @@ void HandlePq1Fd(int cfd, ModelCatalog& cat, Pq1Context& pq, std::atomic<bool>* 
                     stream_ok = false;
                     break;
                 }
-                if (!AllowModelSeedBytes(cat, bytes.size())) {
+                bool allow_seed = false;
+                try {
+                    allow_seed = AllowModelSeedBytes(cat, bytes.size());
+                } catch (const std::exception&) {
+                    allow_seed = false;
+                }
+                if (!allow_seed) {
                     stream_ok = false;
                     break;
                 }

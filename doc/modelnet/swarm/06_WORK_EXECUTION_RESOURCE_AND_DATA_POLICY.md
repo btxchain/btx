@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Work execution resource and data policy
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-06**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** A normal `btxd` start runs one latched in-process work pass. It does not launch a trusted subprocess, collect a private prompt, or spend. General sandboxing and hard host-memory/power controls remain blockers. The subprocess and private-grant path below is later work and is not enabled.

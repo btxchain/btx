@@ -5,6 +5,19 @@ model peers are both participants in that network. The Qt client remains in the
 tree until the machine gates below have been run. A generic RPC template is not
 a finished dialog, and this matrix is not a retirement certificate.
 
+Atlas remains a source candidate and is not a qualified Qt replacement.
+v0.34.19 is the shipped release. Atlas itself does not change consensus.
+The node refuses a serialized block above 24,000,000 bytes.
+`automatic_spend_atoms` stays `"0"`.
+
+Atlas Models reads native `listmodels` size as `bytes`, format as
+`share.format`, and served bytes as `useful_bytes_served`. On 0.34.19, a
+ModelNet file with a field of the wrong type is kept at helper start. Restored
+bounty chain facts reload. Whole-file retrieve progress counts streamed bytes.
+A restored retrieve job reports `running` once its worker starts.
+`getmodeljob` reports `bytes_committed`. Atlas Downloads shows native
+`getmodeltransfers` `percent` from those streamed bytes.
+
 | Existing function / new feature | Candidate implementation | Remaining parity work |
 |---|---|---|
 | Overview, sync/chain/mining status | Network home, wallet overview, and the swarm, economy, compute, and mining pages. Those pages use the same metric tiles and tables as the rest of Atlas, with the native record closed | Exact warning text for every network transition |
@@ -27,7 +40,7 @@ a finished dialog, and this matrix is not a retirement certificate.
 | URI/file associations | Scheme config, bounded URI preview, and a regular `.btx` file that contains one URI | OS registration and startup races on every platform |
 | Language/font/denominations | One presentation panel: BTX/mBTX/atoms, money and QR font families, reduced-motion/scaling | Qt translation catalogs and full legacy TBC/tonal behavior |
 | Model catalog/search/acquire/import | Live contract forms and dedicated catalog | Full source RPC audit, all native job/refusal/cancel flows, large-search paging |
-| Downloads/shared/collections/preservation/identity | Tabs plus native operations. Peer and identity observations render as tables when the result has rows, with the native record behind a disclosure | Source-specific semantics and read/write declarations independently audited |
+| Downloads/shared/collections/preservation/identity | Tabs plus native operations. Downloads shows native `getmodeltransfers` `percent`, `bytes_per_sec`, `eta_s`, and `job_id`. Inspecting a job reads `getmodeljob`, including `bytes_committed`. Peer and identity observations render as tables when the result has rows, with the native record behind a disclosure | Source-specific semantics and read/write declarations independently audited |
 | Funding/bounties/capabilities | Reviewed method templates; native availability check | Actual exact-contract sign/refund/recovery flows, real regtest and native qualification |
 | Atlas 3D / 2D | Custom WebGL2 + Canvas fallback, stable layouts, inspect/search | Native GPU/worker contexts, picking/focus, large-data accessibility and leakage tests |
 | Local assistant | Bounded verified local-model session, redacted reads, no effect tools. A view answer may end with one OpenUI fence, which the host previews and does not execute | A real locally installed model, hostile-output tests, and runtime cancellation |

@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Wire protocol and records
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-03**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** Strict JSON, ML-DSA envelopes, typed command validators and pagination are implemented. Schemas distinguish executable contracts from target-only records.

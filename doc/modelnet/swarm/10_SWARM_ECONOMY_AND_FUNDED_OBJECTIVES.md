@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Swarm economy and funded objectives
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-10**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** Durable local SEP accounting, bounded mandates, read-only UTXO observations and conservative balances are implemented. No implemented function creates an enforceable L2 payment.

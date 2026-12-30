@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Architecture and trust boundaries
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-02**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** Modelnet defaults on. The swarm runs inside `btxd` as the observer thread, together with the supervised `btx-modeld`. That is the default participation path. `btx-swarmd` and `btx-paynetd` are not a second product the operator starts. A missing GPU or transfer engine is `ENGINE_ABSENT` and moves no bytes.

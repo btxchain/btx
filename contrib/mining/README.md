@@ -7,7 +7,7 @@ ExactReplay authority and optional shadow proofs. Epochs B/C introduce
 mandatory and then authoritative Profile 1 proofs, and Epoch D separately
 selects Profile 2. Do not configure Profile 2 as an interim ExactReplay
 default. See
-[the transition roadmap in the v0.34.18 source](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/doc/btx-matmul-v4.7-transition-roadmap.md).
+[the transition roadmap](../../doc/btx-matmul-v4.7-transition-roadmap.md).
 
 This directory contains optional operator tooling for local solo-mining
 workflows. These scripts are not required for `getblocktemplate` / external
@@ -19,15 +19,15 @@ If you are standing up a service-admission or agent-gating node, start with
 helpers in this directory. Those docs cover the profile-based challenge catalog
 and the `issuematmulservicechallengeprofile` issuance path.
 
-The v0.34.18 Linux x86-64 CPU archive includes these four shell helpers:
+The v0.34.19 Linux x86-64 CPU archive includes these four shell helpers:
 - `start-live-mining.sh`: starts the health-aware local mining supervisor in the background after preflighting `jq`, and now auto-creates / loads the mining wallet plus address file when you do not pass `--address` or `--address-file`. Use `--foreground` when a service manager such as launchd, systemd, or tmux should supervise the loop process directly.
 - `live-mining-loop.sh`: continuously mines to a configured address while logging `getmininginfo.chain_guard` warnings and using those warnings to refresh peers instead of stopping nonce production. The optional local idleness gate can still be used when the operator explicitly wants workstation-idle mining only.
 - `stop-live-mining.sh`: stops the supervisor and any lingering `generatetoaddress` worker.
 - `backup-wallet.sh`: creates a wallet bundle with `backupwalletbundle` by default. Use `--format=legacy` for the raw `backupwallet`, descriptor and metadata exports.
 
 Two additional helpers are available from the matching source checkout:
-- [`live-mining-loop.py`](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/contrib/mining/live-mining-loop.py): a leaner RPC-keepalive variant of `live-mining-loop.sh`. A single long-running Python process holds one HTTP connection to the JSON-RPC endpoint instead of forking `btx-cli` once per iteration. Use this when the per-spawn cost of the shell loop is the dominant operational concern — for example, on macOS hosts where every fork triggers `syspolicyd` and `XprotectService` malware checks, which at one-second cadence can keep those system services warm continuously and induce thermal throttling. It does not include the supervisor's chain-guard reaction, peer remediation, or daemon restart logic, so it expects a separately-monitored healthy node.
-- [`test-live-mining-loop-health.sh`](https://github.com/btxchain/btx/blob/12d49e6a57db4233223b1e1587ab4bb709ec5969/contrib/mining/test-live-mining-loop-health.sh): deterministic self-test for the supervisor restart path.
+- [`live-mining-loop.py`](live-mining-loop.py): a leaner RPC-keepalive variant of `live-mining-loop.sh`. A single long-running Python process holds one HTTP connection to the JSON-RPC endpoint instead of forking `btx-cli` once per iteration. Use this when the per-spawn cost of the shell loop is the dominant operational concern — for example, on macOS hosts where every fork triggers `syspolicyd` and `XprotectService` malware checks, which at one-second cadence can keep those system services warm continuously and induce thermal throttling. It does not include the supervisor's chain-guard reaction, peer remediation, or daemon restart logic, so it expects a separately-monitored healthy node.
+- [`test-live-mining-loop-health.sh`](test-live-mining-loop-health.sh): deterministic self-test for the supervisor restart path.
 
 Best practices:
 - Keep unattended miners asking for work whenever the local node can build valid templates. Watch `getmininginfo.chain_guard` and `getmininginfo.fork_health` for warnings, but do not turn peer disagreement or fork pressure into an automatic mining stop.
@@ -45,7 +45,14 @@ Best practices:
 - For a first-run install of the v0.34.19 release, extract the release
   CPU archive and follow the shell supervisor quick start below. `--preset miner` stops on
   that release: the preset requires `snapshot_manifest`, and v0.34.19 does
-  not publish one.
+  not publish one. The published v0.34.19 CUDA 13 archive is a
+  Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
+  `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`)
+  starts and falls back to CPU. Ampere and Ada have no matching image
+  in that published archive. `gpu_qualified` stays false. The archives
+  include ZeroMQ. `SHA256SUMS` is unsigned. `v0.34.18` is the previous
+  shipped release. See
+  [doc/linux-release-builds.md](../../doc/linux-release-builds.md).
 - For idle-time mining on workstations, use the supervisor scripts so the
   node can opportunistically mine while the GPU
   or host is otherwise unused, then stop cleanly when you need the machine

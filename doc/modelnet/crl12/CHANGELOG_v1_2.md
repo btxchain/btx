@@ -1,5 +1,7 @@
 # What changes in v1.2
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Preserved
 
 HCP/1's 34 operations and seven original signed types; v1.1's 50 operations and 18 signed types; existing financial intents, reserve formula, committee rules, custody reconciliation, native funding, Core v3 capability recipes, local grants, generation leases and provider exit behavior.

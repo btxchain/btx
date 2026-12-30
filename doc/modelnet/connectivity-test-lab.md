@@ -1,5 +1,7 @@
 # Connectivity test lab
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Real NAT topologies live in `contrib/modelnet/e2e-connectivity-lab.sh`.
 
 The script uses Linux network namespaces when `CAP_NET_ADMIN` is

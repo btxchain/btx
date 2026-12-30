@@ -1,7 +1,9 @@
-# How to test and use model hosting in this tree (0.34.9)
+# How to test and use model hosting in this tree (0.34.19)
 
 This is the operator/researcher guide for **using** and **proving** the
-Native Model Network in this tree. Packaged `planning/acceptance-matrix.csv`
+Native Model Network in this tree. This source tree is **0.34.19**. The
+shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release.
+Packaged `planning/acceptance-matrix.csv`
 is the production bar (PASS only where this tree has a Boost test or e2e
 script). Re-run the scripts; do not treat a capabilities bit as PASS.
 0.34.9 includes GitHub issue #163 in full: the 0.34.8 scheduling seal
@@ -32,7 +34,7 @@ Defaults for a packaged install (`-modelnet=1`, `-modelstorage=auto`):
 | preserve-rare | off | Unsolicited fetch of under-replicated models stays explicit (`-modelpreserverare`) |
 | peer follow | on | Follow FREE catalogs of `-modelpeer` / PEX contacts into spare quota (`-modelfollowpeers=0` disables) |
 | automatic spend | 0 | `FREE_ONLY` never becomes paid because a timer expired |
-| resource governor | `AUTO` | Spare GPU/network/disk only. See [resource-governor/README.md](../resource-governor/README.md). `-automining` does not enable mining by itself. |
+| resource governor | `AUTO` | Spare GPU/network/disk only. See [resource-governor/README.md](../resource-governor/README.md). `-automining` does not enable mining by itself. A `governor-permit.json` whose `upload_bps` is not an integer is unreadable. The host socket is closed. |
 
 `seedmodel` is only for `-modelseed=manual`.
 
@@ -50,7 +52,13 @@ contrib/modelnet/btx-model doctor
 
 `checkmodelsetup` reports `identity_ready`, `quota`, `pq1`, `ready_to_host`,
 `watch_dir`, `remaining_bytes`, `one_liner`, and `next_actions`. First helper
-start writes `identities.json` automatically (not a wallet key).
+start writes `identities.json` automatically (not a wallet key). On that
+start, a `catalog.json`, `watches.json`, `channels.json`,
+`safety_advisories.json`, or `bounty-store.json` field of the wrong type is
+kept. The helper starts. Catalog, watch, and channel saves are refused until
+the file is repaired. Safety keeps the other reports and refuses to save over
+the damaged file. A restored `bounty-store.json` reloads chain facts before
+the next change is saved.
 `getsetupstatus` adds chain/mining `getmininginfo.first_run` (ExactReplay
 readiness: `ready_to_mine`, `ibd`, `blocks`, `peer_count`, `headers`,
 `verificationprogress`, `one_liner`, `recommended_action`, `next_actions`)
@@ -153,7 +161,11 @@ the live attestor helper.
 
 - `getmodeljob` status `failed` → print the error and **exit** (no remaining timeout).
   Unix `getmodel` is async: it returns `status=running` and a `job_id`.
-  Poll `getmodeljob`. `getmodel` must not return `status=local` while
+  Poll `getmodeljob`. Whole-file retrieve progress counts streamed bytes, so
+  `getmodeljob` does not stay at 0 percent, and a helper restart can show the
+  bytes already written. A restored retrieve job reports `running` once its
+  worker starts. The whole-file shortcut stays until one piece has arrived.
+  `getmodel` must not return `status=local` while
   `incomplete=true` (a 1.07 GiB partial was a false PASS).
   While `status=running`, `last_err` containing `tls io` or `unexpected eof`
   is resume: PQ1 recycles the connection every
@@ -230,7 +242,9 @@ Point a **local** runtime at `exportmodelpath`. Checkout hardlinks from
 `BTX_MODEL_CUDA_LOADER` may keep tensors resident on a GPU; it still does
 not start a network inference server (`inference=false`,
 `remote_inference=false`). `generatemodel` runs a local adapter for
-host-compatible GGUF or allowlisted SafeTensors only.
+host-compatible GGUF or allowlisted SafeTensors only. On helper start, a
+`catalog.json` or `watches.json` field of the wrong type is kept. The helper
+starts, and a later save of that damaged file is refused.
 
 ### 2. Second helper downloads free
 

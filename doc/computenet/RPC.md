@@ -1,5 +1,7 @@
 # Native RPC, signer and error contract
 
+v0.34.19 is the shipped release. ComputeNet is already in this tree. `automatic_spend_atoms` stays `"0"`.
+
 The implemented methods are registered in `src/rpc/computenet.cpp`; parameter conversion for `btx-cli` is in `src/rpc/client.cpp`. Their handlers use `src/computenet/service.cpp` and node-bound transport. Every method accepts **one object** named `request`. Reads that need no fields may omit it; examples below pass `{}` explicitly. Unknown keys, duplicate keys, inappropriate JSON types and unsupported methods are refused.
 
 Successful results have `protocol_version: 1`. Monetary values are decimal atom strings, not floating point. Count/time request fields accept canonical unsigned decimal strings or exact JSON integers under native limits. Strings that carry IDs must be lowercase 64-digit hex. `envelope_hex` is lowercase hex of the complete canonical binary record, at most 32 KiB before hex expansion. All authorization comes from authenticated RPC principal configuration and verified canonical signatures; a JSON `owner`, `role`, `authorized` or `paid` assertion creates no authority.

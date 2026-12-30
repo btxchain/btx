@@ -1,5 +1,7 @@
 # Native HTLC payment integration on PR 245
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 This patch connects funded swarm objectives to the existing monetary wallet. It
 implements an unsigned transaction preparation path, strict wallet validation,
 a native chain observer, and bounded recovery of an owner-presigned refund.

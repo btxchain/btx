@@ -1,4 +1,7 @@
 # Integrating an Exchange with BTX
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## The operator guide to a hosted cognitive-capital business
 
 **BTX-HCP-001 Integration Guide · Revision 1.0 · 17 September 2026**  

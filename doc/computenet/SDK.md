@@ -1,5 +1,7 @@
 # Generic consumer SDK and application integration
 
+v0.34.19 is the shipped release. ComputeNet is already in this tree.
+
 `contrib/computenet/sdk/computenet.py` provides a Python standard-library client for the implemented native RPC API. It has no Seicurity imports, model-ranking policy, mandatory application fee, wallet method or production mock fallback. Signing and verification use native ComputeNet/CryptoCore rather than a new Python signature implementation.
 
 ## Local use

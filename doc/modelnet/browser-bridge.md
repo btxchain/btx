@@ -1,5 +1,7 @@
 # Optional browser bridge (v1.1 D09 / §12.1)
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Native-only remains a valid 0.34.7 deployment. If an operator **advertises**
 this optional disclosed-weaker browser edge, it must pass its own tests.
 Omitting the bridge is the PQ-only profile.

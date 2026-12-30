@@ -137,6 +137,10 @@ bool PrepareEvaluation(const UniValue& spec, const UniValue& submission, const U
         err = "timeout bound";
         return false;
     }
+    if (mem_bytes < 1) {
+        err = "memory_bytes";
+        return false;
+    }
     plan = UniValue(UniValue::VOBJ);
     plan.pushKV("profile_id", spec.exists("profile_id") ? spec["profile_id"].get_str() : "EXACT_CHECKS");
     plan.pushKV("artifact_dir", fs::PathToString(dir));
