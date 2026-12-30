@@ -1766,6 +1766,11 @@ public:
     {
         m_initial_sync_anchor_override_for_test = height;
     }
+    int32_t EffectivePhase1CatchUpHeaderHeightForTest() const override
+    {
+        LOCK(cs_main);
+        return EffectivePhase1CatchUpHeaderHeightLocked(m_chainman.ActiveChain().Tip());
+    }
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv,
                         const std::chrono::microseconds time_received, const std::atomic<bool>& interruptMsgProc) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_most_recent_block_mutex, !m_headers_presync_mutex, g_msgproc_mutex, !m_tx_download_mutex);
@@ -1839,6 +1844,8 @@ private:
      *   accounting. Catch-up may enlarge that global allowance; complete-block
      *   verification must leave this false and retain the bounded global cap.
      */
+    [[nodiscard]] int32_t EffectivePhase1CatchUpHeaderHeightLocked(
+        const CBlockIndex* tip) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     bool ConsumeMatMulVerificationBudgetForPeer(
         const CNetAddr& address,
         uint64_t keyed_netgroup,
@@ -6960,6 +6967,18 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
         m_chainman.m_best_header->GetAncestor(
             state->pindexBestKnownBlock->nHeight) ==
             state->pindexBestKnownBlock};
+    const int32_t effective_catchup_header_height{
+        EffectivePhase1CatchUpHeaderHeightLocked(tip)};
+    const bool stalled_behind_catchup_headers{
+        stalled_behind_header_tower ||
+        node::HeaderSyncMustDriveFetchWhileStalled(
+            mapBlocksInFlight.empty(),
+            tip != nullptr ? tip->nHeight : -1,
+            effective_catchup_header_height,
+            starting_for_stall,
+            state->pindexBestKnownBlock != nullptr
+                ? state->pindexBestKnownBlock->nHeight
+                : -1)};
     const int blocks_in_flight_global{static_cast<int>(mapBlocksInFlight.size())};
     const auto now_for_diag{GetTime<std::chrono::microseconds>()};
     const int oldest_inflight_age_s{static_cast<int>(count_seconds(
@@ -7053,9 +7072,10 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     // MAX_BLOCKS_IN_TRANSIT_PER_PEER / BLOCK_DOWNLOAD_WINDOW; bodies are
     // self-validating and still fully ExactReplay'd + M-of-N before ConnectTip.
     const bool catch_up_spread{
-        tip != nullptr && m_chainman.m_best_header != nullptr &&
+        tip != nullptr &&
+        effective_catchup_header_height >= 0 &&
         node::HeaderSyncMaySpreadCatchUpFetch(
-            m_chainman.m_best_header->nHeight - tip->nHeight >=
+            effective_catchup_header_height - tip->nHeight >=
                 BLOCK_FETCH_STALL_HEADERS_AHEAD,
             node::matmul_trusted::StalledTowerFetchPeerMayServeBodies(
                 this_peer_gpu, CanServeBlocks(peer),
@@ -7101,7 +7121,7 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     const bool any_capable_preferred{
         CountCapableSignedFrontierBodySources(/*exclude_body_silent=*/true) > 0};
     const bool prefer_active{
-        (!stalled_behind_header_tower && !catch_up_spread) || any_capable_preferred};
+        (!stalled_behind_catchup_headers && !catch_up_spread) || any_capable_preferred};
     if (prefer_active &&
         node::matmul_trusted::SkipNonPreferredSignedFrontierBodyPeer(
             IsSignedFrontierBodyCatchUp(), this_peer_frontier_source,
@@ -7679,7 +7699,7 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
             // replaying retained bodies. FindNextBlocks skips the retained
             // hash and GETDATA the next missing tower block (live 2026-08-29:
             // two retained connects, then inflight=0 at 199389 / 412 behind).
-            if (!stalled_behind_header_tower) {
+            if (!stalled_behind_catchup_headers) {
                 log_skip("root_retained_body");
                 return;
             }
@@ -9075,6 +9095,31 @@ void PeerManagerImpl::MaybeExpireMatMulSourceBudgets(std::chrono::steady_clock::
         }
         ++it;
     }
+}
+
+int32_t PeerManagerImpl::EffectivePhase1CatchUpHeaderHeightLocked(
+    const CBlockIndex* tip) const
+{
+    AssertLockHeld(cs_main);
+    const int32_t best_h{
+        m_chainman.m_best_header != nullptr ? m_chainman.m_best_header->nHeight : -1};
+    if (tip == nullptr || best_h > tip->nHeight) return best_h;
+    const CBlockIndex* const claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr ||
+        claimed->nHeight <= tip->nHeight ||
+        (claimed->nStatus & BLOCK_FAILED_MASK) != 0 ||
+        m_chainman.IsOnParkedReorgBranch(claimed) ||
+        claimed->GetAncestor(tip->nHeight) != tip) {
+        return best_h;
+    }
+    const int64_t stale_age{
+        static_cast<int64_t>(MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) *
+        m_chainparams.GetConsensus().nPowTargetSpacing};
+    const bool catchup_eligible{
+        m_chainman.IsInitialBlockDownload() ||
+        tip->GetBlockTime() + stale_age <= GetTime()};
+    if (!catchup_eligible) return best_h;
+    return claimed->nHeight;
 }
 
 bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
@@ -11653,6 +11698,48 @@ static const CBlockIndex* HeaderSyncGetHeadersAskIndex(ChainstateManager& chainm
     return start;
 }
 
+static std::optional<std::pair<CBlockLocator, int>> HeaderSyncGetHeadersLocator(
+    ChainstateManager& chainman)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    const CBlockIndex* const best{chainman.m_best_header};
+    const CBlockIndex* const claimed{chainman.m_best_claimed_header};
+    if (tip != nullptr && (best == nullptr || best->nHeight <= tip->nHeight) &&
+        claimed != nullptr && claimed->nHeight > tip->nHeight &&
+        (claimed->nStatus & BLOCK_FAILED_MASK) == 0 &&
+        !chainman.IsOnParkedReorgBranch(claimed) &&
+        claimed->GetAncestor(tip->nHeight) == tip) {
+        const CBlockIndex* const start{
+            claimed->pprev != nullptr ? claimed->pprev : claimed};
+        CBlockLocator locator{GetLocator(start)};
+        const auto splice_anchor = [&](const CBlockIndex* anchor) {
+            if (anchor == nullptr) return;
+            const uint256 anchor_hash{anchor->GetBlockHash()};
+            if (std::find(locator.vHave.begin(), locator.vHave.end(),
+                          anchor_hash) != locator.vHave.end()) {
+                return;
+            }
+            auto pos{locator.vHave.end()};
+            for (auto it = locator.vHave.begin(); it != locator.vHave.end(); ++it) {
+                const CBlockIndex* const entry{
+                    chainman.m_blockman.LookupBlockIndex(*it)};
+                if (entry != nullptr && entry->nHeight < anchor->nHeight) {
+                    pos = it;
+                    break;
+                }
+            }
+            locator.vHave.insert(pos, anchor_hash);
+        };
+        splice_anchor(tip);
+        splice_anchor(tip->pprev);
+        return std::make_pair(std::move(locator), start->nHeight);
+    }
+    const CBlockIndex* const start{HeaderSyncGetHeadersAskIndex(chainman)};
+    if (start == nullptr) return std::nullopt;
+    return std::make_pair(GetLocator(start), start->nHeight);
+}
+
 /**
  * Special handling for unconnecting headers that might be part of a block
  * announcement.
@@ -13912,11 +13999,20 @@ void PeerManagerImpl::RequestMatMulTrustedAttestations(
             // stays at MATMUL_ATTESTATION_REQUEST_TTL (60s). Do not flip
             // signed_frontier_catch_up: PreferGetMmAttestPeer(catch_up=1)
             // would skip the #154 consensus peers.
+            const bool best_extends_tip{
+                tip != nullptr && m_chainman.m_best_header != nullptr &&
+                m_chainman.m_best_header->nHeight > tip->nHeight &&
+                m_chainman.m_best_header->GetAncestor(tip->nHeight) == tip};
+            const int32_t effective_headers_height{
+                EffectivePhase1CatchUpHeaderHeightLocked(tip)};
+            const bool claimed_extends_tip{
+                tip != nullptr &&
+                (m_chainman.m_best_header == nullptr ||
+                 m_chainman.m_best_header->nHeight <= tip->nHeight) &&
+                effective_headers_height > tip->nHeight};
             const int headers_ahead{
-                (tip != nullptr && m_chainman.m_best_header != nullptr &&
-                 m_chainman.m_best_header->nHeight > tip->nHeight &&
-                 m_chainman.m_best_header->GetAncestor(tip->nHeight) == tip)
-                    ? (m_chainman.m_best_header->nHeight - tip->nHeight)
+                (best_extends_tip || claimed_extends_tip)
+                    ? (effective_headers_height - tip->nHeight)
                     : 0};
             const bool body_local{
                 followed_body_awaiting ||
@@ -24815,10 +24911,14 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // never asked the connected peer holding 201758; sfo3 with all 172
         // peers at synced_headers=-1). Preference/sync-slot gating must never
         // be able to shut this off; pacing stays BEST_KNOWN_PROBE_INTERVAL.
-        const int32_t best_header_height_for_probe{
+        int32_t best_header_height_for_probe{
             m_chainman.m_best_header != nullptr
                 ? m_chainman.m_best_header->nHeight
                 : -1};
+        if (state.pindexBestKnownBlock != nullptr &&
+            state.pindexBestKnownBlock->nHeight > best_header_height_for_probe) {
+            best_header_height_for_probe = state.pindexBestKnownBlock->nHeight;
+        }
         const bool peer_beyond_best_header{node::HeaderSyncPeerBeyondBestHeader(
             best_header_height_for_probe,
             peer->m_starting_height.load(),
@@ -24862,12 +24962,12 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // Computed once for this SendMessages pass. GETDATA for this
         // predicate is hoisted below (like must_probe in 8b0b0425) so it
         // does not sit inside CanServeBlocks / should_request / fSyncStarted.
+        const int32_t effective_catchup_header_height{
+            EffectivePhase1CatchUpHeaderHeightLocked(tip_for_headers)};
         const bool stalled_behind_header_tower{node::HeaderSyncMustDriveFetchWhileStalled(
             mapBlocksInFlight.empty(),
             tip_for_headers != nullptr ? tip_for_headers->nHeight : -1,
-            m_chainman.m_best_header != nullptr
-                ? m_chainman.m_best_header->nHeight
-                : -1,
+            effective_catchup_header_height,
             state.m_starting_height >= 0
                 ? state.m_starting_height
                 : peer->m_starting_height.load(),
@@ -25014,9 +25114,13 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             }
             if (may_claim_initial_sync_slot || near_tip_headers) {
                 const CBlockIndex* const competing_discovery{competing_discovery_index()};
-                const CBlockIndex* pindexStart = competing_discovery != nullptr
-                    ? competing_discovery
-                    : HeaderSyncGetHeadersAskIndex(m_chainman);
+                std::optional<std::pair<CBlockLocator, int>> locator_info;
+                if (competing_discovery != nullptr) {
+                    locator_info.emplace(GetLocator(competing_discovery),
+                                         competing_discovery->nHeight);
+                } else {
+                    locator_info = HeaderSyncGetHeadersLocator(m_chainman);
+                }
                 /* If possible, start at the block preceding the currently
                    best known header.  This ensures that we always get a
                    non-empty list of headers back as long as the peer
@@ -25027,8 +25131,8 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                    Exception: a long competing HEADER_ONLY tower already
                    snapped the locator to the connected tip; walking to pprev
                    would let the peer answer from the fork LCA. */
-                if (pindexStart != nullptr &&
-                    MaybeSendGetHeaders(*pto, GetLocator(pindexStart), *peer)) {
+                if (locator_info &&
+                    MaybeSendGetHeaders(*pto, locator_info->first, *peer)) {
                     if (competing_discovery != nullptr) {
                         peer->m_competing_header_discovery_anchor =
                             competing_discovery->GetBlockHash();
@@ -25041,10 +25145,10 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                             ++state.m_beyond_best_header_probes;
                         }
                         LogInfo("initial getheaders (%d) to peer=%d (startheight:%d)\n",
-                                pindexStart->nHeight, pto->GetId(),
+                                locator_info->second, pto->GetId(),
                                 peer->m_starting_height.load());
                     } else {
-                        LogDebug(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", pindexStart->nHeight, pto->GetId(), peer->m_starting_height);
+                        LogDebug(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", locator_info->second, pto->GetId(), peer->m_starting_height);
                     }
 
                     if (may_claim_initial_sync_slot || near_tip_headers) {
@@ -25132,12 +25236,16 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     log_probe_declined("probe_interval");
                 } else {
                     const CBlockIndex* const competing_discovery{competing_discovery_index()};
-                    const CBlockIndex* start{competing_discovery != nullptr
-                        ? competing_discovery
-                        : HeaderSyncGetHeadersAskIndex(m_chainman)};
-                    if (start == nullptr) {
+                    std::optional<std::pair<CBlockLocator, int>> locator_info;
+                    if (competing_discovery != nullptr) {
+                        locator_info.emplace(GetLocator(competing_discovery),
+                                             competing_discovery->nHeight);
+                    } else {
+                        locator_info = HeaderSyncGetHeadersLocator(m_chainman);
+                    }
+                    if (!locator_info) {
                         log_probe_declined("no_locator_start");
-                    } else if (MaybeSendGetHeaders(*pto, GetLocator(start), *peer)) {
+                    } else if (MaybeSendGetHeaders(*pto, locator_info->first, *peer)) {
                         if (competing_discovery != nullptr) {
                             peer->m_competing_header_discovery_anchor =
                                 competing_discovery->GetBlockHash();
@@ -25824,8 +25932,8 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // behind the followed header tower, the peer can serve bodies, and it
         // has spare per-peer capacity, bounded by BLOCK_DOWNLOAD_WINDOW.
         const bool behind_header_tower{
-            tip_for_headers != nullptr && m_chainman.m_best_header != nullptr &&
-            m_chainman.m_best_header->nHeight - tip_for_headers->nHeight >=
+            tip_for_headers != nullptr &&
+            effective_catchup_header_height - tip_for_headers->nHeight >=
                 BLOCK_FETCH_STALL_HEADERS_AHEAD};
         const bool spread_catchup_fetch{
             can_request_blocks_from_peer &&
@@ -25972,12 +26080,13 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             // at 199300/199303), but cap background's share of the inflight
             // window while the active chain is behind. Active-chain
             // FindNextBlocksToDownload already ran first.
+            const int bg_best_header_height{
+                EffectivePhase1CatchUpHeaderHeightLocked(
+                    m_chainman.ActiveChain().Tip())};
             if (ShouldFetchBackgroundSnapshotBlocks(
                     m_chainman.BackgroundSyncInProgress(), IsLimitedPeer(*peer),
                     m_chainman.IsInitialBlockDownload(), m_chainman.ActiveHeight(),
-                    m_chainman.m_best_header != nullptr
-                        ? m_chainman.m_best_header->nHeight
-                        : -1)) {
+                    bg_best_header_height)) {
                 const int remaining{get_inflight_budget()};
                 const CBlockIndex* const snapshot_base{Assert(m_chainman.GetSnapshotBaseBlock())};
                 const int snapshot_base_height{snapshot_base->nHeight};
@@ -25991,9 +26100,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 }
                 const int existing_global_bg{CountInFlightBelowHeight(snapshot_base_height)};
                 const int active_height{m_chainman.ActiveHeight()};
-                const int best_header_height{m_chainman.m_best_header != nullptr
-                                                 ? m_chainman.m_best_header->nHeight
-                                                 : -1};
+                const int best_header_height{bg_best_header_height};
                 const int active_queued{static_cast<int>(std::min(
                     vToDownload.size(), static_cast<size_t>(std::numeric_limits<int>::max())))};
                 const int bg_slots{BackgroundSnapshotAdditionalSlots(
