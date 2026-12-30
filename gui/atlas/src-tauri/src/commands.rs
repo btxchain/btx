@@ -125,12 +125,12 @@ pub async fn atlas_money(
   let _gate=lock(&h.gate)?;let c=h.connected()?;h.recheck(&c)?;let mut money=lock(&h.money)?;
   match action.as_str(){
    "prepare"=>{let d=draft.ok_or_else(||Error::new("DRAFT","Missing payment draft"))?;confirm(&app,"Prepare unsigned transaction",format!("Chain: {}\n\n{}",c.chain,d.summary()?))?;let op=atlas_core::random_id()?;h.audit(&op,"walletcreatefundedpsbt","SUBMITTED")?;
-    let result=money.create(&c.rpc,d,c.epoch);let _=h.audit(&op,"walletcreatefundedpsbt",if result.is_ok(){"SUCCEEDED"}else{"UNKNOWN"});serde_json::to_value(result?).map_err(|_|Error::new("JSON","Plan serialization failed"))},
+    let result=money.create(&c.rpc,d,c.epoch);let phase=match &result{Ok(_)=>"SUCCEEDED",Err(e)=>atlas_core::journal::failure_phase(e)};let _=h.audit(&op,"walletcreatefundedpsbt",phase);serde_json::to_value(result?).map_err(|_|Error::new("JSON","Plan serialization failed"))},
    "sign"|"broadcast"=>{let id=id.ok_or_else(||Error::new("PLAN","Missing plan ID"))?;let summary=money.summary(&id,c.epoch)?;
     confirm(&app,if action=="sign"{"Sign exact transaction"}else{"Broadcast exact transaction"},format!("Chain: {}\n\n{}\n\n{}",c.chain,summary,if action=="broadcast"{"Broadcast can transfer money irreversibly. Signing approval did not authorize this step."}else{"Signing is not broadcasting. Recheck every destination and the complete fee."}))?;
     h.recheck(&c)?;let method=if action=="sign"{"walletprocesspsbt"}else{"sendrawtransaction"};h.audit(&id,method,"SUBMITTED")?;
     let result=if action=="sign"{money.sign(&c.rpc,&id,c.epoch)}else{money.broadcast(&c.rpc,&id,c.epoch)};
-    let _=h.audit(&id,method,if result.is_ok(){"SUCCEEDED"}else{"UNKNOWN"});serde_json::to_value(result?).map_err(|_|Error::new("JSON","Plan serialization failed"))},
+    let phase=match &result{Ok(_)=>"SUCCEEDED",Err(e)=>atlas_core::journal::failure_phase(e)};let _=h.audit(&id,method,phase);serde_json::to_value(result?).map_err(|_|Error::new("JSON","Plan serialization failed"))},
    "inspect"=>serde_json::to_value(money.view(id.as_deref().unwrap_or(""),c.epoch)?).map_err(|_|Error::new("JSON","Plan serialization failed")),
    "export"=>{let psbt=money.psbt(id.as_deref().unwrap_or(""),c.epoch)?;let path=pick_save(&app,"Save PSBT to a NEW file",Some("transaction.psbt".to_owned()))?;files::write_new(&path,psbt.as_bytes())?;Ok(json!({"saved":true}))},
    "discard"=>{money.discard(id.as_deref().unwrap_or(""));Ok(json!({"discarded":true}))},
@@ -153,7 +153,7 @@ pub async fn atlas_agent(
   let _gate=lock(&h.gate)?;let c=h.connected()?;let mut agent=lock(&h.agent)?;
   match action.as_str(){
    "grant"=>{let model=model.ok_or_else(||Error::new("MODEL","Select a local model"))?;confirm(&app,"Local assistant session",format!("Model: {}\nChain: {}\n\nAllow up to 32 questions for one hour on this exact connection. Each question may run at most two local generations (512 tokens each) plus bounded redacted read-only observations. This consumes local compute. No wallet, private paths, external provider, shell, signing, or write tools. Revoke in the assistant panel.",atlas_core::safe_text(&model,256),c.chain))?;serde_json::to_value(agent.grant(&c.rpc,&model,c.epoch)?).map_err(|_|Error::new("JSON","Cannot encode grant"))},
-   "ask"=>{let op=atlas_core::random_id()?;h.audit(&op,"assistant.local_generate","SUBMITTED")?;let a=agent.ask(&c.rpc,&question.unwrap_or_default(),c.epoch);let _=h.audit(&op,"assistant.local_generate",if a.is_ok(){"SUCCEEDED"}else{"UNKNOWN"});serde_json::to_value(a?).map_err(|_|Error::new("JSON","Cannot encode assistant result"))},
+   "ask"=>{let op=atlas_core::random_id()?;h.audit(&op,"assistant.local_generate","SUBMITTED")?;let a=agent.ask(&c.rpc,&question.unwrap_or_default(),c.epoch);let phase=match &a{Ok(_)=>"SUCCEEDED",Err(e)=>atlas_core::journal::failure_phase(e)};let _=h.audit(&op,"assistant.local_generate",phase);serde_json::to_value(a?).map_err(|_|Error::new("JSON","Cannot encode assistant result"))},
    "revoke"=>{agent.revoke();Ok(json!({"revoked":true,"note":"Stops future turns; an already running node generation is not retroactively cancelled."}))},
    "status"=>serde_json::to_value(agent.view()).map_err(|_|Error::new("JSON","Cannot encode assistant grant")),
    _=>Err(Error::new("AGENT_ACTION","Unknown assistant action"))
@@ -340,13 +340,21 @@ fn desktop_action(
                 app.autolaunch().enable()
             } else {
                 app.autolaunch().disable()
-            };
-            result.map_err(|_| {
+            }
+            .map_err(|_| {
                 Error::new(
                     "AUTOSTART",
                     "OS autostart update failed; recheck its current state",
                 )
-            })?;
+            });
+            if let Err(e) = result {
+                let _ = host.audit(
+                    &op,
+                    "desktop.autostart",
+                    atlas_core::journal::failure_phase(&e),
+                );
+                return Err(e);
+            }
             host.audit(&op, "desktop.autostart", "SUCCEEDED")?;
             Ok(json!({ "autostart": enable }))
         }

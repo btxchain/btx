@@ -3509,9 +3509,12 @@ BOOST_AUTO_TEST_CASE(rc_tip_child_progress_lane_is_independent_and_scaled)
         address, netgroup, p, /*verification_count=*/1, now,
         /*is_ibd=*/false, kHeight, /*catchup_scale=*/1));
     BOOST_CHECK_EQUAL(address.rc_progress_verifications_this_minute, 1U);
-    RefundMatMulRCPeerVerifyBudget(address, 1, now);
-    RefundMatMulRCPeerVerifyBudget(netgroup, 1, now);
+    RefundMatMulRCPeerVerifyBudget(address, 1, now, /*progress_lane=*/false);
+    RefundMatMulRCPeerVerifyBudget(netgroup, 1, now, /*progress_lane=*/false);
     BOOST_CHECK_EQUAL(address.expensive_rc_verifications_this_minute, 0U);
+    BOOST_CHECK_EQUAL(address.rc_progress_verifications_this_minute, 1U);
+    RefundMatMulRCPeerVerifyBudget(address, 1, now, /*progress_lane=*/true);
+    RefundMatMulRCPeerVerifyBudget(netgroup, 1, now, /*progress_lane=*/true);
     BOOST_CHECK_EQUAL(address.rc_progress_verifications_this_minute, 0U);
 
     MatMulPeerVerificationBudget scaled_addr;

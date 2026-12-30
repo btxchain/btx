@@ -445,6 +445,9 @@ uint256 ShieldedMerkleTree::Root(size_t depth, PathFiller filler) const
 
     // Depth 0: leaf pair.
     uint256 current;
+    if (!left_.has_value()) {
+        throw std::ios_base::failure("ShieldedMerkleTree: missing left frontier");
+    }
     if (right_.has_value()) {
         current = BranchHash(*left_, *right_);
     } else {
@@ -880,6 +883,9 @@ ShieldedMerkleWitness ShieldedMerkleWitness::FromAuthPath(
 
 uint64_t ShieldedMerkleWitness::Position() const
 {
+    if (tree_.IsEmpty()) {
+        throw std::ios_base::failure("ShieldedMerkleWitness: empty tree");
+    }
     return tree_.Size() - 1;
 }
 
@@ -919,10 +925,16 @@ void ShieldedMerkleWitness::ComputePath(
     const auto& left = tree_.Left();
     const auto& right = tree_.Right();
     const auto& parents = tree_.Parents();
+    if (parents.size() >= MERKLE_DEPTH) {
+        throw std::ios_base::failure("ShieldedMerkleWitness: parent_count >= MERKLE_DEPTH");
+    }
 
     // Depth 0.
     if (right.has_value()) {
         // Last leaf was right child; sibling = left.
+        if (!left.has_value()) {
+            throw std::ios_base::failure("ShieldedMerkleWitness: missing left frontier");
+        }
         auth_path[0] = *left;
     } else {
         // Last leaf was left child; sibling = filler (empty or first uncle).
@@ -932,6 +944,9 @@ void ShieldedMerkleWitness::ComputePath(
     // Depths 1..parents.size().
     size_t d = 1;
     for (size_t i = 0; i < parents.size(); ++i, ++d) {
+        if (d >= MERKLE_DEPTH) {
+            throw std::ios_base::failure("ShieldedMerkleWitness: auth_path overflow");
+        }
         if (parents[i].has_value()) {
             auth_path[d] = *parents[i];
         } else {
@@ -947,9 +962,16 @@ void ShieldedMerkleWitness::ComputePath(
 
 bool ShieldedMerkleWitness::Verify(const uint256& leaf, const uint256& root) const
 {
+    if (tree_.IsEmpty() || tree_.Parents().size() >= MERKLE_DEPTH) {
+        return false;
+    }
     std::array<uint256, MERKLE_DEPTH> auth_path;
     uint64_t pos;
-    ComputePath(auth_path, pos);
+    try {
+        ComputePath(auth_path, pos);
+    } catch (const std::exception&) {
+        return false;
+    }
 
     uint256 current = leaf;
     for (size_t d = 0; d < MERKLE_DEPTH; ++d) {

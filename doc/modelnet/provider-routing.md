@@ -1,5 +1,7 @@
 # Provider routing
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Distributed provider discovery for `btx://` resources. Not a generic DHT.
 
 **This build.** `POST /ext/providers/put` writes the local provider cache. `lookupmodelproviders` reads that cache. The helper does not fill the routing table and does not run iterative lookups, so `routing_table_size` stays 0.

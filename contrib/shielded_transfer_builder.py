@@ -26,7 +26,8 @@ from urllib.parse import quote
 EIGHT_PLACES = Decimal("0.00000001")
 ZERO = Decimal("0")
 DEFAULT_FEE = Decimal("0.00010000")
-DEFAULT_BLOCK_MAX_WEIGHT = 4_000_000
+WITNESS_SCALE_FACTOR = 1
+DEFAULT_BLOCK_MAX_WEIGHT = 24_000_000
 DEFAULT_BLOCK_MAX_SIGOPS = 480_000
 BUNDLE_FORMAT = "btx-shielded-transfer-bundle/1"
 SIMULATION_FORMAT = "btx-shielded-transfer-simulation/1"
@@ -533,7 +534,10 @@ def simulate_bundle(base_rpc: RPCClient, bundle: dict[str, Any]) -> dict[str, An
             "actual_weight": decoded["weight"],
         })
 
-    _, blocks = block_pack(simulated_txs, bundle["block_limits"]["max_weight"], bundle["block_limits"]["max_sigops"], "actual_weight")
+    packed_sim_txs, blocks = block_pack(simulated_txs, bundle["block_limits"]["max_weight"], bundle["block_limits"]["max_sigops"], "actual_weight")
+    block_index_by_tx = {t["index"]: t["block_index"] for t in packed_sim_txs}
+    for sim_tx in simulation["transactions"]:
+        sim_tx["block_index"] = block_index_by_tx[sim_tx["index"]]
     simulation["blocks"] = blocks
     simulation["totals"]["block_count"] = len(blocks)
     simulation["simulation_digest"] = compute_digest(simulation, "simulation_digest")
@@ -583,7 +587,7 @@ def execute_bundle(base_rpc: RPCClient, bundle: dict[str, Any], simulation: dict
             "index": tx["index"],
             "txid": finalized["txid"],
             "destination": tx["destination"],
-            "block_index": tx.get("block_index"),
+            "block_index": expected_tx.get("block_index"),
         })
     result["txids"] = [tx["txid"] for tx in result["transactions"]]
     result["totals"] = {
@@ -664,6 +668,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     "required_mempool_fee": amount_str(decimal_from_value(funded["required_mempool_fee"])),
                     "fee_authoritative": funded["fee_authoritative"],
                     "estimated_vsize": int(funded["estimated_vsize"]),
+                    "estimated_weight": int(funded["estimated_vsize"]) * WITNESS_SCALE_FACTOR,
                     "estimated_sigop_cost": int(funded["estimated_sigop_cost"]),
                     "transparent_inputs": int(funded["transparent_inputs"]),
                     "preview": {
@@ -691,7 +696,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
                     raise BuilderError(f"Input reused across planned transactions: {coin['txid']}:{coin['vout']}")
                 seen_inputs.add(key)
 
-        planned_txs, blocks = block_pack(bundle["transactions"], args.block_max_weight, args.block_max_sigops, "estimated_vsize")
+        planned_txs, blocks = block_pack(bundle["transactions"], args.block_max_weight, args.block_max_sigops, "estimated_weight")
         bundle["transactions"] = planned_txs
         bundle["blocks"] = blocks
         bundle["totals"]["planned_shielded_amount"] = amount_str(sum(decimal_from_value(tx["shielded_amount"]) for tx in planned_txs))
@@ -778,13 +783,14 @@ def cmd_release(args: argparse.Namespace) -> int:
     if bundle.get("format") != BUNDLE_FORMAT:
         raise BuilderError(f"Unsupported bundle format: {bundle.get('format')}")
     locked_inputs = gather_locked_inputs(bundle)
+    unlockable: list[dict[str, Any]] = []
     if locked_inputs:
         source_rpc = base_rpc.with_wallet(bundle["source_wallet"])
         unlockable = currently_locked_inputs(source_rpc, locked_inputs)
         if unlockable:
             source_rpc.call("lockunspent", [True, unlockable])
     print(json.dumps({
-        "released_inputs": len(locked_inputs),
+        "released_inputs": len(unlockable),
         "bundle": args.bundle,
     }, indent=2, sort_keys=True))
     return 0

@@ -22,6 +22,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include "src/win_trust.hpp"
 #endif
 namespace btx::cryptocore {
 namespace {
@@ -36,7 +38,7 @@ bool signature_algorithm(Algorithm a){return a==Algorithm::MlDsa44||a==Algorithm
 void check_name(const std::string&s){check(!s.empty()&&s.size()<=64&&std::all_of(s.begin(),s.end(),[](char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-';}),"invalid provider parameter name");}
 Bytes read_module(const std::string& file){
 #ifdef _WIN32
- (void)file;fail(ErrorCode::UnqualifiedEnvironment,"qualified HSM module loader currently requires POSIX");
+ return wintrust::read_file(std::filesystem::path(file),256*1024*1024,true);
 #else
  std::filesystem::path path(file);check(path.is_absolute()&&path==path.lexically_normal(),"HSM module path must be absolute and normalized");
  int fd=::open("/",O_DIRECTORY|O_RDONLY|O_CLOEXEC);if(fd<0)fail(ErrorCode::UnsafePath,"HSM trusted root unavailable");
@@ -52,8 +54,8 @@ Bytes read_module(const std::string& file){
  }
  if(st.st_size<=0||st.st_size>256*1024*1024)fail(ErrorCode::LimitExceeded,"HSM module size invalid");
  Bytes result(st.st_size);std::size_t done=0;
- while(done<result.size()){ssize_t n=::read(holder.value,result.data()+done,result.size()-done);if(n<=0)fail(ErrorCode::Integrity,"HSM module read changed");done+=n;}
- unsigned char extra=0;if(::read(holder.value,&extra,1)!=0)fail(ErrorCode::Integrity,"HSM module size changed");return result;
+ while(done<result.size()){ssize_t n=::read(holder.value,result.data()+done,result.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)fail(ErrorCode::Integrity,"HSM module read changed");done+=static_cast<std::size_t>(n);}
+ unsigned char extra=0;ssize_t tail=0;do{tail=::read(holder.value,&extra,1);}while(tail<0&&errno==EINTR);if(tail!=0)fail(ErrorCode::Integrity,"HSM module size changed");return result;
 #endif
 }
 Bytes pin_aad(const HsmQualification&r){Bytes out;append_text(out,"BTX/HsmPin/v1");append_text(out,r.module_sha256);append_text(out,r.key_uri);append_text(out,r.public_key_sha384);return out;}

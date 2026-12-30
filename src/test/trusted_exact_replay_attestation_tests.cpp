@@ -1253,6 +1253,17 @@ BOOST_AUTO_TEST_CASE(attestation_transparency_log_inclusion)
     BOOST_REQUIRE(proof.has_value());
     BOOST_CHECK(VerifyAttestationLogInclusion(*proof));
     BOOST_CHECK(proof->root == head.root);
+
+    // High bits above branch depth must be rejected.
+    auto forged_index{*proof};
+    forged_index.index |= (uint64_t{1} << forged_index.branch.size());
+    BOOST_CHECK(!VerifyAttestationLogInclusion(forged_index));
+
+    AttestationLogProof single_leaf_forged;
+    single_leaf_forged.index = 1;
+    single_leaf_forged.leaf = head.root;
+    single_leaf_forged.root = head.root;
+    BOOST_CHECK(!VerifyAttestationLogInclusion(single_leaf_forged));
 }
 
 BOOST_AUTO_TEST_CASE(window_replay_challenge_directory)

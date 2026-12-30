@@ -41,6 +41,16 @@ both DER `public_key_b64` and canonical raw `public_key_raw_b64`. Use the raw
 representation for enrollment roots, credentials, native custody mappings and
 release authorities. Neither field contains a private key.
 
+## Operator notes (0.34.19)
+
+Public CryptoCore is on by default. This command still needs the explicit
+provider manifest above for approved mode and the private gateway. Method 0
+wallets still unlock. Method 2 is used only when a manifest is selected.
+
+`btx-wallet migrateprotection` keeps a locked wallet's plaintext shielded row
+only when it decodes as one complete tree-only record (no keys, notes, note
+classes, or witnesses). Any other plaintext shielded row is refused.
+
 ## Available operations
 
 | Operation | Purpose and required parameters |

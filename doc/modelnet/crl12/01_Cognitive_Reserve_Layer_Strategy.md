@@ -1,4 +1,7 @@
 # The Cognitive Reserve Layer
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Capital for the machine economy
 ### Strategy and anonymous institutional scenarios · Framework v1.2
 

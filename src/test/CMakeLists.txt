@@ -2737,6 +2737,14 @@ else()
   )
 endif()
 
+if(WITH_MODELNET AND BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+  # bitcoin_node links bitcoin_modelnet PRIVATE, so the PUBLIC
+  # BTX_WITH_CRYPTOCORE of bitcoin_modelnet does not reach test_btx. The
+  # ModelNet tests include headers whose class layout depends on it
+  # (Pq1Context in transport_pq.h) and must see the layout the library has.
+  target_compile_definitions(test_btx PRIVATE BTX_WITH_CRYPTOCORE=1)
+endif()
+
 add_library(test_translation_stub OBJECT
   util/translation_stub.cpp
 )

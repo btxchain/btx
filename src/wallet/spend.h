@@ -20,6 +20,7 @@ namespace wallet {
  * Use CoinControl to determine whether to expect signature grinding when calculating the size of the input spend.
  * P2MR inputs are sized as relay policy charges them: max(weight, sigops * bytes_per_sigop). */
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* pwallet, const CCoinControl* coin_control);
+int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoint, const CWallet* pwallet, const CCoinControl* coin_control);
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* pwallet, bool can_grind_r, const CCoinControl* coin_control, unsigned int bytes_per_sigop = DEFAULT_BYTES_PER_SIGOP);
 struct TxSize {
     int64_t vsize{-1};

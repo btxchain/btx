@@ -255,16 +255,16 @@ class MatMulHeardServeTest(BitcoinTestFramework):
         assert_equal(b.getmatmulattestors()["admitted_open_pubkeys"], [])
 
         self.log.info("B's heard answer: own message, after the pinned one, paced")
-        # Frozen clock on B: the per-requester allowance cannot refill
-        # between asks, so the count below is exact.
-        now = int(time.time())
-        b.setmocktime(now)
+        # The allowance refills from the steady clock, which setmocktime does
+        # not move: allow for what the asks below may have refilled.
         probe = b.add_p2p_connection(
             MmAttestProbe(), services=NODE_NETWORK | NODE_WITNESS
         )
         asks = HEARD_PER_ANSWER + 2
+        start = time.monotonic()
         for _ in range(asks):
             probe.send_and_ping(msg_generic(b"getmmattest", ser_uint256(int(tip, 16))))
+        refilled = int((time.monotonic() - start) / HEARD_TOKEN_REFILL_SECONDS)
         with p2p_lock:
             answers = list(probe.mmattest)
         self.log.info(f"probe answers: {answers}")
@@ -275,14 +275,15 @@ class MatMulHeardServeTest(BitcoinTestFramework):
         # Never mixed: pinned and heard ride in separate messages.
         assert_equal([m for m in pinned if m in heard], [])
         assert_equal(len(pinned), asks)
-        assert_equal(len(heard), HEARD_PER_ANSWER)
+        assert_greater_than_or_equal(len(heard), HEARD_PER_ANSWER)
+        assert_greater_than_or_equal(HEARD_PER_ANSWER + refilled, len(heard))
         assert all(items == [(tip, self.ka)] for items in heard), heard
         # Each heard message directly follows a pinned one.
         for i, items in enumerate(answers):
             if items in heard:
                 assert i > 0 and answers[i - 1] in pinned, answers
 
-        b.setmocktime(now + HEARD_TOKEN_REFILL_SECONDS)
+        time.sleep(HEARD_TOKEN_REFILL_SECONDS)
         probe.send_and_ping(msg_generic(b"getmmattest", ser_uint256(int(tip, 16))))
         with p2p_lock:
             answers = list(probe.mmattest)[len(answers):]
@@ -290,7 +291,6 @@ class MatMulHeardServeTest(BitcoinTestFramework):
         assert_equal(answers[1], [(tip, self.ka)])
         probe.peer_disconnect()
         probe.wait_for_disconnect()
-        b.setmocktime(0)
 
         for node in self.nodes:
             assert_equal(node.listbanned(), [])

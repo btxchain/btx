@@ -8,7 +8,7 @@ the supervised helper's Unix socket (or an explicit `-modelrpcsocket`). If the h
 methods are available directly on the helper unix socket (researcher
 profile, no `btxd`).
 
-A wallet-restricted `-rpcauth` user is refused the server-path methods (`importmodel`, `hostmodel`, `previewmodelimport`, `exportmodellink`, `qualifymodel`, `scanmodelwatch`, `executemodelimport`, `resumemodelimport`, the `btx` package, plan, and execute methods, `setcloudstorage`, `addmodelstorage`, `preparebountyevaluation`, `runbountyevaluation`, `ensurebtxcapability`) and `modelsecurity`. Directory, search, feed, and release reads are rewritten to the restricted view and are joined only to that wallet. Other model and bounty helper methods still reach the shared helper. Spend RPCs can use only the named wallet.
+A wallet-restricted `-rpcauth` user is refused the server-path methods (`importmodel`, `hostmodel`, `previewmodelimport`, `exportmodellink`, `qualifymodel`, `scanmodelwatch`, `executemodelimport`, `resumemodelimport`, the `btx` package, plan, and execute methods, `setcloudstorage`, `addmodelstorage`, `preparebountyevaluation`, `runbountyevaluation`, `ensurebtxcapability`) and `modelsecurity`. `preparebountyclaim` and `signbountyclaim` read `secret_ref` from a server path, so they refuse such a user too. Directory, search, feed, and release reads are rewritten to the restricted view and are joined only to that wallet. Other model and bounty helper methods still reach the shared helper. Spend RPCs can use only the named wallet.
 
 **Coverage rule:** Search and directory methods return `schema_version: 2` and a
 `coverage` object with **`complete: false`** (and usually `global_complete: false`).
@@ -75,7 +75,7 @@ Conceptual background: [search.md](search.md), [directory.md](directory.md),
 | `getmodelpolicy` / `setmodelpolicy` | Free-first + propagation (`seed`, `preserve_rare`); non-zero automatic spend and `auto_pay` are refused |
 | `addmodelnode` / `getmodelpeers` | Model-plane contacts, not AddrMan |
 | `exportmodelcontacts` / `importmodelcontacts` / `exportmodelpeers` / `importmodelpeers` / `importmodeltrust` | Public endpoints; download cannot modify trust |
-| `getmodeljob` / `cancelmodeljob` | Job list with `status`, `bytes_committed`, `pieces_committed`, `file_index`, `piece_index`, `inflight`, `peer_retries`, `last_err`, catalog `used_bytes` |
+| `getmodeljob` / `cancelmodeljob` | Job list with `status`, `bytes_committed`, `pieces_committed`, `file_index`, `piece_index`, `inflight`, `peer_retries`, `last_err`, catalog `used_bytes`. Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports `running` once its worker starts. The whole-file shortcut stays until one piece has arrived |
 | `listmodelidentities` / `createmodelidentity` | Identity-only ML-DSA keys; never wallet keys. Helper creates a default identity on first start |
 | `listmodelrules` / `setmodelrule` / `removemodelrule` | Model ACL; never BanMan |
 | `joinmodelcircle` / `leavemodelcircle` / `subscribemodelcollection` / `subscribemodelpolicy` | Local community policy; no on-chain membership |
@@ -149,11 +149,18 @@ Wrapper verbs `cloud`, `follow`, `events`, `mirror`,
 Local generate is `generatemodel` ([generate.md](generate.md)).
 Pickle / `.pt` are refused. User ids parse `share.copy_text` (first `btx://`
 token) and **aliases**. The URI has no query string (`dn=` stays on
-`copy_text`). Last shipping tag remains **v0.34.8**.
+`copy_text`). v0.34.19 is the shipped release. `v0.34.18` is the previous
+shipped release. Published archives are **v0.34.19**.
 
 ### checkmodelsetup
 
-Helper doctor. No arguments.
+Helper doctor. No arguments. On helper start, a `catalog.json`,
+`watches.json`, `channels.json`, `safety_advisories.json`, or
+`bounty-store.json` field of the wrong type is kept. The helper starts.
+Catalog, watch, and channel saves are refused until the file is repaired.
+Safety keeps the other reports and refuses to save over the damaged file. A
+restored `bounty-store.json` reloads chain facts before the next change is
+saved.
 
 **Response:** `identity_ready`, `quota` / `quota_bytes`, `remaining_bytes`
 (quota minus used; `0` when quota is `0`), `pq1` / `pq1_ready`,
@@ -263,7 +270,9 @@ btx-cli openmodelshare /path/to/qwen3.btx
 
 Materialize a complete replica. Inventory SafeTensors. When
 `BTX_MODEL_CUDA_LOADER` is an executable, spawn `--hold --smoke` and keep
-tensors resident. Never starts a network inference server.
+tensors resident. Never starts a network inference server. On helper start, a
+`catalog.json` or `watches.json` field of the wrong type is kept. The helper
+starts, and a later save of that damaged file is refused.
 
 **Request:** `id` (`btx://`, hex, alias).
 
@@ -342,7 +351,10 @@ Torrent-style local list. No arguments.
 **Response:** `transfers[]` with `uri`, `name`, `aliases`, `imported_at`,
 `state`, `seeded`, `pinned`, `bytes`, `complete`, `served` / `received`
 (useful bytes), `ratio`. When a retrieve job is live also `percent` (0–100
-of payload), `bytes_per_sec`, `eta_s`, `job_id`.
+of payload), `bytes_per_sec`, `eta_s`, `job_id`. Whole-file retrieve
+progress counts streamed bytes, so a live job does not stay at 0 percent.
+A restored retrieve job reports `running` once its worker starts. The
+whole-file shortcut stays until one piece has arrived.
 `automatic_spend_atoms: 0`.
 
 ```bash
@@ -809,7 +821,9 @@ tag): `createbountydraft` accepts title-only incomplete drafts
 JSON object from `btx-model bounty-draft @file.json`. `listbountydrafts` /
 `getbountydraft` inspect. `updatebountydraft` patches in place.
 `deletebountydraft` drops a local draft. Do not invent a publishable council.
-Do not collapse prepare/sign/submit.
+Do not collapse prepare/sign/submit. A restored `bounty-store.json` reloads
+chain facts before the next change is saved. A bounty-store field of the
+wrong type is kept. `preparebountyevaluation` refuses `memory_bytes` below 1.
 
 ---
 

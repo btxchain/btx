@@ -18,9 +18,11 @@
 #include <crypto/sha384.h>
 
 #include <atomic>
+#include <functional>
 #include <istream>
 #include <streambuf>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -72,6 +74,9 @@ class ModelCatalog {
     //! Running transfers per artifact. Several catalog entries can share one
     //! artifact, so more than one transfer can protect it at a time.
     std::map<Digest48, uint32_t> m_active_artifacts;
+    //! Empty outside tests. Invoked with the entry a successful import stored,
+    //! after that catalog.json rename and after m_mu is released.
+    std::function<void(const CatalogEntry&)> m_publication_observer;
 
     /** Merkle cache for GetVerifiedPiece. rows[0] is the power-of-two padded leaves.
      *  Keyed by (artifact, file_index); the stored pieces_root must match or the slot is ignored. */
@@ -127,9 +132,24 @@ public:
     uint64_t PinnedBytes() const;
     uint64_t ReclaimableBytes() const;
 
-    bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err);
+    /** `demand_seed_allowed` empty keeps the usual demand seed. When it is set
+     *  and returns false, the catalog.json rename that publishes the entry
+     *  stores it unseeded. The predicate runs before that rename and must not
+     *  be followed by a later unseed of a seed this call wrote. */
+    bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err,
+                    const std::function<bool(const CatalogEntry&)>& demand_seed_allowed = {});
     /** Replay an interrupted import journal. The helper calls this. A second process must not. */
     void RecoverImportJournal();
+    /** Remove staging directories left when an import died before its staging
+     *  was renamed or removed (see ImportStagingMarker). Returns how many.
+     *  The helper calls this at start, after RecoverImportJournal. A second
+     *  process must not. The constructor does not call it. Does nothing while
+     *  catalog.json cannot be read. Does not rewrite a demand-seed decision. */
+    size_t RemoveLeftoverImportStaging();
+    /** Test hook. The helper leaves this empty. The callback runs after a
+     *  successful import's catalog rename, once m_mu is released, with the
+     *  entry that rename stored. */
+    void SetImportPublicationObserver(std::function<void(const CatalogEntry&)> observer);
     bool Seed(const Digest48& model_id, bool on, std::string& err);
     bool List(UniValue& out) const;
     bool GetManifest(const Digest48& id, UniValue& out, std::string& err) const;
@@ -149,6 +169,9 @@ public:
      * not the piece store. Does not start a runtime.
      */
     bool MaterializeCheckout(const Digest48& model_or_artifact, const fs::path& dest, std::string& err);
+    /** Where the helper checks an artifact out (loadmodel, exportmodelpath).
+     *  removemodel and quota eviction delete it with the artifact. */
+    fs::path CheckoutDir(const Digest48& artifact) const;
     bool GetVerifiedPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
                            std::vector<unsigned char>& bytes, std::vector<Digest48>& proof,
                            uint64_t& file_size, std::string& err) const;
@@ -202,6 +225,33 @@ bool GuessFileRole(const std::string& relpath, FileRole& role);
 bool ImportRegularFile(ModelStore& store, const Digest48& staging_artifact, uint32_t file_index,
                        const fs::path& src, const std::string& relpath, CoreFile& out,
                        QualReport* qual, std::string& err);
+
+/**
+ * Marks the staging artifact of one running import. The marker is the empty
+ * file import-staging/<staging id> next to the store, locked for the life of
+ * this object. ModelCatalog::RemoveLeftoverImportStaging leaves a held marker
+ * alone. A marker nobody holds was left by an import that died, and the
+ * helper's start sweep removes that staging. It does not remove a catalog
+ * artifact, including one whose plaintext a release holds back.
+ */
+class ImportStagingMarker
+{
+    Digest48 m_staging;
+    fs::path m_path;
+    fs::path m_staging_dir;
+    std::unique_ptr<fsbridge::FileLock> m_lock;
+    std::string m_error;
+
+public:
+    ImportStagingMarker(const ModelStore& store, const Digest48& staging);
+    ~ImportStagingMarker();
+    ImportStagingMarker(const ImportStagingMarker&) = delete;
+    ImportStagingMarker& operator=(const ImportStagingMarker&) = delete;
+    /** False when the marker could not be written and locked. */
+    bool Held() const { return m_lock != nullptr; }
+    /** Why it is not held. */
+    const std::string& Error() const { return m_error; }
+};
 
 UniValue CapabilitiesObject();
 void SetAdvertisedCloudCaps(bool cloud_attached, bool direct_cloud_seed);

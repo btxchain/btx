@@ -57,13 +57,18 @@ pub fn enqueue(uri: &str) -> bool {
     true
 }
 
-#[tauri::command]
-pub fn atlas_take_swapnet_invites() -> Vec<String> {
-    // The frontend receives untrusted text, not a verified provider or capability.
+fn take_pending() -> Vec<String> {
     match inbox().lock() {
         Ok(mut pending) => std::mem::take(&mut *pending),
         Err(_) => Vec::new(),
     }
+}
+
+#[tauri::command]
+pub fn atlas_take_swapnet_invites(window: tauri::WebviewWindow) -> Result<Vec<String>, atlas_core::Error> {
+    crate::host::authorize(&window)?;
+    // The frontend receives untrusted text, not a verified provider or capability.
+    Ok(take_pending())
 }
 
 #[cfg(test)]
@@ -90,9 +95,9 @@ mod tests {
         assert!(enqueue(uri));
         assert!(enqueue(uri));
         assert!(!enqueue("btx:addr?amount=1"));
-        let pending = atlas_take_swapnet_invites();
+        let pending = take_pending();
         assert_eq!(pending, vec![uri.to_owned()]);
-        assert!(atlas_take_swapnet_invites().is_empty());
+        assert!(take_pending().is_empty());
     }
 
     #[test]

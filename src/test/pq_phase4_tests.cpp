@@ -145,6 +145,53 @@ FlatSigningProvider BuildSingleLeafProviderWithKeys(
     return provider;
 }
 
+//! Template hash of the spend that SignTwoLeafP2MRSpend signs. CTV does not
+//! commit to the prevout, so the tree in the crediting output does not matter.
+uint256 TestSpendCTVHash()
+{
+    const CMutableTransaction tx_credit = BuildCreditingTransaction(BuildP2MROutput(uint256::ONE), /*nValue=*/5'000);
+    const CMutableTransaction tx_spend = BuildSpendingTransaction(CScript{}, CScriptWitness{}, CTransaction{tx_credit});
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx_spend, {tx_credit.vout.at(0)}, /*force=*/true);
+    return ComputeCTVHash(CTransaction{tx_spend}, /*nIn=*/0, txdata);
+}
+
+//! Sign a spend of a two-leaf tree with a provider that knows both leaves and
+//! the given keys. sigdata is the input state before signing, such as a
+//! selected leaf or CSFS messages, as a PSBT can carry.
+SignatureData SignTwoLeafP2MRSpend(
+    const std::vector<unsigned char>& leaf_a,
+    const std::vector<unsigned char>& leaf_b,
+    const std::vector<CPQKey>& keys,
+    SignatureData sigdata = {})
+{
+    const uint256 hash_a = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf_a);
+    const uint256 hash_b = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf_b);
+    const uint256 merkle_root = ComputeP2MRMerkleRoot({hash_a, hash_b});
+
+    FlatSigningProvider provider;
+    P2MRSpendData spenddata;
+    std::vector<unsigned char> control_a{P2MR_LEAF_VERSION};
+    control_a.insert(control_a.end(), hash_b.begin(), hash_b.end());
+    spenddata.scripts[leaf_a].insert(control_a);
+    std::vector<unsigned char> control_b{P2MR_LEAF_VERSION};
+    control_b.insert(control_b.end(), hash_a.begin(), hash_a.end());
+    spenddata.scripts[leaf_b].insert(control_b);
+    provider.p2mr_spends[WitnessV2P2MR{merkle_root}] = spenddata;
+    for (const auto& key : keys) {
+        provider.pq_keys[key.GetPubKey()] = key;
+    }
+
+    const CMutableTransaction tx_credit = BuildCreditingTransaction(BuildP2MROutput(merkle_root), /*nValue=*/5'000);
+    const CMutableTransaction tx_spend = BuildSpendingTransaction(CScript{}, CScriptWitness{}, CTransaction{tx_credit});
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx_spend, {tx_credit.vout.at(0)}, /*force=*/true);
+    MutableTransactionSignatureCreator creator(
+        tx_spend, /*input_idx=*/0, tx_credit.vout.at(0).nValue, &txdata, SIGHASH_DEFAULT);
+    ProduceSignature(provider, creator, tx_credit.vout.at(0).scriptPubKey, sigdata);
+    return sigdata;
+}
+
 std::vector<unsigned char> SerializeP2MRKeyOrigin(
     const std::array<unsigned char, 4>& fingerprint,
     const std::vector<uint32_t>& path)
@@ -579,6 +626,121 @@ BOOST_AUTO_TEST_CASE(signp2mr_prefers_slhdsa_leaf_when_requested)
     BOOST_REQUIRE_EQUAL(sigdata.scriptWitness.stack.size(), 3U);
     BOOST_CHECK(sigdata.scriptWitness.stack[1] == slh_leaf_script);
     BOOST_CHECK_EQUAL(sigdata.scriptWitness.stack[0].size(), SLHDSA128S_SIGNATURE_SIZE);
+}
+
+BOOST_AUTO_TEST_CASE(signp2mr_skips_ctv_checksig_leaf_for_other_template)
+{
+    CPQKey pk_key;
+    pk_key.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(pk_key.IsValid());
+    CPQKey ctv_key;
+    ctv_key.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(ctv_key.IsValid());
+
+    const uint256 spend_ctv_hash = TestSpendCTVHash();
+    BOOST_REQUIRE(spend_ctv_hash != uint256::ONE);
+    const std::vector<unsigned char> pk_leaf = BuildP2MRScript(PQAlgorithm::ML_DSA_44, pk_key.GetPubKey());
+    const std::vector<unsigned char> other_ctv_leaf = BuildP2MRCTVChecksigScript(uint256::ONE, PQAlgorithm::ML_DSA_44, ctv_key.GetPubKey());
+    const std::vector<unsigned char> spend_ctv_leaf = BuildP2MRCTVChecksigScript(spend_ctv_hash, PQAlgorithm::ML_DSA_44, ctv_key.GetPubKey());
+    // Both leaves use the preferred algorithm. A ctv_pk leaf starts with a
+    // 32-byte push and an ML-DSA pk leaf with OP_PUSHDATA2, so the CTV leaf
+    // is tried first.
+    BOOST_REQUIRE(other_ctv_leaf < pk_leaf);
+
+    // mr(pk(K1),ctv_pk(H,K2)) spent by a transaction that is not H: the
+    // pk leaf signs.
+    const SignatureData other = SignTwoLeafP2MRSpend(pk_leaf, other_ctv_leaf, {pk_key, ctv_key});
+    BOOST_CHECK(other.complete);
+    BOOST_REQUIRE_EQUAL(other.scriptWitness.stack.size(), 3U);
+    BOOST_CHECK(other.scriptWitness.stack[1] == pk_leaf);
+
+    // The spend matches H: the CTV leaf is still used.
+    const SignatureData matching = SignTwoLeafP2MRSpend(pk_leaf, spend_ctv_leaf, {pk_key, ctv_key});
+    BOOST_CHECK(matching.complete);
+    BOOST_REQUIRE_EQUAL(matching.scriptWitness.stack.size(), 3U);
+    BOOST_CHECK(matching.scriptWitness.stack[1] == spend_ctv_leaf);
+
+    // A leaf the caller selected is still signed, so the template mismatch
+    // stays a script error instead of a silent switch to another leaf.
+    SignatureData pinned;
+    pinned.p2mr_leaf_script = other_ctv_leaf;
+    const SignatureData selected = SignTwoLeafP2MRSpend(pk_leaf, other_ctv_leaf, {pk_key, ctv_key}, pinned);
+    BOOST_CHECK(!selected.complete);
+    BOOST_REQUIRE_EQUAL(selected.scriptWitness.stack.size(), 3U);
+    BOOST_CHECK(selected.scriptWitness.stack[1] == other_ctv_leaf);
+}
+
+BOOST_AUTO_TEST_CASE(signp2mr_skips_ctv_multisig_leaf_for_other_template)
+{
+    CPQKey key1;
+    key1.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(key1.IsValid());
+    CPQKey key2;
+    key2.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(key2.IsValid());
+
+    const std::vector<std::pair<PQAlgorithm, std::vector<unsigned char>>> pubkeys{
+        {PQAlgorithm::ML_DSA_44, key1.GetPubKey()},
+        {PQAlgorithm::ML_DSA_44, key2.GetPubKey()},
+    };
+    const std::vector<unsigned char> multi_leaf = BuildP2MRMultisigScript(/*threshold=*/1, pubkeys);
+    const std::vector<unsigned char> ctv_multi_leaf = BuildP2MRMultisigCTVScript(uint256::ONE, /*threshold=*/1, pubkeys);
+    BOOST_REQUIRE(!multi_leaf.empty());
+    BOOST_REQUIRE(!ctv_multi_leaf.empty());
+    // Multisig leaves are tried in byte order, so the CTV leaf comes first.
+    BOOST_REQUIRE(ctv_multi_leaf < multi_leaf);
+
+    // mr(multi_pq(1,K1,K2),ctv_multi_pq(H,1,K1,K2)) spent by a transaction
+    // that is not H: the plain multisig leaf signs.
+    const SignatureData sigdata = SignTwoLeafP2MRSpend(multi_leaf, ctv_multi_leaf, {key1, key2});
+    BOOST_CHECK(sigdata.complete);
+    BOOST_REQUIRE_EQUAL(sigdata.scriptWitness.stack.size(), 4U);
+    BOOST_CHECK(sigdata.scriptWitness.stack[2] == multi_leaf);
+}
+
+BOOST_AUTO_TEST_CASE(signp2mr_skips_ctv_only_leaf_for_other_template)
+{
+    const std::vector<unsigned char> other_ctv_leaf = BuildP2MRCTVScript(uint256::ZERO);
+    const std::vector<unsigned char> spend_ctv_leaf = BuildP2MRCTVScript(TestSpendCTVHash());
+    // Both leaves have the same priority and the first in byte order wins a
+    // tie. The all-zero hash sorts first.
+    BOOST_REQUIRE(other_ctv_leaf < spend_ctv_leaf);
+
+    // mr(ctv(H1),ctv(H2)) spent by the H2 transaction: the H2 leaf is used.
+    const SignatureData sigdata = SignTwoLeafP2MRSpend(other_ctv_leaf, spend_ctv_leaf, /*keys=*/{});
+    BOOST_CHECK(sigdata.complete);
+    BOOST_REQUIRE_EQUAL(sigdata.scriptWitness.stack.size(), 2U);
+    BOOST_CHECK(sigdata.scriptWitness.stack[0] == spend_ctv_leaf);
+}
+
+BOOST_AUTO_TEST_CASE(signp2mr_skips_ctv_csfs_leaf_for_other_template)
+{
+    CPQKey oracle_key;
+    oracle_key.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(oracle_key.IsValid());
+
+    BOOST_REQUIRE(TestSpendCTVHash() != uint256::ONE);
+    const std::vector<unsigned char> csfs_leaf = BuildP2MRCSFSScript(PQAlgorithm::ML_DSA_44, oracle_key.GetPubKey());
+    const std::vector<unsigned char> ctv_csfs_leaf = BuildP2MRCTVCSFSScript(uint256::ONE, PQAlgorithm::ML_DSA_44, oracle_key.GetPubKey());
+    BOOST_REQUIRE(!csfs_leaf.empty());
+    BOOST_REQUIRE(!ctv_csfs_leaf.empty());
+    // Both leaves have the same priority and the first in byte order wins a
+    // tie. The CTV leaf starts with a 32-byte push and the ML-DSA CSFS leaf
+    // with OP_PUSHDATA2, so the CTV leaf comes first.
+    BOOST_REQUIRE(ctv_csfs_leaf < csfs_leaf);
+
+    // The oracle message is known for both leaves.
+    const std::vector<unsigned char> msg{0x42, 0x43};
+    SignatureData input;
+    input.p2mr_csfs_msgs[std::make_pair(ComputeP2MRLeafHash(P2MR_LEAF_VERSION, csfs_leaf), oracle_key.GetPubKey())] = msg;
+    input.p2mr_csfs_msgs[std::make_pair(ComputeP2MRLeafHash(P2MR_LEAF_VERSION, ctv_csfs_leaf), oracle_key.GetPubKey())] = msg;
+
+    // A csfs(K) leaf and a <H> CTV DROP <K> CSFS leaf, spent by a transaction
+    // that is not H: the csfs(K) leaf signs.
+    const SignatureData sigdata = SignTwoLeafP2MRSpend(csfs_leaf, ctv_csfs_leaf, {oracle_key}, input);
+    BOOST_CHECK(sigdata.complete);
+    BOOST_REQUIRE_EQUAL(sigdata.scriptWitness.stack.size(), 4U);
+    BOOST_CHECK(sigdata.scriptWitness.stack[2] == csfs_leaf);
 }
 
 BOOST_AUTO_TEST_CASE(psbt_multisig_p2mr_partial_combine_finalize)

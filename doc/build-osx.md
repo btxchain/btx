@@ -1,6 +1,8 @@
 # macOS Build Guide
 
-This guide covers the supported Apple Silicon build with Metal validation.
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+This source tree is **0.34.19**. This guide covers the supported Apple Silicon
+build with Metal validation.
 
 This guide describes how to build `btxd`, command-line utilities, and GUI on macOS.
 
@@ -224,9 +226,14 @@ cmake --build build-metal --target btxd btx-cli btx-util btx-modeld \
 
 CMake precompiles `.metallib` kernels (including Metal 4 TensorOps when
 `xcrun metal -std=metal4.0` works) so launchd `btxd` does not need
-`MTLCompilerService`. Packaged archives copy those libraries to
-`libexec/metal/` beside `btxd.real`. Stage-3 row-leaf and Fp3 LDE loaders
-look there before falling back to inline source.
+`MTLCompilerService`. Portable kernels compile with `-std=metal3.0` and
+`-mmacosx-version-min` set to `CMAKE_OSX_DEPLOYMENT_TARGET` (13.0 unless
+overridden). TensorOps kernels compile with `-std=metal4.0` and
+`-mmacosx-version-min=26.4`. A macOS 27 toolchain otherwise defaults to
+Metal 4.1 and the host OS, and macOS 26 refuses those libraries. Packaged
+archives copy those libraries to `libexec/metal/` beside `btxd.real`.
+Stage-3 row-leaf and Fp3 LDE loaders look there before falling back to
+inline source.
 
 With Metal and `xcrun` available, precompilation is enabled by default. CMake
 requires a working basic `metal` compile and `metallib` link; Metal 4 support

@@ -152,19 +152,23 @@ bool BlockAssembler::TestForBlock(const CTxMemPool& mempool, CTxMemPool::txiter 
         blockFinished = true;
         return false;
     }
+    if (iter->GetTx().HasShieldedBundle()) {
+        return false;
+    }
     uint64_t packageWeight = iter->GetTxWeight();
     int64_t packageSigOps = iter->GetSigOpCost();
     if (!TestPackage(packageWeight, packageSigOps)) {
         // If the block is so close to full that no more txs will fit
         // or if we've tried more than 50 times to fill remaining space
         // then flag that the block is finished
-        if (nBlockWeight > m_options.nBlockMaxWeight - 400 || nBlockSigOpsCost > MAX_BLOCK_SIGOPS_COST - 8 || lastFewTxs > 50) {
+        if (m_options.nBlockMaxWeight <= 400 || nBlockWeight > m_options.nBlockMaxWeight - 400 ||
+            nBlockSigOpsCost > MAX_BLOCK_SIGOPS_COST - 8 || lastFewTxs > 50) {
              blockFinished = true;
              return false;
         }
         // Once we're within 4000 weight of a full block, only look at 50 more txs
         // to try to fill the remaining space.
-        if (nBlockWeight > m_options.nBlockMaxWeight - 4000) {
+        if (m_options.nBlockMaxWeight <= 4000 || nBlockWeight > m_options.nBlockMaxWeight - 4000) {
             ++lastFewTxs;
         }
         return false;
@@ -177,11 +181,11 @@ bool BlockAssembler::TestForBlock(const CTxMemPool& mempool, CTxMemPool::txiter 
     CTxMemPool::setEntries package;
     package.insert(iter);
     if (!TestPackageTransactions(mempool, package)) {
-        if (nBlockSize > m_options.nBlockMaxSize - 100 || lastFewTxs > 50) {
+        if (m_options.nBlockMaxSize <= 100 || nBlockSize > m_options.nBlockMaxSize - 100 || lastFewTxs > 50) {
             blockFinished = true;
             return false;
         }
-        if (nBlockSize > m_options.nBlockMaxSize - 1000) {
+        if (m_options.nBlockMaxSize <= 1000 || nBlockSize > m_options.nBlockMaxSize - 1000) {
             ++lastFewTxs;
         }
         return false;
@@ -197,13 +201,13 @@ void BlockAssembler::addPriorityTxs(const CTxMemPool& mempool, int &nPackagesSel
 
     // How much of the block should be dedicated to high-priority transactions,
     // included regardless of the fees they pay
-    uint64_t nBlockPrioritySize = gArgs.GetIntArg("-blockprioritysize", DEFAULT_BLOCK_PRIORITY_SIZE);
+    const int64_t raw_priority_size = gArgs.GetIntArg("-blockprioritysize", DEFAULT_BLOCK_PRIORITY_SIZE);
+    if (raw_priority_size <= 0) {
+        return;
+    }
+    uint64_t nBlockPrioritySize = static_cast<uint64_t>(raw_priority_size);
     if (m_options.nBlockMaxSize < nBlockPrioritySize) {
         nBlockPrioritySize = m_options.nBlockMaxSize;
-    }
-
-    if (nBlockPrioritySize <= 0) {
-        return;
     }
 
     bool fSizeAccounting = fNeedSizeAccounting;

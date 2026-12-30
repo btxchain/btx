@@ -68,12 +68,26 @@ def verified_file_stat(digest_hex: str, file_index: int) -> tuple[Path, int] | N
 
 
 def open_span(path: Path, first: int, last: int) -> BinaryIO | None:
-    """Open path at first, or None if the file no longer reaches last."""
-    fh = path.open("rb")
-    if os.fstat(fh.fileno()).st_size <= last:
-        fh.close()
+    """Open path at first without following symlinks, or None if invalid or too short."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
         return None
-    fh.seek(first)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= last:
+            os.close(fd)
+            return None
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        fh.seek(first)
+    except BaseException:
+        fh.close()
+        raise
     return fh
 
 
@@ -100,7 +114,14 @@ def parse_range(headers, size: int) -> tuple[int, int] | None:
         return None
     a, _, b = spec.partition("-")
     try:
-        first = int(a) if a else 0
+        if not a:
+            # Suffix form bytes=-N: the last N bytes (RFC 9110 14.1.2), not
+            # bytes 0..N. bytes=- and bytes=-0 select nothing.
+            n = int(b)
+            if n <= 0 or size <= 0:
+                return None
+            return max(0, size - n), size - 1
+        first = int(a)
         last = int(b) if b else size - 1
     except ValueError:
         return None

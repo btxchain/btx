@@ -62,19 +62,32 @@ def main(argv=None):
   output = os.fdopen(fd, 'w', encoding='utf-8')
   reserved = os.fstat(fd)
  try:
-  # A saved JSON receipt uses UTF-8 irrespective of the console's text encoding.
-  completed = subprocess.run(command, input=json.dumps(request, separators=(',', ':')) + '\n',
-                             text=True, encoding='utf-8' if output is not None else None,
-                             capture_output=True, timeout=180, check=False)
+  # The native CLI emits UTF-8 JSON for both streamed and saved receipts.
+  request_bytes = (json.dumps(request, separators=(',', ':')) + '\n').encode('utf-8')
+  completed = subprocess.run(command, input=request_bytes, capture_output=True, timeout=180, check=False)
+  def as_bytes(value):
+   if isinstance(value, bytes):
+    return value
+   if isinstance(value, str):
+    return value.encode('utf-8')
+   return b''
+  stdout = as_bytes(completed.stdout)
+  stderr = as_bytes(completed.stderr)
   if completed.returncode:
-   print(completed.stderr.strip() or 'Native operation failed', file=sys.stderr)
+   message = stderr.decode('utf-8', errors='replace').strip()
+   print(message or 'Native operation failed', file=sys.stderr)
    return completed.returncode
+  reply = stdout.decode('utf-8')
   if output is None:
-   print(completed.stdout, end='')
+   stream = getattr(sys.stdout, 'buffer', None)
+   if stream is None:
+    sys.stdout.write(reply)
+   else:
+    stream.write(stdout)
   else:
    try:
     verify_output_path(args.output, reserved)
-    output.write(completed.stdout)
+    output.write(reply)
     output.flush()
     os.fsync(output.fileno())
     output.close()

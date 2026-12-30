@@ -142,6 +142,13 @@ int main() {
     assert(t.TakeInbound()->command=="swdget");
     assert(!t.Send(1,"swunknown","{}"));
     assert(!t.Receive(1,"swprov",std::string(65537,'x'),5000));
+    const auto rej_before=t.GetStats().rejected;
+    const auto in_before=t.GetStats().inbound;
+    const auto out_before=t.GetStats().outbound;
+    assert(!t.Receive(1,"swprov",std::string("{\0}",3),5000));
+    assert(t.GetStats().rejected==rej_before+1&&t.GetStats().inbound==in_before);
+    assert(!t.Send(1,"swprov",std::string("{\0}",3)));
+    assert(t.GetStats().outbound==out_before);
     assert(!t.Receive(1,"walletpass","{}",5000));
     for(int i=0;i<500;++i)t.Receive(1,"swrfq","{}",6000);
     assert(t.GetStats().inbound<=16);assert(t.GetStats().rejected>0);
@@ -160,6 +167,8 @@ int main() {
     test_hello_with_full_queue();
     // Starts the process-wide core, which has no Stop(): keep it last.
     test_flooding_peer_leaves_shared_budget();
+    assert(btx::p2p::AuthoritativeCore().Status(btx::p2p::Service::SwapNet).sessions == 0);
     test_full_peer_queue_leaves_shared_budget();
+    assert(btx::p2p::AuthoritativeCore().Status(btx::p2p::Service::SwapNet).sessions == 0);
     std::cout<<"transport: all assertions passed\n";
 }

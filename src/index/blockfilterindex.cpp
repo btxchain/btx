@@ -320,7 +320,7 @@ bool BlockFilterIndex::Write(const BlockFilter& filter, uint32_t block_height, c
     db_it.Seek(key);
 
     for (int height = start_height; height <= stop_height; ++height) {
-        if (!db_it.GetKey(key) || key.height != height) {
+        if (!db_it.Valid() || !db_it.GetKey(key) || key.height != height) {
             LogError("%s: unexpected key in %s: expected (%c, %d)\n",
                          __func__, index_name, DB_BLOCK_HEIGHT, height);
             return false;
@@ -359,7 +359,9 @@ bool BlockFilterIndex::CustomRewind(const interfaces::BlockRef& current_tip, con
     if (!m_db->WriteBatch(batch)) return false;
 
     // Update cached header
-    m_last_header = *Assert(ReadFilterHeader(new_tip.height, new_tip.hash));
+    const auto last_header = ReadFilterHeader(new_tip.height, new_tip.hash);
+    if (!last_header) return false;
+    m_last_header = *last_header;
     return true;
 }
 

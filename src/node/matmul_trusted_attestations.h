@@ -115,6 +115,7 @@ void SetBlockIndexHeightLookup(BlockIndexHeightLookup lookup);
     const uint256& expected_hash,
     int32_t expected_height);
 [[nodiscard]] std::optional<CPubKey> LocalSigner();
+[[nodiscard]] std::optional<std::vector<unsigned char>> LocalPqSigner();
 [[nodiscard]] std::optional<uint256> ReplayAuthorityContext();
 
 [[nodiscard]] matmul::trusted::AddResult Add(
@@ -204,6 +205,10 @@ VerifyUtxoSnapshotManifest(
     const matmul::trusted::UtxoSnapshotManifest& manifest);
 [[nodiscard]] std::optional<uint256> ChainId();
 [[nodiscard]] bool HasQuorum(const uint256& block_hash, int32_t block_height);
+/** True when the block has a quorum and every vote in it comes from this
+ *  process's own signing keys. */
+[[nodiscard]] bool HasOnlyOwnQuorum(const uint256& block_hash,
+                                    int32_t block_height);
 /** In-memory store only. FindMostWorkChain must not durable-read+verify
  *  every candidate under cs_main (live archive RPC wedge: ~45s/ABC). */
 [[nodiscard]] bool HasQuorumInMemory(const uint256& block_hash,

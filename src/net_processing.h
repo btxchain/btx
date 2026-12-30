@@ -485,7 +485,8 @@ public:
     virtual void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv,
                                 const std::chrono::microseconds time_received, const std::atomic<bool>& interruptMsgProc) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex) = 0;
 
-    /** Peers advertising NODE_ATTESTED_UTXO_SNAPSHOT. */
+    /** Peers advertising NODE_ATTESTED_UTXO_SNAPSHOT: outbound peers first,
+     *  each group in random order. */
     [[nodiscard]] virtual std::vector<NodeId> GetAttestedUTXOSnapshotPeers() const = 0;
     /** Send getutxomanif to peer (block_hash null = any offer). */
     [[nodiscard]] virtual bool RequestAttestedUTXOManifest(NodeId peer_id, const uint256& block_hash) = 0;

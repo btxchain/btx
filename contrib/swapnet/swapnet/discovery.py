@@ -63,9 +63,7 @@ class Catalog:
         self.store,self.network,self.verify=store,hex32(network),verify
         with store.lock:apply_script(store.db,SOURCE_SCHEMA)
 
-    def ingest(self,envelope,now,*,source=None,local=False):
-        if local is True:source=LOCAL_SOURCE
-        elif type(source) is not str or not 1<=len(source)<=256 or source==LOCAL_SOURCE:source='unattributed'
+    def validate_envelope(self,envelope,now):
         exact_fields(envelope,{'body','signature'})
         b=envelope['body']
         exact_fields(b,{'version','network','identity','sequence','issued_at','expires_at','pairs','settlement'})
@@ -86,10 +84,16 @@ class Catalog:
             unique.add(key)
         msg='BTX/SWAPNET/PROVIDER/1:'+digest('BTX/SWAPNET/PROVIDER/1',b)
         sig=envelope['signature']
-        require(type(sig) is str and 1 <= len(sig) <= 16384,"SIGNATURE","Invalid provider signature")
+        require(type(sig) is str and 1 <= len(sig) <= 32768,"SIGNATURE","Invalid provider signature")
         require(self.verify(b['identity'],sig,msg) is True,"BAD_SIGNATURE","Provider signature rejected")
+        return b
+
+    def ingest(self,envelope,now,*,source=None,local=False):
+        if local is True:source=LOCAL_SOURCE
+        elif type(source) is not str or not 1<=len(source)<=256 or source==LOCAL_SOURCE:source='unattributed'
+        b=self.validate_envelope(envelope,now)
         raw=dumps(envelope)
-        with self.store.transaction() as db:
+        with self.store.transaction(durable=False) as db:
             # The expiry lives in its own table so an older build can still write
             # peer_sequences. A row without one (older database, or written by an
             # older build) keeps its watermark for at least one more lifetime.

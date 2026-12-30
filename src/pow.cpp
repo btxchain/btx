@@ -5821,20 +5821,24 @@ bool ConsumeMatMulRCSourceVerifyBudgets(
 void RefundMatMulRCPeerVerifyBudget(
     MatMulPeerVerificationBudget& budget,
     uint32_t verification_count,
-    std::chrono::steady_clock::time_point charged_at)
+    std::chrono::steady_clock::time_point charged_at,
+    bool progress_lane)
 {
     if (verification_count == 0) return;
+    if (progress_lane) {
+        if (budget.rc_progress_window_start != std::chrono::steady_clock::time_point{} &&
+            charged_at >= budget.rc_progress_window_start &&
+            charged_at - budget.rc_progress_window_start < std::chrono::minutes{1} &&
+            verification_count <= budget.rc_progress_verifications_this_minute) {
+            budget.rc_progress_verifications_this_minute -= verification_count;
+        }
+        return;
+    }
     if (budget.rc_window_start != std::chrono::steady_clock::time_point{} &&
         charged_at >= budget.rc_window_start &&
         charged_at - budget.rc_window_start < std::chrono::minutes{1} &&
         verification_count <= budget.expensive_rc_verifications_this_minute) {
         budget.expensive_rc_verifications_this_minute -= verification_count;
-    }
-    if (budget.rc_progress_window_start != std::chrono::steady_clock::time_point{} &&
-        charged_at >= budget.rc_progress_window_start &&
-        charged_at - budget.rc_progress_window_start < std::chrono::minutes{1} &&
-        verification_count <= budget.rc_progress_verifications_this_minute) {
-        budget.rc_progress_verifications_this_minute -= verification_count;
     }
 }
 

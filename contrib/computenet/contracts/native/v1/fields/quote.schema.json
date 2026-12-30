@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:fields:quote",
+  "title": "Native ComputeNet quote decoded fields",
+  "type": "object",
+  "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
+  "properties": {
+    "artifact_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "asset": {
+      "const": "BTX"
+    },
+    "fee_cap_atoms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "input_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "max_active_ms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "max_atoms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "offer_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "policy_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "price_atoms_per_hour": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "profile_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "ready_deadline_ms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "requester_identity": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "runtime_profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "slots": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    }
+  },
+  "required": [
+    "artifact_digest",
+    "asset",
+    "fee_cap_atoms",
+    "input_digest",
+    "max_active_ms",
+    "max_atoms",
+    "offer_id",
+    "policy_digest",
+    "price_atoms_per_hour",
+    "profile_id",
+    "ready_deadline_ms",
+    "request_id",
+    "requester_identity",
+    "runtime_profile",
+    "slots"
+  ],
+  "additionalProperties": false
+}

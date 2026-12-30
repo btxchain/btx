@@ -175,6 +175,17 @@ static void NeutralizeUnconnectedHeaders(ChainstateManager& chainman)
     chainman.m_best_claimed_header = tip;
 }
 
+// Freezes the steady clock, which the attestation buckets refill from.
+struct FrozenSteadyClock {
+    FrozenSteadyClock()
+    {
+        MockableSteadyClock::SetMockTime(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                MockableSteadyClock::now().time_since_epoch()));
+    }
+    ~FrozenSteadyClock() { MockableSteadyClock::ClearMockTime(); }
+};
+
 static void ResetSharedPeermanFixture(node::NodeContext& node)
 {
     NeutralizeUnconnectedHeaders(*Assert(node.chainman));
@@ -8975,6 +8986,7 @@ BOOST_AUTO_TEST_CASE(duplicate_header_no_progress_flood_disconnects_inbound_peer
 BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);
+    FrozenSteadyClock steady_clock;
 
     node::matmul_trusted::ResetForTest();
     ResetSharedPeermanFixture(m_node);
@@ -9066,7 +9078,8 @@ BOOST_AUTO_TEST_CASE(getmmattest_not_validated_does_not_starve_canonical_serve)
         BOOST_CHECK(!m_node.chainman->ActiveChain().Contains(child_index));
     }
 
-    // More probes than the 16-token burst. Frozen mock time ⇒ no refill.
+    // More probes than the 16-token burst. The frozen steady clock keeps the
+    // bucket from refilling.
     for (int i = 0; i < 20; ++i) {
         observer.fPauseSend = false;
         BOOST_REQUIRE(connman.ReceiveMsgFrom(
@@ -10296,6 +10309,7 @@ BOOST_AUTO_TEST_CASE(utxomanifest_oversized_is_rejected_before_parse)
 BOOST_AUTO_TEST_CASE(mmattest_shared_netgroup_budget_miss_spares_honest_peer)
 {
     LOCK(NetEventsInterface::g_msgproc_mutex);
+    FrozenSteadyClock steady_clock;
 
     node::matmul_trusted::ResetForTest();
     ResetSharedPeermanFixture(m_node);
@@ -10322,7 +10336,7 @@ BOOST_AUTO_TEST_CASE(mmattest_shared_netgroup_budget_miss_spares_honest_peer)
     const CBlockIndex* tip{
         WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
     BOOST_REQUIRE(tip != nullptr);
-    // Mock time is frozen for the whole case so no token bucket refills: the
+    // Both clocks are frozen for the whole case so no token bucket refills: the
     // drained per-netgroup budget stays drained while the honest peer sends.
     SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
     peerman.SetBestBlock(tip->nHeight,
@@ -15447,8 +15461,17 @@ private:
 };
 
 struct HeardServeStoreReset {
+    FrozenSteadyClock steady_clock;
     ~HeardServeStoreReset() { node::matmul_trusted::ResetForTest(); }
 };
+
+void AdvanceHeardServeClocks(std::chrono::seconds interval)
+{
+    SetMockTime(GetTime<std::chrono::seconds>() + interval);
+    MockableSteadyClock::SetMockTime(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            MockableSteadyClock::now().time_since_epoch()) + interval);
+}
 } // namespace
 
 // The pinned answer goes out exactly as before; the heard vote follows in
@@ -15641,9 +15664,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_paced_per_requester)
     BOOST_CHECK_EQUAL(heard_items, node::matmul_trusted::GETMMATTEST_HEARD_PER_ANSWER);
 
     // One more heard item per 4s. The live serve bucket refills too.
-    SetMockTime(GetTime<std::chrono::seconds>() +
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    node::matmul_trusted::GETMMATTEST_HEARD_TOKEN_REFILL));
+    AdvanceHeardServeClocks(node::matmul_trusted::GETMMATTEST_HEARD_TOKEN_REFILL);
     auto later{AskMmAttest(connman, requester, NetMsgType::GETMMATTEST, hashes[0])};
     BOOST_CHECK_EQUAL(later.size(), 2U);
     BOOST_CHECK_EQUAL(HeardItems(later, pinned.GetPubKey()), 1U);
@@ -15702,7 +15723,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_flood_keeps_pin_first)
     const auto first_heard{DecodeMmAttest(first[1])};
     BOOST_REQUIRE_EQUAL(first_heard.size(), room);
 
-    SetMockTime(GetTime<std::chrono::seconds>() + std::chrono::seconds{16});
+    AdvanceHeardServeClocks(std::chrono::seconds{16});
     const auto second{AskMmAttest(connman, requester, NetMsgType::GETMMATTEST, hash)};
     BOOST_REQUIRE_EQUAL(second.size(), 2U);
     BOOST_CHECK(second[0] == first[0]);
@@ -16000,7 +16021,7 @@ BOOST_AUTO_TEST_CASE(getmmattest_heard_only_spends_serve_token)
     }
 
     // One second refills one serve token: the heard-only answer goes out.
-    SetMockTime(GetTime<std::chrono::seconds>() + std::chrono::seconds{1});
+    AdvanceHeardServeClocks(std::chrono::seconds{1});
     payloads = AskMmAttest(connman, requester, NetMsgType::GETMMATTEST,
                            tip->GetBlockHash());
     BOOST_REQUIRE_EQUAL(payloads.size(), 1U);

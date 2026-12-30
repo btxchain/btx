@@ -24,4 +24,17 @@ void FindCoins(const NodeContext& node, std::map<COutPoint, Coin>& coins)
         }
     }
 }
+void FindConfirmedCoins(const NodeContext& node, std::map<COutPoint, Coin>& coins)
+{
+    assert(node.chainman);
+    LOCK(cs_main);
+    CCoinsViewCache& chain_view = node.chainman->ActiveChainstate().CoinsTip();
+    for (auto& [outpoint, coin] : coins) {
+        if (auto c{chain_view.GetCoin(outpoint)}) {
+            coin = std::move(*c);
+        } else {
+            coin.Clear();
+        }
+    }
+}
 } // namespace node

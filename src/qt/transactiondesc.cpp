@@ -16,6 +16,7 @@
 #include <key_io.h>
 #include <logging.h>
 #include <policy/policy.h>
+#include <shielded/bundle.h>
 #include <validation.h>
 #include <wallet/types.h>
 
@@ -25,6 +26,7 @@
 #include <QLatin1String>
 
 using wallet::ISMINE_ALL;
+using wallet::ISMINE_NO;
 using wallet::ISMINE_SPENDABLE;
 using wallet::ISMINE_WATCH_ONLY;
 using wallet::isminetype;
@@ -205,15 +207,33 @@ QString TransactionDesc::toHTML(interfaces::Node& node, interfaces::Wallet& wall
     else
     {
         isminetype fAllFromMe = ISMINE_SPENDABLE;
-        for (const isminetype mine : wtx.txin_is_mine)
-        {
-            if(fAllFromMe > mine) fAllFromMe = mine;
+        if (wtx.is_coinbase || wtx.tx->vin.empty()) {
+            fAllFromMe = ISMINE_NO;
+        } else {
+            for (const isminetype mine : wtx.txin_is_mine)
+            {
+                if(fAllFromMe > mine) fAllFromMe = mine;
+            }
+        }
+
+        CAmount shielded_vb = 0;
+        bool valid_shielded_vb = true;
+        if (wtx.tx->HasShieldedBundle()) {
+            shielded_vb = GetShieldedTxValueBalance(wtx.tx->GetShieldedBundle());
+            if (shielded_vb < -MAX_MONEY || shielded_vb > MAX_MONEY) {
+                valid_shielded_vb = false;
+                shielded_vb = 0;
+            }
         }
 
         isminetype fAllToMe = ISMINE_SPENDABLE;
-        for (const isminetype mine : wtx.txout_is_mine)
-        {
-            if(fAllToMe > mine) fAllToMe = mine;
+        if (wtx.tx->vout.empty() || (valid_shielded_vb && shielded_vb < 0)) {
+            fAllToMe = ISMINE_NO;
+        } else {
+            for (const isminetype mine : wtx.txout_is_mine)
+            {
+                if(fAllToMe > mine) fAllToMe = mine;
+            }
         }
 
         if (fAllFromMe)
@@ -257,6 +277,11 @@ QString TransactionDesc::toHTML(interfaces::Node& node, interfaces::Wallet& wall
                     strHTML += "<b>" + tr("Credit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(font_for_money, unit, txout.nValue) + "<br>";
             }
 
+            if (valid_shielded_vb && shielded_vb < 0)
+            {
+                strHTML += "<b>" + tr("Debit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(font_for_money, unit, shielded_vb) + "<br>";
+            }
+
             if (fAllToMe)
             {
                 // Payment to self
@@ -266,7 +291,7 @@ QString TransactionDesc::toHTML(interfaces::Node& node, interfaces::Wallet& wall
                 strHTML += "<b>" + tr("Total credit") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(font_for_money, unit, nValue) + "<br>";
             }
 
-            CAmount nTxFee = nDebit - wtx.tx->GetValueOut();
+            CAmount nTxFee = valid_shielded_vb ? (nDebit + shielded_vb - wtx.tx->GetValueOut()) : 0;
             if (nTxFee > 0)
                 strHTML += "<b>" + tr("Transaction fee") + ":</b> " + BitcoinUnits::formatHtmlWithUnit(font_for_money, unit, -nTxFee) + "<br>";
         }

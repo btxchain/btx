@@ -145,10 +145,10 @@ class WalletBridgeStateGrowthTest(BitcoinTestFramework):
             "data_availability_location": "offchain",
         })
         witness_estimate = estimate_state_growth(wallet, witness_validium["aggregate_settlement_hex"])
-        assert_equal(witness_estimate["capacity_estimate"]["binding_limit"], "serialized_size")
-        assert_equal(witness_estimate["capacity_estimate"]["max_settlements_per_block"], 597)
-        assert_equal(witness_estimate["capacity_estimate"]["users_per_block"], 38208)
-        assert_equal(witness_estimate["state_estimate"]["per_block"]["persistent_state_bytes"], 2865600)
+        assert_equal(witness_estimate["capacity_estimate"]["binding_limit"], "weight")
+        assert_equal(witness_estimate["capacity_estimate"]["max_settlements_per_block"], 1027)
+        assert_equal(witness_estimate["capacity_estimate"]["users_per_block"], 65728)
+        assert_equal(witness_estimate["state_estimate"]["per_block"]["persistent_state_bytes"], 4929600)
         assert_greater_than(witness_estimate["state_estimate"]["per_hour"]["persistent_state_bytes"],
                             default_estimate["state_estimate"]["per_hour"]["persistent_state_bytes"])
         assert_greater_than(witness_estimate["state_estimate"]["per_hour"]["snapshot_appendix_bytes"],

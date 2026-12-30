@@ -108,8 +108,13 @@ bool VerifyRecoveryExitMembership(const RecoveryExitClaim& claim,
         reject_reason = "bad-recovery-exit-bad-membership-proof";
         return false;
     }
-    if (!witness.Verify(commitment, frozen_root)) {
-        reject_reason = "bad-recovery-exit-membership";
+    try {
+        if (!witness.Verify(commitment, frozen_root)) {
+            reject_reason = "bad-recovery-exit-membership";
+            return false;
+        }
+    } catch (const std::exception&) {
+        reject_reason = "bad-recovery-exit-bad-membership-proof";
         return false;
     }
     return true;

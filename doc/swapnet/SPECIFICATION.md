@@ -20,7 +20,7 @@ Atomic monetary quantities are canonical decimal strings with a uint256 upper bo
 
 ## 4. Discovery and routing
 
-The native transport exchanges a v2/genesis hello only after the ordinary peer handshake. Provider records retain their separately domain-separated v1 record schema and are signed by native wallet identities. Records expire within 600 seconds, contain at most 16 pairs, and are subject to bounded catalog/high-water replay state. A record advertises willingness to quote; it does not prove inventory or spending authority.
+The native transport exchanges a v2/genesis hello only after the ordinary peer handshake. A node runs it on inbound, outbound full-relay and manual connections. On its own outbound block-relay-only, feeler and addr-fetch connections it sends no SwapNet frames and ignores any it receives, just as it runs no transaction or address relay on block-relay-only links. Provider records retain their separately domain-separated v1 record schema and are signed by native wallet identities. Records expire within 600 seconds, contain at most 16 pairs, and are subject to bounded catalog/high-water replay state. A record advertises willingness to quote; it does not prove inventory or spending authority.
 
 The seven native commands are `swhello`, `swget`, `swprov`, `swrfq`, `swquote`, `swterms`, and `swreceipt`. Economic packets use a signed v2 envelope containing exact network, sender, recipient, kind, swap ID, sequence, issue time, expiry and payload. Relays can forward but cannot modify it. Routing is bounded to four hops and eight-way fallback fanout; learned next-hop entries expire. A next-hop route is not economic multihop settlement.
 

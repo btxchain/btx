@@ -9,6 +9,7 @@
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <script/interpreter.h>
+#include <script/sign.h>
 #include <util/moneystr.h>
 #include <util/rbf.h>
 #include <util/translation.h>
@@ -177,6 +178,9 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
 
     // We are going to modify coin control later, copy to reuse
     CCoinControl new_coin_control(coin_control);
+    // Size the replacement, also in the fee rate check below, for the leaf it
+    // is signed with: SLH-DSA inside the ML-DSA disable window.
+    new_coin_control.m_preferred_pq_signing_algo = wallet.PQSigningAlgoForNextBlock(new_coin_control.m_preferred_pq_signing_algo);
 
     LOCK(wallet.cs_wallet);
     errors.clear();
@@ -237,6 +241,24 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
             // Add the difference between max and current to input_weight so that it represents the largest the input could be
             input_weight += weights.GetWeightDiffToMax();
             new_coin_control.SetInputWeight(txin.prevout, input_weight);
+            int64_t input_sigops = static_cast<int64_t>(txin.scriptSig.GetSigOpCount(false)) * WITNESS_SCALE_FACTOR;
+            if (coin.out.scriptPubKey.IsPayToScriptHash()) {
+                input_sigops += static_cast<int64_t>(coin.out.scriptPubKey.GetSigOpCount(txin.scriptSig)) * WITNESS_SCALE_FACTOR;
+            }
+            input_sigops += static_cast<int64_t>(CountWitnessSigOps(txin.scriptSig, coin.out.scriptPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS));
+            new_coin_control.SetInputSigOps(txin.prevout, input_sigops);
+        } else if (CalculateMaximumSignedInputSize(coin.out, txin.prevout, &wallet, &new_coin_control) == -1) {
+            // A wallet with some of the keys of a P2MR multisig cannot sign this
+            // input alone, but its cosigners can. Size it at the maximum, as a
+            // watch-only coordinator does, so the replacement can be a PSBT.
+            const auto provider{wallet.GetSolvingProvider(coin.out.scriptPubKey)};
+            int64_t input_sigops{0};
+            if (provider && HasGenericP2MRSigningPath(coin.out.scriptPubKey, *provider)) {
+                if (const auto weight{CalculateMaximumP2MRInputWeight(coin.out.scriptPubKey, *provider, &input_sigops)}) {
+                    new_coin_control.SetInputWeight(txin.prevout, *weight);
+                    new_coin_control.SetInputSigOps(txin.prevout, input_sigops);
+                }
+            }
         }
     }
 

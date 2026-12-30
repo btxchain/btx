@@ -2,10 +2,10 @@
 
 Humans: read [HUMANS.md](HUMANS.md), then ignore this file. Product overview:
 [README.md](README.md). This is the operations manual for coding agents,
-research agents, and automation on this branch, BTX **0.34.18**
-(`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=18`, `CLIENT_VERSION_RC=0`,
-`IS_RELEASE=true`). `btxd -version` prints `v0.34.18`. The last final shipping tag
-is **v0.34.16**. `v0.34.18` is a prerelease. `v0.34.17` is the previous prerelease. Structure:
+research agents, and automation on this branch, BTX **0.34.19**
+(`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=19`, `CLIENT_VERSION_RC=0`,
+`IS_RELEASE=true`). `btxd -version` prints `v0.34.19`. The shipped release is
+**v0.34.19**. `v0.34.18` is the previous shipped release. `v0.34.17` was a prerelease. Structure:
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
 Default posture is **read-only**. Do not compile, commit, push, spend, evaluate,
@@ -40,7 +40,7 @@ Fetching the first model onto an empty store is still open.
 
 ### HCP plane (`btx-hcpd` / `btx-hosted`)
 
-0.34.9, `CLIENT_VERSION_IS_RELEASE=true` (shipping tag **v0.34.9**).
+This tree is **0.34.19**. The shipped release is **v0.34.19**. The HCP plane was introduced on the 0.34.9 line.
 Operator index: [doc/hosted/README.md](doc/hosted/README.md).
 Spec: [doc/modelnet/hcp/](doc/modelnet/hcp/). Authority:
 [audit/hcp-authority-matrix.md](audit/hcp-authority-matrix.md).
@@ -157,7 +157,7 @@ scanmodelwatch                   # filesystem -modelwatch=<dir>; not a publisher
 searchmodels | getmodel (FREE_ONLY) | exportmodelpath
 loadmodel | unloadmodel | generatemodel | getmodelhostprofile
 createbountydraft | listbountydrafts | getbountydraft | updatebountydraft | deletebountydraft | validatebountyterms
-# Helper RPCs (this tree is 0.34.18; fail closed if an older helper lacks the method):
+# Helper RPCs (this tree is 0.34.19; fail closed if an older helper lacks the method):
 getcloudstorageinfo | testcloudstorage | setcloudstorage
 # catalog aliases (result.alias_of names the private method):
 addmodelstorage | listmodelstorage | getmodelcapabilities
@@ -261,13 +261,15 @@ do not default to PASS. Other profiles (`REPRODUCIBLE_BENCHMARK`,
 `STATISTICAL_BENCHMARK`, `REVIEWED_RESEARCH`) require a pinned local harness;
 do not advertise them in `getbountycapabilities` until execution is real.
 `runbountyevaluation` is async, no wallet keys, no arbitrary network.
+`preparebountyevaluation` refuses `memory_bytes` below 1, the same way it
+refuses a timeout outside 1..600000.
 
 ## Release and session constraints
 
-This tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`,
-`CLIENT_VERSION_RC=0`). The last final shipping tag is **v0.34.16**.
-The `v0.34.18` tag is a prerelease. Do not recut `v0.34.16` or earlier
-final tags.
+This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`,
+`CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=19`). `btxd -version` prints
+`v0.34.19`. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. Do not recut `v0.34.18` or earlier
+final tags. `automatic_spend_atoms` stays `"0"`. The shielded pool stays closed. Stage-3 stays off. New SwapNet BTX locks stay ML-DSA-44. `production_qualified`, `gpu_qualified`, and `physical_two_host_qualified` stay false.
 
 - No unapproved git push, merge, or `CLIENT_VERSION` bump.
 - Do not compile (`cmake`, `ninja`, `cmake --build`) unless the operator asked.

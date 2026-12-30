@@ -147,7 +147,7 @@ That is the pre-seal state, not a green light to skip them.
 
 | Backend | What you need | Notes |
 |---|---|---|
-| CUDA | Linux x86_64, NVIDIA GPU compute capability ≥ 8.0, a driver that matches the toolkit used to compile the harness, `nvcc` | 0.34 goldens were measured on Blackwell `sm_120` (RTX 5060 Ti class). Ampere/Ada may seal if the production path stays device-native (zero CPU fallback) and the digests match Metal. See [linux-release-builds.md](linux-release-builds.md). |
+| CUDA | Linux x86_64, NVIDIA GPU compute capability ≥ 8.0, a driver that matches the toolkit used to compile the harness, `nvcc` | 0.34 goldens were measured on Blackwell `sm_120` (RTX 5060 Ti class). The published v0.34.19 CUDA 13 archive is a Blackwell-class build listing `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. Ampere and Ada have no matching image in that archive. A source-build Ampere/Ada seal is separate from that published archive. See [linux-release-builds.md](linux-release-builds.md). |
 | Metal | Apple Silicon (arm64, M1 or later), macOS 14/15, Xcode clang, Homebrew `cmake` `ninja` `libomp` `zeromq` `boost` `libevent` | M1 works; newer chips are faster. If another `btxd` is already running on that Mac, compile the freeze tree at `-j1` so you do not starve it. |
 | HIP | Optional. Only if you want a third provider in the cohort. | Must byte-match CUDA and Metal when present. |
 | CPU | Not accepted as an independent production golden. | Portable ExactReplay remains the diagnostic oracle. |
@@ -416,7 +416,7 @@ false until the corresponding campaign bits are actually set.
     - `python3 scripts/release/collect_release_assets.py --output-dir /tmp/btx-release-bundle --source <guix-output-dir>/x86_64-linux-gnu --source <guix-output-dir>/x86_64-linux-gnu-cuda12 --source <guix-output-dir>/aarch64-linux-gnu --source <guix-output-dir>/arm64-apple-darwin --snapshot /tmp/snapshot.dat --snapshot-manifest /tmp/snapshot.manifest.json --release-tag <tag> --release-name <title> --source-repository btxchain/btx --source-commit "$(git rev-parse HEAD)" --sign-with <release-gpg-key>`
     - this step must target a fresh output directory and produces the single directory that should be uploaded to the GitHub release page: binaries, snapshot, manifests, `SHA256SUMS`, and `SHA256SUMS.asc`
     - the collector now fails the staging step if any production-matrix archive is missing, so a successful run implies the generated `btx-release-manifest.json` contains one `platform_assets` entry for each required production archive
-    - Linux publishes CPU-only and CUDA 12 x86_64 archives by default; see [`doc/linux-release-builds.md`](/doc/linux-release-builds.md) for the hardware and target-host driver matrix. CUDA 13, Windows, and macOS x86_64 archives may be staged as optional artifacts when built and tested.
+    - Linux publishes CPU-only and CUDA 13 x86_64 archives for v0.34.19; see [`doc/linux-release-builds.md`](/doc/linux-release-builds.md) for the hardware and target-host driver matrix. The published v0.34.19 CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`) starts and falls back to CPU. Ampere and Ada have no matching image in that archive. `gpu_qualified` stays false. The archives include ZeroMQ. `SHA256SUMS` is unsigned. Windows and macOS x86_64 archives may be staged as optional artifacts when built and tested.
     - if a `guix.sigs/<version>` directory is available, pass `--attestations-dir <path-to-guix.sigs>/<version>` so the final bundle also publishes signer-qualified attestation assets and records them in `attestation_assets`
   - Publish the bundle to GitHub Releases:
     - `python3 scripts/release/publish_github_release.py --repo btxchain/btx --tag <tag> --target-commit "$(git rev-parse HEAD)" --expected-signing-fingerprint <authorized-40-hex-fingerprint> --bundle-dir /tmp/btx-release-bundle --body-file <release-notes.md> --token-file <github.key> --publish`
@@ -501,7 +501,14 @@ hash. The height has to sit after the historical events a new node would
 otherwise walk, and more than park depth 6 below a settled tip. Do not pin the
 live tip band. Do not use a tip dump (`type=latest`) for this audit.
 
-For 0.34.18 that height is 201500.
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+`gpu_qualified` stays false. The published archives include ZeroMQ.
+`SHA256SUMS` is unsigned. Auto-update finishes a download from a server
+that sends `Content-Length`. The 0.34.18 audit height is 201500. A fresh
+v0.34.19 mainnet chainstate uses the compiled assumeutxo-228000 snapshot
+with `loadtxoutset`. The table below is the 0.34.18 audit record at
+height 201500.
 
 | Field | Value |
 |---|---|
@@ -533,7 +540,7 @@ the release.
 
 Do not send height 199299 (`f12a27d0…`) or 199300 (`ff80e629…`). Those are the withdrawn branch, and loading them strands a node. Do not send `dumptxoutsetattested`. That path can prefer an attested base over a heavier header chain. `loadtxoutset` is the call that stays on the compiled pin.
 
-A snapshot does not replace the walk from genesis. Background validation still connects every block up to the base, including 126979. The 0.34.18 branch restores the unshield-velocity rule so that walk can accept `358a3d278cc115bebe0454d12d1b3f16f2e6eb57d9971ea812d8e89d3e7b3b75`. The published archives at `12d49e6a` do not contain that restoration. `--preset miner` stays stopped until the release manifest names `snapshot_manifest`.
+A snapshot does not replace the walk from genesis. Background validation still connects every block up to the base, including 126979. The 0.34.18 branch restores the unshield-velocity rule so that walk can accept `358a3d278cc115bebe0454d12d1b3f16f2e6eb57d9971ea812d8e89d3e7b3b75`. The 0.34.18 published archives at `12d49e6a` do not contain that restoration. v0.34.19 is the shipped release. v0.34.19 does not publish `snapshot_manifest`, so `--preset miner` stays stopped.
 
 ## BTX release-reference boundary
 

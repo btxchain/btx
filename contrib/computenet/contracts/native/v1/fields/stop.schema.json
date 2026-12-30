@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:fields:stop",
+  "title": "Native ComputeNet stop decoded fields",
+  "type": "object",
+  "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
+  "properties": {
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "final_active_ms": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "last_receipt_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "lease_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "process_terminated": {
+      "type": "string",
+      "enum": [
+        "true",
+        "false"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "sandbox_disposed": {
+      "type": "string",
+      "enum": [
+        "true",
+        "false"
+      ]
+    }
+  },
+  "required": [
+    "attempt_id",
+    "final_active_ms",
+    "job_id",
+    "last_receipt_id",
+    "lease_id",
+    "process_terminated",
+    "reason",
+    "sandbox_disposed"
+  ],
+  "additionalProperties": false
+}

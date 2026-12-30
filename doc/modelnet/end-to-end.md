@@ -1,7 +1,9 @@
 # Use BTX for models — host, search, run, bounty
 
-**Status:** 0.34.9. `CLIENT_VERSION_IS_RELEASE=true`. Shipping tag
-**v0.34.9**. This is the **people** copy-paste path. Agents:
+**Status:** this tree is **0.34.19**. The shipped release is **v0.34.19**.
+`v0.34.18` is the previous shipped release. Published archives are
+**v0.34.19**. This is the **people** copy-paste path.
+Agents:
 [agent-recipes.md](agent-recipes.md). Generate contract: [generate.md](generate.md).
 Bounties: [../bounties.md](../bounties.md). Tests: [howto.md](howto.md).
 
@@ -11,7 +13,9 @@ a first-run timer. BTX is **not** a remote inference marketplace.
 
 Host, search, retrieve, and local generate use the isolated helper
 (`btx-modeld`). Packaged `btxd` starts that helper when `-modelnet=1` (the
-default). For standalone use, [start the helper as shown in the researcher
+default). On helper start, a `catalog.json` or `watches.json` field of the
+wrong type is kept. The helper starts, and a later save of that damaged file
+is refused. For standalone use, [start the helper as shown in the researcher
 quickstart](researcher-quickstart.md) before running the client.
 CLI wrapper: [../../contrib/modelnet/btx-model](../../contrib/modelnet/btx-model)
 (people: stderr hints; agents: `--json`). `btx-modeld` can still be a
@@ -129,8 +133,12 @@ contrib/modelnet/btx-model ls --incomplete
 ```
 
 Unix `getmodel` is **async**: first reply is `status=running` + `job_id`.
-Poll `getmodeljob` / `ls` until complete. `FREE_ONLY` never becomes paid
-because a timer expired. Paid modes return `APPROVAL_REQUIRED` in this tree.
+Poll `getmodeljob` / `ls` until complete. Whole-file retrieve progress counts
+streamed bytes, so `getmodeljob` does not stay at 0 percent, and a helper
+restart can show the bytes already written. A restored retrieve job reports
+`running` once its worker starts. The whole-file shortcut stays until one
+piece has arrived. `FREE_ONLY` never becomes paid because a timer expired.
+Paid modes return `APPROVAL_REQUIRED` in this tree.
 
 Watch folder: drop GGUF/SafeTensors/EXL3 into `-modelwatch=` and `watch-scan`. A
 dropped `.btx` is opened and starts `FREE_ONLY` retrieve (quota applies to
@@ -159,6 +167,8 @@ Compatible means: **GGUF + llama.cpp**, or **allowlisted SafeTensors +
 fail closed (`INCOMPATIBLE_HOST_PROFILE` / `NOT_RUN`). CUDA `--hold --smoke`
 is **not** generate. `trust_remote_code` stays **false**. Prompt ≤ 64 KiB;
 `max_new_tokens` 1..512 (default 32). Helper wait for generate is **24h**.
+On helper start, a `catalog.json` or `watches.json` field of the wrong type
+is kept. The helper starts, and a later save of that damaged file is refused.
 
 Full contract: [generate.md](generate.md).
 
@@ -175,7 +185,8 @@ btx-cli getbountyterms '<bounty_id>'
 
 Draft terms stay **local and unpublished** until the recipe is complete.
 `--validate` is a Gitcoin-style checklist; it never publishes and never
-spends.
+spends. A restored `bounty-store.json` reloads chain facts before the next
+change is saved. A bounty-store field of the wrong type is kept.
 
 ```bash
 contrib/modelnet/btx-model bounty-draft "coding agent"
@@ -260,7 +271,7 @@ doctor
 - Do not start a network inference server. `inference=false`.
 - Do not `SIGKILL` production `btxd`. `unloadmodel` SIGTERMs the helper-spawned
   CUDA loader child only.
-- Do not recut `v0.34.8` or `v0.34.9-dev.pr198*`. This tree is 0.34.9.
+- Do not recut `v0.34.8` or `v0.34.9-dev.pr198*`. This tree is 0.34.19. The shipped release is v0.34.19. `v0.34.18` is the previous shipped release.
 
 ## Later releases
 

@@ -1,5 +1,7 @@
 # Reciprocity (v1.1)
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Normative: root addendum §6 (D05). Local scheduler only. Not CSV PASS.
 
 Local observed-service accounting and work-conserving scheduling. **No**

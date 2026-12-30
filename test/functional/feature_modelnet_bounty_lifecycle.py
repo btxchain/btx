@@ -528,7 +528,7 @@ class ModelnetBountyLifecycleTest(BitcoinTestFramework):
             raise AssertionError(f"winner did not receive principal-fee: before={before} after={after} expect_delta={expect}")
 
         height = node.getblockcount()
-        refund_award_h = height + 40
+        refund_award_h = height + 4
         refund_h = height + 5
         refund_plan = {
             "principal_atoms": str(PRINCIPAL),

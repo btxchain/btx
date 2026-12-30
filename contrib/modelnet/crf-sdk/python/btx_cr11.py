@@ -73,7 +73,9 @@ class Cr11Error(RuntimeError):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
-        return None
+        if fp is not None:
+            fp.close()
+        raise Cr11Error("REDIRECT_REQUIRES_EXPLICIT_PROVIDER_POLICY", newurl or "", code)
 
 
 def canonical_body(body: dict) -> bytes:
@@ -224,8 +226,11 @@ class CognitiveReserveClient:
         except TimeoutError as e:
             raise Cr11Error("UNKNOWN", "timeout", 0) from e
         except urllib.error.HTTPError as e:
-            raw = e.read(4194305)
-            status = e.code
+            try:
+                raw = e.read(4194305)
+                status = e.code
+            finally:
+                e.close()
         except urllib.error.URLError as e:
             reason = e.reason
             if isinstance(reason, TimeoutError) or "timed out" in str(e).lower():
@@ -236,10 +241,15 @@ class CognitiveReserveClient:
         if status == 202:
             # UNKNOWN — return as-is. Never auto-submit / authorize / execute / cancel.
             return _unknown_202(raw)
-        value = json.loads(raw.decode("utf-8"))
-        self.validate(o["response_schema"] if 200 <= status < 300 else "Error", value)
         if not 200 <= status < 300:
+            try:
+                value = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise Cr11Error("HTTP", raw[:512].decode("utf-8", errors="replace"), status)
+            self.validate("Error", value)
             raise Cr11Error("HTTP", json.dumps(value, separators=(",", ":")), status)
+        value = json.loads(raw.decode("utf-8"))
+        self.validate(o["response_schema"], value)
         return value
 
 

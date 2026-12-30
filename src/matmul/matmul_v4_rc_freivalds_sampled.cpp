@@ -2000,9 +2000,17 @@ bool DeserializeRCFreivaldsCarrierBounded(Span<const unsigned char> in,
 
     uint64_t n_sampled;
     if (!r.Compact(n_sampled, kRCCarrierMaxSampledLayers)) return bad(r.err);
-    c.sampled.resize(n_sampled);
+    // Each sampled layer needs at least the six u32 fields and a tile count.
+    // Grow as layers are read so a truncated frame cannot allocate the claimed
+    // nested vectors up front. A complete well-formed carrier still round-trips.
+    constexpr size_t kMinSampledLayerBytes{25};
+    if (n_sampled > 0 && r.remaining / kMinSampledLayerBytes < n_sampled) {
+        return bad("carrier:count_exceeds_remaining");
+    }
+    c.sampled.clear();
     for (uint64_t i = 0; i < n_sampled; ++i) {
-        RCFreivaldsSampledLayer& e = c.sampled[i];
+        c.sampled.emplace_back();
+        RCFreivaldsSampledLayer& e = c.sampled.back();
         uint32_t kind_raw;
         if (!r.U32(e.layer_index) || !r.U32(e.round) || !r.U32(kind_raw) ||
             !r.U32(e.m) || !r.U32(e.n) || !r.U32(e.k)) {
@@ -2011,9 +2019,14 @@ bool DeserializeRCFreivaldsCarrierBounded(Span<const unsigned char> in,
         e.kind = static_cast<RCGkrLayerKind>(kind_raw);
         uint64_t n_tiles;
         if (!r.Compact(n_tiles, kRCCarrierMaxTilesPerLayer)) return bad(r.err);
-        e.tiles.resize(n_tiles);
+        constexpr size_t kMinSampledTileBytes{38};
+        if (n_tiles > 0 && r.remaining / kMinSampledTileBytes < n_tiles) {
+            return bad("carrier:count_exceeds_remaining");
+        }
+        e.tiles.clear();
         for (uint64_t ti = 0; ti < n_tiles; ++ti) {
-            RCFreivaldsSampledTile& tile = e.tiles[ti];
+            e.tiles.emplace_back();
+            RCFreivaldsSampledTile& tile = e.tiles.back();
             if (!r.U32(tile.row) || !r.U32(tile.bcol)) return bad(r.err);
             if (!r.VecI8(tile.extract_out)) return bad(r.err);
             // Anchored A-row.
@@ -2027,15 +2040,19 @@ bool DeserializeRCFreivaldsCarrierBounded(Span<const unsigned char> in,
             if (!r.U64(tile.stream_offset) || !r.U32(tile.first_leaf)) return bad(r.err);
             uint64_t n_leaves;
             if (!r.Compact(n_leaves, kRCCarrierMaxLeavesPerTile)) return bad(r.err);
-            tile.leaf_bytes.resize(n_leaves);
+            if (n_leaves > r.remaining) return bad("carrier:count_exceeds_remaining");
+            tile.leaf_bytes.clear();
             for (uint64_t x = 0; x < n_leaves; ++x) {
-                if (!r.RawBytes(tile.leaf_bytes[x])) return bad(r.err);
+                tile.leaf_bytes.emplace_back();
+                if (!r.RawBytes(tile.leaf_bytes.back())) return bad(r.err);
             }
             uint64_t n_proofs;
             if (!r.Compact(n_proofs, kRCCarrierMaxLeavesPerTile)) return bad(r.err);
-            tile.leaf_proofs.resize(n_proofs);
+            if (n_proofs > r.remaining) return bad("carrier:count_exceeds_remaining");
+            tile.leaf_proofs.clear();
             for (uint64_t x = 0; x < n_proofs; ++x) {
-                if (!r.VecHash(tile.leaf_proofs[x].siblings, kRCCarrierMaxMerkleSiblings)) {
+                tile.leaf_proofs.emplace_back();
+                if (!r.VecHash(tile.leaf_proofs.back().siblings, kRCCarrierMaxMerkleSiblings)) {
                     return bad(r.err);
                 }
             }

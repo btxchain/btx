@@ -47,9 +47,15 @@ private:
     using SecureByteVec = std::vector<unsigned char, secure_allocator<unsigned char>>;
 
     PQAlgorithm m_algo{PQAlgorithm::ML_DSA_44};
+    //! Secret key bytes. nullptr after this key was moved from.
     secure_unique_ptr<SecureByteVec> m_secret_key;
     std::vector<unsigned char> m_pubkey;
     bool m_valid{false};
+
+    void MakeKeyData()
+    {
+        if (!m_secret_key) m_secret_key = make_secure_unique<SecureByteVec>();
+    }
 
 public:
     CPQKey();
@@ -57,8 +63,8 @@ public:
 
     CPQKey(const CPQKey& other);
     CPQKey& operator=(const CPQKey& other);
-    CPQKey(CPQKey&&) noexcept = default;
-    CPQKey& operator=(CPQKey&&) noexcept = default;
+    CPQKey(CPQKey&& other) noexcept;
+    CPQKey& operator=(CPQKey&& other) noexcept;
 
     void MakeNewKey(PQAlgorithm algo);
     bool MakeDeterministicKey(PQAlgorithm algo, Span<const unsigned char> seed_material);

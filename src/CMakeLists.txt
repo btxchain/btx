@@ -554,7 +554,14 @@ target_link_libraries(bitcoin_clientversion
 )
 add_dependencies(bitcoin_clientversion generate_build_info)
 
-option(BTX_WITH_CRYPTOCORE "Build optional CryptoCore services (approved deployment is separately qualified)" OFF)
+# CryptoCore needs OpenSSL 3.5. A monetary-only tree (WITH_MODELNET=OFF) still
+# builds with an older distribution OpenSSL, so it leaves CryptoCore out unless
+# asked. ComputeNet needs CryptoCore and follows it.
+option(BTX_WITH_CRYPTOCORE "Compile CryptoCore services. The public provider is active in-process and approved deployment stays explicit" ${WITH_MODELNET})
+option(WITH_COMPUTENET "Build CryptoCore-backed ComputeNet (runtime discovery and hosting remain opt-in)" ${BTX_WITH_CRYPTOCORE})
+if(WITH_COMPUTENET AND NOT BTX_WITH_CRYPTOCORE)
+  message(FATAL_ERROR "WITH_COMPUTENET requires BTX_WITH_CRYPTOCORE=ON; set both OFF for a legacy optional-services build")
+endif()
 if(BTX_WITH_CRYPTOCORE)
   add_subdirectory(cryptocore)
 endif()
@@ -1192,8 +1199,21 @@ if(APPLE AND BTX_ENABLE_METAL)
   option(BTX_MATMUL_METAL_PRECOMPILE_KERNELS "Precompile MatMul Metal kernels with xcrun metallib at build time" ON)
   find_program(BTX_XCRUN_EXECUTABLE xcrun)
   if(BTX_MATMUL_METAL_PRECOMPILE_KERNELS AND BTX_XCRUN_EXECUTABLE)
-    # Probe the required default-language compiler and linker before registering
-    # build-time kernels. Finding xcrun alone does not provide these tools.
+    # Pin language and deployment target. On a macOS 27 toolchain the default
+    # language is Metal 4.1 and the default deployment target is the host OS;
+    # macOS 26 refuses both. Portable kernels stay on Metal 3.0 and the same
+    # macOS floor as the binary. TensorOps stay on Metal 4.0, whose OS floor
+    # is 26.4.
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+      set(BTX_METAL_MACOS_MIN "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    else()
+      set(BTX_METAL_MACOS_MIN "13.0")
+    endif()
+    set(BTX_METAL_PORTABLE_STD "metal3.0")
+    set(BTX_METAL4_STD "metal4.0")
+    set(BTX_METAL4_MACOS_MIN "26.4")
+    # Probe the required compiler and linker before registering build-time
+    # kernels. Finding xcrun alone does not provide these tools.
     set(BTX_METAL4_PROBE_SRC "${CMAKE_CURRENT_BINARY_DIR}/btx_metal4_probe.metal")
     file(WRITE "${BTX_METAL4_PROBE_SRC}" "kernel void btx_metal4_probe(device int* d [[buffer(0)]]) { d[0] = 1; }\n")
     set(BTX_METAL_PROBE_AIR "${CMAKE_CURRENT_BINARY_DIR}/btx_metal_basic_probe.air")
@@ -1202,7 +1222,7 @@ if(APPLE AND BTX_ENABLE_METAL)
     set(BTX_METAL_PROBE_STAGE "basic Metal compilation")
     set(BTX_METAL_PROBE_OUTPUT "${BTX_METAL_PROBE_AIR}")
     execute_process(
-      COMMAND "${BTX_XCRUN_EXECUTABLE}" -sdk macosx metal -c "${BTX_METAL4_PROBE_SRC}" -o "${BTX_METAL_PROBE_AIR}"
+      COMMAND "${BTX_XCRUN_EXECUTABLE}" -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c "${BTX_METAL4_PROBE_SRC}" -o "${BTX_METAL_PROBE_AIR}"
       RESULT_VARIABLE BTX_METAL_PROBE_RESULT
       OUTPUT_VARIABLE BTX_METAL_PROBE_STDOUT
       ERROR_VARIABLE BTX_METAL_PROBE_STDERR
@@ -1247,7 +1267,7 @@ if(APPLE AND BTX_ENABLE_METAL)
     set(BTX_RC_FP3_LDE_METALLIB ${CMAKE_CURRENT_BINARY_DIR}/matmul_v4_rc_fp3_lde_gpu.metallib)
     add_custom_command(
       OUTPUT ${BTX_MATMUL_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c ${BTX_MATMUL_METAL_SOURCE} -o ${BTX_MATMUL_METAL_AIR}
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c ${BTX_MATMUL_METAL_SOURCE} -o ${BTX_MATMUL_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_MATMUL_METAL_AIR} -o ${BTX_MATMUL_METALLIB}
       DEPENDS ${BTX_MATMUL_METAL_SOURCE}
       COMMENT "Compiling prebuilt MatMul Metal kernels"
@@ -1255,29 +1275,30 @@ if(APPLE AND BTX_ENABLE_METAL)
     )
     add_custom_command(
       OUTPUT ${BTX_ORACLE_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c ${BTX_ORACLE_METAL_SOURCE} -o ${BTX_ORACLE_METAL_AIR}
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c ${BTX_ORACLE_METAL_SOURCE} -o ${BTX_ORACLE_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_ORACLE_METAL_AIR} -o ${BTX_ORACLE_METALLIB}
       DEPENDS ${BTX_ORACLE_METAL_SOURCE}
       COMMENT "Compiling prebuilt Metal oracle kernels"
       VERBATIM
     )
-    # Portable ALU kernels stay on the default (pre-Metal-4) language version so
-    # the shipped metallib does not require a Metal 4 toolchain. TensorOps used
-    # to be runtime-compiled with metal4.0 (see matmul_v4_accel.mm); that needs
-    # MTLCompilerService, which launchd/daemon btxd often cannot reach (issue 51).
+    # Portable ALU kernels stay on Metal 3.0 so the shipped metallib does not
+    # require a Metal 4 toolchain or a macOS 27 deployment target. TensorOps
+    # used to be runtime-compiled with metal4.0 (see matmul_v4_accel.mm); that
+    # needs MTLCompilerService, which launchd/daemon btxd often cannot reach
+    # (issue 51).
     add_custom_command(
       OUTPUT ${BTX_MATMUL_V4_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c ${BTX_MATMUL_V4_METAL_SOURCE} -o ${BTX_MATMUL_V4_METAL_AIR}
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c ${BTX_MATMUL_V4_METAL_SOURCE} -o ${BTX_MATMUL_V4_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_MATMUL_V4_METAL_AIR} -o ${BTX_MATMUL_V4_METALLIB}
       DEPENDS ${BTX_MATMUL_V4_METAL_SOURCE}
       COMMENT "Compiling prebuilt MatMul v4 Metal kernels"
       VERBATIM
     )
-    # BMX4-C (v4.2) kernels: same pre-Metal-4 language version as the v4 kernels;
-    # the Metal 4 tensor pipeline is runtime-compiled by matmul_v4_bmx4_accel.mm.
+    # BMX4-C (v4.2) kernels: same Metal 3.0 language and deployment target as
+    # the v4 kernels; the Metal 4 tensor pipeline is a separate metallib.
     add_custom_command(
       OUTPUT ${BTX_MATMUL_V4_BMX4_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c ${BTX_MATMUL_V4_BMX4_METAL_SOURCE} -o ${BTX_MATMUL_V4_BMX4_METAL_AIR}
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c ${BTX_MATMUL_V4_BMX4_METAL_SOURCE} -o ${BTX_MATMUL_V4_BMX4_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_MATMUL_V4_BMX4_METAL_AIR} -o ${BTX_MATMUL_V4_BMX4_METALLIB}
       DEPENDS ${BTX_MATMUL_V4_BMX4_METAL_SOURCE}
       COMMENT "Compiling prebuilt MatMul v4 BMX4-C Metal kernels"
@@ -1285,7 +1306,7 @@ if(APPLE AND BTX_ENABLE_METAL)
     )
     add_custom_command(
       OUTPUT ${BTX_RC_ROWLEAF_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c
               ${BTX_RC_ROWLEAF_METAL_SOURCE} -o ${BTX_RC_ROWLEAF_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib
               ${BTX_RC_ROWLEAF_METAL_AIR} -o ${BTX_RC_ROWLEAF_METALLIB}
@@ -1295,7 +1316,7 @@ if(APPLE AND BTX_ENABLE_METAL)
     )
     add_custom_command(
       OUTPUT ${BTX_RC_FP3_LDE_METALLIB}
-      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -c
+      COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL_PORTABLE_STD} -mmacosx-version-min=${BTX_METAL_MACOS_MIN} -c
               ${BTX_RC_FP3_LDE_METAL_SOURCE} -o ${BTX_RC_FP3_LDE_METAL_AIR}
       COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib
               ${BTX_RC_FP3_LDE_METAL_AIR} -o ${BTX_RC_FP3_LDE_METALLIB}
@@ -1312,7 +1333,7 @@ if(APPLE AND BTX_ENABLE_METAL)
     # Issue 51: probe Metal 4 so TensorOps can be precompiled. A daemon cannot
     # always reach MTLCompilerService; newLibraryWithURL does not need it.
     execute_process(
-      COMMAND "${BTX_XCRUN_EXECUTABLE}" -sdk macosx metal -std=metal4.0 -c "${BTX_METAL4_PROBE_SRC}" -o "${CMAKE_CURRENT_BINARY_DIR}/btx_metal4_probe.air"
+      COMMAND "${BTX_XCRUN_EXECUTABLE}" -sdk macosx metal -std=${BTX_METAL4_STD} -mmacosx-version-min=${BTX_METAL4_MACOS_MIN} -c "${BTX_METAL4_PROBE_SRC}" -o "${CMAKE_CURRENT_BINARY_DIR}/btx_metal4_probe.air"
       RESULT_VARIABLE BTX_METAL4_COMPILER_RESULT
       ERROR_VARIABLE BTX_METAL4_COMPILER_ERROR
       OUTPUT_QUIET
@@ -1329,7 +1350,7 @@ if(APPLE AND BTX_ENABLE_METAL)
       set(BTX_LT_TENSOR_METALLIB ${CMAKE_CURRENT_BINARY_DIR}/matmul_v4_lt_tensor_gemm.metallib)
       add_custom_command(
         OUTPUT ${BTX_MATMUL_V4_METAL4_METALLIB}
-        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=metal4.0 -c ${BTX_MATMUL_V4_METAL_SOURCE} -o ${BTX_MATMUL_V4_METAL4_AIR}
+        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL4_STD} -mmacosx-version-min=${BTX_METAL4_MACOS_MIN} -c ${BTX_MATMUL_V4_METAL_SOURCE} -o ${BTX_MATMUL_V4_METAL4_AIR}
         COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_MATMUL_V4_METAL4_AIR} -o ${BTX_MATMUL_V4_METAL4_METALLIB}
         DEPENDS ${BTX_MATMUL_V4_METAL_SOURCE}
         COMMENT "Compiling prebuilt MatMul v4 Metal 4 TensorOps kernels"
@@ -1337,7 +1358,7 @@ if(APPLE AND BTX_ENABLE_METAL)
       )
       add_custom_command(
         OUTPUT ${BTX_MATMUL_V4_BMX4_METAL4_METALLIB}
-        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=metal4.0 -c ${BTX_MATMUL_V4_BMX4_METAL_SOURCE} -o ${BTX_MATMUL_V4_BMX4_METAL4_AIR}
+        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL4_STD} -mmacosx-version-min=${BTX_METAL4_MACOS_MIN} -c ${BTX_MATMUL_V4_BMX4_METAL_SOURCE} -o ${BTX_MATMUL_V4_BMX4_METAL4_AIR}
         COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_MATMUL_V4_BMX4_METAL4_AIR} -o ${BTX_MATMUL_V4_BMX4_METAL4_METALLIB}
         DEPENDS ${BTX_MATMUL_V4_BMX4_METAL_SOURCE}
         COMMENT "Compiling prebuilt MatMul v4 BMX4-C Metal 4 TensorOps kernels"
@@ -1345,7 +1366,7 @@ if(APPLE AND BTX_ENABLE_METAL)
       )
       add_custom_command(
         OUTPUT ${BTX_LT_TENSOR_METALLIB}
-        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=metal4.0 -c ${BTX_LT_TENSOR_METAL_SOURCE} -o ${BTX_LT_TENSOR_METAL_AIR}
+        COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metal -std=${BTX_METAL4_STD} -mmacosx-version-min=${BTX_METAL4_MACOS_MIN} -c ${BTX_LT_TENSOR_METAL_SOURCE} -o ${BTX_LT_TENSOR_METAL_AIR}
         COMMAND ${BTX_XCRUN_EXECUTABLE} -sdk macosx metallib ${BTX_LT_TENSOR_METAL_AIR} -o ${BTX_LT_TENSOR_METALLIB}
         DEPENDS ${BTX_LT_TENSOR_METAL_SOURCE}
         COMMENT "Compiling prebuilt LT ExactGemm TensorOps kernels"
@@ -1880,6 +1901,18 @@ function(target_link_btx_linux_archive_group target)
   endif()
 endfunction()
 
+# One archive for commercial/book.cpp. bitcoin_node, bitcoin_modelnet, and
+# btx_computenet all call Book. Do not compile that file into a second
+# archive: btxd's --start-group would extract both book.o copies.
+# Listed in the group so modelnet tools and btxd resolve Book inside it.
+add_library(btx_commercial STATIC EXCLUDE_FROM_ALL
+  commercial/book.cpp
+)
+target_link_libraries(btx_commercial
+  PRIVATE
+    core_interface
+)
+
 set(BTX_BASE_ARCHIVES
   bitcoin_common
   bitcoin_shielded
@@ -1894,6 +1927,7 @@ set(BTX_BASE_ARCHIVES
   bitcoin_crypto
   leveldb
   crc32c
+  btx_commercial
 )
 # D2: HIP device archive participates in the static cycle group when enabled
 # (btx_hip_device ↔ bitcoin_common via btx_matmul_backend).
@@ -2095,8 +2129,9 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   $<$<TARGET_EXISTS:bitcoin_wallet>:wallet/init.cpp>
   $<$<NOT:$<TARGET_EXISTS:bitcoin_wallet>>:dummywallet.cpp>
 )
-if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WALLET_CRYPTOCORE=1)
+  target_link_libraries(bitcoin_node PRIVATE btx_cryptocore)
 endif()
 target_link_libraries(bitcoin_node
   PUBLIC
@@ -2120,6 +2155,15 @@ if(WITH_MODELNET)
   target_link_libraries(bitcoin_node PRIVATE bitcoin_modelnet)
   target_compile_definitions(bitcoin_node PRIVATE BTX_WITH_MODELNET=1)
 endif()
+
+if(WITH_COMPUTENET)
+  add_subdirectory(computenet)
+  target_sources(bitcoin_node PRIVATE computenet/node.cpp rpc/computenet.cpp)
+  target_link_libraries(bitcoin_node PRIVATE btx_computenet)
+  target_compile_definitions(bitcoin_node PUBLIC BTX_WITH_COMPUTENET=1)
+endif()
+target_link_libraries(bitcoin_node PRIVATE btx_commercial)
+target_sources(bitcoin_node PRIVATE rpc/commercial.cpp)
 
 
 # BTX daemon executable.
@@ -2300,6 +2344,16 @@ endif()
   endif()
   install_binary_component(btx-matmul-backend-info)
   btx_set_packaged_lib_runpath(btx-matmul-backend-info)
+
+  if(BTX_ENABLE_CUDA_EXPERIMENTAL)
+    add_executable(btx-cuda-kernel-proof cuda/prove_kernel.cpp)
+    target_link_libraries(btx-cuda-kernel-proof core_interface)
+    if((UNIX AND NOT APPLE) OR MINGW)
+      target_link_btx_linux_archive_group(btx-cuda-kernel-proof ${BTX_BASE_ARCHIVES})
+    else()
+      target_link_libraries(btx-cuda-kernel-proof bitcoin_common)
+    endif()
+  endif()
 
   # NOTE: the legacy standalone MatMul benchmarks (btx-matmul-metal-bench,
   # btx-matmul-solve-bench, btx-matmul-cost-bench) were REMOVED — they measured

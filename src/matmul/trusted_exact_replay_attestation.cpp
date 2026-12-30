@@ -247,8 +247,8 @@ std::vector<uint256> ComputeAttestationLogBranch(
 
 bool VerifyAttestationLogInclusion(const AttestationLogProof& proof)
 {
-    if (proof.branch.empty() && proof.leaf != proof.root) {
-        return proof.leaf == proof.root && !proof.leaf.IsNull();
+    if (proof.branch.empty()) {
+        return proof.index == 0 && proof.leaf == proof.root && !proof.leaf.IsNull();
     }
     uint256 hash{proof.leaf};
     uint64_t pos{proof.index};
@@ -260,7 +260,7 @@ bool VerifyAttestationLogInclusion(const AttestationLogProof& proof)
         }
         pos /= 2;
     }
-    return hash == proof.root && !proof.root.IsNull();
+    return pos == 0 && hash == proof.root && !proof.root.IsNull();
 }
 
 VerifyResult VerifyAttestationCrypto(
@@ -1522,6 +1522,40 @@ bool AttestationStore::HasQuorumFromAttestations(
         pin_votes = secp_votes.size() + pq_votes.size();
     }
     return pin_votes >= m_config.threshold;
+}
+
+bool AttestationStore::HasPinVoteFromAnotherSigner(
+    const std::vector<ExactReplayAttestation>& attestations,
+    const std::vector<ExactReplayPqAttestation>& pq_attestations,
+    const uint256& block_hash,
+    int32_t block_height) const
+{
+    const auto local{LocalSignerPubKey()};
+    const auto local_pq{LocalPqPubKey()};
+    std::lock_guard lock{m_mutex};
+    for (const auto& attestation : attestations) {
+        if (attestation.signer != local &&
+            m_trusted_signers.count(attestation.signer) != 0 &&
+            !IsBlockedLocked(attestation.signer) &&
+            VerifyAttestationCrypto(
+                attestation, m_config.chain_id,
+                m_config.replay_authority_context, block_hash,
+                block_height) == VerifyResult::Valid) {
+            return true;
+        }
+    }
+    for (const auto& attestation : pq_attestations) {
+        if (attestation.signer != local_pq &&
+            m_trusted_pq_signers.count(attestation.signer) != 0 &&
+            !IsBlockedPqLocked(attestation.signer) &&
+            VerifyAttestationPqCrypto(
+                attestation, m_config.chain_id,
+                m_config.replay_authority_context, block_hash,
+                block_height) == VerifyResult::Valid) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::vector<ExactReplayAttestation> AttestationStore::GetAttestationsLocked(

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:fields:result",
+  "title": "Native ComputeNet result decoded fields",
+  "type": "object",
+  "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
+  "properties": {
+    "attempt_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "evidence_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "lease_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "output_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "output_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Exactly 32 public CPU result bytes; native verification checks output_digest independently."
+    },
+    "output_size_bytes": {
+      "const": "32"
+    },
+    "result_class": {
+      "const": "BATCH_CPU"
+    }
+  },
+  "required": [
+    "attempt_id",
+    "evidence_digest",
+    "job_id",
+    "lease_id",
+    "output_digest",
+    "output_hex",
+    "output_size_bytes",
+    "result_class"
+  ],
+  "additionalProperties": false
+}

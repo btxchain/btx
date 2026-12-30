@@ -337,10 +337,26 @@ class ModelNet0348OpsTest(BitcoinTestFramework):
         if prof.get("mirror_privilege") is True or prof.get("consensus") is True:
             raise AssertionError(f"profile must not grant consensus: {prof}")
 
-        setp = node.setmodelprofile({"profile": "personal"})
+        # A live profile change replaces the helper's storage setting until the
+        # next restart (see feature_swarm_profile_overrides.py). The personal
+        # preset is AUTO, whose quota is 0 when the volume has 10% or less
+        # free, and executemodelimport below then fails. Keep the 8 MiB budget
+        # the helper was started with.
+        setp = node.setmodelprofile({"profile": "personal", "storage_arg": "8MiB"})
         self._zero_spend(setp, "setmodelprofile")
         if setp.get("applied") is not True and "personal" not in str(setp).lower():
             self.log.warning("setmodelprofile shape: %s", setp)
+        # The helper loop applies the profile on its next pass, storage first.
+        # setmodelpolicy above set seed off and the preset sets it back to auto.
+        self.wait_until(lambda: node.getmodelnetworkinfo().get("seed_mode") == "auto", timeout=10)
+        netinfo = node.getmodelnetworkinfo()
+        mode, quota = netinfo.get("storage_mode"), netinfo.get("storage_effective_quota_bytes")
+        self.log.info("storage after setmodelprofile: %s %s", mode, quota)
+        if mode != "FIXED" or quota != 8 * 1024 * 1024:
+            raise AssertionError(
+                f"setmodelprofile replaced -modelstorage=8MiB: mode={mode} quota={quota} "
+                f"available={netinfo.get('filesystem_available_bytes')} reserve={netinfo.get('filesystem_reserve_bytes')}"
+            )
 
         cloud = node.getcloudstorageinfo({})
         self._zero_spend(cloud, "getcloudstorageinfo")

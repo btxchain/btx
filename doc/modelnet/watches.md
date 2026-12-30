@@ -1,9 +1,9 @@
 # Watches (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.18** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the last final shipping tag recorded here is **v0.34.16**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
-**Status:** this tree is **0.34.18**. The last final shipping tag is
-**v0.34.16**. Publisher / collection / query /
+**Status:** this tree is **0.34.19**. The shipped release is
+**v0.34.19**. `v0.34.18` is the previous shipped release. Publisher / collection / query /
 model watch RPCs exist in this helper (unit-tested). The CLI wrapper **fails
 closed** if an older helper lacks the method. GUI watches are 0.34.8-dev
 **source** (`BUILD_GUI=OFF`; do not claim `bitcoin-qt` was built). This page
@@ -12,7 +12,9 @@ is not a PASS. Live HTTPS/R2 WAN is **NOT_RUN**.
 CLI: `contrib/modelnet/btx-model --json follow publisher|collection ID --action …`.
 Recipe: [../../contrib/modelnet/recipes/follow-publisher.json](../../contrib/modelnet/recipes/follow-publisher.json).
 Events: [events.md](events.md). Filesystem first-run: [first-run.md](first-run.md)
-§5.
+§5. On helper start, a `watches.json` or `channels.json` field of the wrong
+type is kept. The helper starts and refuses a later save until the file is
+repaired.
 
 ## Two different “watches”
 
@@ -53,7 +55,7 @@ helper lacks method)`. `DispatchHelperRpc` of an unknown method is
 `METHOD_NOT_FOUND` immediately; `automatic_spend_atoms` is not required on
 that error.
 
-## RPC names (this 0.34.18 helper; build flag `CLIENT_VERSION_IS_RELEASE=true`, native qualification separate)
+## RPC names (this 0.34.19 helper; build flag `CLIENT_VERSION_IS_RELEASE=true`, native qualification separate)
 
 Do not confuse with the **implemented** folder pair
 `scanmodelwatch` / `getmodelwatchstatus`.
@@ -73,6 +75,9 @@ drains the queue and the helper executes eligible `FREE_DOWNLOAD` actions
 through its existing free retrieval path; `drain:false` inspects the queue.
 Creating a watch is therefore not evidence that a download completed.
 Confirm the actual `getmodeljob`/catalog outcome and the verified bytes.
+Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not
+stay at 0 percent. A restored retrieve job reports `running` once its worker
+starts. The whole-file shortcut stays until one piece has arrived.
 The `follow` CLI supports publisher and collection selectors; query/model
 selectors use the corresponding RPCs in the table.
 

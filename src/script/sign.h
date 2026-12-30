@@ -118,6 +118,7 @@ struct SignatureData {
     std::optional<PQAlgorithm> preferred_pq_signing_algo; ///< Preferred PQ algorithm for P2MR leaf selection.
     std::vector<CKeyID> missing_pubkeys; ///< KeyIDs of pubkeys which could not be found
     std::vector<CKeyID> missing_sigs; ///< KeyIDs of pubkeys for signatures which could not be found
+    bool missing_p2mr_sig{false}; ///< Whether a P2MR leaf that has everything else lacks a signature
     uint160 missing_redeem_script; ///< ScriptID of the missing redeemScript (if any)
     uint256 missing_witness_script; ///< SHA256 of the missing witnessScript (if any)
     std::map<std::vector<uint8_t>, std::vector<uint8_t>> sha256_preimages; ///< Mapping from a SHA256 hash to its preimage provided to solve a Script
@@ -133,8 +134,11 @@ struct SignatureData {
 /** Produce a script signature using a generic signature creator. */
 bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreator& creator, const CScript& scriptPubKey, SignatureData& sigdata);
 
-/** Extract signature data from a transaction input, and insert it. */
-SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout);
+/** Extract signature data from a transaction input, and insert it.
+ *  P2MR signatures and CTV hashes can only be checked with txdata built from
+ *  the spent outputs; without it such an input is never complete.
+ *  slhdsa_fips205 checks SLH-DSA signatures as FIPS-205. */
+SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout, const PrecomputedTransactionData* txdata = nullptr, bool slhdsa_fips205 = false);
 void UpdateInput(CTxIn& input, const SignatureData& data);
 
 /** Check whether a scriptPubKey is known to be segwit. */
@@ -161,6 +165,18 @@ std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     const CScript& script_pubkey,
     const SigningProvider& provider,
     std::optional<PQAlgorithm> preferred_algo = std::nullopt,
+    int64_t* sigop_cost = nullptr);
+
+/** Return the input weight and witness sigop cost of an explicitly selected
+ *  P2MR leaf (by leaf index or leaf script). When allow_watch_only is false,
+ *  the provider must hold the private PQ key(s) needed to spend the leaf. */
+std::optional<int64_t> CalculateSpecificP2MRLeafInputWeight(
+    const CScript& script_pubkey,
+    const SigningProvider& provider,
+    std::optional<uint32_t> leaf_index,
+    Span<const unsigned char> leaf_script,
+    std::optional<PQAlgorithm> preferred_algo = std::nullopt,
+    bool allow_watch_only = false,
     int64_t* sigop_cost = nullptr);
 
 /** Return whether validated provider metadata commits at least one canonical

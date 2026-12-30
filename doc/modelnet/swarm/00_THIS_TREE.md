@@ -1,8 +1,8 @@
-# This tree — 0.35.0rc1
+# This tree — 0.34.19
 
-`CLIENT_VERSION_MAJOR` is 0, `CLIENT_VERSION_MINOR` is 35, `CLIENT_VERSION_BUILD` is 0, `CLIENT_VERSION_RC` is 1, and `CLIENT_VERSION_IS_RELEASE` is true. `btxd -version` prints `v0.35.0rc1`. P2P subversion is `/BTX:0.35.0/` (no rc).
+`CLIENT_VERSION_MAJOR` is 0, `CLIENT_VERSION_MINOR` is 34, `CLIENT_VERSION_BUILD` is 19, `CLIENT_VERSION_RC` is 0, and `CLIENT_VERSION_IS_RELEASE` is true. `btxd -version` prints `v0.34.19`. P2P subversion is `/BTX:0.34.19/`.
 
-This branch is the 0.35 release candidate. It is not a qualified release and it is not the shipping tag `v0.35.0`. The last shipping tag remains **v0.34.15**. Do not recut `v0.34.15`, `v0.34.14`, `v0.34.13`, `v0.34.12`, or `v0.34.10`.
+This source tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. Do not recut `v0.34.18` or earlier tags.
 
 `automatic_spend_atoms` stays 0. `passed()`, `release_qualified()`, `gpu_passed()`, and `windows_passed()` stay false. A unit suite or a regtest script is not a native deployment.
 
@@ -22,7 +22,7 @@ The same mechanisms apply to one person, a community, and a larger site. Differe
 |---|---|---|
 | `btxd` | `src/bitcoind.cpp`, `src/init.cpp` | Money, and by default the model helper plus the swarm observer |
 | `btx-cli`, `btx-tx`, `btx-wallet`, `btx-util` | `src/` | Monetary tools |
-| `btx-modeld` | `src/modeld.cpp` | Local model metadata, retrieval, admission policy, distribution state |
+| `btx-modeld` | `src/modeld.cpp` | Local model metadata, retrieval, admission policy, distribution state. On helper start, a `catalog.json` or `watches.json` field of the wrong type is kept. The helper starts, and a later save of that damaged file is refused. Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports `running` once its worker starts. The whole-file shortcut stays until one piece has arrived |
 | `btx-modelcheck`, `btx-open` | `src/` | Check and open helpers for model artifacts |
 | `btx-hcpd`, `btx-hosted` | `src/hcpd.cpp`, `src/hosted.cpp` | Typed hosted gateway. No raw arbitrary RPC passthrough |
 | `btx-capability`, `btx-capabilityd` | `src/` | Capability tools |

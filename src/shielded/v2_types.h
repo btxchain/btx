@@ -10,10 +10,12 @@
 #include <span.h>
 #include <uint256.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <ios>
+#include <utility>
 #include <vector>
 
 namespace shielded::v2 {
@@ -180,9 +182,31 @@ template <typename Stream>
 void UnserializeBytes(Stream& s, std::vector<uint8_t>& bytes, uint64_t max_size, const char* error)
 {
     const uint64_t size = UnserializeBoundedCompactSize(s, max_size, error);
-    bytes.resize(size);
-    if (size > 0) {
-        s.read(AsWritableBytes(Span<uint8_t>{bytes.data(), bytes.size()}));
+    bytes.clear();
+    // Grow in 64 KiB steps so a truncated stream cannot allocate the full
+    // claimed length before the read fails. A complete payload still yields
+    // the same bytes.
+    constexpr uint64_t kChunk{64 * 1024};
+    uint64_t filled{0};
+    while (filled < size) {
+        const uint64_t chunk = std::min(size - filled, kChunk);
+        const size_t old = bytes.size();
+        bytes.resize(old + static_cast<size_t>(chunk));
+        s.read(AsWritableBytes(Span<uint8_t>{bytes.data() + old, static_cast<size_t>(chunk)}));
+        filled += chunk;
+    }
+}
+
+template <typename Stream, typename T>
+void UnserializeBoundedVector(Stream& s, std::vector<T>& values, uint64_t max_count, const char* error)
+{
+    const uint64_t count = UnserializeBoundedCompactSize(s, max_count, error);
+    values.clear();
+    values.reserve(static_cast<size_t>(std::min(count, uint64_t{256})));
+    for (uint64_t i = 0; i < count; ++i) {
+        T value{};
+        ::Unserialize(s, value);
+        values.push_back(std::move(value));
     }
 }
 

@@ -146,7 +146,12 @@ static RPCHelpMan pausebackgroundwork()
             (void)self;
             int64_t dur_ms = 0;
             if (!request.params[0].isNull()) {
-                const int64_t sec = request.params[0].getInt<int64_t>();
+                int64_t sec;
+                try {
+                    sec = request.params[0].getInt<int64_t>();
+                } catch (const std::runtime_error&) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "duration must be an integer");
+                }
                 if (sec < 0 || sec > 86400) throw JSONRPCError(RPC_INVALID_PARAMETER, "duration out of range");
                 dur_ms = sec * 1000;
             }

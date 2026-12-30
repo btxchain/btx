@@ -681,6 +681,7 @@ public:
                int{FillBlock(block2, block2_out, lock, active, chainman().m_blockman)};
     }
     void findCoins(std::map<COutPoint, Coin>& coins) override { return FindCoins(m_node, coins); }
+    void findConfirmedCoins(std::map<COutPoint, Coin>& coins) override { return FindConfirmedCoins(m_node, coins); }
     double guessVerificationProgress(const uint256& block_hash) override
     {
         LOCK(chainman().GetMutex());
@@ -826,6 +827,11 @@ public:
     unsigned int bytesPerSigOp() override
     {
         return ::nBytesPerSigOp;
+    }
+    bool isMLDSADisallowedForNextBlock() override
+    {
+        const int height{WITH_LOCK(::cs_main, return chainman().ActiveChain().Height())};
+        return IsMLDSADisallowedForMempool(chainman().GetConsensus(), height + 1);
     }
     bool havePruned() override
     {

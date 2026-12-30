@@ -23,7 +23,7 @@ class SpendingHistoryTests(unittest.TestCase):
             calls.append(method)
             if method=='gettxspendingprevout':return []
             if method=='getblockhash':
-                self.assertEqual(args,(100,))
+                self.assertEqual(args,(99,))
                 return BLOCK
             if method=='decoderawtransaction':return spend
             if method=='getrawtransaction':return spend
@@ -69,5 +69,32 @@ class SpendingHistoryTests(unittest.TestCase):
         found=d._spending(REF,None,100)
         self.assertEqual(found['txid'],SPEND)
         self.assertIn('getblock',calls)
+
+    def test_wrong_type_wallet_vin_does_not_abort_the_scan(self):
+        d=UTXODriver.__new__(UTXODriver)
+        d.asset=SimpleNamespace(id='btc:'+'11'*32)
+        saved={}
+        d.journal=SimpleNamespace(setting=lambda key,default=None:{},
+                                  set_setting=lambda key,value:saved.__setitem__(key,value))
+        spend={'txid':SPEND,'vin':[{'txid':REF['txid'],'vout':REF['vout']}],'vout':[]}
+        def rpc(method,*args):
+            if method=='gettxspendingprevout':return []
+            if method=='getblockhash':return BLOCK
+            if method=='getblockcount':return 100
+            if method=='getblock':
+                return {'tx':[{'txid':SPEND,'vin':[{'txid':REF['txid'],'vout':REF['vout']}]}]}
+            if method=='getrawtransaction':return spend
+            self.fail(method)
+        def watch(method,*args):
+            if method=='listsinceblock':
+                return {'transactions':[{'txid':'99'*32,'confirmations':1}]}
+            if method=='gettransaction':
+                return {'hex':'00','txid':'99'*32}
+            raise SwapError('CHAIN_RPC','unavailable')
+        def wallet(*args):raise SwapError('CHAIN_RPC','funding wallet has no history')
+        d.rpc,d.watch,d.wallet=rpc,watch,wallet
+        d._read_tx=lambda txid:{'txid':txid,'vin':'not-a-list'}
+        found=d._spending(REF,None,100)
+        self.assertEqual(found['txid'],SPEND)
 
 if __name__=='__main__':unittest.main(verbosity=2)

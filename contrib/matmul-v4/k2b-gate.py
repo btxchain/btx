@@ -66,6 +66,7 @@
 import argparse
 import glob
 import json
+import math
 import os
 import sys
 
@@ -160,7 +161,7 @@ def label_for(rep, labels):
 def stage_bit_exact(rep):
     st = rep.get("stages") or {}
     # schema 2 nests bit_exact inside stages; tolerate either spelling.
-    return bool(st.get("bit_exact", rep.get("bit_exact", False)))
+    return st.get("bit_exact", rep.get("bit_exact", False)) is True
 
 
 def device_measured(rep):
@@ -168,7 +169,7 @@ def device_measured(rep):
     if rep.get("backend") == "cpu":
         return False
     mt24 = rep.get("mt24") or {}
-    return bool(mt24.get("device_native_kernel_wired", False))
+    return mt24.get("device_native_kernel_wired", False) is True
 
 
 def throughput_nps(rep):
@@ -178,10 +179,15 @@ def throughput_nps(rep):
     v = st.get("cpu_reference_nonce_per_s")
     if v is None:
         v = rep.get("backend_nonce_per_s")
+    if v is None or isinstance(v, bool):
+        return None
     try:
-        return float(v) if v is not None else None
+        val = float(v)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
 
 
 def evaluate(reports, labels):
@@ -191,13 +197,18 @@ def evaluate(reports, labels):
     for rep in reports:
         vendor, cls, part = label_for(rep, labels)
         is_bmx4c = (rep.get("schema_version") == 2 and rep.get("profile") == "bmx4c")
-        be = bool(rep.get("bit_exact", False)) and stage_bit_exact(rep)
-        npe = bool(rep.get("native_path_eligible", False))
+        be = (rep.get("bit_exact", False) is True) and stage_bit_exact(rep)
+        npe = (rep.get("native_path_eligible", False) is True)
         tsp = rep.get("tensor_share_pct")
-        try:
-            tsp = float(tsp) if tsp is not None else None
-        except (TypeError, ValueError):
+        if tsp is None or isinstance(tsp, bool):
             tsp = None
+        else:
+            try:
+                tsp = float(tsp)
+            except (TypeError, ValueError):
+                tsp = None
+            if tsp is not None and not math.isfinite(tsp):
+                tsp = None
         row = {
             "file": rep["_file"], "host": rep.get("host", ""),
             "backend": rep.get("backend", ""), "vendor": vendor, "class": cls,
@@ -217,6 +228,11 @@ def evaluate(reports, labels):
             notes.append("%s is not an ENC-BMX4C report (schema_version=%r "
                          "profile=%r) — excluded from the M-t24 gate."
                          % (rep["_file"], rep.get("schema_version"), rep.get("profile")))
+            if rep.get("backend") != "cpu":
+                reasons.append("G2 profile FAIL on %s (%s/%s): expected schema_version=2 "
+                               "profile='bmx4c', got schema_version=%r profile=%r."
+                               % (rep["_file"], vendor or "?", rep.get("backend", "?"),
+                                  rep.get("schema_version"), rep.get("profile")))
             continue
         if rep.get("backend") == "cpu":
             notes.append("%s is a CPU-reference run — certifies the harness, never "
@@ -252,7 +268,7 @@ def evaluate(reports, labels):
 
     # G4 — tensor-stage majority on every measured frontier part.
     g4_fail = [r for r in frontier if r["tensor_share_pct"] is not None
-               and r["tensor_share_pct"] <= 50.0]
+               and not (r["tensor_share_pct"] > 50.0)]
     missing_tsp = [r for r in frontier if r["tensor_share_pct"] is None]
     g4 = (len(frontier) > 0 and not g4_fail and not missing_tsp)
     for r in g4_fail:
@@ -260,7 +276,7 @@ def evaluate(reports, labels):
                        "(§K.2b) — the combine is a MINORITY of wall time on this device."
                        % (r["file"], r["tensor_share_pct"]))
     for r in missing_tsp:
-        reasons.append("G4 tensor-majority: %s carries no tensor_share_pct." % r["file"])
+        reasons.append("G4 tensor-majority: %s carries no valid finite tensor_share_pct." % r["file"])
 
     # G5 — no reward inversion: device-measured throughput strictly DC > consumer > apple.
     measured = [r for r in frontier if r["device_measured"] and r["nps"] is not None]
@@ -333,10 +349,11 @@ def print_human(go, gates, rows, reasons, notes, extra):
     print()
     print("Gate results:")
     labels = {"G1_bit_exact": "G1 bit-exactness (no consensus split)",
+              "G2_profile": "G2 ENC-BMX4C profile (schema_version=2, profile=bmx4c)",
               "G3_mt24_cross_vendor": "G3 M-t24 native-path on >=2 vendors (>=1 DC)",
               "G4_tensor_majority": "G4 tensor-stage majority (>50%)",
               "G5_no_inversion": "G5 no reward inversion (DC > consumer > apple)"}
-    for k in ["G1_bit_exact", "G3_mt24_cross_vendor", "G4_tensor_majority", "G5_no_inversion"]:
+    for k in ["G1_bit_exact", "G2_profile", "G3_mt24_cross_vendor", "G4_tensor_majority", "G5_no_inversion"]:
         print("  [%s] %s" % ("PASS" if gates[k] else "FAIL", labels[k]))
     if notes:
         print("\nNotes:")

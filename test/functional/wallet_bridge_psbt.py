@@ -96,6 +96,15 @@ class WalletBridgePsbtTest(BitcoinTestFramework):
         assert_equal(decoded_shield["inputs"][0]["p2mr_leaf_script"], shield_built["p2mr_leaf_script"])
         assert_equal(decoded_shield["inputs"][0]["p2mr_control_block"], shield_built["p2mr_control_block"])
         assert_equal(decoded_shield["inputs"][0]["p2mr_leaf_hash"], shield_built["p2mr_leaf_hash"])
+        # Shielded deposit (1.75 BTX) must not be counted as transparent miner fee.
+        assert_equal(decoded_shield["fee"], insufficient_fee_margin)
+        analyzed_shield = node.analyzepsbt(shield_built["psbt"])
+        assert_equal(analyzed_shield["fee"], insufficient_fee_margin)
+        # joinpsbts must reject shielded PSBTs instead of silently stripping shielded_bundle.
+        dummy_psbt = node.createpsbt([{"txid": shield_funding_txid, "vout": shield_vout}], [{mine_addr: Decimal("0.1")}])
+        assert_raises_rpc_error(-8, "Cannot join PSBTs containing shielded bundles", node.joinpsbts, [shield_built["psbt"], dummy_psbt])
+        # createrawtransaction must reject p2mr_leaf instead of silently dropping it.
+        assert_raises_rpc_error(-8, "createrawtransaction cannot store a p2mr_leaf selection", node.createrawtransaction, [{"txid": shield_funding_txid, "vout": shield_vout, "p2mr_leaf": 0}], [{mine_addr: Decimal("0.1")}])
 
         shield_signed = wallet.walletprocesspsbt(shield_built["psbt"], True, "ALL", True, False)
         decoded_shield_signed = node.decodepsbt(shield_signed["psbt"])

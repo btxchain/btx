@@ -37,6 +37,7 @@ using node::GovernorTouchesConsensus;
 using node::GovernorAuthorizesSpend;
 using node::ParseGovernorMode;
 using node::PauseReason;
+using node::LoadAveragePercent;
 using node::PauseReasonName;
 using node::PressureState;
 using node::ResourceGovernor;
@@ -930,6 +931,21 @@ BOOST_AUTO_TEST_CASE(gov_e2e_battery_sysfs)
 #endif
 }
 
+BOOST_AUTO_TEST_CASE(gov_cpu_load_counts_the_threads)
+{
+    // The same load average is full on a small machine and idle on a large one.
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 4), 100);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 8), 50);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(4.0, 64), 6);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(0.0, 64), 0);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 4), 75);
+    // Small machines keep the limit of 4 threads.
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 2), 75);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(3.0, 1), 75);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(1e12, 64), 100);
+    BOOST_CHECK_EQUAL(LoadAveragePercent(1.0, 0), 25);
+}
+
 BOOST_AUTO_TEST_CASE(gov_permit_file_is_never_read_half_written)
 {
     // A successful open sees a complete old or new permit. Windows may refuse
@@ -1107,6 +1123,29 @@ BOOST_AUTO_TEST_CASE(gov_helper_invalid_permit_denies_then_recovers)
     BOOST_CHECK(!modelnet::AllowModelSeedBytes(cat, 1));
 }
 
+BOOST_AUTO_TEST_CASE(gov_helper_noninteger_upload_bps_denies_then_recovers)
+{
+    modelnet::ModelCatalog cat{m_path_root / "gov-permit-upload-bps", 8 << 20};
+    const fs::path dir = cat.Store().Root().parent_path();
+    fs::create_directories(dir);
+    const fs::path path = dir / "governor-permit.json";
+    WriteGovernorControl(path, R"({"seeding_allowed":true,"upload_bps":1048576})");
+    bool integer_allowed{false};
+    BOOST_CHECK_NO_THROW(integer_allowed = modelnet::AllowModelSeedBytes(cat, 1));
+    BOOST_CHECK(integer_allowed);
+    for (const std::string text : {
+             R"({"seeding_allowed":true,"upload_bps":1.5})",
+             R"({"seeding_allowed":true,"upload_bps":1048576.0})",
+             R"({"seeding_allowed":true,"upload_bps":1e6})"}) {
+        WriteGovernorControl(path, text);
+        bool allowed{true};
+        BOOST_CHECK_NO_THROW(allowed = modelnet::AllowModelSeedBytes(cat, 1));
+        BOOST_CHECK_MESSAGE(!allowed, "non-integer upload_bps: " << text);
+        WriteGovernorControl(path, R"({"seeding_allowed":true,"upload_bps":1048576})");
+        BOOST_CHECK(modelnet::AllowModelSeedBytes(cat, 1));
+    }
+}
+
 #ifdef _WIN32
 BOOST_AUTO_TEST_CASE(gov_helper_locked_permit_denies_positive_bytes_then_recovers)
 {
@@ -1162,5 +1201,74 @@ BOOST_AUTO_TEST_CASE(gov_helper_replacing_paused_permit_denies_positive_bytes)
 }
 #endif
 #endif
+
+BOOST_AUTO_TEST_CASE(gov_sample_host_signals_tolerates_malformed_json)
+{
+    const fs::path path = m_path_root / "malformed-gov-signals.json";
+    {
+        std::ofstream out(path);
+        out << R"({"battery_percent":"bad","gpu_utilization_pct":null,"gpu_temperature_c":12.5,"latency_baseline_ms":99999999999999999999,"latency_current_ms":[]})";
+    }
+    const std::string path_str = fs::PathToString(path);
+    setenv("BTX_GOV_SIGNALS_FILE", path_str.c_str(), 1);
+    BOOST_CHECK_NO_THROW((void)SampleHostSignals());
+    unsetenv("BTX_GOV_SIGNALS_FILE");
+}
+
+BOOST_AUTO_TEST_CASE(gov_mining_resume_respects_cap_and_zero_cap)
+{
+    SystemSignals s = QuietDesktop();
+    ResourceGovernor g10;
+    GovernorPolicy p10 = g10.Policy();
+    p10.mining_max_intensity = 10;
+    g10.SetPolicy(p10);
+    g10.SetAutoSchedule(true);
+    g10.SetMiningConsent(true);
+    IdleFor(g10, s, 0, 35);
+    BOOST_CHECK(g10.MiningAllowed());
+    BOOST_CHECK_EQUAL(g10.MiningIntensity(), 10);
+
+    ResourceGovernor g0;
+    GovernorPolicy p0 = g0.Policy();
+    p0.mining_max_intensity = 0;
+    g0.SetPolicy(p0);
+    g0.SetAutoSchedule(true);
+    g0.SetMiningConsent(true);
+    IdleFor(g0, s, 0, 35);
+    BOOST_CHECK(!g0.MiningAllowed());
+    BOOST_CHECK_EQUAL(g0.MiningIntensity(), 0);
+    BOOST_CHECK_EQUAL(g0.Permit(GovernorJob::MINING).reason, PauseReason::USER_DISABLED);
+}
+
+BOOST_AUTO_TEST_CASE(gov_seed_reason_precedence_and_search_unavailable_and_autosched)
+{
+    SystemSignals s = QuietDesktop();
+    s.metered = true;
+    ResourceGovernor gm;
+    gm.SetUserRetrievalActive(true);
+    gm.Observe(s, 1000);
+    BOOST_CHECK_EQUAL(gm.Permit(GovernorJob::MODEL_SEED).reason, PauseReason::METERED_NETWORK);
+
+    ResourceGovernor gp;
+    gp.PauseBackground(1000, 0);
+    gp.SetUserRetrievalActive(true);
+    gp.Observe(QuietDesktop(), 1000);
+    BOOST_CHECK_EQUAL(gp.Permit(GovernorJob::MODEL_SEED).reason, PauseReason::USER_DISABLED);
+
+    ResourceGovernor gu;
+    gu.SetUnavailable(true);
+    const auto search = gu.Permit(GovernorJob::SEARCH_MAINTENANCE);
+    BOOST_CHECK(!search.allowed);
+    BOOST_CHECK_EQUAL(search.reason, PauseReason::GOVERNOR_UNAVAILABLE);
+
+    ResourceGovernor ga;
+    ga.SetAutoSchedule(true);
+    ga.SetMiningConsent(true);
+    BOOST_CHECK(!ga.MiningAllowed());
+    const uint64_t seq = ga.StatusSequence();
+    ga.SetAutoSchedule(false);
+    BOOST_CHECK(ga.MiningAllowed());
+    BOOST_CHECK_GT(ga.StatusSequence(), seq);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -18,6 +18,7 @@
 #include <support/allocators/secure.h>
 #include <uint256.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -312,9 +313,15 @@ struct CShieldedBundle {
         if (proof_size > MAX_SHIELDED_PROOF_BYTES) {
             throw std::ios_base::failure("CShieldedBundle::Unserialize oversized proof");
         }
-        proof.resize(proof_size);
-        if (proof_size > 0) {
-            s.read(AsWritableBytes(Span<uint8_t>{proof.data(), proof.size()}));
+        proof.clear();
+        constexpr uint64_t kProofChunk{64 * 1024};
+        uint64_t filled{0};
+        while (filled < proof_size) {
+            const uint64_t chunk = std::min(proof_size - filled, kProofChunk);
+            const size_t old = proof.size();
+            proof.resize(old + static_cast<size_t>(chunk));
+            s.read(AsWritableBytes(Span<uint8_t>{proof.data() + old, static_cast<size_t>(chunk)}));
+            filled += chunk;
         }
         s >> value_balance;
     }

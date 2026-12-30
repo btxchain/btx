@@ -1,6 +1,8 @@
 # Architecture — isolated model helper
 
-The model plane is a **separate process** from monetary validation.
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+The model plane is a **separate process** from monetary validation. Consensus
+is unchanged.
 
 ```
 btx-open / btx-cli / btx-qt
@@ -95,6 +97,17 @@ modeldir/
 ```
 
 Never put the catalog in `wallets/` or `chainstate/`.
+
+On helper start, a `catalog.json`, `watches.json`, `channels.json`,
+`safety_advisories.json`, or `bounty-store.json` field of the wrong type is
+kept. The helper starts. Catalog, watch, and channel saves are refused until
+the file is repaired. Safety keeps the other reports and refuses to save over
+the damaged file. A restored `bounty-store.json` reloads chain facts before
+the next change is saved. Whole-file retrieve progress counts streamed bytes,
+so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports
+`running` once its worker starts. The whole-file shortcut stays until one
+piece has arrived. A `governor-permit.json` whose `upload_bps` is not an
+integer is unreadable. The host socket is closed.
 
 ## Local execution after acquire
 

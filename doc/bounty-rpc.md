@@ -8,8 +8,9 @@ Payload shapes:
 
 `btxd` with `-DWITH_MODELNET=ON` proxies model-plane methods to `btx-modeld`
 when `-modelrpcsocket` is set; wallet-side methods execute in the wallet.
-If the helper is down, proxied calls **fail closed**. `CLIENT_VERSION_IS_RELEASE`
-is **true** (0.34.7). Evidence rows live in
+If the helper is down, proxied calls **fail closed**. This source tree is
+**0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous
+shipped release. `CLIENT_VERSION_IS_RELEASE` is **true**. Evidence rows live in
 [contrib/modelnet/bounty/tests/acceptance-matrix.csv](../contrib/modelnet/bounty/tests/acceptance-matrix.csv).
 
 **Authentication:** write paths require caller authentication and caller-scoped
@@ -262,7 +263,7 @@ One `options` object, the funding plan:
 | `council_keys` | council pubkeys |
 | `threshold` | m |
 | `award_height` | CLTV height of the council leaf |
-| `refund_height` | CLTV height of the refund leaf |
+| `refund_height` | CLTV height of the refund leaf; must exceed `award_height` |
 | `refund_key` | contributor refund pubkey; omitted: this wallet generates one |
 | `fee_reserve_atoms` | fee ceiling |
 
@@ -401,6 +402,10 @@ Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **PREP
 
 Result: `EvaluationPlan`.
 No execution yet; refuse unknown or unsafe harness capability.
+`preparebountyevaluation` refuses `memory_bytes` below 1, the same way it
+refuses a timeout outside 1..600000. A restored `bounty-store.json` keeps
+chain facts and reloads them before the next change is saved.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 
 ## `runbountyevaluation`
 Role: **EVALUATOR_RUNNER** · Process boundary: **EVALUATION** · Effect: **EXECUTE**
@@ -590,7 +595,7 @@ Role: **CREATOR** · Process boundary: **WALLET** · Effect: **PREPARE**
 |---|---|
 | `outpoint` | funded staged `txid:vout` |
 | `destination` | claimant payout address |
-| `secret_ref` | local 32-byte preimage file (64 hex chars or raw). Inline `preimage`/`secret` is refused |
+| `secret_ref` | local 32-byte preimage file (64 hex chars or raw). Inline `preimage`/`secret` is refused. A wallet-restricted `-rpcauth` user is refused |
 | `hashlock_hex` | SHA-256 hashlock that must match `SHA256(secret_ref)` |
 | `claimant_key` | PQ claimant pubkey (this wallet must hold the key) |
 | `refund_key` / `refund_height` | original contributor refund leaf |

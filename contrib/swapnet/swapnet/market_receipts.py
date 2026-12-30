@@ -44,7 +44,7 @@ def verify_receipt(app,receipt):
     require(hex32(b['network'])==app.network,'NETWORK','Wrong receipt chain')
     integer(b['issued_at']);hex32(b['swap_id'])
     require(b['issued_at']<=app.now()+60,'RECEIPT_TIME','Receipt is future-dated')
-    require(type(receipt['signature']) is str and len(receipt['signature'])<=16384,
+    require(type(receipt['signature']) is str and len(receipt['signature'])<=32768,
             'SIGNATURE','Invalid receipt signature')
     # Historical signature validity and live execution authorization are
     # different predicates. Receipt inspection must remain possible after a
@@ -96,9 +96,11 @@ def verify_receipt(app,receipt):
     require(verify_evidence('receipt',b['exporter'],receipt['signature'],message(b)),
             'BAD_SIGNATURE','Receipt signature rejected')
     q=Quote.parse(b['quote']['quote'])
+    require(q.network==app.network,'NETWORK','Receipt quote belongs to another chain')
     require(verify_evidence('quote',q.provider,b['quote']['signature'],q.signing_message),
             'BAD_SIGNATURE','Original quote signature rejected')
     agreement=Agreement.parse(b['agreement'])
+    require(agreement.network==app.network,'NETWORK','Receipt agreement belongs to another chain')
     agreement.verify(q,b['signatures'],lambda address,signature,value:
         verify_evidence('agreement_initiator' if address==agreement.initiator else 'agreement_responder',
                         address,signature,value))

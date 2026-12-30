@@ -1,0 +1,162 @@
+{
+  "status": "IMPLEMENTED_NATIVE_ERROR_ENUM",
+  "source": "src/computenet/protocol.cpp",
+  "errors": [
+    {
+      "code": "INVALID_ARGUMENT",
+      "enum": "InvalidArgument",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "UNSUPPORTED_VERSION",
+      "enum": "UnsupportedVersion",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "FRAME_TOO_LARGE",
+      "enum": "FrameTooLarge",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "SIGNATURE_INVALID",
+      "enum": "SignatureInvalid",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "WRONG_GENESIS",
+      "enum": "WrongGenesis",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "WRONG_RECIPIENT",
+      "enum": "WrongRecipient",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "WRONG_ROLE",
+      "enum": "WrongRole",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "EXPIRED",
+      "enum": "Expired",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "CLOCK_ROLLBACK",
+      "enum": "ClockRollback",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "REPLAY",
+      "enum": "Replay",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "NOT_FOUND",
+      "enum": "NotFound",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "CONFLICT",
+      "enum": "Conflict",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "HOSTING_DISABLED",
+      "enum": "HostingDisabled",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "POLICY_CHANGED",
+      "enum": "PolicyChanged",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "RESOURCE_EXHAUSTED",
+      "enum": "ResourceExhausted",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "SPEND_NOT_AUTHORIZED",
+      "enum": "SpendNotAuthorized",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "RECEIPT_GAP",
+      "enum": "ReceiptGap",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "METER_REPLAY",
+      "enum": "MeterReplay",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "RECOVERY_REQUIRED",
+      "enum": "RecoveryRequired",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "INVALID_STATE",
+      "enum": "InvalidState",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "PAYMENT_UNQUALIFIED",
+      "enum": "PaymentUnqualified",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "UNSAFE_PATH",
+      "enum": "UnsafePath",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "PERSISTENCE_FAILURE",
+      "enum": "PersistenceFailure",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "CRYPTOCORE_UNAVAILABLE",
+      "enum": "CryptoCoreUnavailable",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "CONFIDENTIALITY_UNQUALIFIED",
+      "enum": "ConfidentialityUnqualified",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    },
+    {
+      "code": "SANDBOX_UNAVAILABLE",
+      "enum": "SandboxUnavailable",
+      "automatic_retry": false,
+      "action": "Reconcile original IDs and explicit state; never create a replacement charge on an ambiguous response."
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "asset": "BTX",
+  "capacity_slots": "1",
+  "egress_policy": "DENY",
+  "isolation_profile": "linux-exec-sealed-seccomp-cpu-v1",
+  "max_active_ms": "1000",
+  "policy_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "price_atoms_per_hour": "3600000",
+  "profile_id": "btx-cpu-matmul-v1",
+  "region": "UNSPECIFIED",
+  "runtime_profile": "btx-cpu-matmul-v1"
+}

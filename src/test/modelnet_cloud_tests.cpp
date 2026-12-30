@@ -55,6 +55,7 @@
 #if !defined(_WIN32)
 #include <csignal>
 #include <exception>
+#include <pthread.h>
 #include <stdexcept>
 #include <sys/resource.h>
 #endif
@@ -2077,6 +2078,90 @@ BOOST_AUTO_TEST_CASE(cloud_verified_reader_empty_identity)
     BOOST_CHECK(!bad.Error().empty());
 
 }
+
+#if !defined(_WIN32)
+namespace {
+volatile std::sig_atomic_t g_eintr_usr1_count{0};
+void EintrUsr1Handler(int)
+{
+    g_eintr_usr1_count = g_eintr_usr1_count + 1;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(cloud_eintr_during_recv_retries_without_truncating)
+{
+    test::ScopedEnvVar credentials{"BTX_TEST_S3_SOCKET_CREDS", "aws_access_key_id=fixture-access\naws_secret_access_key=fixture-secret\n"};
+    struct sigaction sa{};
+    sa.sa_handler = EintrUsr1Handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; // Explicitly omit SA_RESTART so ::recv fails with EINTR.
+    struct sigaction old_sa{};
+    BOOST_REQUIRE_EQUAL(sigaction(SIGUSR1, &sa, &old_sa), 0);
+    struct RestoreSig {
+        struct sigaction prev;
+        ~RestoreSig() { sigaction(SIGUSR1, &prev, nullptr); }
+    } restore_sig{old_sa};
+
+    for (const bool with_content_length : {false, true}) {
+        uint16_t port = 0;
+        auto listener = ListenLoopback(port);
+        BOOST_REQUIRE(listener);
+
+        std::promise<pthread_t> tid_promise;
+        std::future<pthread_t> tid_future = tid_promise.get_future();
+
+        auto server = std::async(std::launch::async, [&] {
+            auto peer = AcceptWithin(*listener, std::chrono::seconds{5});
+            if (!peer) return false;
+            std::string request;
+            char buf[4096];
+            while (request.find("\r\n\r\n") == std::string::npos) {
+                Sock::Event occurred{0};
+                if (!peer->Wait(std::chrono::seconds{5}, Sock::RECV, &occurred) || !(occurred & Sock::RECV)) return false;
+                const auto n = peer->Recv(buf, sizeof(buf), 0);
+                if (n <= 0) return false;
+                request.append(buf, n);
+            }
+            const std::string head = with_content_length
+                ? "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello-"
+                : "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello-";
+            CThreadInterrupt interrupt;
+            peer->SendComplete(Span<const unsigned char>{reinterpret_cast<const unsigned char*>(head.data()), head.size()},
+                               std::chrono::seconds{5}, interrupt);
+
+            const pthread_t target = tid_future.get();
+            std::this_thread::sleep_for(std::chrono::milliseconds{60});
+            pthread_kill(target, SIGUSR1);
+            std::this_thread::sleep_for(std::chrono::milliseconds{40});
+            pthread_kill(target, SIGUSR1);
+            std::this_thread::sleep_for(std::chrono::milliseconds{40});
+
+            const std::string tail = "world";
+            peer->SendComplete(Span<const unsigned char>{reinterpret_cast<const unsigned char*>(tail.data()), tail.size()},
+                               std::chrono::seconds{5}, interrupt);
+            return true;
+        });
+
+        modelnet::S3Client client;
+        std::string err;
+        BOOST_REQUIRE_MESSAGE(client.Init(LoopbackS3Config("http", port), err), err);
+        g_eintr_usr1_count = 0;
+
+        bool ok = false;
+        std::vector<unsigned char> got;
+        std::thread reader([&] {
+            tid_promise.set_value(pthread_self());
+            ok = client.Get("eintr-obj", got, err);
+        });
+        reader.join();
+        BOOST_REQUIRE(server.get());
+        BOOST_CHECK_GT(static_cast<int>(g_eintr_usr1_count), 0);
+        BOOST_CHECK_MESSAGE(ok, err);
+        const std::vector<unsigned char> expected{'h', 'e', 'l', 'l', 'o', '-', 'w', 'o', 'r', 'l', 'd'};
+        BOOST_CHECK_EQUAL(std::string(got.begin(), got.end()), std::string(expected.begin(), expected.end()));
+    }
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
 

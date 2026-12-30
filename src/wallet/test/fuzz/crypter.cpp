@@ -8,6 +8,9 @@
 #include <test/util/setup_common.h>
 #include <wallet/crypter.h>
 
+#include <stdexcept>
+#include <string_view>
+
 namespace wallet {
 namespace {
 
@@ -29,6 +32,14 @@ FUZZ_TARGET(crypter, .init = initialize_crypter)
     CKeyingMaterial plain_text_ed;
     const std::vector<unsigned char> random_key = ConsumeFixedLengthByteVector(fuzzed_data_provider, WALLET_CRYPTO_KEY_SIZE);
 
+    const auto allow_missing_manifest = [](const auto& call) {
+        try {
+            call();
+        } catch (const std::runtime_error& e) {
+            if (std::string_view(e.what()).find("-walletcryptocoremanifest") == std::string_view::npos) throw;
+        }
+    };
+
     if (fuzzed_data_provider.ConsumeBool()) {
         const std::string random_string = fuzzed_data_provider.ConsumeRandomLengthString(100);
         SecureString secure_string(random_string.begin(), random_string.end());
@@ -36,10 +47,13 @@ FUZZ_TARGET(crypter, .init = initialize_crypter)
         const unsigned int derivation_method = fuzzed_data_provider.ConsumeBool() ? 0 : fuzzed_data_provider.ConsumeIntegral<unsigned int>();
 
         // Limiting the value of rounds since it is otherwise uselessly expensive and causes a timeout when fuzzing.
-        crypt.SetKeyFromPassphrase(/*key_data=*/secure_string,
-                                   /*salt=*/ConsumeFixedLengthByteVector(fuzzed_data_provider, WALLET_CRYPTO_SALT_SIZE),
-                                   /*rounds=*/fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(0, 25000),
-                                   /*derivation_method=*/derivation_method);
+        // Method 2 with no manifest throws; that refusal is not a crash.
+        allow_missing_manifest([&] {
+            crypt.SetKeyFromPassphrase(/*key_data=*/secure_string,
+                                       /*salt=*/ConsumeFixedLengthByteVector(fuzzed_data_provider, WALLET_CRYPTO_SALT_SIZE),
+                                       /*rounds=*/fuzzed_data_provider.ConsumeIntegralInRange<unsigned int>(0, 25000),
+                                       /*derivation_method=*/derivation_method);
+        });
     }
 
     LIMITED_WHILE(good_data && fuzzed_data_provider.ConsumeBool(), 100)
@@ -62,12 +76,16 @@ FUZZ_TARGET(crypter, .init = initialize_crypter)
             [&] {
                 const CKeyingMaterial master_key(random_key.begin(), random_key.end());
                 const uint256 iv = ConsumeUInt256(fuzzed_data_provider);
-                (void)EncryptSecret(master_key, plain_text_ed, iv, cipher_text_ed);
+                allow_missing_manifest([&] {
+                    (void)EncryptSecret(master_key, plain_text_ed, iv, cipher_text_ed);
+                });
             },
             [&] {
                 const CKeyingMaterial master_key(random_key.begin(), random_key.end());
                 const uint256 iv = ConsumeUInt256(fuzzed_data_provider);
-                (void)DecryptSecret(master_key, cipher_text_ed, iv, plain_text_ed);
+                allow_missing_manifest([&] {
+                    (void)DecryptSecret(master_key, cipher_text_ed, iv, plain_text_ed);
+                });
             },
             [&] {
                 std::optional<CPubKey> random_pub_key = ConsumeDeserializable<CPubKey>(fuzzed_data_provider);

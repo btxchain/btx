@@ -10,11 +10,16 @@ contrib/mining/live-mining-loop.sh
 contrib/mining/start-live-mining.sh
 contrib/mining/stop-live-mining.sh
 contrib/modelnet/btx-model
+contrib/modelnet/generate_local.py
 contrib/modelnet/recipes/registry-live-wan-hf-config.json
 doc/btx-download-and-go.md
+doc/modelnet/generate.md
 doc/modelnet/registry-independence.md
+doc/atlas/README.md
 doc/release-notes-0.34.16.md
 doc/release-notes-0.34.17.md
+doc/release-notes-0.34.18.md
+doc/release-notes-0.34.19.md
 doc/release-notes/release-notes-0.34.11.md
 doc/release-notes/release-notes-0.34.10.md
 doc/release-notes/release-notes-0.34.9.md

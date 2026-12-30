@@ -345,6 +345,58 @@ class CutLocalReleaseTest(unittest.TestCase):
                 with self.subTest(script=name, flag=flag):
                     self.assertIn(str(expected), values)
 
+    def test_platform_aliases_match_collector_and_reject_alias_duplicates(self):
+        collector_path = ROOT / "scripts" / "release" / "collect_release_assets.py"
+        spec = importlib.util.spec_from_file_location("collect_release_assets", collector_path)
+        assert spec is not None and spec.loader is not None
+        collector = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = collector
+        spec.loader.exec_module(collector)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            cpu_d, cpu_c = self._write_binary_pair(root, "cpu")
+            cuda_d, cuda_c = self._write_binary_pair(root, "cuda")
+            mac_d, mac_c = self._write_binary_pair(root, "mac")
+
+            specs = self.module.resolve_platform_specs([
+                f"linux-x86_64-cpu;{cpu_d};{cpu_c}",
+                f"linux-x86_64-cuda;{cuda_d};{cuda_c}",
+                f"macos-arm64-metal;{mac_d};{mac_c}",
+            ])
+            platform_ids = [str(item["platform_id"]) for item in specs]
+            archives = self.module.packaged_archive_paths(ROOT, root, "0.34.18", platform_ids)
+            classified = {}
+            for archive in archives:
+                info = collector.classify_primary_platform_asset(archive.name)
+                self.assertIsNotNone(info, archive.name)
+                classified[info["platform_id"]] = info
+
+            args = self.module.parse_args([
+                "--tag", "v0.34.18",
+                "--bundle-dir", str(root / "bundle"),
+                "--smoke-platform", "linux-x86_64-cpu",
+            ])
+            collect_cmd = self.module.build_collect_command(args, ROOT, root, platform_ids)
+            required = [
+                collect_cmd[i + 1]
+                for i, tok in enumerate(collect_cmd)
+                if tok == "--required-platform"
+            ]
+            collector.validate_required_platforms(classified, required)
+            self.assertEqual(platform_ids, ["linux-x86_64", "linux-x86_64-cuda12", "macos-arm64"])
+
+            smoke_cmd = self.module.build_smoke_install_command(args, ROOT)
+            assert smoke_cmd is not None
+            self.assertEqual(smoke_cmd[smoke_cmd.index("--platform") + 1], "linux-x86_64")
+
+            # Duplicate canonical + alias specs must be rejected instead of colliding on one archive.
+            with self.assertRaisesRegex(ValueError, "Duplicate platform ids"):
+                self.module.resolve_platform_specs([
+                    f"linux-x86_64;{cpu_d};{cpu_c}",
+                    f"linux-x86_64-cpu;{cpu_d};{cpu_c}",
+                ])
+
 
 if __name__ == "__main__":
     unittest.main()

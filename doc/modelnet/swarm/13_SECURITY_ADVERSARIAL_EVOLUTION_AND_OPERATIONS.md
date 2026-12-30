@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Security adversarial evolution and operations
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-13**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** Threat model and concrete mitigation contract; included controls have focused tests, not a complete security audit.

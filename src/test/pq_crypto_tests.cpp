@@ -4,6 +4,7 @@
 
 #include <pqkey.h>
 
+#include <support/lockedpool.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
 
@@ -15,6 +16,7 @@
 #include <cassert>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -171,6 +173,78 @@ BOOST_AUTO_TEST_CASE(pq_key_zeroization)
 
     std::vector<unsigned char> sig;
     BOOST_CHECK(!key.Sign(MESSAGE_A, sig));
+}
+
+// A moved-from key holds no secret key buffer. Copying from it, assigning into
+// it and generating a new key in it must work as on a default-constructed key.
+BOOST_AUTO_TEST_CASE(pq_key_moved_from_is_reusable)
+{
+    CPQKey source;
+    source.MakeNewKey(PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(source.IsValid());
+    const std::vector<unsigned char> pubkey{source.GetPubKey()};
+
+    CPQKey moved{std::move(source)};
+    BOOST_REQUIRE(moved.IsValid());
+    BOOST_CHECK(moved.GetPubKey() == pubkey);
+    BOOST_CHECK(!source.IsValid()); // NOLINT(bugprone-use-after-move)
+
+    // Copy-construct from, and copy-assign from, the moved-from key.
+    CPQKey copy{source};
+    BOOST_CHECK(!copy.IsValid());
+    copy = moved;
+    BOOST_REQUIRE(copy.IsValid());
+    BOOST_CHECK(copy.GetPubKey() == pubkey);
+    copy = source;
+    BOOST_CHECK(!copy.IsValid());
+    BOOST_CHECK(copy.GetPubKey().empty());
+
+    // Copy-assign into the moved-from key.
+    source = moved;
+    BOOST_REQUIRE(source.IsValid());
+    BOOST_CHECK(source.GetPubKey() == pubkey);
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(source.Sign(MESSAGE_A, sig));
+    BOOST_CHECK(CPQPubKey(PQAlgorithm::ML_DSA_44, pubkey).Verify(MESSAGE_A, sig));
+
+    // Generate a new key in a moved-from key.
+    CPQKey moved_again{std::move(source)};
+    BOOST_REQUIRE(moved_again.IsValid());
+    source.MakeNewKey(PQAlgorithm::SLH_DSA_128S); // NOLINT(bugprone-use-after-move)
+    BOOST_REQUIRE(source.IsValid());
+    BOOST_REQUIRE(source.Sign(MESSAGE_B, sig));
+    BOOST_CHECK(CPQPubKey(PQAlgorithm::SLH_DSA_128S, source.GetPubKey()).Verify(MESSAGE_B, sig));
+
+    // Derive a deterministic key in a moved-from key.
+    const std::vector<unsigned char> seed(32, 0x42);
+    CPQKey expected;
+    BOOST_REQUIRE(expected.MakeDeterministicKey(PQAlgorithm::ML_DSA_44, seed));
+    CPQKey moved_third{std::move(source)};
+    BOOST_REQUIRE(moved_third.IsValid());
+    BOOST_REQUIRE(source.MakeDeterministicKey(PQAlgorithm::ML_DSA_44, seed)); // NOLINT(bugprone-use-after-move)
+    BOOST_CHECK(source.GetPubKey() == expected.GetPubKey());
+}
+
+// Move-assigning over a key that already holds a secret must wipe and free the
+// old secret key buffer instead of leaving it in the locked pool.
+BOOST_AUTO_TEST_CASE(pq_key_move_assign_releases_old_secret)
+{
+    const size_t used_before{LockedPoolManager::Instance().stats().used};
+    {
+        CPQKey target;
+        target.MakeNewKey(PQAlgorithm::ML_DSA_44);
+        CPQKey source;
+        source.MakeNewKey(PQAlgorithm::ML_DSA_44);
+        BOOST_REQUIRE(target.IsValid());
+        BOOST_REQUIRE(source.IsValid());
+        const std::vector<unsigned char> pubkey{source.GetPubKey()};
+
+        target = std::move(source);
+        BOOST_CHECK(target.IsValid());
+        BOOST_CHECK(target.GetPubKey() == pubkey);
+        BOOST_CHECK(!source.IsValid()); // NOLINT(bugprone-use-after-move)
+    }
+    BOOST_CHECK_EQUAL(LockedPoolManager::Instance().stats().used, used_before);
 }
 
 // FIPS-205 CONFORMANCE (#24): BTX verifies the OFFICIAL NIST ACVP FIPS-205

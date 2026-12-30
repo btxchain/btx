@@ -5604,7 +5604,11 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // method of ensuring the tx remains bumped. For example, the fee-bumping child could disappear
     // due to a replacement.
     // The only exception is TRUC transactions.
-    const int64_t relay_policy_vsize = tx.HasShieldedBundle() ? GetShieldedRelayVirtualSize(tx) : ws.m_vsize;
+    // Relay fee size only. ws.m_vsize already includes transparent sigops.
+    // Block weight and consensus checks keep using the unscaled weight.
+    const int64_t relay_policy_vsize = tx.HasShieldedBundle()
+        ? std::max<int64_t>(ws.m_vsize, GetShieldedRelayVirtualSize(tx))
+        : ws.m_vsize;
     const CAmount min_relay_fee = m_pool.m_opts.min_relay_feerate.GetFee(relay_policy_vsize);
     if ((ws.m_ptx->version != TRUC_VERSION || m_pool.m_opts.truc_policy != TRUCPolicy::Enforce) && ws.m_modified_fees < min_relay_fee && !args.m_ignore_rejects.count(rejectmsg_lowfee_relay)) {
         // Even though this is a fee-related failure, this result is TX_MEMPOOL_POLICY, not
@@ -10802,7 +10806,7 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 pindexOldTip->nHeight, pindexFork->nHeight, pindexMostWork->nHeight,
                 park ? _("Parking the branch and staying on the current chain pending operator action.")
                      : deep_fork_auto_resolve
-                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork.")
+                         ? _("Auto-activating the honest deep-reorg branch (deep-fork auto-resolve): observed live as our tip climbed and sustained, or its entire suffix passed byte-exact MatMul ExactReplay verification, with no quorum on either fork except this node's own on its tip.")
                      : recovery_escape
                          ? _("Activating the uniquely authenticated shallow-race recovery branch.")
                          : _("Following the most-work chain (warn-only)."));
@@ -11020,6 +11024,26 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 // consensus impact.
                 if (m_chain.Tip() != nullptr) {
                     setBlockIndexCandidates.insert(m_chain.Tip());
+                    std::vector<CBlockIndex*> pending{m_chain.Tip()};
+                    while (!pending.empty()) {
+                        CBlockIndex* cur = pending.back();
+                        pending.pop_back();
+                        std::vector<CBlockIndex*> children;
+                        m_blockman.ForEachBlockChild(*cur, [&](CBlockIndex& child) {
+                            if ((child.nStatus & BLOCK_FAILED_MASK) == 0 &&
+                                (child.nStatus & BLOCK_HAVE_DATA) != 0 &&
+                                child.HaveNumChainTxs()) {
+                                children.push_back(&child);
+                            }
+                        });
+                        for (CBlockIndex* child : children) {
+                            const bool was_present{setBlockIndexCandidates.count(child) != 0};
+                            TryAddBlockIndexCandidate(child);
+                            if (!was_present && setBlockIndexCandidates.count(child) != 0) {
+                                pending.push_back(child);
+                            }
+                        }
+                    }
                 }
                 PruneBlockIndexCandidates();
                 if (!pindexOldTip || m_chain.Tip()->nChainWork > pindexOldTip->nChainWork) {
@@ -13131,6 +13155,16 @@ const CBlockIndex* ChainstateManager::FindUniqueCompetingAttestedIndex() const
         if (!trusted_mirror && idx->nChainWork < tip->nChainWork) {
             return;
         }
+        // A trusted mirror whose active tip already carries quorum must not
+        // roll back to an equal-or-lower-work competing branch that is not on
+        // the current signed-frontier chain (e.g. a stale attested losing
+        // sibling still within lca_depth <= 6 while newer frontier bodies are
+        // still downloading).
+        if (trusted_mirror && tip_has_quorum &&
+            !source_on_signed_frontier_chain &&
+            idx->nChainWork <= tip->nChainWork) {
+            return;
+        }
         // On-chain attested ancestors are not competing. Do this before
         // the HEADER_ONLY-hole pprev walk: LastCommonAncestor(tip, idx)
         // is idx, so walking idx->pprev never hits the LCA and runs to
@@ -13439,10 +13473,18 @@ bool ChainstateManager::DeepForkAutoResolveMayAct(
     // override or duplicate a quorum / attested-abandon / shallow-recovery
     // decision. Observation is only the SECOND layer when neither fork has a
     // deterministic tiebreak (the 201633 shape: both signers on the loser).
+    // A consensus node with a key signs the tips it connects. If nobody else did,
+    // that quorum says nothing about which fork the network keeps, and it must
+    // not hold the node on the losing one.
+    const bool tip_quorum{
+        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight) &&
+        !(m_options.matmul_validation_mode ==
+              kernel::MatMulValidationMode::CONSENSUS &&
+          node::matmul_trusted::HasOnlyOwnQuorum(tip->GetBlockHash(), tip->nHeight))};
     if (IsAutomaticReorgRecoveryCandidate(candidate) ||
         IsAttestedAbandonForkCandidate(candidate) ||
         node::matmul_trusted::HasQuorum(candidate->GetBlockHash(), candidate->nHeight) ||
-        node::matmul_trusted::HasQuorum(tip->GetBlockHash(), tip->nHeight)) {
+        tip_quorum) {
         return finish(false);
     }
     v.no_deterministic_tiebreak = true;
@@ -14499,12 +14541,17 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
         }
     }
     if (first_changed == nullptr) return;
-    auto consider_best_header = [this](CBlockIndex& candidate)
+    std::vector<CBlockIndex*> candidate_readds;
+    auto consider_best_header = [this, &candidate_readds](CBlockIndex& candidate)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         AssertLockHeld(::cs_main);
         if (candidate.nStatus & BLOCK_FAILED_MASK) return;
         if (Phase1OnlyMatMulHeaderMustNotLead(candidate)) return;
         NoteAuthenticatedRecoveryCandidate(&candidate);
+        if ((candidate.nStatus & BLOCK_HAVE_DATA) != 0 &&
+            candidate.HaveNumChainTxs()) {
+            candidate_readds.push_back(&candidate);
+        }
         if (m_best_header == nullptr ||
             PreferMostWorkHeader(*m_best_header, candidate)) {
             SetBestHeader(&candidate);
@@ -14520,6 +14567,11 @@ void ChainstateManager::RefreshAuthenticatedChainWork(CBlockIndex& index)
             m_blockman.ForEachBlockChild(parent, visit);
         },
         consider_best_header);
+    for (CBlockIndex* candidate : candidate_readds) {
+        for (Chainstate* c : GetAll()) {
+            c->TryAddBlockIndexCandidate(candidate);
+        }
+    }
 }
 
 /** Mark a block as having its data received and checked (up to BLOCK_VALID_TRANSACTIONS). */
@@ -15368,7 +15420,8 @@ bool ChainstateManager::IsMatMulRecomputeAssumeValidTrusted(const CBlockIndex* p
 
 bool ChainstateManager::PersistMatMulExactReplayVerdict(
     const uint256& block_hash,
-    matmul::trusted::ExactReplayAttestation* produced)
+    matmul::trusted::ExactReplayAttestation* produced,
+    matmul::trusted::ExactReplayPqAttestation* produced_pq)
 {
     AssertLockHeld(::cs_main);
     CBlockIndex* index{m_blockman.LookupBlockIndex(block_hash)};
@@ -15400,7 +15453,7 @@ bool ChainstateManager::PersistMatMulExactReplayVerdict(
         ActiveChain().Contains(index)) {
         const auto result{
             node::matmul_trusted::SignAuthoritative(
-                block_hash, index->nHeight, produced)};
+                block_hash, index->nHeight, produced, produced_pq)};
         if (!node::matmul_trusted::SignAuthoritativeServesGetMmAttest(result)) {
             LogWarning(
                 "Unable to create local ExactReplay attestation "
@@ -16580,6 +16633,23 @@ void ChainstateManager::ReportHeadersPresync(const arith_uint256& work, int64_t 
     }
 }
 
+/** Pre-v4 A/B payload is not header-committed. ContextualCheckBlock may ignore a
+ *  malformed or non-canonical matrix_a_data/matrix_b_data body and still accept
+ *  the header. Keep the payload only when Phase2WithPayload actually verifies
+ *  it: a historical arbitrary-matrix block can need those words, and GetHash()
+ *  does not cover them. v4 heights already reject any A/B payload, so this
+ *  never rewrites a v4 body. */
+static bool ShouldStripUnusedPreV4MatMulABPayload(const CBlock& block,
+                                                  const Consensus::Params& consensusParams,
+                                                  int nHeight)
+{
+    if (!consensusParams.fMatMulPOW) return false;
+    if (consensusParams.IsMatMulV4Active(nHeight)) return false;
+    if (!HasMatMulV2Payload(block)) return false;
+    if (!IsMatMulV2PayloadSizeValid(block, consensusParams)) return true;
+    return !CheckMatMulProofOfWork_Phase2WithPayload(block, consensusParams, nHeight);
+}
+
 /** Store block on disk. If dbp is non-nullptr, the file is known to already reside on disk */
 bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked)
 {
@@ -16741,6 +16811,23 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         return true;
     }
 
+    // Accept/reject already used the received body. Strip unused or
+    // non-canonical pre-v4 A/B payload only for a new disk write so later
+    // ReadBlock/serve cannot replay ignored bytes. dbp != nullptr means the
+    // body is already on disk (reindex/loadblock); leave that stored image.
+    std::shared_ptr<const CBlock> pblock_store{pblock};
+    const CBlock* block_store{&block};
+    if (dbp == nullptr &&
+        ShouldStripUnusedPreV4MatMulABPayload(block, params.GetConsensus(), pindex->nHeight)) {
+        auto stripped{std::make_shared<CBlock>(block)};
+        stripped->matrix_a_data.clear();
+        stripped->matrix_b_data.clear();
+        LogDebug(BCLog::NET, "Stripped unused matmul A/B payload for block %s\n",
+                 block.GetHash().ToString());
+        pblock_store = std::move(stripped);
+        block_store = pblock_store.get();
+    }
+
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
     // (but if it does not build on our best tip, let the SendMessages loop relay it).
     // Do not use IsInitialBlockDownload() here: AcceptBlock runs before ConnectTip,
@@ -16754,7 +16841,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
             ActiveTip() != nullptr &&
                 ActiveTip()->nChainWork >= MinimumChainWork()) &&
         m_options.signals) {
-        m_options.signals->NewPoWValidBlock(pindex, pblock);
+        m_options.signals->NewPoWValidBlock(pindex, pblock_store);
     }
 
     // Write block to history file
@@ -16765,13 +16852,13 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
             blockPos = *dbp;
             m_blockman.UpdateBlockInfo(block, pindex->nHeight, blockPos);
         } else {
-            blockPos = m_blockman.WriteBlock(block, pindex->nHeight);
+            blockPos = m_blockman.WriteBlock(*block_store, pindex->nHeight);
             if (blockPos.IsNull()) {
                 state.Error(strprintf("%s: Failed to find position to write new block to disk", __func__));
                 return false;
             }
         }
-        ReceivedBlockTransactions(block, pindex, blockPos);
+        ReceivedBlockTransactions(*block_store, pindex, blockPos);
     } catch (const std::runtime_error& e) {
         return FatalError(GetNotifications(), state, strprintf(_("System error while saving block to disk: %s"), e.what()));
     }

@@ -215,6 +215,14 @@ bool BuildBountyEscrowDescriptor(BountyEscrowPlan& plan, std::string& err)
         err = "height range; timestamps >=500000000 rejected";
         return false;
     }
+    // The refund leaf must open after the council award leaf. With
+    // refund_height <= award_height the funder can take the principal back
+    // as soon as, or before, the council can award it. Descriptor syntax is
+    // unchanged: a plan with refund after award still builds the same mr().
+    if (plan.refund_height <= plan.award_height) {
+        err = "refund_height must exceed award_height";
+        return false;
+    }
     if (plan.council_keys.size() < 2 || plan.council_keys.size() > 8) {
         err = "council size/threshold";
         return false;
@@ -304,10 +312,20 @@ bool LoadBountySecretRef(const std::string& secret_ref, std::vector<unsigned cha
         return false;
     }
     std::string data(static_cast<size_t>(size), '\0');
+    struct DataScrubber {
+        std::string& buf;
+        ~DataScrubber() {
+            if (!buf.empty()) memory_cleanse(buf.data(), buf.size());
+        }
+    } scrubber{data};
     in.read(data.data(), static_cast<std::streamsize>(size));
     if (!in) {
         err = "secret_ref file";
         return false;
+    }
+    if (data.size() == 32) {
+        preimage.assign(data.begin(), data.end());
+        return true;
     }
     while (!data.empty() && (data.back() == '\n' || data.back() == '\r' || data.back() == ' ' || data.back() == '\t')) {
         data.pop_back();
@@ -315,10 +333,6 @@ bool LoadBountySecretRef(const std::string& secret_ref, std::vector<unsigned cha
     if (IsHex(data) && data.size() == 64) {
         preimage = ParseHex(ToLower(data));
         return preimage.size() == 32;
-    }
-    if (data.size() == 32) {
-        preimage.assign(data.begin(), data.end());
-        return true;
     }
     err = "secret_ref must be 32 raw bytes or 64 hex chars";
     return false;
@@ -995,7 +1009,12 @@ bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpend
         int64_t tip_mtp{0};
         const bool time_lock = *refund_lock >= LOCKTIME_THRESHOLD;
         if (time_lock) {
-            wallet.chain().findBlock(wallet.GetLastBlockHash(), interfaces::FoundBlock().mtpTime(tip_mtp));
+            const uint256 tip_hash = WITH_LOCK(wallet.cs_wallet, return wallet.GetLastBlockHash());
+            if (tip_hash.IsNull() ||
+                !wallet.chain().findBlock(tip_hash, interfaces::FoundBlock().mtpTime(tip_mtp))) {
+                err = "unable to determine tip median time past; refusing to reveal the preimage";
+                return false;
+            }
         }
         const bool refund_final = time_lock ? *refund_lock < tip_mtp : *refund_lock <= tip;
         if (refund_final) {

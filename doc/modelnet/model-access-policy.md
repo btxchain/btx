@@ -1,5 +1,7 @@
 # Model access policy (ACL)
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Normative: root addendum §8 (D07). Not BanMan. Not CSV PASS.
 
 v1.1 D07: model allow/deny is **separate state** from monetary peer policy.

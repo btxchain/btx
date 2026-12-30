@@ -1359,6 +1359,66 @@ class BundlePythonRuntimeTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cannot import"):
             self.module.verify_staged_imports(sys.executable, release, ["json"])
 
+    def test_linux_wrapper_openssl_preflight_reports_old_host_libssl(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            bin_dir = root / "bin"
+            libexec_dir = root / "libexec"
+            stub_bin = root / "stub_bin"
+            bin_dir.mkdir()
+            libexec_dir.mkdir()
+            stub_bin.mkdir()
+
+            wrapper = bin_dir / "btx-modeld"
+            payload = load_module().wrapper_payload("btx-modeld", "linux-x86_64")
+            assert payload is not None
+            wrapper.write_text(payload, encoding="utf-8")
+            wrapper.chmod(0o755)
+            real = libexec_dir / "btx-modeld.real"
+            real.write_text("#!/bin/sh\necho EXEC_OK\n", encoding="utf-8")
+            real.chmod(0o755)
+            fake_ssl = root / "libssl.so.3"
+            fake_ssl.write_bytes(b"fake-ssl")
+
+            ldd_stub = stub_bin / "ldd"
+            ldd_stub.write_text(
+                f"#!/bin/sh\n"
+                f"if [ \"$1\" = \"--version\" ]; then echo 'ldd (Debian GLIBC 2.41-1) 2.41'; exit 0; fi\n"
+                f"printf '\\tlibssl.so.3 => {fake_ssl} (0x00007f00)\\n'\n",
+                encoding="utf-8",
+            )
+            ldd_stub.chmod(0o755)
+
+            objdump_stub = stub_bin / "objdump"
+            objdump_stub.write_text(
+                f"#!/bin/sh\n"
+                f"if [ \"$2\" = \"{fake_ssl}\" ]; then echo \"$FAKE_HOST_OPENSSL\"; else echo \"OPENSSL_3.5.0\"; fi\n",
+                encoding="utf-8",
+            )
+            objdump_stub.chmod(0o755)
+
+            readelf_stub = stub_bin / "readelf"
+            readelf_stub.write_text(objdump_stub.read_text(encoding="utf-8"), encoding="utf-8")
+            readelf_stub.chmod(0o755)
+
+            base_env = {"PATH": f"{stub_bin}:/usr/bin:/bin"}
+            old = subprocess.run(
+                [str(wrapper)],
+                env={**base_env, "FAKE_HOST_OPENSSL": "OPENSSL_3.0.0"},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(old.returncode, 127, (old.stdout, old.stderr))
+            self.assertIn("BTX btx-modeld requires OPENSSL_3.5.0 (this host libssl provides OPENSSL_3.0.0).", old.stderr)
+            self.assertEqual(old.stdout, "")
+
+            ok = subprocess.run(
+                [str(wrapper)],
+                env={**base_env, "FAKE_HOST_OPENSSL": "OPENSSL_3.5.0"},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ok.returncode, 0, (ok.stdout, ok.stderr))
+            self.assertEqual(ok.stdout.strip(), "EXEC_OK")
+
 
 if __name__ == "__main__":
     unittest.main()

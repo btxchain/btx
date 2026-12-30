@@ -3784,20 +3784,31 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return append_leaf(std::move(spec), checksig_key.rendered, leaf_specs, leaf_exprs);
         };
 
-        auto parse_backup_tree = [&](auto&& self,
-                                     Span<const char> arg,
+        // Walk the backup tree with an explicit stack rather than one call per
+        // brace, so a deeply nested tree cannot overflow the thread's stack.
+        // The right branch is pushed before the left one, which keeps the
+        // leaves, and the numbering of their keys, in the order written.
+        auto parse_backup_tree = [&](Span<const char> tree_arg,
                                      std::vector<std::unique_ptr<PubkeyProvider>>& providers,
                                      std::vector<MRLeafSpec>& leaf_specs,
                                      std::vector<std::string>& leaf_exprs) -> bool {
-            if (arg.empty()) {
-                error = "mr(): empty backup tree expression";
-                return false;
-            }
-            if ((arg.front() == '{') != (arg.back() == '}')) {
-                error = "mr(): malformed backup tree braces";
-                return false;
-            }
-            if (arg.front() == '{' && arg.back() == '}') {
+            std::vector<Span<const char>> todo{tree_arg};
+            while (!todo.empty()) {
+                const Span<const char> arg = todo.back();
+                todo.pop_back();
+                if (arg.empty()) {
+                    error = "mr(): empty backup tree expression";
+                    return false;
+                }
+                if ((arg.front() == '{') != (arg.back() == '}')) {
+                    error = "mr(): malformed backup tree braces";
+                    return false;
+                }
+                if (arg.front() != '{') {
+                    if (!parse_leaf_expr(arg, providers, leaf_specs, leaf_exprs)) return false;
+                    continue;
+                }
+
                 auto inner = arg.subspan(1, arg.size() - 2);
                 if (inner.empty()) {
                     error = "mr(): empty braces in backup tree";
@@ -3810,7 +3821,8 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     return false;
                 }
                 if (inner.empty()) {
-                    return self(self, left, providers, leaf_specs, leaf_exprs);
+                    todo.push_back(left);
+                    continue;
                 }
 
                 if (!Const(",", inner)) {
@@ -3826,10 +3838,10 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                     error = strprintf("mr(): unexpected trailing token '%c' in backup tree", inner[0]);
                     return false;
                 }
-                if (!self(self, left, providers, leaf_specs, leaf_exprs)) return false;
-                return self(self, right, providers, leaf_specs, leaf_exprs);
+                todo.push_back(right);
+                todo.push_back(left);
             }
-            return parse_leaf_expr(arg, providers, leaf_specs, leaf_exprs);
+            return true;
         };
 
         const auto primary_arg = Expr(expr);
@@ -3849,7 +3861,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 return {};
             }
             const auto backup_arg = Expr(expr);
-            if (!parse_backup_tree(parse_backup_tree, backup_arg, providers, leaf_specs, leaf_exprs)) return {};
+            if (!parse_backup_tree(backup_arg, providers, leaf_specs, leaf_exprs)) return {};
         }
         // 0.34.12 and 0.34.13 rendered an mr() with 3 or more leaves as the flat
         // "mr(A,B,C)", which is not valid syntax, and stored it in wallets in that
@@ -3858,7 +3870,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         while (!options.new_descriptor_rules && expr.size() && expr[0] == ',') {
             Const(",", expr);
             const auto extra_arg = Expr(expr);
-            if (!parse_backup_tree(parse_backup_tree, extra_arg, providers, leaf_specs, leaf_exprs)) return {};
+            if (!parse_backup_tree(extra_arg, providers, leaf_specs, leaf_exprs)) return {};
         }
         if (expr.size()) {
             error = strprintf("mr(): unexpected trailing token '%c'", expr[0]);
@@ -4390,6 +4402,101 @@ std::string GetDescriptorChecksum(const std::string& descriptor)
 }
 
 std::string AddChecksum(const std::string& str) { return str + "#" + DescriptorChecksum(str); }
+
+/** Key expression for a public key in a P2MR leaf. */
+static std::string P2MRKeyExpression(PQAlgorithm algo, Span<const unsigned char> pubkey)
+{
+    return algo == PQAlgorithm::SLH_DSA_128S ? strprintf("pk_slh(%s)", HexStr(pubkey)) : HexStr(pubkey);
+}
+
+/** Leaf expression for a P2MR leaf script made of plain keys, or nullopt. The
+ *  caller checks the result by expanding it again. */
+static std::optional<std::string> InferP2MRLeafExpression(Span<const unsigned char> leaf)
+{
+    PQAlgorithm algo{PQAlgorithm::ML_DSA_44};
+    std::vector<unsigned char> hash;
+    std::vector<unsigned char> leaf_pubkey;
+    int64_t locktime{0};
+    if (ParseP2MRHTLCSha256Leaf(leaf, hash, algo, leaf_pubkey)) {
+        return strprintf("htlc_sha256(%s,%s)", HexStr(hash), P2MRKeyExpression(algo, leaf_pubkey));
+    }
+    if (ParseP2MRHTLCSha256LegacyLeaf(leaf, hash, algo, leaf_pubkey)) {
+        return strprintf("htlc_sha256_legacy(%s,%s)", HexStr(hash), P2MRKeyExpression(algo, leaf_pubkey));
+    }
+    if (ParseP2MRRefundLeaf(leaf, locktime, algo, leaf_pubkey)) {
+        return strprintf("refund(%d,%s)", locktime, P2MRKeyExpression(algo, leaf_pubkey));
+    }
+    if (leaf.size() == 34 && leaf[0] == 32 && leaf[33] == OP_CHECKTEMPLATEVERIFY) {
+        return strprintf("ctv(%s)", HexStr(leaf.subspan(1, 32)));
+    }
+    if (leaf.size() == 34 && leaf[0] == OP_RETURN && leaf[1] == 32) {
+        return strprintf("commit(%s)", HexStr(leaf.subspan(2)));
+    }
+
+    // Optional "<n> OP_CHECKLOCKTIMEVERIFY|OP_CHECKSEQUENCEVERIFY OP_DROP" before a multisig.
+    std::string prefix;
+    const CScript script(leaf.begin(), leaf.end());
+    CScript::const_iterator pc{script.begin()};
+    opcodetype opcode;
+    opcodetype lock_opcode;
+    std::vector<unsigned char> push;
+    if (script.GetOp(pc, opcode, push) && push.size() <= 5 && script.GetOp(pc, lock_opcode) &&
+        (lock_opcode == OP_CHECKLOCKTIMEVERIFY || lock_opcode == OP_CHECKSEQUENCEVERIFY)) {
+        if (opcode >= OP_1 && opcode <= OP_16) {
+            locktime = CScript::DecodeOP_N(opcode);
+        } else {
+            try {
+                locktime = CScriptNum(push, /*fRequireMinimal=*/true, /*nMaxNumSize=*/5).GetInt64();
+            } catch (const scriptnum_error&) {
+                return std::nullopt;
+            }
+        }
+        if (!script.GetOp(pc, opcode) || opcode != OP_DROP) return std::nullopt;
+        leaf = leaf.subspan(pc - script.begin());
+        prefix = strprintf("%s_multi_pq(%d,", lock_opcode == OP_CHECKLOCKTIMEVERIFY ? "cltv" : "csv", locktime);
+    }
+
+    std::string keys;
+    size_t key_count{0};
+    size_t offset{0};
+    Span<const unsigned char> pubkey;
+    size_t consumed{0};
+    while (ParseP2MRAnyPubkeyPush(leaf, offset, algo, pubkey, consumed)) {
+        // Skip the key and its CHECKSIG or CHECKSIGADD.
+        offset += consumed + 1;
+        if (offset > leaf.size()) return std::nullopt;
+        keys += (key_count++ ? "," : "") + P2MRKeyExpression(algo, pubkey);
+    }
+    if (key_count == 1 && offset == leaf.size() && prefix.empty()) return keys;
+    if (key_count < 2 || offset + 2 != leaf.size() || leaf[offset] < OP_1 || leaf[offset] > OP_16) return std::nullopt;
+    if (prefix.empty()) prefix = "multi_pq(";
+    return strprintf("%s%d,%s)", prefix, CScript::DecodeOP_N(static_cast<opcodetype>(leaf[offset])), keys);
+}
+
+std::unique_ptr<Descriptor> InferP2MRDescriptor(const CScript& script, const SigningProvider& provider)
+{
+    int witness_version{-1};
+    std::vector<unsigned char> program;
+    if (!script.IsWitnessProgram(witness_version, program) || witness_version != 2 || program.size() != uint256::size()) return nullptr;
+    P2MRSpendData spend;
+    if (!provider.GetP2MRSpendData(WitnessV2P2MR{uint256{program}}, spend) || spend.ordered_leaf_scripts.empty()) return nullptr;
+
+    std::vector<std::string> leaves;
+    for (const auto& leaf : spend.ordered_leaf_scripts) {
+        auto expression{InferP2MRLeafExpression(leaf)};
+        if (!expression) return nullptr;
+        leaves.push_back(std::move(*expression));
+    }
+
+    FlatSigningProvider keys;
+    FlatSigningProvider expanded;
+    std::string error;
+    std::vector<CScript> scripts;
+    auto parsed{Parse("mr(" + JoinMRLeafExprs(leaves) + ")", keys, error, /*require_checksum=*/false)};
+    if (parsed.size() != 1 || !parsed[0]->Expand(/*pos=*/0, keys, scripts, expanded)) return nullptr;
+    if (scripts.size() != 1 || scripts[0] != script) return nullptr;
+    return std::move(parsed[0]);
+}
 
 std::unique_ptr<Descriptor> InferDescriptor(const CScript& script, const SigningProvider& provider)
 {

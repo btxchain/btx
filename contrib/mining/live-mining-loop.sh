@@ -1295,11 +1295,11 @@ trap 'exit 130' INT
 log_health "loop-start datadir=${DATADIR:-default} wallet=${WALLET} rpc_restart_threshold=${RPC_RESTART_THRESHOLD} health_restart_threshold=${HEALTH_RESTART_THRESHOLD} peer_remediation_threshold=${PEER_REMEDIATION_THRESHOLD} peer_cache_limit=${PEER_CACHE_LIMIT} peer_refresh_limit=${PEER_REFRESH_LIMIT} peer_mesh_disable_secs=${PEER_MESH_DISABLE_SECS} healthy_public_peer_target=${HEALTHY_PUBLIC_PEER_TARGET} healthy_full_relay_peer_target=${HEALTHY_FULL_RELAY_PEER_TARGET} sync_stall_restart_secs=${SYNC_STALL_RESTART_SECS} maxconnections=${MAXCONNECTIONS} startup_grace=${STARTUP_GRACE_SECS} node_pidfile=${NODE_PIDFILE} daemonize=${DAEMONIZE} backend=${MINING_BACKEND:-auto} require_backend=${REQUIRE_BACKEND:-none} max_backend_fallbacks=${MAX_BACKEND_FALLBACKS} gpu_inputs=${GPU_INPUTS:-auto} apple_silicon_defaults=${APPLE_SILICON_MINING_DEFAULTS}"
 
 while true; do
-  ((loop_count += 1))
   if (( MAX_LOOPS > 0 && loop_count >= MAX_LOOPS )); then
     log_health "max-loops-reached loops=${loop_count}"
     exit 0
   fi
+  ((loop_count += 1))
 
   if ! check_runtime_health; then
     sleep "${SLEEP_SECS}"

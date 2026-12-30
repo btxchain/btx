@@ -2,14 +2,15 @@
 
 ## Release and evidence
 
-This tree builds **0.34.18**. Use `btxd -version` to check your installed build.
-GitHub lists `v0.34.18` as a prerelease and `v0.34.16` as the latest stable release.
+This source is **0.34.19**. Use `btxd -version` to check your installed build.
+v0.34.19 is the shipped release. Published archives are **v0.34.19**.
 See [Download-and-Go](../btx-download-and-go.md) for release links and archive
 verification. A release-build flag does not establish native qualification.
 
 The [process map](swarm/00_THIS_TREE.md) and
 [native execution evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md)
-describe the separate `0.35.0rc1` candidate. The Native Model Network shipped
+describe this 0.34.19 tree. The shipped release is **v0.34.19**. `v0.34.18`
+is the previous shipped release. The Native Model Network shipped
 in 0.34.7. Older version labels below record when features were introduced,
 including 0.34.8 first-run and HCP, and 0.34.9 host, load, generate and
 registry independence.
@@ -96,9 +97,22 @@ automatic spending **0**, and runtime execution **off**. Explicit
 `BTX_MODEL_STORAGE` keep storage disabled. An explicit positive budget or
 explicit `auto` retains its configured behavior. GUI consent handling remains
 separate. **Demand-seed** remains the default (`-modelseed=auto`): verified
-complete public models are served inside the budget. Authenticated native
-LAN contacts can introduce a first free model; the helper verifies its bytes
-before registering observer membership. Preserve-rare remains explicit.
+complete public models are served inside the budget. A held-back release is
+not demand-seeded on re-import: importing the same files again while that
+release still holds the plaintext back stores the catalog entry unseeded.
+Authenticated native LAN contacts can introduce a first free model; the
+helper verifies its bytes before registering observer membership.
+Preserve-rare remains explicit.
+
+`btx-model` in this source:
+
+- `cloud test` exits 0 only when `probe_ok` is true.
+- `init` exits unsuccessfully until `identity_ready`.
+- `pins` fails if `listmodels` does not return an array of objects. An empty array is a real empty inventory.
+- `cloud add` sends an idempotency key. `--idempotency-key` replays the same key.
+- `link` sends a caller-anchored export path and reports a helper refusal.
+- `open` previews the token from the selected local card.
+- The SafeTensors generate path loads SafeTensors only and refuses pickle and other weight formats.
 
 ## Finding a first peer
 
@@ -118,6 +132,18 @@ created by source code or by a peer counter.
 catalog, piece, and PQ1 helper. It is separate from the swarm thread. The
 swarm control plane is a thread inside `btxd`. `btxd` starts that thread
 when `-modelnet` is on. `btxd` does not start `btx-swarmd` or `btx-paynetd`.
+On helper start, a `catalog.json`, `watches.json`, `channels.json`,
+`safety_advisories.json`, or `bounty-store.json` field of the wrong type is
+kept. The helper starts. Catalog, watch, and channel saves are refused until
+the file is repaired. Safety keeps the other reports and refuses to save over
+the damaged file. A restored `bounty-store.json` reloads chain facts before
+the next change is saved. Whole-file retrieve progress counts streamed bytes,
+so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports
+`running` once its worker starts. The whole-file shortcut stays until one
+piece has arrived. A `governor-permit.json` whose `upload_bps` is not an
+integer is unreadable. The host socket is closed. `preparebountyevaluation`
+refuses `memory_bytes` below 1. `automatic_spend_atoms` stays `"0"`. Consensus
+is unchanged.
 The observer also supervises `btx-guardd` over private inherited stdio;
 `modeldir/swarm/guard-process.json` reports its actual PID, readiness,
 restart count, and error. `execution_authorized` remains false until a

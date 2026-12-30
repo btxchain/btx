@@ -47,12 +47,14 @@ std::runtime_error PythonError(const char* operation) {
     if (PyErr_Occurred()) {
         PyObject *typ=nullptr,*val=nullptr,*tb=nullptr;
         PyErr_Fetch(&typ,&val,&tb);
+        PyErr_NormalizeException(&typ,&val,&tb);
         if (typ) {
             PyRef name(PyObject_GetAttrString(typ,"__name__"));
             if (name.p) {
                 const char* n=PyUnicode_AsUTF8(name.p);
                 if (n&&std::char_traits<char>::length(n)<=64) extra=std::string(" (")+n+")";
             }
+            PyErr_Clear();
         }
         if (val) {
             PyRef code(PyObject_GetAttrString(val,"code"));
@@ -60,6 +62,7 @@ std::runtime_error PythonError(const char* operation) {
                 const char* c=PyUnicode_AsUTF8(code.p);
                 if (c&&std::char_traits<char>::length(c)<=40) extra+=' ', extra+=c;
             }
+            PyErr_Clear();
         }
         Py_XDECREF(typ);Py_XDECREF(val);Py_XDECREF(tb);
     }
@@ -120,8 +123,11 @@ Engine::Engine(const std::string& config,Callbacks callbacks):m(std::make_unique
     PyRef module(PyImport_ImportModule("swapnet.embedded"));if(!module.p)throw PythonError("import");
     PyRef factory(PyObject_GetAttrString(module.p,"Host"));if(!factory.p)throw PythonError("Host lookup");
     PyRef capsule(PyCapsule_New(&m->callbacks,"swapnet.callbacks",nullptr));
+    if(!capsule.p)throw PythonError("callback capsule");
     PyRef core(PyCFunction_New(&CORE_METHOD,capsule.p)),send(PyCFunction_New(&SEND_METHOD,capsule.p));
+    if(!core.p||!send.p)throw PythonError("callback binding");
     PyRef config_obj(PyUnicode_FromStringAndSize(config.data(),config.size()));
+    if(!config_obj.p)throw PythonError("config decode");
     m->host=PyObject_CallFunctionObjArgs(factory.p,config_obj.p,core.p,send.p,nullptr);
     if(!m->host)throw PythonError("Host initialization");
 }
@@ -134,6 +140,6 @@ std::string Engine::Rpc(const std::string& principal,bool owner,const std::strin
     return std::string(data,size);
 }
 void Engine::Peer(std::int64_t id,bool connected){PyRef r(PyObject_CallMethod(m->host,"on_peer","LO",static_cast<long long>(id),connected?Py_True:Py_False));if(!r.p)throw PythonError("peer lifecycle");}
-void Engine::Message(std::int64_t id,const std::string& command,const std::string& payload){PyRef r(PyObject_CallMethod(m->host,"on_message","Lss",static_cast<long long>(id),command.c_str(),payload.c_str()));if(!r.p)throw PythonError("peer message");}
+void Engine::Message(std::int64_t id,const std::string& command,const std::string& payload){PyRef r(PyObject_CallMethod(m->host,"on_message","Ls#s#",static_cast<long long>(id),command.data(),static_cast<Py_ssize_t>(command.size()),payload.data(),static_cast<Py_ssize_t>(payload.size())));if(!r.p)throw PythonError("peer message");}
 void Engine::Tick(){PyRef r(PyObject_CallMethod(m->host,"tick",nullptr));if(!r.p)throw PythonError("tick");}
 }

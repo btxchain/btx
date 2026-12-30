@@ -26,7 +26,7 @@ class MarketOutputTest(unittest.TestCase):
         self.path = Path(temp.name) / 'receipt'
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
-        self.reply = subprocess.CompletedProcess([], 0, 'private result\n', '')
+        self.reply = subprocess.CompletedProcess([], 0, b'private result\n', b'')
         self.run = self.enter_patch(patch.object(market.subprocess, 'run', return_value=self.reply))
 
     def enter_patch(self, patcher):
@@ -52,7 +52,7 @@ class MarketOutputTest(unittest.TestCase):
     def test_success(self):
         self.assertEqual(self.invoke('--output', str(self.path)), 0)
         self.run.assert_called_once()
-        self.assertEqual(self.path.read_text(), self.reply.stdout)
+        self.assertEqual(self.path.read_text(encoding='utf-8'), self.reply.stdout.decode('utf-8'))
         if os.name == 'posix':
             self.assertEqual(stat.S_IMODE(self.path.stat().st_mode) & 0o077, 0)
         self.assertEqual(self.stdout.getvalue(), str(self.path.resolve()) + '\n')
@@ -70,7 +70,7 @@ class MarketOutputTest(unittest.TestCase):
             stdout.flush()
             self.assertEqual(capture.getvalue(), b'')
         self.run.assert_called_once()
-        self.assertEqual(path.read_text(), self.reply.stdout)
+        self.assertEqual(path.read_text(encoding='utf-8'), self.reply.stdout.decode('utf-8'))
         self.assertEqual(error.exception.code, 0)
         self.assertIn('Result saved to the requested --output file', self.stderr.getvalue())
 
@@ -107,7 +107,7 @@ class MarketOutputTest(unittest.TestCase):
         self.assertIn('operation succeeded', self.stderr.getvalue())
 
     def test_native_refusal(self):
-        self.run.return_value = subprocess.CompletedProcess([], 7, '', 'mode refused')
+        self.run.return_value = subprocess.CompletedProcess([], 7, b'', b'mode refused')
         self.assertEqual(self.invoke('--output', str(self.path)), 7)
         self.assertFalse(self.path.exists())
         self.assertIn('mode refused', self.stderr.getvalue())
@@ -129,7 +129,7 @@ class MarketOutputTest(unittest.TestCase):
 
     def test_stdout_only(self):
         self.assertEqual(self.invoke(), 0)
-        self.assertEqual(self.stdout.getvalue(), self.reply.stdout)
+        self.assertEqual(self.stdout.getvalue(), self.reply.stdout.decode('utf-8'))
 
 
 if __name__ == '__main__':

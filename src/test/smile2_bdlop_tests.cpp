@@ -429,4 +429,32 @@ BOOST_AUTO_TEST_CASE(rice_witness_decode_rejects_unterminated_unary_stream)
     BOOST_CHECK(!DeserializeAdaptiveWitnessPolyVec(ptr, end, /*count=*/1, decoded));
 }
 
+BOOST_AUTO_TEST_CASE(verify_opening_rejects_malformed_commitment_sizes)
+{
+    const size_t n_msg = 2;
+    auto ck = BDLOPCommitmentKey::Generate(MakeSeed(99), n_msg);
+    std::vector<SmilePoly> messages(n_msg);
+    auto r = SampleTernary(ck.rand_dim(), 7777);
+    auto valid_com = Commit(ck, messages, r);
+
+    BDLOPCommitment empty_com;
+    BOOST_CHECK(!VerifyOpening(ck, empty_com, messages, r));
+
+    BDLOPCommitment truncated_t0 = valid_com;
+    truncated_t0.t0.pop_back();
+    BOOST_CHECK(!VerifyOpening(ck, truncated_t0, messages, r));
+
+    BDLOPCommitment truncated_tmsg = valid_com;
+    truncated_tmsg.t_msg.pop_back();
+    BOOST_CHECK(!VerifyOpening(ck, truncated_tmsg, messages, r));
+
+    SmilePolyVec z(ck.rand_dim());
+    SmilePolyVec w0(BDLOP_RAND_DIM_BASE);
+    SmilePoly c_chal;
+    std::vector<SmilePoly> f(n_msg);
+    BOOST_CHECK(!VerifyWeakOpening(ck, empty_com, z, w0, c_chal, f));
+    BOOST_CHECK(!VerifyWeakOpening(ck, truncated_t0, z, w0, c_chal, f));
+    BOOST_CHECK(!VerifyWeakOpening(ck, truncated_tmsg, z, w0, c_chal, f));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

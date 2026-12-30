@@ -4,12 +4,14 @@
 
 #include <addresstype.h>
 #include <chainparams.h>
+#include <common/signmessage.h>
 #include <consensus/tx_check.h>
 #include <consensus/amount.h>
 #include <consensus/validation.h>
 #include <key.h>
 #include <key_io.h>
 #include <outputtype.h>
+#include <policy/policy.h>
 #include <pqkey.h>
 #include <psbt.h>
 #include <rpc/request.h>
@@ -20,6 +22,7 @@
 #include <script/pqm.h>
 #include <script/script.h>
 #include <script/sign.h>
+#include <script/signingprovider.h>
 #include <script/solver.h>
 #include <shielded/smile2/ct_proof.h>
 #include <streams.h>
@@ -292,6 +295,45 @@ unsigned char SignedP2MRLeafOpcode(const CMutableTransaction& tx)
     return leaf_script.back();
 }
 
+/** Forwards to another provider and counts the PQ private keys it hands out.
+ *  The signer asks for the private key once per PQ signature it computes, and
+ *  does not ask when it reuses a signature it already holds. */
+class CountingPQKeyProvider final : public HidingSigningProvider
+{
+public:
+    mutable int m_pq_keys_handed_out{0};
+
+    explicit CountingPQKeyProvider(const SigningProvider* provider)
+        : HidingSigningProvider(provider, /*hide_secret=*/false, /*hide_origin=*/false) {}
+
+    const CPQKey* GetPQKey(Span<const unsigned char> pubkey) const override
+    {
+        const CPQKey* key{HidingSigningProvider::GetPQKey(pubkey)};
+        if (key != nullptr) ++m_pq_keys_handed_out;
+        return key;
+    }
+};
+
+bool VerifyAllDirectP2MRInputs(const CMutableTransaction& tx, const Coin& prev_coin, unsigned int flags)
+{
+    const CTransaction tx_const{tx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx_const, std::vector<CTxOut>(tx_const.vin.size(), prev_coin.out), /*force=*/true);
+    for (unsigned int i = 0; i < tx_const.vin.size(); ++i) {
+        ScriptError serror = SCRIPT_ERR_OK;
+        if (!VerifyScript(tx_const.vin[i].scriptSig,
+                          prev_coin.out.scriptPubKey,
+                          &tx_const.vin[i].scriptWitness,
+                          flags,
+                          TransactionSignatureChecker(&tx_const, i, prev_coin.out.nValue, txdata, MissingDataBehavior::FAIL),
+                          &serror)) {
+            BOOST_TEST_MESSAGE(strprintf("input %u: %s", i, ScriptErrorString(serror)));
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pq_wallet_tests, WalletTestingSetup)
@@ -475,6 +517,75 @@ BOOST_AUTO_TEST_CASE(sign_p2mr_prefers_mldsa_when_available_and_slhdsa_fallback_
     BOOST_CHECK_EQUAL(SignedP2MRLeafOpcode(slh_fixture.tx), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
     BOOST_CHECK_EQUAL(slh_fixture.tx.vin[0].scriptWitness.stack[0].size(), SLHDSA128S_SIGNATURE_SIZE);
     BOOST_CHECK(VerifyDirectP2MRSpend(slh_fixture.tx, slh_fixture.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
+}
+
+BOOST_AUTO_TEST_CASE(sign_p2mr_transaction_signs_each_input_once)
+{
+    // SignTransaction first runs every input through the signer to learn the
+    // selected leaf, then signs. The second pass must reuse the signatures of
+    // the first one instead of computing a new PQ signature for every input.
+    const auto dual_seed = MakePQSeed(0x32);
+    WalletDescriptor dual_desc = GeneratePQWalletDescriptor(dual_seed, /*internal=*/false);
+    std::string dual_desc_str;
+    BOOST_REQUIRE(dual_desc.descriptor->ToPrivateString(DUMMY_SIGNING_PROVIDER, dual_desc_str));
+
+    auto dual_fixture = MakeDirectP2MRSpendFixture(dual_desc_str, /*prev_txid_seed=*/50);
+    for (const uint8_t prev_txid_seed : {uint8_t{51}, uint8_t{52}}) {
+        const COutPoint prevout{Txid::FromUint256(uint256{prev_txid_seed}), 0};
+        dual_fixture.tx.vin.emplace_back(prevout);
+        dual_fixture.coins.emplace(prevout, dual_fixture.prev_coin);
+    }
+    BOOST_REQUIRE_EQUAL(dual_fixture.tx.vin.size(), 3U);
+
+    CountingPQKeyProvider dual_provider{&dual_fixture.provider};
+    std::map<int, bilingual_str> input_errors;
+    BOOST_REQUIRE(::SignTransaction(dual_fixture.tx, &dual_provider, dual_fixture.coins, SIGHASH_DEFAULT, input_errors,
+                                    /*inputs_amount_sum=*/nullptr, PQAlgorithm::ML_DSA_44, /*slhdsa_fips205=*/true));
+    BOOST_CHECK(input_errors.empty());
+    BOOST_CHECK_EQUAL(dual_provider.m_pq_keys_handed_out, 3);
+    for (const CTxIn& txin : dual_fixture.tx.vin) {
+        BOOST_REQUIRE_EQUAL(txin.scriptWitness.stack.size(), 3U);
+        BOOST_CHECK_EQUAL(txin.scriptWitness.stack[1].back(), static_cast<unsigned char>(OP_CHECKSIG_MLDSA));
+    }
+    BOOST_CHECK(VerifyAllDirectP2MRInputs(dual_fixture.tx, dual_fixture.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
+
+    // SLH-DSA is where a second signature costs the most.
+    const auto slh_seed = MakePQSeed(0x33);
+    const std::vector<unsigned char> fixed_mldsa = MakePattern(MLDSA44_PUBKEY_SIZE, 0x68);
+    const std::string slh_desc = AddChecksum("mr(" + HexStr(fixed_mldsa) + ",pk_slh(" + MakeP2MRKeyPathExpr(slh_seed, /*internal=*/false) + "))");
+    auto slh_fixture = MakeDirectP2MRSpendFixture(slh_desc, /*prev_txid_seed=*/53);
+    CountingPQKeyProvider slh_provider{&slh_fixture.provider};
+    input_errors.clear();
+    BOOST_REQUIRE(::SignTransaction(slh_fixture.tx, &slh_provider, slh_fixture.coins, SIGHASH_DEFAULT, input_errors,
+                                    /*inputs_amount_sum=*/nullptr, PQAlgorithm::ML_DSA_44, /*slhdsa_fips205=*/true));
+    BOOST_CHECK(input_errors.empty());
+    BOOST_CHECK_EQUAL(slh_provider.m_pq_keys_handed_out, 1);
+    BOOST_CHECK_EQUAL(SignedP2MRLeafOpcode(slh_fixture.tx), static_cast<unsigned char>(OP_CHECKSIG_SLHDSA));
+    BOOST_CHECK(VerifyDirectP2MRSpend(slh_fixture.tx, slh_fixture.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
+}
+
+BOOST_AUTO_TEST_CASE(sign_p2mr_transaction_resigns_after_timelock_adjustment)
+{
+    // Raising nLockTime and nSequence for a CLTV leaf changes the sighash, so
+    // signatures from the leaf-selection pass must not end up in the witness.
+    const auto seed = MakePQSeed(0x34);
+    const std::string desc = AddChecksum(
+        "mr(cltv_multi_pq(700,2,"
+        + MakeP2MRKeyPathExprWithBranch(seed, /*branch=*/0, /*internal=*/false) + ","
+        + MakeP2MRKeyPathExprWithBranch(seed, /*branch=*/1, /*internal=*/false) + "))");
+    auto fixture = MakeDirectP2MRSpendFixture(desc, /*prev_txid_seed=*/54);
+    BOOST_REQUIRE_EQUAL(fixture.tx.nLockTime, 0U);
+
+    std::map<int, bilingual_str> input_errors;
+    P2MRTimelockAdjustment adjustment;
+    BOOST_REQUIRE(::SignTransaction(fixture.tx, &fixture.provider, fixture.coins, SIGHASH_DEFAULT, input_errors,
+                                    /*inputs_amount_sum=*/nullptr, /*preferred_pq_signing_algo=*/std::nullopt,
+                                    /*slhdsa_fips205=*/true, /*adjust_timelocks=*/true, &adjustment));
+    BOOST_CHECK(input_errors.empty());
+    BOOST_CHECK(adjustment.changed);
+    BOOST_CHECK_EQUAL(adjustment.locktime_after, 700U);
+    BOOST_CHECK_EQUAL(fixture.tx.nLockTime, 700U);
+    BOOST_CHECK(VerifyDirectP2MRSpend(fixture.tx, fixture.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
 }
 
 BOOST_AUTO_TEST_CASE(p2mr_metadata_weight_estimator_matches_selected_algorithm)
@@ -785,6 +896,89 @@ BOOST_AUTO_TEST_CASE(p2mr_mixed_tree_requires_an_available_generic_key)
     include_unsafe.fAllowWatchOnly = true;
     BOOST_CHECK_GT(CalculateMaximumSignedInputSize(
         funding.vout[0], wallet.get(), &include_unsafe), 0);
+}
+
+BOOST_AUTO_TEST_CASE(p2mr_commitment_leaf_does_not_hide_the_key_leaf)
+{
+    // An mr() commit() leaf is OP_RETURN <hash>. It can never be spent, but
+    // the key leaf next to it must still be sized, selected, and signed.
+    const auto seed = MakePQSeed(0x2c);
+    const uint256 commitment_hash{MakePattern(32, 0x6c)};
+    const std::string commit_expr = "commit(" + HexStr(commitment_hash) + ")";
+    const std::string key_expr = MakeP2MRKeyPathExpr(seed, /*internal=*/false);
+
+    auto plain = MakeDirectP2MRSpendFixture(
+        AddChecksum("mr(" + key_expr + ")"), /*prev_txid_seed=*/48);
+    auto committed = MakeDirectP2MRSpendFixture(
+        AddChecksum("mr(" + key_expr + "," + commit_expr + ")"), /*prev_txid_seed=*/49);
+    const CScript& committed_spk = committed.prev_coin.out.scriptPubKey;
+
+    // The commitment leaf only adds one merkle node to the key leaf's control
+    // block, so both estimates grow by exactly that node.
+    const auto plain_maximum = CalculateMaximumP2MRInputWeight(
+        plain.prev_coin.out.scriptPubKey, plain.provider);
+    const auto plain_selected = CalculateSelectedP2MRInputWeight(
+        plain.prev_coin.out.scriptPubKey, plain.provider, PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(plain_maximum);
+    BOOST_REQUIRE(plain_selected);
+    const auto committed_maximum = CalculateMaximumP2MRInputWeight(committed_spk, committed.provider);
+    const auto committed_selected = CalculateSelectedP2MRInputWeight(
+        committed_spk, committed.provider, PQAlgorithm::ML_DSA_44);
+    BOOST_REQUIRE(committed_maximum);
+    BOOST_REQUIRE(committed_selected);
+    const int64_t node_size{static_cast<int64_t>(P2MR_CONTROL_NODE_SIZE)};
+    BOOST_CHECK_EQUAL(*committed_maximum, *plain_maximum + node_size);
+    BOOST_CHECK_EQUAL(*committed_selected, *plain_selected + node_size);
+    BOOST_CHECK(HasGenericP2MRSigningPath(committed_spk, committed.provider));
+    BOOST_CHECK_GT(
+        CalculateMaximumSignedInputSize(
+            committed.prev_coin.out,
+            COutPoint{},
+            &committed.provider,
+            /*can_grind_r=*/false,
+            /*coin_control=*/nullptr),
+        0);
+
+    BOOST_REQUIRE(SignDirectP2MRSpend(committed, /*slhdsa_fips205=*/true, PQAlgorithm::ML_DSA_44));
+    BOOST_CHECK_EQUAL(SignedP2MRLeafOpcode(committed.tx), static_cast<unsigned char>(OP_CHECKSIG_MLDSA));
+    BOOST_CHECK_GE(*committed_selected, GetTransactionInputWeight(committed.tx.vin[0]));
+    BOOST_CHECK(VerifyDirectP2MRSpend(committed.tx, committed.prev_coin, SLHDSA_FIPS205_SCRIPT_VERIFY_FLAGS));
+
+    // A tree whose only leaf is a commitment has nothing to spend.
+    CScript commitment_leaf;
+    commitment_leaf << OP_RETURN << ToByteVector(commitment_hash);
+    auto commitment_only = MakeP2MRWeightFixture(
+        {commitment_leaf.begin(), commitment_leaf.end()}, /*depth=*/0);
+    BOOST_CHECK(!CalculateMaximumP2MRInputWeight(
+        commitment_only.script_pubkey, commitment_only.provider));
+    BOOST_CHECK(!CalculateSelectedP2MRInputWeight(
+        commitment_only.script_pubkey, commitment_only.provider, PQAlgorithm::ML_DSA_44));
+    BOOST_CHECK(!HasGenericP2MRSigningPath(
+        commitment_only.script_pubkey, commitment_only.provider));
+
+    // A wallet coin on such a descriptor is offered to coin selection.
+    const std::string receive_desc = AddChecksum("mr(" + key_expr + "," + commit_expr + ")");
+    const std::string change_desc = AddChecksum(
+        "mr(" + MakeP2MRKeyPathExpr(seed, /*internal=*/true) + "," + commit_expr + ")");
+    const auto wallet = CreateP2MRDescriptorWalletFromStrings(
+        *this, receive_desc, change_desc);
+
+    const CTxDestination dest = *Assert(wallet->GetNewDestination(OutputType::P2MR, ""));
+    CMutableTransaction funding;
+    funding.vout.emplace_back(5 * COIN, GetScriptForDestination(dest));
+
+    LOCK(wallet->cs_wallet);
+    BOOST_REQUIRE(wallet->AddToWallet(
+        MakeTransactionRef(funding), TxStateInMempool{}, /*update_wtx=*/nullptr,
+        /*fFlushOnClose=*/false));
+
+    CCoinControl include_unsafe;
+    include_unsafe.m_include_unsafe_inputs = true;
+    BOOST_CHECK_GT(CalculateMaximumSignedInputSize(
+        funding.vout[0], wallet.get(), &include_unsafe), 0);
+    const CoinsResult selectable = *Assert(AvailableCoins(
+        *wallet, &include_unsafe, /*feerate=*/std::nullopt));
+    BOOST_CHECK_EQUAL(selectable.Size(), 1U);
 }
 
 BOOST_AUTO_TEST_CASE(sign_p2mr_transaction_multisig_leaf)
@@ -1578,9 +1772,10 @@ BOOST_AUTO_TEST_CASE(wallet_lock_drops_pq_seeds_and_private_signing_cache)
 // =============================================================================
 
 // Helper: derive ML-DSA public key from a seed at a given position using a solo
-// descriptor.  Returns the raw 1312-byte ML-DSA pubkey.
+// descriptor.  Returns the raw 1312-byte ML-DSA pubkey, or the 32-byte SLH-DSA
+// pubkey of the same solo descriptor when pubkey_size asks for it.
 static std::vector<unsigned char> DerivePQPubkeyAtPos(
-    const std::array<unsigned char, 32>& seed, uint32_t branch, int pos)
+    const std::array<unsigned char, 32>& seed, uint32_t branch, int pos, size_t pubkey_size = MLDSA44_PUBKEY_SIZE)
 {
     const std::string key_expr = MakeP2MRKeyPathExprWithBranch(seed, branch, /*internal=*/false);
     const std::string desc_str = AddChecksum("mr(" + key_expr + ",pk_slh(" + key_expr + "))");
@@ -1595,9 +1790,9 @@ static std::vector<unsigned char> DerivePQPubkeyAtPos(
     parsed[0]->ExpandPrivate(pos, parse_keys, out_keys);
 
     for (const auto& [pub, key] : out_keys.pq_keys) {
-        if (pub.size() == MLDSA44_PUBKEY_SIZE) return pub;
+        if (pub.size() == pubkey_size) return pub;
     }
-    BOOST_FAIL("DerivePQPubkeyAtPos: no ML-DSA pubkey found");
+    BOOST_FAIL("DerivePQPubkeyAtPos: no pubkey of the requested size found");
     return {};
 }
 
@@ -1779,6 +1974,72 @@ BOOST_AUTO_TEST_CASE(cross_descriptor_merge_fails_without_enough_keys)
     coins.emplace(tx.vin[0].prevout, prev_coin);
     std::map<int, bilingual_str> input_errors;
     BOOST_CHECK(!wallet->SignTransaction(tx, coins, SIGHASH_DEFAULT, input_errors, /*inputs_amount_sum=*/nullptr));
+}
+
+// Regtest with C-002 active from block 1, so the next block requires FIPS-205
+// SLH-DSA signatures.
+struct C002WalletTestingSetup : public TestingSetup {
+    C002WalletTestingSetup()
+        : TestingSetup{ChainType::REGTEST, {.extra_args = {"-regtestshieldedc002activationheight=1"}}} {}
+};
+
+// Helper: add a descriptor to the wallet and return its destination at position 0.
+static CTxDestination AddDescriptorAtPosZero(CWallet& wallet, const std::string& desc_str, int32_t range_end)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    auto parsed = Parse(desc_str, keys, error, /*require_checksum=*/true);
+    BOOST_REQUIRE_MESSAGE(!parsed.empty(), "descriptor parse failed: " + error + " desc=" + desc_str);
+    FlatSigningProvider out_keys;
+    std::vector<CScript> scripts;
+    BOOST_REQUIRE(parsed[0]->Expand(0, DUMMY_SIGNING_PROVIDER, scripts, out_keys));
+    BOOST_REQUIRE_EQUAL(scripts.size(), 1U);
+    CTxDestination dest;
+    BOOST_REQUIRE(ExtractDestination(scripts[0], dest));
+    WalletDescriptor wd{std::move(parsed[0]), static_cast<uint64_t>(GetTime()),
+                        /*range_start=*/0, range_end, /*next_index=*/0};
+    BOOST_REQUIRE(wallet.AddWalletDescriptor(wd, keys, "", /*internal=*/false));
+    return dest;
+}
+
+BOOST_FIXTURE_TEST_CASE(signmessage_slhdsa_verifies_after_c002, C002WalletTestingSetup)
+{
+    // MessageVerify checks SLH-DSA without SCRIPT_VERIFY_SLHDSA_FIPS205 at any
+    // height. After C-002 both CWallet::SignMessage paths must still sign that
+    // way:
+    //  - per-descriptor: the descriptor that provides the script holds the key;
+    //  - wallet-wide fallback: a fixed watch-only mr(pk_slh(...)) provides the
+    //    script and a ranged descriptor holds the key (the contrib/otc refund
+    //    attestation shape).
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet->cs_wallet);
+    wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+    wallet->m_keypool_size = P2MR_TEST_RANGE_END;
+    BOOST_REQUIRE(wallet->SlhdsaFips205ForNextBlock());
+
+    const auto seed_holder = MakePQSeed(0xD1);
+    const auto seed_direct = MakePQSeed(0xD2);
+    const std::string holder_key = MakeP2MRKeyPathExprWithBranch(seed_holder, /*branch=*/0, /*internal=*/false);
+    const std::string direct_key = MakeP2MRKeyPathExprWithBranch(seed_direct, /*branch=*/0, /*internal=*/false);
+    const auto slh_pubkey = DerivePQPubkeyAtPos(seed_holder, /*branch=*/0, /*pos=*/0, SLHDSA128S_PUBKEY_SIZE);
+    BOOST_REQUIRE_EQUAL(slh_pubkey.size(), SLHDSA128S_PUBKEY_SIZE);
+
+    AddDescriptorAtPosZero(*wallet, AddChecksum("mr(" + holder_key + ",pk_slh(" + holder_key + "))"), P2MR_TEST_RANGE_END);
+    const CTxDestination fallback_dest = AddDescriptorAtPosZero(*wallet, AddChecksum("mr(pk_slh(" + HexStr(slh_pubkey) + "))"), /*range_end=*/0);
+    const CTxDestination direct_dest = AddDescriptorAtPosZero(*wallet, AddChecksum("mr(pk_slh(" + direct_key + "))"), P2MR_TEST_RANGE_END);
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(fallback_dest));
+    BOOST_REQUIRE(std::holds_alternative<WitnessV2P2MR>(direct_dest));
+
+    const std::string message{"SLH-DSA message proof after C-002"};
+    const std::vector<std::pair<std::string, CTxDestination>> paths{{"per-descriptor", direct_dest}, {"fallback", fallback_dest}};
+    for (const auto& [path, dest] : paths) {
+        std::string signature;
+        BOOST_REQUIRE_MESSAGE(wallet->SignMessage(MessageSignatureFormat::SIMPLE, message, dest, signature) == SigningResult::OK,
+                              "signmessage failed (" + path + " path)");
+        BOOST_CHECK_MESSAGE(MessageVerify(EncodeDestination(dest), signature, message) == MessageVerificationResult::OK,
+                            "signmessage output does not verify (" + path + " path) for " + EncodeDestination(dest));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(extract_pq_seed_returns_nullopt_for_fingerprint_only)
@@ -2123,6 +2384,61 @@ BOOST_AUTO_TEST_CASE(importdescriptors_refuses_pq_seed_when_private_keys_disable
     const UniValue public_result = ProcessDescriptorImport(*wallet, public_data, /*timestamp=*/1);
     BOOST_CHECK(public_result["success"].get_bool());
     BOOST_CHECK_EQUAL(wallet->GetAllScriptPubKeyMans().size(), spkm_count + 1);
+}
+
+BOOST_AUTO_TEST_CASE(shielded_relay_vsize_and_required_fee_include_transparent_sigops)
+{
+    auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    LOCK(wallet->cs_wallet);
+
+    CPQKey k1, k2;
+    k1.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    k2.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    const std::vector<unsigned char> leaf = BuildP2MRMultisigScript(
+        2, {{PQAlgorithm::SLH_DSA_128S, k1.GetPubKey()}, {PQAlgorithm::SLH_DSA_128S, k2.GetPubKey()}});
+    const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf);
+    const CScript ext_spk = GetScriptForDestination(WitnessV2P2MR{leaf_hash});
+
+    CMutableTransaction fund_mtx;
+    fund_mtx.vout.emplace_back(10 * COIN, ext_spk);
+    const CTransactionRef fund_tx = MakeTransactionRef(fund_mtx);
+    BOOST_REQUIRE(wallet->AddToWallet(fund_tx, TxStateInactive{}));
+
+    auto fixture = test::shielded::BuildV2RebalanceFixture();
+    fixture.tx.vin = {CTxIn{COutPoint{fund_tx->GetHash(), 0}}};
+    fixture.tx.vout = {CTxOut{9 * COIN, GetScriptForDestination(WitnessV2P2MR(uint256::ONE))}};
+
+    FlatSigningProvider provider;
+    provider.pq_keys.emplace(k1.GetPubKey(), k1);
+    provider.pq_keys.emplace(k2.GetPubKey(), k2);
+    P2MRSpendData sd;
+    sd.scripts[leaf].insert({P2MR_LEAF_VERSION});
+    provider.p2mr_spends.emplace(WitnessV2P2MR{leaf_hash}, std::move(sd));
+    {
+        PrecomputedTransactionData txdata;
+        txdata.Init(fixture.tx, {fund_tx->vout.at(0)}, /*force=*/true);
+        MutableTransactionSignatureCreator creator(fixture.tx, 0, fund_tx->vout.at(0).nValue, &txdata, SIGHASH_DEFAULT);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(provider, creator, ext_spk, sigdata));
+        UpdateInput(fixture.tx.vin[0], sigdata);
+    }
+
+    const CTransactionRef tx = MakeTransactionRef(fixture.tx);
+    const int64_t sigops = CountWitnessSigOps(tx->vin[0].scriptSig, ext_spk, &tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS);
+    BOOST_REQUIRE_GE(sigops, 5000);
+
+    const int64_t raw_vsize = GetShieldedRelayVirtualSize(*tx);
+    const int64_t wallet_vsize = wallet->GetShieldedRelayVirtualSizeWithSigOps(*tx);
+    const int64_t expected_vsize = std::max<int64_t>(
+        raw_vsize,
+        GetVirtualTransactionSize(GetTransactionWeight(*tx), sigops, wallet->chain().bytesPerSigOp()));
+    BOOST_CHECK_EQUAL(wallet_vsize, expected_vsize);
+    BOOST_CHECK_GT(wallet_vsize, raw_vsize);
+
+    const CFeeRate floor_rate = wallet->chain().relayMinFee();
+    const CAmount sigop_req_fee = floor_rate.GetFee(wallet_vsize) + MIN_SHIELDED_RELAY_FEE_PREMIUM;
+    const CAmount raw_req_fee = floor_rate.GetFee(raw_vsize) + MIN_SHIELDED_RELAY_FEE_PREMIUM;
+    BOOST_CHECK_GT(sigop_req_fee, raw_req_fee);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

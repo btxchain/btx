@@ -9,6 +9,7 @@
 #include <node/psbt.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <shielded/bundle.h>
 #include <tinyformat.h>
 
 #include <numeric>
@@ -75,7 +76,7 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, bool slhdsa_fips205)
                 input_analysis.missing_sigs = outdata.missing_sigs;
 
                 // If we are only missing signatures and nothing else, then next is signer
-                if (outdata.missing_pubkeys.empty() && outdata.missing_redeem_script.IsNull() && outdata.missing_witness_script.IsNull() && !outdata.missing_sigs.empty()) {
+                if (outdata.missing_pubkeys.empty() && outdata.missing_redeem_script.IsNull() && outdata.missing_witness_script.IsNull() && (!outdata.missing_sigs.empty() || outdata.missing_p2mr_sig)) {
                     input_analysis.next = PSBTRole::SIGNER;
                 } else {
                     input_analysis.next = PSBTRole::UPDATER;
@@ -111,8 +112,16 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, bool slhdsa_fips205)
             return result;
         }
 
-        // Get the fee
-        CAmount fee = in_amt - out_amt;
+        // Get the fee (including shielded value balance when present)
+        CAmount shielded_value_balance = 0;
+        if (psbtx.tx->HasShieldedBundle()) {
+            shielded_value_balance = GetShieldedTxValueBalance(psbtx.tx->GetShieldedBundle());
+            if (shielded_value_balance < -MAX_MONEY || shielded_value_balance > MAX_MONEY) {
+                result.SetInvalid("PSBT is not valid. Shielded value balance out of range");
+                return result;
+            }
+        }
+        CAmount fee = in_amt + shielded_value_balance - out_amt;
         result.fee = fee;
 
         // Estimate the size
@@ -125,8 +134,11 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, bool slhdsa_fips205)
             PSBTInput& input = psbtx.inputs[i];
             Coin newcoin;
 
-            if (!SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1, nullptr,
-                               /*finalize=*/true, slhdsa_fips205) ||
+            // A signed P2MR input verifies only with the spent outputs in txdata, and
+            // the dummy signer cannot sign it again. Keep its real witness.
+            if ((!PSBTInputSignedAndVerified(psbtx, i, &txdata, slhdsa_fips205) &&
+                 !SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, 1, nullptr,
+                                /*finalize=*/true, slhdsa_fips205)) ||
                 !psbtx.GetInputUTXO(newcoin.out, i)) {
                 success = false;
                 break;

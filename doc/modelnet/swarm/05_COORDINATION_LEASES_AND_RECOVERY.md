@@ -1,5 +1,7 @@
 # BTX Swarm 0.35 — Coordination leases and recovery
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Document: **BTX-SWARM-SPEC-05**, revision **0.1.0**, 19 October 2026.
 
 **Implementation scope:** A normal `btxd` start does not open this committee, cast a vote, or issue an attempt lease. The in-process committee log, when a caller invokes it, writes a vote before it returns, refuses a mismatched predecessor, and refuses to truncate a committed prefix. A voter-set change is refused. An attempt lease expires, stays idempotent, and refuses work until the worker is quiescent. This log does not open a socket and does not spend. That call is not the start path.

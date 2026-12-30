@@ -333,7 +333,7 @@ bool NullifierSet::Contains(const Nullifier& nf) const
     std::shared_ptr<NullifierCache> old_generation_release;
     {
         std::unique_lock lock(m_rwlock);
-        if (CacheContains(m_cache_current, m_cache_previous, nf)) return true;
+        if (CacheContains(m_cache_current, m_cache_previous, nf) || ExistsInDB(nf)) return true;
         if (!CacheContains(m_miss_cache_current, m_miss_cache_previous, nf)) {
             RememberMissInCache(m_miss_cache_current, m_miss_cache_previous, old_generation_release, nf);
         }
@@ -363,7 +363,7 @@ bool NullifierSet::AnyExist(const std::vector<Nullifier>& nullifiers) const
     std::shared_ptr<NullifierCache> old_generation_release;
     std::unique_lock lock(m_rwlock);
     for (const auto& nf : nullifiers) {
-        if (CacheContains(m_cache_current, m_cache_previous, nf)) return true;
+        if (CacheContains(m_cache_current, m_cache_previous, nf) || ExistsInDB(nf)) return true;
         if (!CacheContains(m_miss_cache_current, m_miss_cache_previous, nf)) {
             RememberMissInCache(m_miss_cache_current, m_miss_cache_previous, old_generation_release, nf);
         }
@@ -387,17 +387,15 @@ bool NullifierSet::Insert(const std::vector<Nullifier>& nullifiers)
         std::unique_lock lock(m_rwlock);
         EnsureNullifierAccumulatorLoaded();
 
-        // Performance fix: count only truly new nullifiers for the atomic counter.
-        // Separately feed each genuinely-new nullifier (deduped within this call) into the MuHash
-        // accumulator so it tracks the on-disk set in O(1) per element.
+        // Count only truly new nullifiers (deduped within this call) for the atomic counter
+        // and defer MuHash accumulator mutation until after the DB batch commits.
         std::set<Nullifier> accumulator_new;
         for (const auto& nf : nullifiers) {
             bool in_current = m_cache_current && m_cache_current->count(nf);
             bool in_previous = m_cache_previous && m_cache_previous->count(nf);
             if (!in_current && !in_previous && !ExistsInDB(nf)) {
-                ++actually_new;
                 if (accumulator_new.insert(nf).second) {
-                    m_nullifier_accumulator.Insert(Span<const unsigned char>{nf.data(), nf.size()});
+                    ++actually_new;
                 }
             }
         }
@@ -411,6 +409,10 @@ bool NullifierSet::Insert(const std::vector<Nullifier>& nullifiers)
         if (!m_db->WriteBatch(batch, /*fSync=*/true)) {
             LogPrintf("NullifierSet::Insert failed DB batch write\n");
             return false;
+        }
+
+        for (const auto& nf : accumulator_new) {
+            m_nullifier_accumulator.Insert(Span<const unsigned char>{nf.data(), nf.size()});
         }
 
         // R6-604: generation-based cache rotation avoids O(n) erase loops while
@@ -443,6 +445,7 @@ bool NullifierSet::Remove(const std::vector<Nullifier>& nullifiers)
     std::shared_ptr<NullifierCache> old_miss_generation_release;
     uint64_t actually_removed{0};
     std::set<Nullifier> unique_nullifiers;
+    std::vector<Nullifier> accumulator_removed;
     for (const auto& nf : nullifiers) {
         if (!unique_nullifiers.insert(nf).second) continue;
         const bool cached =
@@ -450,8 +453,7 @@ bool NullifierSet::Remove(const std::vector<Nullifier>& nullifiers)
             (m_cache_previous && m_cache_previous->find(nf) != m_cache_previous->end());
         if (cached || ExistsInDB(nf)) {
             ++actually_removed;
-            // Mirror the removal in the MuHash accumulator (deduped via unique_nullifiers).
-            m_nullifier_accumulator.Remove(Span<const unsigned char>{nf.data(), nf.size()});
+            accumulator_removed.push_back(nf);
         }
     }
 
@@ -467,6 +469,10 @@ bool NullifierSet::Remove(const std::vector<Nullifier>& nullifiers)
         return false;
     }
 
+    for (const auto& nf : accumulator_removed) {
+        m_nullifier_accumulator.Remove(Span<const unsigned char>{nf.data(), nf.size()});
+    }
+
     for (const auto& nf : nullifiers) {
         if (m_cache_current) m_cache_current->erase(nf);
         if (m_cache_previous) m_cache_previous->erase(nf);
@@ -474,7 +480,7 @@ bool NullifierSet::Remove(const std::vector<Nullifier>& nullifiers)
             RememberMissInCache(m_miss_cache_current, m_miss_cache_previous, old_miss_generation_release, nf);
         }
     }
-    m_count.fetch_sub(actually_removed, std::memory_order_relaxed);
+    m_count.store(updated_count, std::memory_order_relaxed);
     old_miss_generation_release.reset();
     return true;
 }
@@ -499,7 +505,8 @@ bool NullifierSet::ContainsSettlementAnchor(const uint256& anchor) const
     std::shared_ptr<SettlementAnchorCache> old_generation_release;
     {
         std::unique_lock lock(m_rwlock);
-        if (CacheContains(m_settlement_anchor_cache_current, m_settlement_anchor_cache_previous, anchor)) {
+        if (CacheContains(m_settlement_anchor_cache_current, m_settlement_anchor_cache_previous, anchor) ||
+            SettlementAnchorExistsInDB(anchor)) {
             return true;
         }
         if (!CacheContains(m_settlement_anchor_miss_cache_current,
@@ -673,7 +680,8 @@ bool NullifierSet::ContainsNettingManifest(const uint256& manifest_id) const
     std::shared_ptr<NettingManifestCache> old_generation_release;
     {
         std::unique_lock lock(m_rwlock);
-        if (CacheContains(m_netting_manifest_cache_current, m_netting_manifest_cache_previous, manifest_id)) {
+        if (CacheContains(m_netting_manifest_cache_current, m_netting_manifest_cache_previous, manifest_id) ||
+            NettingManifestExistsInDB(manifest_id)) {
             return true;
         }
         if (!CacheContains(m_netting_manifest_miss_cache_current,
@@ -710,17 +718,28 @@ std::optional<ConfirmedNettingManifestState> NullifierSet::GetNettingManifestSta
             lock.unlock();
             std::shared_ptr<NettingManifestCache> old_generation_release;
             std::unique_lock miss_lock(m_rwlock);
-            if (!CacheContains(m_netting_manifest_miss_cache_current,
-                               m_netting_manifest_miss_cache_previous,
-                               manifest_id)) {
-                RememberMissInCache(m_netting_manifest_miss_cache_current,
-                                    m_netting_manifest_miss_cache_previous,
-                                    old_generation_release,
-                                    manifest_id);
+            const bool in_positive_cache = CacheContains(m_netting_manifest_cache_current,
+                                                         m_netting_manifest_cache_previous,
+                                                         manifest_id);
+            const bool loaded_from_db =
+                m_db->Read(std::make_pair(DB_NETTING_MANIFEST, manifest_id), manifest_state);
+            if (loaded_from_db) {
+                miss_lock.unlock();
+            } else if (in_positive_cache) {
+                return std::nullopt;
+            } else {
+                if (!CacheContains(m_netting_manifest_miss_cache_current,
+                                   m_netting_manifest_miss_cache_previous,
+                                   manifest_id)) {
+                    RememberMissInCache(m_netting_manifest_miss_cache_current,
+                                        m_netting_manifest_miss_cache_previous,
+                                        old_generation_release,
+                                        manifest_id);
+                }
+                miss_lock.unlock();
+                old_generation_release.reset();
+                return std::nullopt;
             }
-            miss_lock.unlock();
-            old_generation_release.reset();
-            return std::nullopt;
         }
     }
     if (manifest_state.manifest_id.IsNull()) {
@@ -729,7 +748,10 @@ std::optional<ConfirmedNettingManifestState> NullifierSet::GetNettingManifestSta
     if (manifest_state.manifest_id != manifest_id || !manifest_state.IsValid()) {
         std::shared_ptr<NettingManifestCache> old_generation_release;
         std::unique_lock lock(m_rwlock);
-        if (!CacheContains(m_netting_manifest_miss_cache_current,
+        if (!CacheContains(m_netting_manifest_cache_current,
+                           m_netting_manifest_cache_previous,
+                           manifest_id) &&
+            !CacheContains(m_netting_manifest_miss_cache_current,
                            m_netting_manifest_miss_cache_previous,
                            manifest_id)) {
             RememberMissInCache(m_netting_manifest_miss_cache_current,
@@ -845,7 +867,8 @@ bool NullifierSet::ContainsRecoveryExitCommitment(const uint256& cm) const
         std::unique_lock lock(m_rwlock);
         if (CacheContains(m_recovery_exit_commitment_cache_current,
                           m_recovery_exit_commitment_cache_previous,
-                          cm)) {
+                          cm) ||
+            RecoveryExitCommitmentExistsInDB(cm)) {
             return true;
         }
         if (!CacheContains(m_recovery_exit_commitment_miss_cache_current,

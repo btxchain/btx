@@ -568,6 +568,8 @@ public:
 
     /** Get block file info entry for one block file */
     CBlockFileInfo* GetBlockFileInfo(size_t n);
+    /** Get a thread-safe value copy of the block file info entry for one block file */
+    std::optional<CBlockFileInfo> GetBlockFileInfoCopy(size_t n);
 
     bool WriteBlockUndo(const CBlockUndo& blockundo, BlockValidationState& state, CBlockIndex& block)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);

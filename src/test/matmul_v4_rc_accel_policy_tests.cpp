@@ -19,12 +19,15 @@
 #include <boost/test/unit_test.hpp>
 #include <test/util/environment.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace rc = matmul::v4::rc;
 namespace dc = matmul::v4::rc::dc;
@@ -317,6 +320,70 @@ BOOST_AUTO_TEST_CASE(rc_profile1_activation_readiness_requires_runtime_canary)
     BOOST_CHECK(!snapshot.production_goldens_available);
     BOOST_CHECK(!snapshot.startup_canary_passed);
     BOOST_CHECK(!snapshot.activation_ready);
+}
+
+// The RC resolver runs on several threads at once (miner, block verification,
+// RPC). The reason it reports must come from its own gate call, not from a gate
+// call that another thread made for another provider in the meantime.
+BOOST_AUTO_TEST_CASE(rc_resolve_reason_ignores_concurrent_gate_deficit)
+{
+    namespace lt = matmul::v4::lt;
+    // Pin the resolver to its CPU path on every host: its gate sees no device
+    // GEMM, so it has no deficit and reports the generic reason.
+    test::ScopedEnvVar backend_env{"BTX_MATMUL_V4_BACKEND", "cpu"};
+    test::ScopedEnvVar exact_env{"BTX_MATMUL_LT_EXACT_BACKEND", nullptr};
+    test::ScopedEnvVar policy_env{"BTX_RC_ACCEL_POLICY", nullptr};
+    matmul_v4::accel::ResetRCExactGemmResolveCacheForTest();
+
+    // Another provider that fails RC self-qual. The first gate call probes it
+    // and caches the deficit; the threads below only hit that cache entry.
+    lt::ExactGemmBackend bad;
+    bad.gemm_s8s8 = +[](const std::vector<int8_t>& /*L*/,
+                        const std::vector<int8_t>& /*R*/, uint32_t rows,
+                        uint32_t /*inner*/, uint32_t cols,
+                        std::vector<int32_t>& out) -> bool {
+        out.assign(static_cast<size_t>(rows) * cols, 0x7fff0001);
+        return true;
+    };
+    bad.gemm_s32s8 = +[](const std::vector<int32_t>& /*L*/,
+                         const std::vector<int8_t>& /*R*/, uint32_t rows,
+                         uint32_t /*inner*/, uint32_t cols,
+                         std::vector<int32_t>& out) -> bool {
+        out.assign(static_cast<size_t>(rows) * cols, 0x7fff0001);
+        return true;
+    };
+    const char* const other_label{"unit_test_other_provider"};
+    BOOST_REQUIRE(matmul_v4::accel::GateExactGemmWithRCSelfQualCached(
+                      bad, other_label, /*epoch=*/-1)
+                      .gemm_s8s8 == nullptr);
+
+    const auto own{matmul_v4::accel::ResolveExactGemmBackendForRC()};
+    BOOST_REQUIRE_EQUAL(own.provider, "cpu");
+    BOOST_REQUIRE(!own.self_qualified);
+    BOOST_REQUIRE_EQUAL(own.reason, "no_rc_self_qualified_device_backend");
+
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> others;
+    for (int i = 0; i < 3; ++i) {
+        others.emplace_back([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                (void)matmul_v4::accel::GateExactGemmWithRCSelfQualCached(
+                    bad, other_label, /*epoch=*/-1);
+                std::this_thread::yield();
+            }
+        });
+    }
+    int foreign_reasons{0};
+    for (int i = 0; i < 20'000; ++i) {
+        if (matmul_v4::accel::ResolveExactGemmBackendForRC().reason != own.reason) {
+            ++foreign_reasons;
+        }
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (std::thread& t : others) t.join();
+    BOOST_CHECK_EQUAL(foreign_reasons, 0);
+
+    matmul_v4::accel::ResetRCExactGemmResolveCacheForTest();
 }
 
 // The -matmulrcexecution default decides whether a node will quietly accept an

@@ -299,12 +299,15 @@ bool ParseDerivationPath(const std::string& path, std::vector<uint32_t>& out)
         bool any = false;
         while (i < path.size() && std::isdigit(static_cast<unsigned char>(path[i]))) {
             any = true;
-            const uint32_t next = v * 10u + static_cast<uint32_t>(path[i] - '0');
-            if (next < v) return false;
-            v = next;
+            const uint32_t digit = static_cast<uint32_t>(path[i] - '0');
+            if (v > (std::numeric_limits<uint32_t>::max() - digit) / 10u) return false;
+            v = v * 10u + digit;
             ++i;
         }
         if (!any) return false;
+        // BIP-32 rejects any component at or above 2^31. An unhardened
+        // 2147483648 is the same stored index as m/0'.
+        if (v >= HARDENED) return false;
         if (i < path.size() && (path[i] == 'h' || path[i] == 'H' || path[i] == '\'')) {
             v |= HARDENED;
             ++i;
@@ -671,7 +674,8 @@ bool ValidateStructure(const Package& pkg, std::string& error)
             error = ERR_INVALID_P2MR;
             return false;
         }
-        if (in.p2mr->control_block[0] != P2MR_LEAF_VERSION) {
+        if (in.p2mr->control_block[0] != P2MR_LEAF_VERSION ||
+            in.p2mr->leaf_version != P2MR_LEAF_VERSION) {
             error = ERR_INVALID_P2MR;
             return false;
         }
@@ -850,13 +854,32 @@ bool FromPSBT(const PartiallySignedTransaction& psbt, const std::string& network
             spend.leaf_version = pin.m_p2mr_leaf_version;
             in.p2mr = spend;
         }
-        if (!pin.m_p2mr_bip32_paths.empty()) {
-            in.pubkey = pin.m_p2mr_bip32_paths.begin()->first;
-        }
-        if (!pin.m_p2mr_pq_sigs.empty()) {
-            const auto& first = *pin.m_p2mr_pq_sigs.begin();
-            if (in.pubkey.empty()) in.pubkey = first.first.second;
-            in.signature = first.second;
+        PQAlgorithm leaf_algo;
+        std::vector<unsigned char> leaf_pubkey;
+        const bool have_single_leaf_key =
+            in.p2mr &&
+            ExtractP2MRChecksigPubkey(in.p2mr->leaf_script, leaf_algo, leaf_pubkey) &&
+            BuildP2MRScript(leaf_algo, leaf_pubkey) == in.p2mr->leaf_script;
+        if (have_single_leaf_key) {
+            if (pin.m_p2mr_bip32_paths.count(leaf_pubkey)) {
+                in.pubkey = leaf_pubkey;
+            }
+            const uint256 leaf_hash = ComputeP2MRLeafHash(in.p2mr->control_block[0], in.p2mr->leaf_script);
+            const auto sig_it = pin.m_p2mr_pq_sigs.find({leaf_hash, leaf_pubkey});
+            if (sig_it != pin.m_p2mr_pq_sigs.end()) {
+                if (in.pubkey.empty()) in.pubkey = leaf_pubkey;
+                in.signature = sig_it->second;
+            }
+            if (in.pubkey.empty()) in.pubkey = leaf_pubkey;
+        } else {
+            if (!pin.m_p2mr_bip32_paths.empty()) {
+                in.pubkey = pin.m_p2mr_bip32_paths.begin()->first;
+            }
+            if (!pin.m_p2mr_pq_sigs.empty()) {
+                const auto& first = *pin.m_p2mr_pq_sigs.begin();
+                if (in.pubkey.empty()) in.pubkey = first.first.second;
+                in.signature = first.second;
+            }
         }
         if (!in.pubkey.empty()) {
             if (const auto inferred = GetPQAlgorithmByPubKeySize(in.pubkey.size())) in.algo = *inferred;

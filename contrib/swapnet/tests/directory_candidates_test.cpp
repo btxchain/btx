@@ -15,6 +15,14 @@ int main()
     if (admitted != 16) return 1;
     if (queue.Admit("198.51.100.20:8333", "dest-a", "source-a", 0)) return 2;
     if (queue.Pending() != 16) return 3;
+    if (!queue.Admit("198.51.100.20:8333", "dest-b", "source-b", 0)) return 18;
+    if (queue.Admit("198.51.100.20:8333", "dest-a", "source-b", 0)) return 19;
+    if (queue.Admit("198.51.100.20:8333", "dest-b", "source-a", 0)) return 20;
+    if (!queue.Admit("198.51.100.20:8333", "dest-b", "source-b", 0)) return 21;
+    if (!queue.Admit("198.51.100.20:8333", "dest-c", "source-c", 0)) return 22;
+    if (!queue.Admit("198.51.100.21:8333", "dest-b", "source-b", 0)) return 23;
+    queue.ProbeFinished("198.51.100.20:8333", true, 0);
+    queue.ProbeFinished("198.51.100.21:8333", true, 0);
     std::string first;
     if (!queue.ReserveProbe(0, first)) return 4;
     std::string second;

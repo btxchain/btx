@@ -256,8 +256,8 @@ BOOST_AUTO_TEST_CASE(package_validation_tests)
         BOOST_CHECK_EQUAL(it_child->second.m_wtxids_fee_calculations.value().front(), tx_child->GetWitnessHash());
     }
     // A single, giant transaction submitted through ProcessNewPackage fails on single tx policy.
-    // With DEFAULT_ANCESTOR_SIZE_LIMIT_KVB=1024, need a very large tx to exceed the limit.
-    CTransactionRef giant_ptx = create_placeholder_tx(6000, 6000);
+    // DEFAULT_ANCESTOR_SIZE_LIMIT_KVB is above MAX_STANDARD_TX_WEIGHT, so this tx must be heavier than both.
+    CTransactionRef giant_ptx = create_placeholder_tx(7000, 7000);
     BOOST_CHECK(GetVirtualTransactionSize(*giant_ptx) > DEFAULT_ANCESTOR_SIZE_LIMIT_KVB * 1000);
     Package package_single_giant{giant_ptx};
     auto result_single_large = ProcessNewPackage(m_node.chainman->ActiveChainstate(), *m_node.mempool, package_single_giant, /*test_accept=*/true, /*client_maxfeerate=*/{});

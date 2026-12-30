@@ -137,5 +137,16 @@ class P2PCompactBlocksBlocksOnly(BitcoinTestFramework):
         self.nodes[0].submitblock(block2.serialize().hex())
         p2p_conn_blocksonly.wait_until(lambda: test_for_cmpctblock(block2))
 
+        # node0 runs -blocksonly=1 for the whole test. BTX prints an InitWarning
+        # for it on stderr (src/init.cpp): a mining or submit node that does not
+        # relay may never deliver a winning block to the ExactReplay signer.
+        # Bitcoin's empty-stderr stop does not apply to node0.
+        self.stop_node(0, expected_stderr=(
+            "Warning: This node is running -blocksonly=1. A mining or submit node "
+            "must relay blocks aggressively (-blocksonly=0); otherwise winning "
+            "blocks may never reach the ExactReplay signer and will orphan even "
+            "on the attested chain."
+        ))
+
 if __name__ == '__main__':
     P2PCompactBlocksBlocksOnly(__file__).main()

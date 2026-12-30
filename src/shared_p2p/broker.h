@@ -34,16 +34,27 @@ inline std::uint64_t Unsigned(const std::string& text) {
 inline bool Wait(int fd,short event,int timeout=500) {
     pollfd p{fd,event,0};int n;do{n=::poll(&p,1,timeout);}while(n<0&&errno==EINTR);return n>0&&(p.revents&event);
 }
+inline void SetNonBlocking(int fd) {
+    int fl = ::fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
 inline bool Transfer(int fd,unsigned char* data,std::size_t len,bool write) {
     const auto deadline=NowMs()+750;
     while(len) {
         if(NowMs()>=deadline||!Wait(fd,write?POLLOUT:POLLIN,static_cast<int>(std::max<std::int64_t>(1,deadline-NowMs()))))return false;
 #ifdef MSG_NOSIGNAL
-        auto n = write ? ::send(fd,data,len,MSG_NOSIGNAL) : ::recv(fd,data,len,0);
+        int send_flags = MSG_NOSIGNAL;
 #else
-        auto n = write ? ::send(fd,data,len,0) : ::recv(fd,data,len,0);
+        int send_flags = 0;
 #endif
-        if(n<0&&(errno==EINTR||errno==EAGAIN))continue;if(n<=0)return false;data+=n;len-=n;
+#ifdef MSG_DONTWAIT
+        send_flags |= MSG_DONTWAIT;
+        const int recv_flags = MSG_DONTWAIT;
+#else
+        const int recv_flags = 0;
+#endif
+        auto n = write ? ::send(fd,data,len,send_flags) : ::recv(fd,data,len,recv_flags);
+        if(n<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;if(n<=0)return false;data+=n;len-=n;
     }return true;
 }
 inline bool WriteFrame(int fd,const std::vector<std::string>& fields) {
@@ -106,6 +117,7 @@ class Broker {
             if(!Wait(listener_,POLLIN,100))continue;
             int fd=::accept(listener_,nullptr,nullptr);if(fd<0)continue;
             ::fcntl(fd,F_SETFD,FD_CLOEXEC);
+            SetNonBlocking(fd);
 #ifdef SO_NOSIGPIPE
             int one=1;::setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
 #endif
@@ -127,7 +139,7 @@ public:
         if(::lstat(dir.c_str(),&st)||!S_ISDIR(st.st_mode)||st.st_uid!=::getuid()||(st.st_mode&0077))throw std::runtime_error("unsafe broker directory");
         if(std::filesystem::exists(endpoint)||std::filesystem::is_symlink(endpoint))throw std::runtime_error("refusing existing broker socket");
         listener_=::socket(AF_UNIX,SOCK_STREAM,0);if(listener_<0)throw std::runtime_error("broker socket failed");
-        ::fcntl(listener_,F_SETFD,FD_CLOEXEC);sockaddr_un address{};address.sun_family=AF_UNIX;std::memcpy(address.sun_path,endpoint.c_str(),endpoint.size()+1);
+        ::fcntl(listener_,F_SETFD,FD_CLOEXEC);SetNonBlocking(listener_);sockaddr_un address{};address.sun_family=AF_UNIX;std::memcpy(address.sun_path,endpoint.c_str(),endpoint.size()+1);
         if(::bind(listener_,reinterpret_cast<sockaddr*>(&address),sizeof(address))||::chmod(endpoint.c_str(),0600)||::listen(listener_,16)) {::close(listener_);listener_=-1;::unlink(endpoint.c_str());throw std::runtime_error("broker bind failed");}
         endpoint_=endpoint;token_=token;stop_=false;thread_=std::thread([this]{Loop();});
 #else
@@ -159,6 +171,7 @@ public:
 #endif
         sockaddr_un address{};address.sun_family=AF_UNIX;std::memcpy(address.sun_path,endpoint_.c_str(),endpoint_.size()+1);
         if(::connect(fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))||!SameOwner(fd)){::close(fd);return {"ERROR","CONNECT"};}
+        SetNonBlocking(fd);
         try {fields.insert(fields.begin(),token_);if(!WriteFrame(fd,fields))throw std::runtime_error("broker write");auto result=ReadFrame(fd);::close(fd);return result;}
         catch(...){::close(fd);return {"ERROR","TRANSPORT"};}
 #else

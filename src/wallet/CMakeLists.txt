@@ -87,7 +87,7 @@ if(USE_BDB)
   target_link_libraries(bitcoin_wallet PUBLIC BerkeleyDB::BerkeleyDB)
 endif()
 
-if(BTX_WITH_CRYPTOCORE AND BTX_CRYPTOCORE_PLATFORM_SERVICES)
+if(ENABLE_WALLET AND BTX_WITH_CRYPTOCORE)
   target_sources(bitcoin_wallet PRIVATE cryptocore_protection.cpp)
   target_link_libraries(bitcoin_wallet PUBLIC btx_cryptocore)
   target_compile_definitions(bitcoin_wallet PUBLIC BTX_WALLET_CRYPTOCORE=1)

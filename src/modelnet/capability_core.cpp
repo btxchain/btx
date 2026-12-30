@@ -178,25 +178,37 @@ bool RecipeGraphOk(const CapabilityRecipe& r, std::string& err_code, std::string
             base_of[name] = c["base_binding"].get_str();
         }
     }
-    std::set<std::string> visiting, done;
-    std::function<bool(const std::string&)> dfs = [&](const std::string& n) -> bool {
-        if (done.count(n)) return true;
-        if (visiting.count(n)) return false;
+    std::set<std::string> visiting;
+    std::map<std::string, int> max_depth;
+    bool depth_exceeded = false;
+    std::function<int(const std::string&)> dfs = [&](const std::string& n) -> int {
+        if (visiting.count(n)) return -1;
+        auto it = max_depth.find(n);
+        if (it != max_depth.end()) return it->second;
         visiting.insert(n);
+        int best = 0;
         for (const auto& c : r.json["components"].getValues()) {
             if (!c.isObject() || c["name"].get_str() != n) continue;
             if (c.exists("depends_on") && c["depends_on"].isArray()) {
                 for (const auto& d : c["depends_on"].getValues()) {
-                    if (d.isStr() && !dfs(d.get_str())) return false;
+                    if (!d.isStr()) continue;
+                    const int sub = dfs(d.get_str());
+                    if (sub < 0) return -1;
+                    if (sub + 1 > best) best = sub + 1;
+                    if (best > CAPABILITY_DEPTH_MAX) {
+                        depth_exceeded = true;
+                        return -1;
+                    }
                 }
             }
         }
         visiting.erase(n);
-        done.insert(n);
-        return true;
+        max_depth[n] = best;
+        return best;
     };
     for (const auto& c : r.json["components"].getValues()) {
-        if (c.isObject() && !dfs(c["name"].get_str())) {
+        if (c.isObject() && dfs(c["name"].get_str()) < 0) {
+            if (depth_exceeded) return Fail(err_code, err, "RESOURCE_LIMIT", "depth 16");
             return Fail(err_code, err, "CYCLE", "dependency cycle");
         }
     }

@@ -11,12 +11,31 @@
 #include <cerrno>
 #include <chrono>
 #include <filesystem>
-#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <string>
+#include <vector>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <aclapi.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "ws2_32.lib")
+#endif
+#else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 using namespace btx::cryptocore;
 namespace {
@@ -49,7 +68,146 @@ std::string canonical(const UniValue& v){
     if(v.isObject()){UniValue o(UniValue::VOBJ);auto keys=v.getKeys();std::sort(keys.begin(),keys.end());for(const auto& k:keys)o.pushKV(k,parse(canonical(v[k])));return o.write();}
     if(v.isArray()){UniValue a(UniValue::VARR);for(const auto& e:v.getValues())a.push_back(parse(canonical(e)));return a.write();}return v.write();
 }
+#if defined(_WIN32)
+struct Fd{HANDLE n{INVALID_HANDLE_VALUE};explicit Fd(HANDLE v):n(v){}~Fd(){if(n!=INVALID_HANDLE_VALUE)CloseHandle(n);}Fd(const Fd&)=delete;Fd&operator=(const Fd&)=delete;};
+[[maybe_unused]] inline void ensure_winsock(){
+    static const bool started=[]{WSADATA data{};return WSAStartup(MAKEWORD(2,2),&data)==0;}();
+    require(started,"winsock");
+}
+[[maybe_unused]] inline int unsetenv(const char* name){return name&&*name&&SetEnvironmentVariableA(name,nullptr)?0:-1;}
+std::filesystem::path utf8_path(const std::string& bytes){
+    require(bytes.find('\0')==std::string::npos,"absolute canonical path required");
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(bytes.data()),bytes.size()));
+}
+std::wstring directory_path(HANDLE dir){
+    DWORD n=GetFinalPathNameByHandleW(dir,nullptr,0,FILE_NAME_NORMALIZED);require(n>1,"directory path");
+    std::wstring path(n,L'\0');DWORD got=GetFinalPathNameByHandleW(dir,path.data(),n,FILE_NAME_NORMALIZED);require(got>1&&got<=n,"directory path");
+    path.resize(path[got-1]==L'\0'?got-1:got);
+    require(path.rfind(L"\\\\?\\UNC\\",0)!=0&&path.rfind(L"\\\\.\\UNC\\",0)!=0,"local path required");return path;
+}
+std::string utf8_name(const std::filesystem::path& path){auto u8=path.filename().u8string();return std::string(reinterpret_cast<const char*>(u8.data()),u8.size());}
+std::wstring widen_component(const std::string& name){
+    require(!name.empty()&&name!="."&&name!=".."&&name.find_first_of("/\\")==std::string::npos,"unsafe path component");
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),static_cast<int>(name.size()),nullptr,0);require(n>0,"path encoding");
+    std::wstring out(static_cast<std::size_t>(n),L'\0');require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),static_cast<int>(name.size()),out.data(),n)==n,"path encoding");return out;
+}
+std::wstring joined(HANDLE dir,const std::string& name){auto path=directory_path(dir);if(path.empty()||path.back()!=L'\\')path.push_back(L'\\');path+=widen_component(name);return path;}
+bool same_identity(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_INFORMATION& b){
+    return a.dwVolumeSerialNumber==b.dwVolumeSerialNumber&&a.nFileIndexHigh==b.nFileIndexHigh&&a.nFileIndexLow==b.nFileIndexLow&&
+           a.nFileSizeHigh==b.nFileSizeHigh&&a.nFileSizeLow==b.nFileSizeLow&&a.nNumberOfLinks==b.nNumberOfLinks&&
+           a.ftLastWriteTime.dwLowDateTime==b.ftLastWriteTime.dwLowDateTime&&a.ftLastWriteTime.dwHighDateTime==b.ftLastWriteTime.dwHighDateTime;
+}
+std::vector<unsigned char> current_user_sid(){
+    HANDLE token=nullptr;require(OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token),"user token");
+    struct Close{HANDLE h;~Close(){if(h)CloseHandle(h);}} guard{token};DWORD need=0;GetTokenInformation(token,TokenUser,nullptr,0,&need);require(need>0,"user token");
+    std::vector<unsigned char> buf(need);require(GetTokenInformation(token,TokenUser,buf.data(),need,&need),"user token");
+    auto* user=reinterpret_cast<TOKEN_USER*>(buf.data());DWORD len=GetLengthSid(user->User.Sid);std::vector<unsigned char> sid(len);require(CopySid(len,sid.data(),user->User.Sid),"user sid");return sid;
+}
+bool outsider_allow(PACL dacl,bool any_access){
+    if(!dacl)return true;ACL_SIZE_INFORMATION size{};if(!GetAclInformation(dacl,&size,sizeof(size),AclSizeInformation))return true;
+    std::array<std::array<unsigned char,SECURITY_MAX_SID_SIZE>,3> storage{};std::array<PSID,3> outsiders{};
+    const WELL_KNOWN_SID_TYPE kinds[]={WinWorldSid,WinAuthenticatedUserSid,WinBuiltinUsersSid};
+    for(int i=0;i<3;++i){DWORD len=SECURITY_MAX_SID_SIZE;if(!CreateWellKnownSid(kinds[i],nullptr,storage[static_cast<std::size_t>(i)].data(),&len))return true;outsiders[static_cast<std::size_t>(i)]=storage[static_cast<std::size_t>(i)].data();}
+    constexpr DWORD write_bits=FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|FILE_WRITE_EA|GENERIC_WRITE|GENERIC_ALL|DELETE|WRITE_DAC|WRITE_OWNER;
+    constexpr DWORD any_bits=write_bits|FILE_READ_DATA|FILE_READ_ATTRIBUTES|FILE_READ_EA|GENERIC_READ|GENERIC_EXECUTE|READ_CONTROL;
+    const DWORD interesting=any_access?any_bits:write_bits;
+    for(DWORD i=0;i<size.AceCount;++i){LPVOID ace=nullptr;if(!GetAce(dacl,i,&ace)||!ace)return true;auto type=static_cast<ACE_HEADER*>(ace)->AceType;if(type==ACCESS_ALLOWED_OBJECT_ACE_TYPE)return true;if(type!=ACCESS_ALLOWED_ACE_TYPE)continue;
+        auto* allow=static_cast<ACCESS_ALLOWED_ACE*>(ace);for(PSID sid:outsiders)if(EqualSid(sid,reinterpret_cast<PSID>(&allow->SidStart))&&(allow->Mask&interesting))return true;}
+    return false;
+}
+bool owner_ok(PSID owner,const std::vector<unsigned char>& user,bool private_file){
+    if(!owner||!IsValidSid(owner))return false;if(EqualSid(owner,const_cast<unsigned char*>(user.data())))return true;if(private_file)return false;
+    std::array<unsigned char,SECURITY_MAX_SID_SIZE> system{},admins{};DWORD ls=SECURITY_MAX_SID_SIZE,la=SECURITY_MAX_SID_SIZE;
+    if(!CreateWellKnownSid(WinLocalSystemSid,nullptr,system.data(),&ls)||!CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admins.data(),&la))return false;
+    return EqualSid(owner,system.data())||EqualSid(owner,admins.data());
+}
+void require_admin(HANDLE file){
+    PSID owner=nullptr;PACL dacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
+    require(GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&dacl,nullptr,&sd)==ERROR_SUCCESS,"file security unavailable");
+    struct Free{PSECURITY_DESCRIPTOR p;~Free(){if(p)LocalFree(p);}} guard{sd};
+    std::array<unsigned char,SECURITY_MAX_SID_SIZE> system{},admins{};DWORD ls=SECURITY_MAX_SID_SIZE,la=SECURITY_MAX_SID_SIZE;
+    require(CreateWellKnownSid(WinLocalSystemSid,nullptr,system.data(),&ls)&&CreateWellKnownSid(WinBuiltinAdministratorsSid,nullptr,admins.data(),&la),"admin sid");
+    require(owner&&(EqualSid(owner,system.data())||EqualSid(owner,admins.data()))&&!outsider_allow(dacl,false),"approved file must be administrator-owned");
+}
+void require_trusted(HANDLE file,bool private_file){
+    PSID owner=nullptr;PACL dacl=nullptr;PSECURITY_DESCRIPTOR sd=nullptr;
+    require(GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&dacl,nullptr,&sd)==ERROR_SUCCESS,"file security unavailable");
+    struct Free{PSECURITY_DESCRIPTOR p;~Free(){if(p)LocalFree(p);}} guard{sd};
+    require(owner_ok(owner,current_user_sid(),private_file)&&!outsider_allow(dacl,private_file),"untrusted file owner/permissions");
+}
+void require_directory(HANDLE dir,bool private_file){
+    BY_HANDLE_FILE_INFORMATION info{};require(GetFileInformationByHandle(dir,&info),"directory path");
+    require((info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0,"directory path");
+    require_trusted(dir,private_file);
+}
+HANDLE open_directory(const std::wstring& path,bool durable){
+    DWORD access=durable?(GENERIC_READ|GENERIC_WRITE):FILE_GENERIC_READ;
+    HANDLE dir=CreateFileW(path.c_str(),access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    require(dir!=INVALID_HANDLE_VALUE,"directory path");return dir;
+}
+HANDLE directory(const std::filesystem::path& p,bool root_only,bool durable){
+    (void)root_only;
+    require(p.is_absolute()&&p.lexically_normal()==p,"absolute canonical path required");
+    auto wide=p.wstring();require(!(wide.size()>=2&&wide[0]==L'\\'&&wide[1]==L'\\'),"local path required");
+    HANDLE current=open_directory(p.root_path().wstring(),durable);
+    try{require_directory(current,false);std::wstring walked=directory_path(current);for(const auto& piece:p.relative_path()){
+        auto part=piece.wstring();require(!part.empty()&&part!=L"."&&part!=L".."&&part.find(L'\\')==std::wstring::npos&&part.find(L'/')==std::wstring::npos,"directory path");
+        if(walked.empty()||walked.back()!=L'\\')walked.push_back(L'\\');walked+=part;HANDLE next=open_directory(walked,durable);CloseHandle(current);current=next;require_directory(current,false);
+    }if(root_only)require_admin(current);return current;}catch(...){CloseHandle(current);throw;}
+}
+bool absent_leaf(HANDLE dir,const std::string& name,const char* other_error){
+    auto path=joined(dir,name);DWORD attr=GetFileAttributesW(path.c_str());if(attr==INVALID_FILE_ATTRIBUTES){DWORD err=GetLastError();require(err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND,other_error);return true;}
+    require((attr&FILE_ATTRIBUTE_REPARSE_POINT)==0,other_error);return false;
+}
+[[maybe_unused]] inline int fsync(HANDLE file){return file!=INVALID_HANDLE_VALUE&&FlushFileBuffers(file)?0:-1;}
+[[maybe_unused]] inline int mkdirat(HANDLE dir,const char* name,int){
+    try{
+        if(dir==INVALID_HANDLE_VALUE||!name)return -1;auto leaf=widen_component(name);auto path=directory_path(dir);if(path.empty()||path.back()!=L'\\')path.push_back(L'\\');path+=leaf;
+        if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return -1;auto user=current_user_sid();EXPLICIT_ACCESS_W entry{};
+        entry.grfAccessPermissions=GENERIC_ALL;entry.grfAccessMode=SET_ACCESS;entry.grfInheritance=NO_INHERITANCE;entry.Trustee.TrusteeForm=TRUSTEE_IS_SID;entry.Trustee.TrusteeType=TRUSTEE_IS_USER;entry.Trustee.ptstrName=reinterpret_cast<LPWSTR>(user.data());
+        PACL acl=nullptr;if(SetEntriesInAclW(1,&entry,nullptr,&acl)!=ERROR_SUCCESS||!acl)return -1;struct Acl{PACL p;~Acl(){if(p)LocalFree(p);}} hold{acl};
+        SECURITY_DESCRIPTOR descriptor{};if(!InitializeSecurityDescriptor(&descriptor,SECURITY_DESCRIPTOR_REVISION)||!SetSecurityDescriptorDacl(&descriptor,TRUE,acl,FALSE))return -1;
+        SECURITY_ATTRIBUTES attributes{sizeof(attributes),&descriptor,FALSE};return CreateDirectoryW(path.c_str(),&attributes)?0:-1;
+    }catch(...){return -1;}
+}
+Bytes readfile(const std::string& name,std::size_t cap,bool private_file=false,bool root_only=false){
+    auto p=utf8_path(name);require(p.is_absolute()&&p.lexically_normal()==p&&p.has_filename(),"absolute canonical path required");
+    Fd dir(directory(p.parent_path(),false,false));auto full=joined(dir.n,utf8_name(p));
+    HANDLE raw=CreateFileW(full.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);require(raw!=INVALID_HANDLE_VALUE,"trusted file unavailable");Fd fd(raw);
+    BY_HANDLE_FILE_INFORMATION info{};require(GetFileInformationByHandle(fd.n,&info),"trusted file mode/size");
+    require((info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0&&(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==0&&info.nNumberOfLinks==1,"trusted file mode/size");
+    if(root_only)require_admin(fd.n);else require_trusted(fd.n,private_file);ULONGLONG size=(static_cast<ULONGLONG>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;require(size<=cap,"trusted file mode/size");
+    Bytes data(static_cast<std::size_t>(size));std::size_t pos=0;while(pos<data.size()){DWORD got=0;DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(data.size()-pos,1u<<20));require(ReadFile(fd.n,data.data()+pos,chunk,&got,nullptr)&&got>0,"file truncated");pos+=got;}
+    DWORD extra_n=0;unsigned char extra=0;require(ReadFile(fd.n,&extra,1,&extra_n,nullptr)&&extra_n==0,"file changed");BY_HANDLE_FILE_INFORMATION after{};require(GetFileInformationByHandle(fd.n,&after)&&same_identity(info,after),"file changed");return data;
+}
+void createfile(const std::string& dirpath,const std::string& name,ByteView data){
+    Fd dir(directory(utf8_path(dirpath),false,true));auto full=joined(dir.n,name);auto user=current_user_sid();EXPLICIT_ACCESS_W entry{};
+    entry.grfAccessPermissions=GENERIC_ALL;entry.grfAccessMode=SET_ACCESS;entry.grfInheritance=NO_INHERITANCE;entry.Trustee.TrusteeForm=TRUSTEE_IS_SID;entry.Trustee.TrusteeType=TRUSTEE_IS_USER;entry.Trustee.ptstrName=reinterpret_cast<LPWSTR>(user.data());
+    PACL acl=nullptr;require(SetEntriesInAclW(1,&entry,nullptr,&acl)==ERROR_SUCCESS&&acl,"private key DACL");struct Acl{PACL p;~Acl(){if(p)LocalFree(p);}} hold{acl};
+    SECURITY_DESCRIPTOR descriptor{};require(InitializeSecurityDescriptor(&descriptor,SECURITY_DESCRIPTOR_REVISION)&&SetSecurityDescriptorDacl(&descriptor,TRUE,acl,FALSE),"private key DACL");
+    SECURITY_ATTRIBUTES attributes{sizeof(attributes),&descriptor,FALSE};
+    HANDLE raw=CreateFileW(full.c_str(),GENERIC_WRITE,0,&attributes,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);require(raw!=INVALID_HANDLE_VALUE,"key already exists or unsafe key path");Fd file(raw);
+    try{BY_HANDLE_FILE_INFORMATION info{};require(GetFileInformationByHandle(file.n,&info)&&(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0&&info.nNumberOfLinks==1,"key already exists or unsafe key path");
+        std::size_t pos=0;while(pos<data.size()){DWORD wrote=0;DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(data.size()-pos,1u<<20));require(WriteFile(file.n,data.data()+pos,chunk,&wrote,nullptr)&&wrote>0,"key write");pos+=wrote;}
+        require(FlushFileBuffers(file.n)&&FlushFileBuffers(dir.n),"key durability");
+    }catch(...){CloseHandle(file.n);file.n=INVALID_HANDLE_VALUE;DeleteFileW(full.c_str());FlushFileBuffers(dir.n);throw;}
+}
+#else
 struct Fd{int n{-1};explicit Fd(int v):n(v){}~Fd(){if(n>=0)close(n);}Fd(const Fd&)=delete;Fd&operator=(const Fd&)=delete;};
+inline const struct timespec& mtime_of(const struct stat& st){
+#if defined(__APPLE__)
+    return st.st_mtimespec;
+#else
+    return st.st_mtim;
+#endif
+}
+inline const struct timespec& ctime_of(const struct stat& st){
+#if defined(__APPLE__)
+    return st.st_ctimespec;
+#else
+    return st.st_ctim;
+#endif
+}
 int directory(const std::filesystem::path& p,bool root_only){
     require(p.is_absolute()&&p.lexically_normal()==p,"absolute canonical path required");
     int current=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);require(current>=0,"path root");
@@ -67,6 +225,7 @@ void createfile(const std::string& dirpath,const std::string& name,ByteView data
     Fd dir(directory(dirpath,false));Fd fd(openat(dir.n,name.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));require(fd.n>=0,"key already exists or unsafe key path");
     try{std::size_t pos=0;while(pos<data.size()){ssize_t n=write(fd.n,data.data()+pos,data.size()-pos);if(n<0&&errno==EINTR)continue;require(n>0,"key write");pos+=n;}require(fsync(fd.n)==0&&fsync(dir.n)==0,"key durability");}catch(...){unlinkat(dir.n,name.c_str(),0);fsync(dir.n);throw;}
 }
+#endif
 void ref(const std::string& r){require(!r.empty()&&r.size()<=96&&std::all_of(r.begin(),r.end(),[](char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_';}),"invalid key reference");}
 Secret secret_file(const std::string& p){auto data=readfile(p,32,true);require(data.size()==32,"KEK must contain 32 raw bytes");Secret key(data);OPENSSL_cleanse(data.data(),data.size());return key;}
 Config config(const UniValue& m){
@@ -78,8 +237,14 @@ Config config(const UniValue& m){
 struct Vault {
     Provider& p;const UniValue& manifest;
     void active(const std::string& keyref){
-        ref(keyref);Fd dir(directory(str(manifest,"key_directory"),false));struct stat st{};
+        ref(keyref);
+#if defined(_WIN32)
+        Fd dir(directory(utf8_path(str(manifest,"key_directory")),false,false));
+        require(absent_leaf(dir.n,keyref+".retired","retired key reference"),"retired key reference");
+#else
+        Fd dir(directory(str(manifest,"key_directory"),false));struct stat st{};
         require(fstatat(dir.n,(keyref+".retired").c_str(),&st,AT_SYMLINK_NOFOLLOW)!=0&&errno==ENOENT,"retired key reference");
+#endif
     }
     UniValue load(const std::string& keyref){active(keyref);auto raw=readfile(str(manifest,"key_directory")+"/"+keyref+".key",65536,true);auto doc=parse({raw.begin(),raw.end()});shape(doc,{"metadata","nonce_b64","ciphertext_b64","tag_b64"});return doc;}
     Key get(const std::string& keyref,const std::string& algorithm,ByteView context){
@@ -124,11 +289,20 @@ struct Vault {
     }
     UniValue destroy(const UniValue& a){
         shape(a,{"key_ref","reason"});auto keyref=str(a,"key_ref");ref(keyref);auto reason=str(a,"reason");require(!reason.empty()&&reason.size()<=256,"retirement reason");
+#if defined(_WIN32)
+        Fd dir(directory(utf8_path(str(manifest,"key_directory")),false,true));
+        if(absent_leaf(dir.n,keyref+".retired","retirement check")){
+            (void)load(keyref);UniValue tombstone(UniValue::VOBJ);tombstone.pushKV("version",1);tombstone.pushKV("key_ref",keyref);tombstone.pushKV("reason",reason);auto encoded=tombstone.write();createfile(str(manifest,"key_directory"),keyref+".retired",bytes_of(encoded));
+        }
+        auto key_path=joined(dir.n,keyref+".key");if(!DeleteFileW(key_path.c_str()))require(GetLastError()==ERROR_FILE_NOT_FOUND,"retired key cleanup");require(FlushFileBuffers(dir.n),"retirement durability");
+#else
         Fd dir(directory(str(manifest,"key_directory"),false));struct stat st{};
         if(fstatat(dir.n,(keyref+".retired").c_str(),&st,AT_SYMLINK_NOFOLLOW)!=0){
             require(errno==ENOENT,"retirement check");(void)load(keyref);UniValue tombstone(UniValue::VOBJ);tombstone.pushKV("version",1);tombstone.pushKV("key_ref",keyref);tombstone.pushKV("reason",reason);auto encoded=tombstone.write();createfile(str(manifest,"key_directory"),keyref+".retired",bytes_of(encoded));
         }
-        require(unlinkat(dir.n,(keyref+".key").c_str(),0)==0||errno==ENOENT,"retired key cleanup");require(fsync(dir.n)==0,"retirement durability");UniValue result(UniValue::VOBJ);result.pushKV("key_ref",keyref);result.pushKV("retired",true);result.pushKV("backup_erasure_claimed",false);return result;
+        require(unlinkat(dir.n,(keyref+".key").c_str(),0)==0||errno==ENOENT,"retired key cleanup");require(fsync(dir.n)==0,"retirement durability");
+#endif
+        UniValue result(UniValue::VOBJ);result.pushKV("key_ref",keyref);result.pushKV("retired",true);result.pushKV("backup_erasure_claimed",false);return result;
     }
 };
 BuildIdentity build_binding(const UniValue& value){
@@ -223,7 +397,26 @@ UniValue execute(Provider& p,const UniValue& m,const std::string& op,const UniVa
     if(op=="status"){shape(a,{});r.pushKV("healthy",p.healthy());}
     else if(op=="build_identity"){shape(a,{});r=build_binding_json(capture_build_identity(p,p.mode()==Mode::Approved));}
     else if(op=="file_digest"){
-        shape(a,{"path"});std::filesystem::path path(str(a,"path"));Fd parent(directory(path.parent_path(),p.mode()==Mode::Approved));
+        shape(a,{"path"});
+#if defined(_WIN32)
+        if(p.mode()==Mode::Approved)bad("approved file owner check is not available on Windows");
+        auto path=utf8_path(str(a,"path"));require(path.is_absolute()&&path.lexically_normal()==path&&path.has_filename(),"absolute canonical path required");
+        Fd parent(directory(path.parent_path(),false,false));
+        HANDLE raw=CreateFileW(joined(parent.n,utf8_name(path)).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);require(raw!=INVALID_HANDLE_VALUE,"digest file trust");Fd file(raw);
+        BY_HANDLE_FILE_INFORMATION info{};FILE_BASIC_INFO basic{};
+        require(GetFileInformationByHandle(file.n,&info)&&GetFileInformationByHandleEx(file.n,FileBasicInfo,&basic,sizeof(basic)),"digest file trust");
+        ULONGLONG file_size=(static_cast<ULONGLONG>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+        require((info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)==0&&(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==0&&info.nNumberOfLinks==1&&file_size<=(1ull<<40),"digest file trust");
+        require_trusted(file.n,false);
+        std::uint64_t total=0;auto digest=p.hash_stream(Digest::Sha384,[&](std::span<std::uint8_t> b){
+            DWORD n=0;DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(b.size(),1u<<20));require(ReadFile(file.n,b.data(),chunk,&n,nullptr),"digest file I/O");total+=n;return static_cast<std::size_t>(n);
+        },std::max<std::uint64_t>(1,file_size));
+        BY_HANDLE_FILE_INFORMATION after{};FILE_BASIC_INFO basic_after{};
+        require(GetFileInformationByHandle(file.n,&after)&&GetFileInformationByHandleEx(file.n,FileBasicInfo,&basic_after,sizeof(basic_after))&&total==file_size&&same_identity(info,after)&&
+                basic.LastWriteTime.QuadPart==basic_after.LastWriteTime.QuadPart&&basic.ChangeTime.QuadPart==basic_after.ChangeTime.QuadPart,"digest file changed");
+        r.pushKV("sha384",hex(digest));r.pushKV("length",total);
+#else
+        std::filesystem::path path(str(a,"path"));Fd parent(directory(path.parent_path(),p.mode()==Mode::Approved));
         Fd file(openat(parent.n,path.filename().c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));struct stat st{},after{};
         require(file.n>=0&&fstat(file.n,&st)==0&&S_ISREG(st.st_mode)&&st.st_nlink==1&&!(st.st_mode&0022)&&
                 (st.st_uid==0||(p.mode()!=Mode::Approved&&st.st_uid==geteuid()))&&st.st_size>=0&&st.st_size<=(1ll<<40),"digest file trust");
@@ -231,9 +424,10 @@ UniValue execute(Provider& p,const UniValue& m,const std::string& op,const UniVa
             ssize_t n;do{n=read(file.n,b.data(),b.size());}while(n<0&&errno==EINTR);require(n>=0,"digest file I/O");total+=n;return static_cast<std::size_t>(n);
         },std::max<std::uint64_t>(1,st.st_size));
         require(fstat(file.n,&after)==0&&total==static_cast<std::uint64_t>(st.st_size)&&st.st_ino==after.st_ino&&st.st_size==after.st_size&&
-                st.st_mtim.tv_sec==after.st_mtim.tv_sec&&st.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
-                st.st_ctim.tv_sec==after.st_ctim.tv_sec&&st.st_ctim.tv_nsec==after.st_ctim.tv_nsec,"digest file changed");
+                mtime_of(st).tv_sec==mtime_of(after).tv_sec&&mtime_of(st).tv_nsec==mtime_of(after).tv_nsec&&
+                ctime_of(st).tv_sec==ctime_of(after).tv_sec&&ctime_of(st).tv_nsec==ctime_of(after).tv_nsec,"digest file changed");
         r.pushKV("sha384",hex(digest));r.pushKV("length",total);
+#endif
     }
     else if(op=="random"){shape(a,{"length"});auto n=num(a,"length");require(n>0&&n<=1024*1024,"random limit");auto bytes=p.random(n);r.pushKV("data_b64",b64(bytes));}
     else if(op=="digest"){shape(a,{"algorithm","data_b64"});require(str(a,"algorithm")=="SHA384","digest allowlist");r.pushKV("digest_b64",b64(p.hash(Digest::Sha384,field(a,"data_b64"))));}

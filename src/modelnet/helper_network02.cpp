@@ -501,7 +501,11 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
 
     if (plan.kind == ImportSourceKind::LOCAL && !plan.locator.empty() && fs::exists(fs::PathFromString(plan.locator))) {
         CatalogEntry imported;
-        if (!cat.ImportPath(plan.locator, /*pin=*/false, imported, err)) {
+        // Same catalog.json rename as hostmodel: a held-back release is not
+        // demand-seeded and then unseeded.
+        if (!cat.ImportPath(plan.locator, /*pin=*/false, imported, err, [&cat](const CatalogEntry& entry) {
+                return ImportMayDemandSeed(cat, entry);
+            })) {
             err_code = "INVALID_PARAMETER";
             return false;
         }

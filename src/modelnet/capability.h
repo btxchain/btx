@@ -72,6 +72,8 @@ struct LeaseRecord {
     LeaseClass cls{LeaseClass::LOAD};
     LeaseLife life{LeaseLife::RESERVED};
     uint64_t bytes{0};
+    uint64_t reserved_host_bytes{0};
+    uint64_t reserved_device_bytes{0};
     std::string owner;
     std::string fence_backend;
     std::string operation_id;
@@ -202,9 +204,11 @@ public:
 
     LeaseRecord& Create(LeaseClass cls, const std::string& owner, uint64_t bytes, Generation16 gen);
     LeaseRecord* Find(const std::string& lease_id);
+    std::optional<LeaseRecord> GetCopy(const std::string& lease_id) const;
+    bool SetReservation(const std::string& lease_id, const std::string& operation_id, uint64_t host_bytes, uint64_t device_bytes);
     bool Transition(const std::string& lease_id, LeaseLife next, std::string& err_code, std::string& err);
     PhysicalDisposition Cancel(const std::string& lease_id, bool still_inflight);
-    bool ReleaseIfQuiescent(const std::string& lease_id, std::string& err);
+    bool ReleaseIfQuiescent(const std::string& lease_id, std::string& err, uint64_t* released_host_out = nullptr, uint64_t* released_device_out = nullptr);
     bool StaleCompletion(const std::string& operation_id, const Generation16& gen, std::string& err);
     UniValue Json(const std::string& lease_id) const;
 };
@@ -249,6 +253,7 @@ std::vector<RuntimeAdapterStatus> ProbeRuntimeAdapters();
 bool CpuFixtureSmoke(Span<const unsigned char> verified, Digest48& out_digest, std::string& err);
 bool LoadTrustedRuntime(const std::string& runtime_id, Span<const unsigned char> verified,
                         const UniValue& typed_params, ReadyReceipt& receipt, std::string& err_code, std::string& err);
+void ReleaseRuntimeSession(const std::string& lease_id);
 bool SleepRuntimePreserveWeights(const std::string& lease_id, UniValue& status, std::string& err_code, std::string& err);
 bool WakeRuntimeRemapOnly(const std::string& lease_id, ReadyReceipt& receipt, std::string& err_code, std::string& err);
 bool WakeRuntimeRebuildKv(const std::string& lease_id, ReadyReceipt& receipt, std::string& err_code, std::string& err);

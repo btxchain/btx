@@ -1,5 +1,7 @@
 # Security-v2 architecture and threat model
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Authority separation
 
 `btxd` owns the ordinary ModelNet helper and guard lifecycle. The new library is

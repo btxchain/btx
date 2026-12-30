@@ -27,20 +27,19 @@ def rpc(method: str, params: list[Any] | None = None, *, timeout: float = 45.0) 
         "method": method,
         "params": params if params is not None else [],
     }
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    sock.connect(_sock_path())
-    sock.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
-    sock.shutdown(socket.SHUT_WR)
-    data = b""
-    while True:
-        chunk = sock.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-        if b"\n" in data:
-            break
-    sock.close()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(_sock_path())
+        sock.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
+        sock.shutdown(socket.SHUT_WR)
+        data = b""
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if b"\n" in data:
+                break
     if not data:
         raise RuntimeError(f"{method}: empty reply")
     reply = json.loads(data.decode())

@@ -127,7 +127,11 @@ cleanup_worktree() {
     rm -rf "$BTX_TMPDIR"
   fi
   if [[ -n "$BTX_CLEANUP_LOCK_DIR" && -d "$BTX_CLEANUP_LOCK_DIR" ]]; then
-    rm -rf "$BTX_CLEANUP_LOCK_DIR" 2>/dev/null || true
+    local lock_holder=""
+    [[ -f "$BTX_CLEANUP_LOCK_DIR/pid" ]] && lock_holder="$(cat "$BTX_CLEANUP_LOCK_DIR/pid" 2>/dev/null || true)"
+    if [[ -z "$lock_holder" || "$lock_holder" == "$$" ]]; then
+      rm -rf "$BTX_CLEANUP_LOCK_DIR" 2>/dev/null || true
+    fi
   fi
 }
 
@@ -141,14 +145,35 @@ acquire_lock() {
   while ! mkdir "$lock_dir" 2>/dev/null; do
     local holder=""
     [[ -f "$lock_dir/pid" ]] && holder="$(cat "$lock_dir/pid" 2>/dev/null || true)"
-    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null; then
-      die "another btx-updater run (pid $holder) is in progress for $BTX_INSTALL_ROOT"
+    if [[ -n "$holder" ]]; then
+      if kill -0 "$holder" 2>/dev/null; then
+        die "another btx-updater run (pid $holder) is in progress for $BTX_INSTALL_ROOT"
+      fi
+      rm -rf "$lock_dir" 2>/dev/null || true
+    else
+      # Another process may have just created $lock_dir and not yet written pid; wait briefly
+      # before treating a pid-less lock directory as stale.
+      local lock_age=""
+      lock_age="$(python3 -I - "$lock_dir" <<'PY' 2>/dev/null || true
+import os, sys, time
+try:
+    print(int(time.time() - os.stat(sys.argv[1]).st_mtime))
+except OSError:
+    print(999)
+PY
+)"
+      if [[ -n "$lock_age" && "$lock_age" =~ ^[0-9]+$ && "$lock_age" -ge 5 ]]; then
+        rm -rf "$lock_dir" 2>/dev/null || true
+      else
+        sleep 1
+      fi
     fi
-    rm -rf "$lock_dir" 2>/dev/null || true
     tries=$((tries + 1))
-    [[ "$tries" -ge 3 ]] && die "could not acquire updater lock at $lock_dir"
+    [[ "$tries" -ge 6 ]] && die "could not acquire updater lock at $lock_dir"
   done
-  printf '%s\n' "$$" >"$lock_dir/pid"
+  local pid_tmp="$lock_dir/pid.$$.tmp"
+  printf '%s\n' "$$" >"$pid_tmp"
+  mv -f "$pid_tmp" "$lock_dir/pid"
   BTX_CLEANUP_LOCK_DIR="$lock_dir"
 }
 
@@ -1103,7 +1128,7 @@ extract_flag_value_from_lines() {
 }
 
 extract_wallet_args_from_lines() {
-  awk -F= '$1 == "WALLET" && length($0) > length($1) + 1 {print "-wallet=" substr($0, length($1) + 2)}'
+  awk -F= '$1 == "WALLET" {print "-wallet=" substr($0, length($1) + 2)}'
 }
 
 # Command-line tokens that restart_node does not reconstruct (prune/port/bind/autoupdate*/…).
@@ -1245,45 +1270,94 @@ if mode == "--packaged-executable":
     print(packaged)
     raise SystemExit(0)
 
+def normalize_flag_name(token):
+    if token.startswith("--"):
+        return "-" + token[2:]
+    return token
+
 def take_flag(name):
-    for i, token in enumerate(tokens):
-        if token == name and i + 1 < len(tokens):
-            return tokens[i + 1]
-        if token.startswith(name + "="):
-            return token.split("=", 1)[1]
-    return ""
+    result = ""
+    for i, token in enumerate(tokens[1:], start=1):
+        norm = normalize_flag_name(token)
+        if norm == name and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            result = tokens[i + 1]
+        elif norm.startswith(name + "="):
+            result = norm.split("=", 1)[1]
+    return result
+
+bool_chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest", "-shieldedv2dev")
+
+def interpret_bool(value):
+    # Match btxd InterpretBool: empty is true; otherwise LocaleIndependentAtoi != 0.
+    if value == "":
+        return True
+    i = 0
+    if i < len(value) and value[i] in "+-":
+        i += 1
+    start = i
+    while i < len(value) and value[i].isdigit():
+        i += 1
+    if start == i:
+        return False
+    try:
+        return int(value[:i]) != 0
+    except ValueError:
+        return False
 
 chain_flag = ""
-for candidate in ("-testnet4", "-testnet", "-signet", "-regtest"):
-    if candidate in tokens:
-        chain_flag = candidate
+for i, token in enumerate(tokens[1:], start=1):
+    norm = normalize_flag_name(token)
+    if norm == "-chain" and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+        chain_flag = f"-chain={tokens[i + 1]}"
+        break
+    if norm.startswith("-chain="):
+        chain_val = norm.split("=", 1)[1]
+        if chain_val:
+            chain_flag = f"-chain={chain_val}"
+            break
+    if "=" in norm:
+        name, val = norm.split("=", 1)
+        if name in bool_chain_flags:
+            if interpret_bool(val):
+                chain_flag = name
+            else:
+                # Keep a false override such as -testnet4=0 so restart does not
+                # fall back to a true value in the config file.
+                chain_flag = f"{name}={val}"
+            break
+    elif norm in bool_chain_flags:
+        chain_flag = norm
         break
 
 wallets = []
-for i, token in enumerate(tokens):
-    if token == "-wallet" and i + 1 < len(tokens):
-        wallets.append(tokens[i + 1])
-    elif token.startswith("-wallet="):
-        wallets.append(token.split("=", 1)[1])
+for i, token in enumerate(tokens[1:], start=1):
+    norm = normalize_flag_name(token)
+    if norm == "-wallet":
+        if i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+            wallets.append(tokens[i + 1])
+        else:
+            wallets.append("")
+    elif norm.startswith("-wallet="):
+        wallets.append(norm.split("=", 1)[1])
 
 # restart_node already re-emits these; everything else on the command line is a residual
 # forwarded through its "$@" tail (and therefore through rollback_release too).
-consumed_value_flags = ("-datadir", "-conf", "-walletdir", "-blocksdir", "-pid", "-wallet")
-chain_flags = ("-testnet4", "-testnet", "-signet", "-regtest")
+consumed_value_flags = ("-datadir", "-conf", "-walletdir", "-blocksdir", "-pid", "-wallet", "-chain")
 consumed = [False] * len(tokens)
 if tokens:
     consumed[0] = True  # argv0: the running binary, not a flag
 i = 1
 while i < len(tokens):
-    tok = tokens[i]
-    if tok in chain_flags:
+    tok = normalize_flag_name(tokens[i])
+    name, sep, val = tok.partition("=")
+    if name in bool_chain_flags:
+        # Any -regtest=VALUE is a bool flag, matching InterpretBool.
         consumed[i] = True
         i += 1
         continue
-    name = tok.split("=", 1)[0]
     if name in consumed_value_flags:
         consumed[i] = True
-        if "=" not in tok and i + 1 < len(tokens):
+        if not sep and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
             consumed[i + 1] = True
             i += 2
             continue
@@ -1661,21 +1735,36 @@ restart_node() {
   # rollback/start-if-stopped under `set -e`. Warn and fall through; health_probe is the adjudicator
   # on the update path (and rollback already dies if its own probe fails).
   if ! kill -0 "$restarted_pid" >/dev/null 2>&1; then
-    if [[ -n "$pidfile" ]]; then
-      local candidate_path candidate_pid
-      local -a pidfile_candidates=("$pidfile")
-      if [[ "$pidfile" != /* && -n "$datadir" ]]; then
-        pidfile_candidates+=("$datadir/$pidfile")
-      fi
-      for candidate_path in "${pidfile_candidates[@]}"; do
-        [[ -f "$candidate_path" ]] || continue
-        candidate_pid="$(tr -d '[:space:]' <"$candidate_path" 2>/dev/null || true)"
-        if pid_is_numeric "${candidate_pid:-}" && kill -0 "$candidate_pid" >/dev/null 2>&1; then
-          found_daemon_pid="$candidate_pid"
-          break
+    local pidfile_name="${pidfile:-btxd.pid}"
+    local candidate_path candidate_pid
+    local -a pidfile_candidates=()
+    if [[ "$pidfile_name" == /* ]]; then
+      pidfile_candidates+=("$pidfile_name")
+    else
+      if [[ -n "$datadir" ]]; then
+        local chain_subdir=""
+        case "$chain_flag" in
+          -regtest|-chain=regtest) chain_subdir="regtest" ;;
+          -testnet4|-chain=testnet4) chain_subdir="testnet4" ;;
+          -testnet|-chain=test) chain_subdir="testnet3" ;;
+          -signet|-chain=signet) chain_subdir="signet" ;;
+          -shieldedv2dev|-chain=shieldedv2dev) chain_subdir="shieldedv2dev" ;;
+        esac
+        if [[ -n "$chain_subdir" ]]; then
+          pidfile_candidates+=("$datadir/$chain_subdir/$pidfile_name")
         fi
-      done
+        pidfile_candidates+=("$datadir/$pidfile_name")
+      fi
+      [[ -n "$pidfile" ]] && pidfile_candidates+=("$pidfile")
     fi
+    for candidate_path in "${pidfile_candidates[@]}"; do
+      [[ -f "$candidate_path" ]] || continue
+      candidate_pid="$(tr -d '[:space:]' <"$candidate_path" 2>/dev/null || true)"
+      if pid_is_numeric "${candidate_pid:-}" && kill -0 "$candidate_pid" >/dev/null 2>&1; then
+        found_daemon_pid="$candidate_pid"
+        break
+      fi
+    done
     if [[ -n "$found_daemon_pid" ]]; then
       note "restarted btxd daemonized to pid ${found_daemon_pid}; RPC health probe is the adjudicator"
     else
@@ -1841,6 +1930,7 @@ main() {
   require_cmd python3
 
   BTX_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/btx-updater.XXXXXX")"
+  trap cleanup_worktree EXIT
 
   local manifest_path="$BTX_TMPDIR/version.txt"
   local manifest_sig_path="$BTX_TMPDIR/version.txt.sig"
@@ -2091,12 +2181,6 @@ main() {
   local running_release=""
   if [[ -n "$detected_pid" ]]; then
     running_release="$(running_managed_release "$detected_pid" "$release_root" || true)"
-    # When current still names the live tree, the normal upgrade already
-    # uses that tree as its rollback target. A staged tree is different.
-    if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
-        paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
-      running_release=""
-    fi
   fi
   if [[ -n "$running_release" &&
         "$(json_file_field "$running_release/manifest.json" "git_commit" "")" == "$resolved_commit" ]]; then
@@ -2107,6 +2191,12 @@ main() {
     status_event "restart" "pending"
     note "Requested version is installed; the running node still needs a restart"
     return 0
+  fi
+  # Once restart policy has been handled, the normal upgrade can use
+  # current as its rollback target when it still names the live tree.
+  if [[ -n "$running_release" && "$current_commit" != "$resolved_commit" ]] &&
+      paths_equal "$BTX_INSTALL_ROOT/current" "$running_release"; then
+    running_release=""
   fi
   if [[ "$current_commit" == "$resolved_commit" && -n "$detected_pid" && -z "$running_release" ]]; then
     activate_release_tree "$release_dir" "$BTX_INSTALL_ROOT" "$BTX_LINK_DIR"
@@ -2170,6 +2260,16 @@ main() {
       stage "health-probe"
       if ! health_probe "$BTX_LINK_DIR/btx-cli" "$datadir" "$conf_path" "$chain_flag" ${BTX_PROBE_RPC_ARGS[@]+"${BTX_PROBE_RPC_ARGS[@]}"}; then
         if [[ -z "$detected_pid" ]]; then
+          if [[ -n "$previous_current" && "$previous_current" != "$release_dir" ]] &&
+             check_binaries "$previous_current/bin" >/dev/null; then
+            stop_failed_restart
+            # Dispatch already points through current. Restore it without
+            # starting a daemon the operator had left stopped.
+            if ! swap_symlink "$previous_current" "$BTX_INSTALL_ROOT/current"; then
+              die "newly started node failed its RPC health probe and could not restore the previous release"
+            fi
+            die "newly started node failed its RPC health probe; previous release restored without starting it; inspect $BTX_INSTALL_ROOT/logs/restart.log"
+          fi
           die "newly started node failed its RPC health probe; inspect $BTX_INSTALL_ROOT/logs/restart.log"
         fi
         rollback_release "$previous_current" "$datadir" "$conf_path" "$walletdir" "$chain_flag" "$blocksdir" "$pidfile" "${version}-${resolved_short_sha}" ${restart_extra_args[@]+"${restart_extra_args[@]}"}

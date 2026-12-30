@@ -154,12 +154,15 @@ export function networkView(app) {
       if (generation !== blockGeneration) return;
       try {
         const hash = await app.bridge.read('getblockhash', [new JsonNumber(height)]);
+        if (generation !== blockGeneration) return;
         const id = typeof hash.result === 'string' ? hash.result : '';
-        const block = id ? await app.bridge.read('getblock', [id, new JsonNumber('1')]) : null;
-        const body = block?.result || {};
-        if (!id || !block?.result) incomplete = true;
-        rows.push({height, time: body.time ?? '', transactions: body.nTx ?? '', hash: body.hash || id});
+        const reply = id ? await app.bridge.read('getblockheader', [id]) : null;
+        if (generation !== blockGeneration) return;
+        const header = reply?.result;
+        if (!id || !header) incomplete = true;
+        rows.push({height, time: header?.time ?? '', transactions: header?.nTx ?? '', hash: header?.hash || id});
       } catch (error) {
+        if (generation !== blockGeneration) return;
         incomplete = true;
         rows.push({height, time:'', transactions:'', hash: error.message || 'Unreadable'});
       }
@@ -176,7 +179,7 @@ export function networkView(app) {
     );
   }
   const unsubscribe = app.state.subscribe(paint);
-  app.cleanup = () => unsubscribe();
+  app.cleanup = () => { blockGeneration++; unsubscribe(); };
   paint();
   return root;
 }

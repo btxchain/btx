@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:rpc:setcomputenetpolicy",
+  "title": "setcomputenetpolicy request",
+  "type": "object",
+  "properties": {
+    "hosting_enabled": {
+      "type": "boolean"
+    },
+    "draining": {
+      "type": "boolean"
+    },
+    "capacity_slots": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        }
+      ],
+      "description": "Native exact integer bounds 0..32 apply to either representation."
+    },
+    "per_requester_slots": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        }
+      ],
+      "description": "Native exact integer bounds 1..32 apply to either representation."
+    },
+    "max_active_ms": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 20
+        }
+      ],
+      "description": "Native exact integer bounds 1..3600000 apply to either representation."
+    },
+    "price_atoms_per_hour": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Exact BTX atoms, maximum 2100000000000000; native contextual checks apply."
+    },
+    "region": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    }
+  },
+  "required": [
+    "hosting_enabled",
+    "draining",
+    "capacity_slots",
+    "per_requester_slots",
+    "max_active_ms",
+    "price_atoms_per_hour",
+    "region"
+  ],
+  "additionalProperties": false
+}

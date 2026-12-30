@@ -66,6 +66,18 @@ Read `listswapproviders`/`searchswaps`, call `requestswapquote` with exact sell 
 
 The node's worker continues already authorized execution/recovery while RPC callers disconnect. A timed-out RPC does not imply that no action occurred. Query the durable swap/operation IDs before issuing a new order. Do not repeat a commercial trade under a fresh quote merely because the first HTTP request timed out.
 
+## Quote, renewal, and refund behavior
+
+A saved public quote request keeps its `request_id` when the native queue throws. Poll `getswapquotes` with that id; the retry uses the same id. The caller still gets the error if the request was never saved.
+
+A standing indicative renewal writes the successor and its standing-row link in one transaction, before dissemination. A failed link does not leave a live unlinked offer. The standing row stays on the previous offer with `last_reason` `RENEW_FAILED`, and the renewal retries after 30 seconds. See [standing indicative offers](PUBLIC_MARKET.md#standing-indicative-offers).
+
+A responder can refund its own leg when the counterparty client is refused, times out, or has no RPC cookie. The broadcast is that already prepared local refund, after the local lock is mature, the leg is confirmed and unclaimed, and the secret is still unexposed. An ordinary RPC failure does not broadcast that refund: the session stays funded and the error is stored on it.
+
+If a mandate rejects a quote after the row is written, the firm slot, maker inventory, and requester quota are released. No transaction is created. The requester receives the decline, and the firm slot is available again.
+
+Public CryptoCore signatures are `BTXCCPUB1`. Private financial messages stay separate. `automatic_spend_atoms` stays `0`. New BTX locks stay ML-DSA-44 inside `mr(htlc_sha256(...), refund(...))`.
+
 ## Routine monitoring
 
 `getswaphealth` checks audit continuity and reports worker errors/backlog. `getswaprouteinfo` distinguishes network reachability from price availability. `getswaprecoveryinfo` confirms whether durable refund material exists without returning it. Low gas, stale chain state, missing wallets, malformed contracts and insufficient inventory must be resolved locally; they are not reasons to bypass safety checks.

@@ -90,7 +90,16 @@ def bundle_windows_python(release_root, runtime):
     out = root / 'bin'
     included = []
     def put(src, dst):
-        if dst.exists() and dst.read_bytes() != src.read_bytes():
+        existing = next(
+            (p for p in dst.parent.iterdir() if p.is_file() and p.name.lower() == dst.name.lower()),
+            None,
+        ) if dst.parent.is_dir() else None
+        if existing is not None:
+            if existing.read_bytes() != src.read_bytes():
+                raise RuntimeError(f'Conflicting runtime destination: {dst.name}')
+            if existing.name != dst.name:
+                return
+        elif dst.exists() and dst.read_bytes() != src.read_bytes():
             raise RuntimeError(f'Conflicting runtime destination: {dst.name}')
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -115,14 +124,17 @@ def bundle_windows_python(release_root, runtime):
             if name.lower() in verify.WINDOWS_SYSTEM_DLLS or name.lower().startswith(('api-ms-win-', 'ext-ms-')):
                 continue
             candidate = next((p for p in out.iterdir() if p.is_file() and p.name.lower() == name.lower()), None)
-            sibling = image.parent / name
-            if sibling.is_file():
+            sibling = next(
+                (p for p in image.parent.iterdir() if p.is_file() and p.name.lower() == name.lower()),
+                None,
+            )
+            if sibling is not None:
                 if candidate is not None and sibling.read_bytes() != candidate.read_bytes():
                     raise RuntimeError(f'Conflicting runtime dependency: {name}')
                 continue
             if candidate is None:
                 raise RuntimeError(f'Runtime dependency is missing: {name}')
-            alias = image.parent / name
+            alias = image.parent / candidate.name
             put(candidate, alias)
             pending.append(alias)
     problems = verify.pe_problems(root, sorted(checked))

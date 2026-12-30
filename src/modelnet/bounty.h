@@ -160,6 +160,8 @@ class BountyStore {
     std::map<std::string, UniValue> m_watches;
     std::map<std::string, UniValue> m_mandates;
     std::vector<UniValue> m_events;
+    //! Events of the running request; published once the store is saved.
+    std::vector<UniValue> m_unsaved_events;
     //! What an idempotency key keeps: a hash of the request it answered and the
     //! reply as JSON text, which goes first when the reply budget is used up.
     struct KeptIdem {
@@ -188,6 +190,9 @@ class BountyStore {
     //! True while bounty-store.json is there but cannot be read (see Load()):
     //! saving would replace it with the part of the store that is in memory.
     bool m_unreadable{false};
+    //! Set while the file is missing or unreadable. The next successful read of
+    //! that directory reloads the restored or repaired file.
+    mutable bool m_reload_file{false};
     MandateBudget m_budget;
     std::map<std::string, std::unique_ptr<MandateBudget>> m_budgets;
 
@@ -199,6 +204,48 @@ class BountyStore {
     UniValue BountyEntryLocked(const std::string& bounty_id) const;
     void AppendEventLocked(const UniValue& event);
     void TrimEventsLocked();
+    //! In-memory store at the start of a request. A failed save restores this
+    //! when bounty-store.json cannot be read, so the last good drafts stay.
+    struct MemorySnapshot {
+        std::map<std::string, UniValue> drafts;
+        std::map<std::string, SignedEnvelope> terms;
+        std::map<std::string, UniValue> bounties;
+        std::map<std::string, std::vector<SignedEnvelope>> noms;
+        std::map<std::string, std::vector<SignedEnvelope>> appointments;
+        std::map<std::string, SignedEnvelope> pledges;
+        std::map<std::string, UniValue> rounds;
+        std::map<std::string, UniValue> submissions;
+        std::map<std::string, UniValue> eval_plans;
+        std::map<std::string, UniValue> eval_jobs;
+        std::map<std::string, SignedEnvelope> eval_reports;
+        std::map<std::string, SignedEnvelope> challenges;
+        std::map<std::string, UniValue> awards;
+        std::map<std::string, UniValue> watches;
+        std::map<std::string, UniValue> mandates;
+        std::vector<UniValue> events;
+        std::map<std::string, KeptIdem> idem;
+        std::deque<std::string> idem_order;
+        std::deque<std::string> idem_replies;
+        size_t idem_reply_bytes{0};
+        std::map<std::string, UniValue> activity;
+        std::set<std::string> revoked_delegations;
+        uint64_t seq{0};
+        uint64_t epoch{1};
+        size_t event_bytes{0};
+        BountyChainIndex chain;
+        fs::path chain_dir;
+        bool unreadable{false};
+        bool reload_file{false};
+        UniValue budget{UniValue::VOBJ};
+        std::map<std::string, UniValue> budgets;
+    };
+    MemorySnapshot CaptureLocked() const;
+    void RestoreLocked(MemorySnapshot snapshot);
+    //! After a failed save: drop the events of the running request and read the
+    //! saved store again. If that file cannot be read, restore `before` instead
+    //! of clearing the last good in-memory store. `saved_chain` holds the chain
+    //! facts from before the change if the request touched them.
+    void DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain, MemorySnapshot before);
 
 public:
     void Bind(const fs::path& dir, const NetworkId& network);

@@ -1,9 +1,16 @@
 # Local generate (host-profile match)
 
-**Status:** 0.34.9. `CLIENT_VERSION_IS_RELEASE=true`. Shipping tag
-**v0.34.9**. This page is the operator contract for **local one-shot
-generate** after a replica is complete. It is **not** a remote inference
-marketplace, not a network server, and not CUDA `--hold --smoke`.
+**Status:** this tree is **0.34.19**. The shipped release is **v0.34.19**.
+`v0.34.18` is the previous shipped release. Published archives are
+**v0.34.19**. This page is the operator contract for
+**local one-shot generate** after a replica is complete. It is **not** a
+remote inference marketplace, not a network server, and not CUDA
+`--hold --smoke`. On helper start, a `catalog.json` or `watches.json` field
+of the wrong type is kept. The helper starts, and a later save of that
+damaged file is refused. Whole-file retrieve progress counts streamed bytes,
+so `getmodeljob` does not stay at 0 percent. A restored retrieve job reports
+`running` once its worker starts. The whole-file shortcut stays until one
+piece has arrived.
 
 People: [end-to-end.md](end-to-end.md), [first-run.md](first-run.md) §6.
 Agents: [agent-recipes.md](agent-recipes.md).
@@ -20,7 +27,7 @@ RPC catalogue: [rpc.md](rpc.md). Adapter: [../../contrib/modelnet/generate_local
 | Artifact | This host must have | Adapter |
 |---|---|---|
 | **GGUF** | `BTX_LLAMA_CLI` executable, **or** `BTX_MODEL_GENERATE` | llama.cpp, or `generate_local.py` wrapping it |
-| **Allowlisted SafeTensors** | `BTX_MODEL_GENERATE` pointing at a stdin-JSON adapter | typically `generate_local.py` (`transformers`, `local_files_only=True`) |
+| **Allowlisted SafeTensors** | `BTX_MODEL_GENERATE` pointing at a stdin-JSON adapter | typically `generate_local.py` (`transformers`, `local_files_only=True`, `use_safetensors=True`) |
 | **EXL3** | `BTX_EXL3_CLI` executable | same stdin JSON contract as `BTX_MODEL_GENERATE` (`--dir`, `--max-new-tokens`). Not llama.cpp and not the SafeTensors adapter. |
 
 Allowlisted `config.json` `architectures[]` include Llama, Mistral, Mixtral,
@@ -39,6 +46,11 @@ closed (`no_gguf_backend`). EXL3 without `BTX_EXL3_CLI` fails closed
 generic SafeTensors loader. Search label `weight_format=exl3` is not part
 of the model-core hash (`format_profile` stays 1, the SafeTensors container).
 
+`generate_local.py` also fails closed (`unsafe_format`) on a `.bin`,
+`.ckpt`, `.h5` or `.msgpack` file in the model directory, on a PEFT
+`adapter_config.json`, and on a `model.safetensors.index.json` entry that
+is not a `.safetensors` file in that directory.
+
 CUDA xor-smoke (`BTX_MODEL_CUDA_LOADER --hold --smoke`) is **not** generate.
 `getmodelhostprofile` sets `cuda_smoke_is_not_generate=true`. `generatemodel`
 SIGTERMs a helper-spawned CUDA loader child for that replica before the
@@ -53,7 +65,7 @@ adapter runs (never production `btxd`).
 | `BTX_EXL3_CLI` | EXL3 only. Helper `exec`s the executable with `--dir <checkout> --max-new-tokens N` and writes the prompt JSON on stdin. No shell and no `trust_remote_code`. |
 | `BTX_MODEL_CUDA_LOADER` | Optional resident smoke on `loadmodel`. Not used as a generate backend. |
 | `BTX_LLAMA_NGL` | Optional offload layers for `generate_local.py` GGUF path (default `99`). |
-| `BTX_GENERATE_TIMEOUT_S` | Optional adapter timeout for `generate_local.py` (default `600`). |
+| `BTX_GENERATE_TIMEOUT_S` | Optional timeout in seconds (default `600`). For SafeTensors, set a positive integer in the helper's environment. The helper caps it at 600 seconds. For GGUF, `generate_local.py` uses the setting for its llama.cpp subprocess. |
 
 Do not pip into `/tmp` (tmpfs). Do not enable `trust_remote_code`. Missing
 torch/transformers/llama-cli must return `ok=false` / `NOT_RUN`, not a fake

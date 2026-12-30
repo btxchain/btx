@@ -616,9 +616,9 @@ struct RecoveryExitRpcSpend
     return obj.find_value(std::string{key});
 }
 
-[[nodiscard]] size_t ShieldedRelayVirtualSize(const CTransaction& tx)
+[[nodiscard]] size_t ShieldedRelayVirtualSize(const CWallet& wallet, const CTransaction& tx)
 {
-    return GetShieldedRelayVirtualSize(tx);
+    return wallet.GetShieldedRelayVirtualSizeWithSigOps(tx);
 }
 
 void SetShieldedFeeEstimateMode(const CWallet& wallet,
@@ -7288,7 +7288,7 @@ void CommitBridgeTransactionOrThrow(const std::shared_ptr<CWallet>& pwallet,
 
 [[nodiscard]] CAmount RequiredMempoolFee(const CWallet& wallet, const CTransaction& tx)
 {
-    return RequiredMempoolFee(wallet, ShieldedRelayVirtualSize(tx), tx.HasShieldedBundle());
+    return RequiredMempoolFee(wallet, ShieldedRelayVirtualSize(wallet, tx), tx.HasShieldedBundle());
 }
 
 struct P2MRMultisigLeaf
@@ -7745,7 +7745,13 @@ void AppendBridgePsbtRelayFeeAnalysis(UniValue& out,
 {
     std::vector<TransparentShieldingUTXO> coins;
     LOCK(wallet.cs_wallet);
+    std::set<uint256> trusted_parents;
     for (const auto& [txid, wtx] : wallet.mapWallet) {
+        if (wtx.isAbandoned()) continue;
+        const int depth = wallet.GetTxDepthInMainChain(wtx);
+        if (depth < 0) continue;
+        if (depth == 0 && !wtx.InMempool()) continue;
+        if (!CachedTxIsTrusted(wallet, wtx, trusted_parents)) continue;
         if (wtx.IsCoinBase() && wallet.GetTxBlocksToMaturity(wtx) > 0) continue;
         if (coinbase_only && !wtx.IsCoinBase()) continue;
         for (uint32_t n = 0; n < wtx.tx->vout.size(); ++n) {
@@ -8342,8 +8348,19 @@ RPCHelpMan z_sendtoaddress()
                                 LOCK2(pwallet->cs_wallet, pwallet->m_shielded_wallet->cs_shielded);
                                 AssertLockHeld(pwallet->m_shielded_wallet->cs_shielded);
 
-                                const CAmount shielded_balance = pwallet->m_shielded_wallet->GetShieldedBalance(/*min_depth=*/1);
-                                if (shielded_balance < *required_total) {
+                                CAmount available_shielded_balance{0};
+                                if (conflict_selection.has_value()) {
+                                    for (const ShieldedCoin& coin : *conflict_selection) {
+                                        const auto next = CheckedAdd(available_shielded_balance, coin.note.value);
+                                        if (!next.has_value() || !MoneyRange(*next)) {
+                                            throw JSONRPCError(RPC_WALLET_ERROR, "Conflicting shielded spend balance overflows");
+                                        }
+                                        available_shielded_balance = *next;
+                                    }
+                                } else {
+                                    available_shielded_balance = pwallet->m_shielded_wallet->GetShieldedBalance(/*min_depth=*/1);
+                                }
+                                if (available_shielded_balance < *required_total) {
                                     throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Insufficient shielded funds");
                                 }
 
@@ -8381,7 +8398,7 @@ RPCHelpMan z_sendtoaddress()
                             const CAmount desired_fee = ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle());
                             if (fee >= desired_fee) {
                                 built_tx = std::move(candidate);
@@ -8940,7 +8957,7 @@ RPCHelpMan z_sendmany()
                             const CAmount desired_fee = CanonicalizeShieldingFee(*pwallet, ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle()));
                             if (fee >= desired_fee) {
                                 built_tx = std::move(candidate);
@@ -9123,7 +9140,7 @@ RPCHelpMan z_shieldcoinbase()
                 const CAmount desired_fee = ComputeShieldedAutoFee(
                     *pwallet,
                     coin_control,
-                    ShieldedRelayVirtualSize(*candidate),
+                    ShieldedRelayVirtualSize(*pwallet, *candidate),
                     candidate->HasShieldedBundle());
                 if (fee >= desired_fee) {
                     tx = std::move(candidate);
@@ -10088,7 +10105,7 @@ RPCHelpMan z_recoverstrandednote()
                             const CAmount desired_fee = ComputeShieldedAutoFee(
                                 *pwallet,
                                 coin_control,
-                                ShieldedRelayVirtualSize(*candidate),
+                                ShieldedRelayVirtualSize(*pwallet, *candidate),
                                 candidate->HasShieldedBundle());
                             const CAmount next_fee = ClampShieldedAutoFeeToWalletLimit(
                                 *pwallet,
@@ -10099,12 +10116,12 @@ RPCHelpMan z_recoverstrandednote()
                             }
                             fee = next_fee;
                         }
+                        if (!built_tx) {
+                            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery transaction");
+                        }
                     } catch (...) {
                         release_reservations();
                         throw;
-                    }
-                    if (!built_tx) {
-                        throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery transaction");
                     }
                     return built_tx;
                 },
@@ -10239,6 +10256,20 @@ RPCHelpMan z_sweeptotransparent()
             std::vector<ShieldedCoin> candidates = WITH_LOCK(
                 pwallet->m_shielded_wallet->cs_shielded,
                 return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf));
+            const CScript dest_script = GetScriptForDestination(dest);
+            const CFeeRate dust_relay_fee = pwallet->chain().relayDustFee();
+            const auto is_unrecoverable_candidate = [&](const ShieldedCoin& coin) {
+                if (coin.commitment == coin.note.GetCommitment()) {
+                    return true;
+                }
+                if (coin.note.value <= fee) {
+                    return true;
+                }
+                const CAmount transparent_payout = coin.note.value - fee;
+                return !MoneyRange(transparent_payout) ||
+                       IsDust(CTxOut{transparent_payout, dest_script}, dust_relay_fee);
+            };
+            std::erase_if(candidates, is_unrecoverable_candidate);
             if (candidates.size() > max_notes) {
                 candidates.resize(max_notes);
             }
@@ -10262,8 +10293,10 @@ RPCHelpMan z_sweeptotransparent()
                 CAmount tx_fee = fee;
                 CAmount transparent_amount = coin.note.value - tx_fee;
                 if (coin.note.value <= tx_fee || !MoneyRange(transparent_amount)) {
-                    sweep_error = "candidate note value does not cover fee";
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = "candidate note value does not cover fee";
+                    }
+                    continue;
                 }
 
                 if (dry_run) {
@@ -10350,7 +10383,7 @@ RPCHelpMan z_sweeptotransparent()
                                     const CAmount desired_fee = ComputeShieldedAutoFee(
                                         *pwallet,
                                         coin_control,
-                                        ShieldedRelayVirtualSize(*candidate),
+                                        ShieldedRelayVirtualSize(*pwallet, *candidate),
                                         candidate->HasShieldedBundle());
                                     const CAmount next_fee = ClampShieldedAutoFeeToWalletLimit(
                                         *pwallet,
@@ -10361,12 +10394,12 @@ RPCHelpMan z_sweeptotransparent()
                                     }
                                     tx_fee = next_fee;
                                 }
+                                if (!built_tx) {
+                                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery-exit transaction");
+                                }
                             } catch (...) {
                                 release_reservations();
                                 throw;
-                            }
-                            if (!built_tx) {
-                                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to create fee-compliant recovery-exit transaction");
                             }
                             return built_tx;
                         },
@@ -10374,11 +10407,15 @@ RPCHelpMan z_sweeptotransparent()
                             release_reservations();
                         });
                 } catch (const UniValue& e) {
-                    sweep_error = GetRpcErrorMessage(e);
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = GetRpcErrorMessage(e);
+                    }
+                    continue;
                 } catch (const std::exception& e) {
-                    sweep_error = e.what();
-                    break;
+                    if (sweep_error.empty()) {
+                        sweep_error = e.what();
+                    }
+                    continue;
                 }
 
                 transparent_amount = coin.note.value - tx_fee;
@@ -10396,9 +10433,11 @@ RPCHelpMan z_sweeptotransparent()
                 ++submitted;
             }
 
-            const size_t remaining_candidates = WITH_LOCK(
+            std::vector<ShieldedCoin> remaining = WITH_LOCK(
                 pwallet->m_shielded_wallet->cs_shielded,
-                return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf).size());
+                return pwallet->m_shielded_wallet->GetRecoveryExitCandidates(fee, minconf));
+            std::erase_if(remaining, is_unrecoverable_candidate);
+            const size_t remaining_candidates = remaining.size();
 
             UniValue out(UniValue::VOBJ);
             out.pushKV("destination", dest_str);

@@ -1,0 +1,8 @@
+{
+  "cancelled": "0",
+  "completed": "1",
+  "faulted": "0",
+  "observed_through_ms": "1700000000000",
+  "service_id": "1",
+  "subject_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

@@ -1,4 +1,7 @@
 # A Capital Desk for Machine Capability
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Customer experience and product playbook
 
 **BTX–CEX Framework v1.1 · Product and design edition**

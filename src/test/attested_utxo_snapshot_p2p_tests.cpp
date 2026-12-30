@@ -64,6 +64,36 @@ BOOST_AUTO_TEST_CASE(server_rate_limits_manifest_and_chunk_requests)
     BOOST_CHECK_EQUAL(admitted, node::ATTESTED_UTXO_SNAPSHOT_MAX_CHUNK_REQ_PER_SEC);
 }
 
+BOOST_AUTO_TEST_CASE(server_rate_limit_ignores_clock_rollback)
+{
+    node::AttestedUTXOSnapshotP2P coord;
+    const auto now{std::chrono::microseconds{120'000'000}};
+    const NodeId peer{11};
+
+    size_t admitted{0};
+    for (size_t i = 0; i < node::ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_REQ_PER_MIN; ++i) {
+        if (coord.AdmitManifestRequest(peer, now)) ++admitted;
+    }
+    BOOST_CHECK_EQUAL(admitted, node::ATTESTED_UTXO_SNAPSHOT_MAX_MANIFEST_REQ_PER_MIN);
+    BOOST_CHECK(!coord.AdmitManifestRequest(peer, now));
+    // A backward step must not refill, and must not rewind the refill clock
+    // so a later return to `now` grants a fresh minute of tokens.
+    BOOST_CHECK(!coord.AdmitManifestRequest(peer, now - std::chrono::microseconds{90'000'000}));
+    BOOST_CHECK(!coord.AdmitManifestRequest(peer, now));
+
+    admitted = 0;
+    for (size_t i = 0; i < node::ATTESTED_UTXO_SNAPSHOT_MAX_CHUNK_REQ_PER_SEC; ++i) {
+        if (coord.AdmitChunkRequest(peer, now)) {
+            ++admitted;
+            coord.ReleaseChunkTransfer(peer);
+        }
+    }
+    BOOST_CHECK_EQUAL(admitted, node::ATTESTED_UTXO_SNAPSHOT_MAX_CHUNK_REQ_PER_SEC);
+    BOOST_CHECK(!coord.AdmitChunkRequest(peer, now));
+    BOOST_CHECK(!coord.AdmitChunkRequest(peer, now - std::chrono::microseconds{2'000'000}));
+    BOOST_CHECK(!coord.AdmitChunkRequest(peer, now));
+}
+
 BOOST_AUTO_TEST_CASE(server_caps_concurrent_transfers)
 {
     node::AttestedUTXOSnapshotP2P coord;

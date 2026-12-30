@@ -251,6 +251,27 @@ LeaseRecord* LeaseTable::Find(const std::string& lease_id)
     return FindUnlocked(lease_id);
 }
 
+std::optional<LeaseRecord> LeaseTable::GetCopy(const std::string& lease_id) const
+{
+    std::lock_guard<std::mutex> lock(*m_mu);
+    for (const auto& l : m_leases) {
+        if (l.lease_id == lease_id) return l;
+    }
+    return std::nullopt;
+}
+
+bool LeaseTable::SetReservation(const std::string& lease_id, const std::string& operation_id,
+                                uint64_t host_bytes, uint64_t device_bytes)
+{
+    std::lock_guard<std::mutex> lock(*m_mu);
+    LeaseRecord* l = FindUnlocked(lease_id);
+    if (!l) return false;
+    l->operation_id = operation_id;
+    l->reserved_host_bytes = host_bytes;
+    l->reserved_device_bytes = device_bytes;
+    return true;
+}
+
 bool LeaseTable::Transition(const std::string& lease_id, LeaseLife next, std::string& err_code, std::string& err)
 {
     std::lock_guard<std::mutex> lock(*m_mu);
@@ -288,7 +309,8 @@ PhysicalDisposition LeaseTable::Cancel(const std::string& lease_id, bool still_i
     return PhysicalDisposition::STOPPED_QUIESCENT;
 }
 
-bool LeaseTable::ReleaseIfQuiescent(const std::string& lease_id, std::string& err)
+bool LeaseTable::ReleaseIfQuiescent(const std::string& lease_id, std::string& err,
+                                    uint64_t* released_host_out, uint64_t* released_device_out)
 {
     std::lock_guard<std::mutex> lock(*m_mu);
     LeaseRecord* l = FindUnlocked(lease_id);
@@ -301,6 +323,10 @@ bool LeaseTable::ReleaseIfQuiescent(const std::string& lease_id, std::string& er
         return false;
     }
     l->life = LeaseLife::RELEASED;
+    if (released_host_out) *released_host_out = l->reserved_host_bytes;
+    if (released_device_out) *released_device_out = l->reserved_device_bytes;
+    l->reserved_host_bytes = 0;
+    l->reserved_device_bytes = 0;
     return true;
 }
 

@@ -1,7 +1,9 @@
 # Attestation availability and trusted-mirror recovery
 
-This runbook accompanies the #1302 correction on `release-0.34.18`, reviewed
-against `6baa4fdd1493fcebb4b835882c20a92fc576871f`. It describes P2P request
+This runbook accompanies the #1302 correction. That correction landed on
+`release-0.34.18`, reviewed against
+`6baa4fdd1493fcebb4b835882c20a92fc576871f`. This tree is `release-0.34.19`.
+v0.34.19 is the shipped release. It describes P2P request
 accounting and operator diagnostics. It does not change MatMul proof validation,
 signing eligibility, the configured quorum, chain selection, or monetary rules.
 An archive labelled `v0.34.18` does not necessarily contain this correction:

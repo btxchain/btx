@@ -1,10 +1,11 @@
 # BTX Fast-Start Validating Nodes
 
-Fast-start changes sync mechanics, not consensus activation or verification
-authority. Use [Download-and-Go](../../doc/btx-download-and-go.md) for
-the current stable and prerelease downloads and their manual installation
-steps. Historical `v0.34.8-rc4` and `v0.34.9-dev.pr198*` remain on GitHub and
-are not recut.
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+Published archives are **v0.34.19**. Fast-start changes sync mechanics, not
+consensus activation or verification authority. Use
+[Download-and-Go](../../doc/btx-download-and-go.md) for the current downloads
+and their manual installation steps. Historical `v0.34.8-rc4` and
+`v0.34.9-dev.pr198*` remain on GitHub and are not recut.
 Epoch A (height 185000) is live, and since 0.34.12 the highest compiled
 assumeutxo pin is height **228000** (219000 is still compiled). A near-tip
 claimed block
@@ -12,6 +13,8 @@ still requires Profile 1 ExactReplay even when historical state was bootstrapped
 from a snapshot; checkpoint/assumeutxo trust must be disclosed rather than
 described as replay of all history. Profile 2 is reserved for a later
 proof-authoritative epoch. Shipping notes:
+[`doc/release-notes-0.34.19.md`](../../doc/release-notes-0.34.19.md).
+Historical 0.34.9 notes stay in
 [`doc/release-notes/release-notes-0.34.9.md`](../../doc/release-notes/release-notes-0.34.9.md).
 See
 [`doc/btx-matmul-v4.7-transition-roadmap.md`](../../doc/btx-matmul-v4.7-transition-roadmap.md).
@@ -232,6 +235,21 @@ That flow:
 5. extracts `btxd` / `btx-cli` plus the bundled helper scripts/docs,
 6. runs `btx-faststart.py` with the chosen preset.
 
+## Operator notes (0.34.19)
+
+FastStart refuses a Unix archive whose `btxd` or `btx-cli` launcher is not
+executable, before replacing the install.
+
+With `BTX_AUTO_RESTART=0`, an upgrade does not stop a node that is already
+serving the release current points at. A failed cold start restores the
+previous launcher and does not start a node the operator had left stopped.
+
+FastStart drops `Authorization` when a redirect changes scheme, host, or port,
+or when the next URL is not https. `btx-agent-setup.py` does the same, and it
+refuses a download that has no SHA-256.
+
+The published download is v0.34.19.
+
 Machine-readable install summary
 
 `btx-agent-setup.py --json` now keeps bootstrap chatter on stderr and prints a
@@ -324,6 +342,12 @@ base hash can remain visible until the next restart. Mining
 readiness also requires catching up to known headers and leaving initial block
 download. If the active chain has already superseded the snapshot when loading
 it, the wrapper continues with that chainstate.
+
+Once the snapshot is loaded, ending the wrapper (for example with Ctrl-C) leaves
+the node running. If the bootstrap fails or is interrupted before that, the
+wrapper stops a node that it started itself, and says whether the node accepted
+the stop.
+
 Daemon-side RPC connection overrides such as `--daemon-arg=-rpcport=...` are
 also mirrored into the wrapper's internal `btx-cli` calls automatically.
 The snapshot base block must be known in the local header chain before

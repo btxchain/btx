@@ -5,6 +5,7 @@ Index responses are explicit lab fixtures, not live-chain qualification.
 from dataclasses import asdict, replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -67,8 +68,21 @@ def fixture(direction="buy_btx", *, policy=None, nonce=NONCE, swap_index=4):
     def leg(family, long):
         owner, maker = (btc_pub, maker_btc) if family == "btc" else (PQ_OWNER, PQ_MAKER)
         claim, refund = (maker, owner) if long else (owner, maker)
-        # Large regtest-only windows cover *both* conservative timing directions.
-        height = 100000 if long else 1200
+        # Planned windows stay inside SafetyPolicy upper bounds for this direction.
+        tip = 1000
+        horizon = 21600
+        if short_family == "btc":
+            short_height = tip + math.ceil(horizon / policy.btc_fastest_block_seconds)
+            short_worst = (short_height - tip) * policy.btc_slowest_block_seconds
+        else:
+            short_height = tip + math.ceil(horizon / policy.btx_fastest_block_seconds)
+            short_worst = (short_height - tip) * policy.btx_slowest_block_seconds
+        span = policy.settlement_margin_seconds + policy.planning_headroom_seconds
+        if long_family == "btc":
+            long_height = tip + math.ceil((short_worst + span) / policy.btc_fastest_block_seconds)
+        else:
+            long_height = tip + math.ceil((short_worst + span) / policy.btx_fastest_block_seconds)
+        height = long_height if long else short_height
         result = LegTerms(policy.asset(family), "100000", hashlock(secret), claim, refund,
                           PAYOUTS[family], PAYOUTS[family], "height", height, "pending", "1000", "1000")
         return replace(result, lock_commitment=derive_contract(result)["script_pubkey"])

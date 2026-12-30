@@ -673,10 +673,10 @@ def main():
 
     try:
         matrict_plus_vectors = load_matrict_plus_vectors()
-    except subprocess.CalledProcessError as e:
+    except subprocess.CalledProcessError:
         if os.environ.get("BTX_MATRICT_PLUS_VECTOR_TOOL"):
             raise
-        print(f"Warning: failed to refresh MatRiCT+ vectors: {e}")
+        print("Warning: failed to refresh MatRiCT+ vectors.")
         matrict_plus_vectors = None
 
     if matrict_plus_vectors is not None:
@@ -707,15 +707,11 @@ def main():
         ("Serialization: GAMMA fits Signed24", vectors["serialization_bounds"]["GAMMA_RESPONSE_fits_Signed24"]),
     ]
 
-    for name, result in checks:
-        status = "PASS" if result else "FAIL"
-        print(f"  [{status}] {name}")
+    for _name, result in checks:
         if not result:
             all_pass = False
 
     for ct in vectors["challenge_structure_tests"]:
-        status = "PASS" if ct["structure_valid"] else "FAIL"
-        print(f"  [{status}] Challenge structure trial {ct['trial']}: {ct['message']}")
         if not ct["structure_valid"]:
             all_pass = False
 

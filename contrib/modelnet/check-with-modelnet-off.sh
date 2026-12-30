@@ -78,6 +78,28 @@ awk '
 ' "$src_cm" || fail "src/CMakeLists.txt adds modelnet/ and rpc/modelnet.cpp only inside if(WITH_MODELNET)"
 pass "src/CMakeLists.txt gates add_subdirectory(modelnet) and rpc/modelnet.cpp"
 
+# --- 3b. OFF must not pull in CryptoCore, which needs OpenSSL 3.5. Evaluate the
+# option block of src/CMakeLists.txt in cmake script mode (no build tree).
+if command -v cmake >/dev/null 2>&1; then
+  WORKDIR="$(mktemp -d /tmp/btx-modelnet-off.XXXXXX)"
+  {
+    awk '/^option\(BTX_WITH_CRYPTOCORE /{p=1} p{print} p && /^endif\(\)/{exit}' "$src_cm"
+    printf 'message("${BTX_WITH_CRYPTOCORE} ${WITH_COMPUTENET}")\n'
+  } > "$WORKDIR/options.cmake"
+  options() {
+    local want="$1" got; shift
+    got="$(cmake "$@" -P "$WORKDIR/options.cmake" 2>&1)" || got="refused"
+    [[ "$got" == "$want" ]] || fail "CryptoCore and ComputeNet are $want for $*" "got: $got"
+  }
+  options "ON ON" -DWITH_MODELNET=ON
+  options "OFF OFF" -DWITH_MODELNET=OFF
+  options "OFF OFF" -DWITH_MODELNET=ON -DBTX_WITH_CRYPTOCORE=OFF
+  options "ON ON" -DWITH_MODELNET=OFF -DBTX_WITH_CRYPTOCORE=ON
+  options "refused" -DWITH_MODELNET=ON -DBTX_WITH_CRYPTOCORE=OFF -DWITH_COMPUTENET=ON
+  cleanup
+  pass "CryptoCore follows WITH_MODELNET and ComputeNet follows CryptoCore"
+fi
+
 # --- 4. Throwaway compile: ENABLE_MODELNET unset, excerpts preprocessor-dropped
 WORKDIR="$(mktemp -d /tmp/btx-modelnet-off.XXXXXX)"
 # Match cmake #cmakedefine OFF output. Do not read a configured build tree.

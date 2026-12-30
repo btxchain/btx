@@ -13,7 +13,7 @@ import statistics
 import time
 from .assets import Asset
 from .adapters import BTXAdapter,BitcoinAdapter,UtxoLock,create_funded_psbt,to_atoms,coin_string
-from .bitcoin import Transaction,build_spend,sign_digest,TxInput,TxOutput,parse_htlc_script
+from .bitcoin import Transaction,build_spend,sign_digest,TxInput,TxOutput,parse_htlc_script,spend_fields
 from .canonical import atoms,hex32,integer,hashlock,digest
 from .errors import require,SwapError
 from .machine import LegObservation
@@ -190,6 +190,10 @@ class UTXODriver:
             expected.append((spk['hex'],str(value),role))
         require(len(match)==1,'FUNDING_OUTPUT','Expected exactly one exact HTLC output')
         require(input_total-sum(int(o[1]) for o in expected)==fee,'FEE_MISMATCH','Wallet fee does not match chain inputs')
+        refund_cap=getattr(terms,'max_refund_fee_atoms',None)
+        if refund_cap is not None:
+            require(fee+self.initial_spend_fee(refund_cap)<=atoms(max_fee_atoms),
+                    'FEE_CAP','Combined funding and refund fees exceed authorization')
         plan=FundingPlan(self.network,sid,reservation_id,self.asset.id,
                          tuple(f"{v['txid']}:{v['vout']}" for v in decoded['vin']),str(input_total),tuple(expected),max_fee_atoms)
         coins=[{'txid':v['txid'],'vout':v['vout']} for v in decoded['vin']]
@@ -246,7 +250,7 @@ class UTXODriver:
         dec=self.rpc('decoderawtransaction',raw)
         self._check_spend(dec,terms,ref,terms.refund_payout,fee,refund=True)
         return Prepared(dec['txid'],raw,ref,str(fee),{})
-    def prepare_claim_template(self,sid,terms,ref,key,fee_atoms=None,*,replacing=False):
+    def prepare_claim_template(self,sid,terms,ref,key,fee_atoms=None,*,replacing=False,allow_late_claim=False):
         c=self.watch_terms(terms,key);fee=atoms(fee_atoms) if fee_atoms is not None else self.initial_spend_fee(terms.max_claim_fee_atoms)
         require(fee<=atoms(terms.max_claim_fee_atoms),'FEE_CAP','Claim exceeds signed fee cap')
         require(fee>0,'FEE_CAP','A positive UTXO claim fee is required')
@@ -254,15 +258,32 @@ class UTXODriver:
         # A replacement is built while our own claim is still unconfirmed, so
         # the spend's confirmation count is not the funding depth.
         if replacing:
-            require(report.observation.present and report.observation.exact_terms and not report.observation.refunded and not report.observation.conflicting,
+            obs=report.observation
+            require(obs.present and obs.exact_terms and not obs.conflicting,
                     'FUNDING_UNVERIFIED','Claim funding is not available to replace')
+            # An unconfirmed claim or refund can still be replaced. A confirmed
+            # spend is final. Evicted claims reuse the settled funding check.
+            if obs.claimed or obs.refunded:
+                require(obs.confirmations==0,'FUNDING_UNVERIFIED','Claim funding is not available to replace')
+            else:
+                require(obs.settled(self.family,self._policy(),self.now()),
+                        'FUNDING_UNVERIFIED','Claim funding is not sufficiently confirmed')
         else:
             require(report.observation.settled(self.family,self._policy(),self.now()) and not report.observation.refunded,
                     'FUNDING_UNVERIFIED','Claim funding is not sufficiently confirmed')
         if self.family=='btx':
             psbt=self._single_psbt(terms,ref,terms.payout,fee)
-            signed=self.wallet('walletprocesspsbt',psbt,{'htlc_presign':True,'p2mr_leaf':{f"{ref['txid']}:{ref['vout']}":0},
-                                                     'min_confirmations':self.confirmations,'finalize':False})
+            presign_opts={'htlc_presign':True,'p2mr_leaf':{f"{ref['txid']}:{ref['vout']}":0},
+                          'min_confirmations':self.confirmations,'finalize':False}
+            if replacing:
+                presign_opts['allow_mempool_spent_funding']=True
+                # A late replacement is only for a claim whose preimage is already
+                # visible. The first reveal still has to beat the refund lock.
+                if report.observation.claimed or allow_late_claim:
+                    presign_opts['allow_late_claim']=True
+            elif allow_late_claim:
+                presign_opts['allow_late_claim']=True
+            signed=self.wallet('walletprocesspsbt',psbt,presign_opts)
             require(not signed.get('complete'),'CLAIM_TEMPLATE','Unexpected finalized claim without secret')
             return {'family':'btx','psbt':signed['psbt'],'fee_atoms':str(fee)}
         priv=self.vault.key(key['handle'],family=self.family,genesis=self.asset.genesis,role='claim')
@@ -368,11 +389,26 @@ class UTXODriver:
             return False
         if tx.get('txid')!=txid or not tx.get('blockhash'):return False
         return self.rpc('getblockheader',tx['blockhash']).get('confirmations',0)>0
+    def reannounce(self,txid,raw):
+        """Have the node announce a transaction that is only in its mempool.
+
+        After a crash the wallet puts its unconfirmed transactions back into
+        the local mempool without relaying them, so finding one there does not
+        show that any peer has it. Returns False when it is not in the mempool.
+        """
+        try:self.rpc('getmempoolentry',txid)
+        except SwapError as error:
+            if error.code!='CHAIN_RPC':raise
+            return False
+        require(self.broadcast(raw)==txid,'TXID_MISMATCH','Broadcast returned a different transaction id')
+        return True
     def broadcast(self,raw):
         # sendrawtransaction has its own fee-rate sanity check. Never bypass it.
         return self.rpc('sendrawtransaction',raw)
     def _wallet_spend(self,ref,funding_height):
-        try:since=self.rpc('getblockhash',funding_height)
+        # listsinceblock returns transactions strictly after the anchor block;
+        # use the parent block so spends mined in funding_height are included.
+        try:since=self.rpc('getblockhash',max(0,funding_height-1))
         except SwapError:return None
         for caller in (getattr(self,'watch',None),self.wallet):
             if not caller:continue
@@ -389,25 +425,58 @@ class UTXODriver:
                 if type(confirmations) is int and confirmations < 0:continue
                 try:tx=self._read_tx(txid)
                 except SwapError:continue
-                if any(i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in tx.get('vin',[])):
+                vins=tx.get('vin') if isinstance(tx,dict) else None
+                if not isinstance(vins,list):continue
+                if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
                     return tx
         return None
+    def _spender_tx(self,txid,blockhash=None):
+        # A standard claim padded with many outputs can exceed the 4 MiB RPC cap
+        # in verbose form. The embedded bridge reports that as NATIVE_RPC, an
+        # external node as RPC_RESPONSE_LIMIT. The hex of any standard
+        # transaction fits, so read that and parse inputs and witnesses here.
+        args=(txid,True,blockhash) if blockhash else (txid,True)
+        try:
+            tx=self.rpc('getrawtransaction',*args)
+            if isinstance(tx,dict) and isinstance(tx.get('vin'),list) and isinstance(tx.get('txid'),str):return tx
+        except SwapError as err:
+            if err.code not in ('RPC_RESPONSE_LIMIT','NATIVE_RPC'):
+                if blockhash:raise
+                tx=self._read_tx(txid)
+                if isinstance(tx,dict) and isinstance(tx.get('vin'),list):return tx
+                raise
+        raw=None
+        if not blockhash:
+            for caller in (getattr(self,'wallet',None),getattr(self,'watch',None)):
+                if not caller:continue
+                try:w=caller('gettransaction',txid,True)
+                except SwapError:continue
+                if isinstance(w,dict) and isinstance(w.get('hex'),str):
+                    raw=w['hex'];blockhash=w.get('blockhash') or blockhash;break
+        if raw is None:
+            rawargs=(txid,False,blockhash) if blockhash else (txid,False)
+            raw=self.rpc('getrawtransaction',*rawargs)
+        require(isinstance(raw,str),'CHAIN_RESPONSE','Spending transaction hex is unavailable')
+        fields=spend_fields(bytes.fromhex(raw))
+        tx={'txid':txid,'vin':fields['vin'],'locktime':fields['locktime']}
+        if blockhash:tx['blockhash']=blockhash
+        return tx
     def _spending(self,ref,terms,funding_height):
         key='spend:'+self.asset.id+':'+ref['txid']+':'+str(ref['vout'])
         cached=self.journal.setting(key,{})
+        if not isinstance(cached,dict):cached={}
         if cached.get('txid'):
             try:
-                tx=self._read_tx(cached['txid'])
+                tx=self._spender_tx(cached['txid'])
                 if tx.get('blockhash'):
-                    h=self.rpc('getblockheader',tx['blockhash'])
-                    if h.get('confirmations',0)>0:return tx
+                    if self.rpc('getblockheader',tx['blockhash']).get('confirmations',0)>0:return tx
                 elif self.rpc('getmempoolentry',cached['txid']):return tx
             except SwapError:pass
             cached={}
         try:
             rows=self.rpc('gettxspendingprevout',[{'txid':ref['txid'],'vout':ref['vout']}])
-            if rows and rows[0].get('spendingtxid'):
-                tx=self.rpc('getrawtransaction',rows[0]['spendingtxid'],True)
+            if isinstance(rows,list) and rows and isinstance(rows[0],dict) and rows[0].get('spendingtxid'):
+                tx=self._spender_tx(rows[0]['spendingtxid'])
                 self.journal.set_setting(key,{'txid':tx['txid']});return tx
         except SwapError:pass
         # Wallet history from the funding block, before one block of full
@@ -429,19 +498,48 @@ class UTXODriver:
         start=cursor if type(cursor) is int and cursor>=funding_height else funding_height
         if start>tip:return None
         blockhash=self.rpc('getblockhash',start)
-        # Verbose JSON can exceed the 4 MiB RPC cap. That is not an empty block:
-        # verbosity 1 has no inputs. Leave the error raised so this height is
-        # not stored as empty and a required observation retries.
-        listed=self.rpc('getblock',blockhash,2)
+        tx_index=cached.get('tx_index') if (cursor==start and walked==blockhash and type(cached.get('tx_index')) is int and cached.get('tx_index')>=0) else None
+        if tx_index is None:
+            try:
+                listed=self.rpc('getblock',blockhash,2)
+            except SwapError as err:
+                # NATIVE_RPC is also how the embedded bridge reports an oversized
+                # result. If the node really failed, the next read raises again.
+                if err.code not in ('RPC_RESPONSE_LIMIT','NATIVE_RPC'):raise
+                tx_index=0
+                listed=None
+        else:
+            listed=None
+        if listed is None:
+            # Verbose block JSON exceeded the 4 MiB RPC cap. Fall back to verbosity 1
+            # (txid list only) and scan a bounded slice per tick so oversized blocks
+            # make forward progress without starving the worker or skipping the height.
+            summary=self.rpc('getblock',blockhash,1)
+            txids=summary.get('tx') if isinstance(summary,dict) else None
+            require(isinstance(txids,list),'CHAIN_RESPONSE','Block txid list is unavailable')
+            end_index=min(len(txids),tx_index+64)
+            for txid in txids[tx_index:end_index]:
+                require(isinstance(txid,str),'CHAIN_RESPONSE','Invalid block txid entry')
+                tx=self._spender_tx(txid,blockhash)
+                vins=tx.get('vin')
+                require(isinstance(vins,list),'CHAIN_RESPONSE','Block transaction inputs are unavailable')
+                if any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):
+                    found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
+                    self.journal.set_setting(key,{'txid':txid,'height':start});return found
+            if end_index<len(txids):
+                self.journal.set_setting(key,{'height':start,'hash':blockhash,'tx_index':end_index})
+            else:
+                self.journal.set_setting(key,{'height':start+1,'hash':blockhash})
+            return None
         txs=listed.get('tx') if isinstance(listed,dict) else None
         require(isinstance(txs,list),'CHAIN_RESPONSE','Block transaction list is unavailable')
         for tx in txs:
-            if not isinstance(tx,dict):continue
+            require(isinstance(tx,dict),'CHAIN_RESPONSE','Block transaction is unavailable')
             vins=tx.get('vin')
-            if not isinstance(vins,list):continue
+            require(isinstance(vins,list),'CHAIN_RESPONSE','Block transaction inputs are unavailable')
             if not any(isinstance(i,dict) and i.get('txid')==ref['txid'] and i.get('vout')==ref['vout'] for i in vins):continue
             txid=tx.get('txid')
-            if not isinstance(txid,str):continue
+            require(isinstance(txid,str),'CHAIN_RESPONSE','Block transaction identity is unavailable')
             found={**tx,'blockhash':blockhash,'confirmations':tip-start+1}
             self.journal.set_setting(key,{'txid':txid,'height':start});return found
         self.journal.set_setting(key,{'height':start+1,'hash':blockhash})
@@ -451,7 +549,13 @@ class UTXODriver:
         if ref is None:return Report(LegObservation(observed_at=now),clock)
         hex32(ref['txid']);integer(ref['vout'],hi=0xffffffff);self.verify_terms(terms)
         try:funding=self._read_tx(ref['txid'])
-        except SwapError:return Report(LegObservation(observed_at=now),clock)
+        except SwapError:
+            # A failed history read (bound wallet unloaded, no txindex) is not
+            # proof of absence: the UTXO set still shows an unspent lock.
+            try:coin=self.rpc('gettxout',ref['txid'],ref['vout'],True)
+            except SwapError:coin=None
+            if not coin:return Report(LegObservation(observed_at=now),clock)
+            return self._unspent_report(terms,coin,clock,now,True,'')
         if ref['vout']>=len(funding['vout']):return Report(LegObservation(conflicting=True,observed_at=now),clock)
         output=funding['vout'][ref['vout']]
         exact=output['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(output['value'])==atoms(terms.amount_atoms)
@@ -461,23 +565,27 @@ class UTXODriver:
             fund_height=header.get('height',fund_height)
         if funding.get('confirmations',0)<0:canonical=False
         coin=self.rpc('gettxout',ref['txid'],ref['vout'],True)
-        if coin:
-            exact=exact and coin['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(coin['value'])==atoms(terms.amount_atoms)
-            canonical=coin.get('bestblock')==self.rpc('getbestblockhash')
-            conf=coin.get('confirmations',0)
-            if coin.get('coinbase') and conf<100:exact=False
-            return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        if coin:return self._unspent_report(terms,coin,clock,now,exact,blockhash)
         # A funding receipt is only a hint. Do not walk blocks for it, and do
         # not call a missing coin a live fund.
         if not seek_spend:
             return Report(LegObservation(conflicting=True,observed_at=now),clock,None,blockhash)
         spending=self._spending(ref,terms,fund_height)
-        if not spending:return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
+        if not spending:
+            if conf==0:
+                return Report(LegObservation(observed_at=now),clock,None,'')
+            return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now,spend_pending=True),clock,None,blockhash)
+        require(isinstance(spending,dict),'CHAIN_RESPONSE','Spending transaction is unavailable')
+        vins=spending.get('vin')
+        require(isinstance(vins,list),'CHAIN_RESPONSE','Spending inputs are unavailable')
         preimage=None
-        for i in spending['vin']:
+        for i in vins:
+            if not isinstance(i,dict):continue
             if (i.get('txid'),i.get('vout'))==(ref['txid'],ref['vout']):
-                for value in i.get('txinwitness',[]):
-                    if len(value)==64:
+                witness=i.get('txinwitness',[])
+                if not isinstance(witness,list):continue
+                for value in witness:
+                    if type(value) is str and len(value)==64:
                         try:raw=bytes.fromhex(value)
                         except ValueError:continue
                         if hashlib.sha256(raw).hexdigest()==terms.hashlock:preimage=value
@@ -491,6 +599,12 @@ class UTXODriver:
     def observe_receipt(self,terms,ref):
         """Counterparty funding hint. Never scans blocks on the worker thread."""
         return self.observe(terms,ref,seek_spend=False)
+    def _unspent_report(self,terms,coin,clock,now,exact,blockhash):
+        exact=exact and coin['scriptPubKey']['hex']==terms.lock_commitment and to_atoms(coin['value'])==atoms(terms.amount_atoms)
+        canonical=coin.get('bestblock')==self.rpc('getbestblockhash')
+        conf=coin.get('confirmations',0)
+        if coin.get('coinbase') and conf<100:exact=False
+        return Report(LegObservation(True,exact,canonical,conf,False,False,False,not exact,now),clock,None,blockhash)
     def _relock_resolved(self, coin):
         locked = self.wallet('listlockunspent')
         if type(locked) is not list:
@@ -516,6 +630,21 @@ class UTXODriver:
         return (type(tip) is str and len(tip) == 64
                 and self.rpc('gettxout', coin['txid'], coin['vout'], False) is None
                 and self.rpc('getbestblockhash') == tip)
+
+    def release_inputs(self, reservation_id):
+        """Unlock exactly the wallet inputs recorded for one reservation."""
+        with self.journal.store.lock:
+            rows = self.journal.store.db.execute(
+                'SELECT outpoint FROM coinlocks WHERE chain=? AND reservation_id=?',
+                (self.asset.id, reservation_id)).fetchall()
+        if not rows:
+            return
+        locked = self.wallet('listlockunspent')
+        require(type(locked) is list, 'COINLOCK', 'Invalid wallet lock list')
+        coins = [{'txid': o.rsplit(':', 1)[0], 'vout': int(o.rsplit(':', 1)[1])} for (o,) in rows]
+        coins = [coin for coin in coins if coin in locked]
+        if coins:
+            require(self.wallet('lockunspent', True, coins) is True, 'COINLOCK', 'Wallet could not release unsent inputs')
 
     def relock(self):
         with self.journal.store.lock:

@@ -412,6 +412,21 @@ BOOST_AUTO_TEST_CASE(derive_path_branch_deposit_change)
 
     BOOST_REQUIRE(bcp1::ParseDerivationPath(ChangePath(0), path));
     BOOST_CHECK_EQUAL(path[3], bcp1::BRANCH_CHANGE);
+
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/4294967296", path));
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/5000000000", path));
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648", path));
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648'", path));
+    BOOST_CHECK(!bcp1::ParseDerivationPath("m/2147483648h", path));
+    BOOST_REQUIRE(bcp1::ParseDerivationPath("m/2147483647", path));
+    BOOST_REQUIRE_EQUAL(path.size(), 1U);
+    BOOST_CHECK_EQUAL(path[0], 2147483647U);
+    BOOST_REQUIRE(bcp1::ParseDerivationPath("m/2147483647'", path));
+    BOOST_REQUIRE_EQUAL(path.size(), 1U);
+    BOOST_CHECK_EQUAL(path[0], 2147483647U | bcp1::HARDENED);
+    BOOST_REQUIRE(bcp1::ParseDerivationPath("m/0'", path));
+    BOOST_REQUIRE_EQUAL(path.size(), 1U);
+    BOOST_CHECK_EQUAL(path[0], bcp1::HARDENED);
 }
 
 BOOST_AUTO_TEST_CASE(package_roundtrip)
@@ -1368,6 +1383,12 @@ BOOST_AUTO_TEST_CASE(kmip_and_pkcs11_fail_closed)
     BOOST_CHECK_EQUAL(health["kmip_live"].get_bool(), false);
     BOOST_CHECK_EQUAL(health["https_live"].get_bool(), false);
     BOOST_CHECK_EQUAL(health["available"].get_bool(), false);
+}
+
+BOOST_AUTO_TEST_CASE(readiness_without_chain_is_not_synced)
+{
+    const CWallet no_chain{/*chain=*/nullptr, "", CreateMockableWalletDatabase()};
+    BOOST_CHECK(!EvaluateBcp1Readiness(no_chain, gArgs).synced_ok);
 }
 
 BOOST_AUTO_TEST_CASE(deposit_events_json_and_zmq_map)

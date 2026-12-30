@@ -10,6 +10,12 @@ the PSBT at that point (walletprocesspsbt, send with an external input,
 descriptorprocesspsbt) must get it back with complete=false, not the error
 "multi-leaf P2MR input: no leaf selected". Once every spent output is known,
 an unsigned multi-leaf input with no selected leaf keeps that error.
+
+analyzepsbt reports the size and the fee rate of a signed P2MR input, and names
+the signer as the next role when an input lacks nothing but signatures.
+
+joinpsbts drops the P2MR signatures of the joined PSBTs: they commit to the
+transactions they were made for.
 """
 from decimal import Decimal
 
@@ -59,6 +65,9 @@ class WalletP2MRMultipartyPSBTTest(BitcoinTestFramework):
         self.test_walletprocesspsbt()
         self.test_send_with_external_input()
         self.test_descriptorprocesspsbt()
+        self.test_analyzepsbt()
+        self.test_analyzepsbt_signer_role()
+        self.test_joinpsbts()
 
     def make_parties(self, tag):
         """Two wallets, each funded by a third wallet, so neither has the other's UTXO."""
@@ -149,6 +158,115 @@ class WalletP2MRMultipartyPSBTTest(BitcoinTestFramework):
         psbt = node.createpsbt([own_input], [{self.funder.getnewaddress(): Decimal("2.99")}])
         assert_raises_rpc_error(-25, "multi-leaf P2MR input: no leaf selected", node.descriptorprocesspsbt, psbt, public_descs)
         assert_equal(node.descriptorprocesspsbt(psbt, private_descs)["complete"], True)
+
+    def test_analyzepsbt(self):
+        self.log.info("analyzepsbt estimates the size and the fee rate of signed P2MR inputs")
+        node = self.nodes[0]
+        party_a, party_b, utxo_a, utxo_b = self.make_parties("analyze")
+        psbt = node.createpsbt([{"txid": u["txid"], "vout": u["vout"]} for u in (utxo_a, utxo_b)],
+                               [{self.funder.getnewaddress(): Decimal("6.99")}])
+        psbt = party_b.walletprocesspsbt(party_a.walletprocesspsbt(psbt)["psbt"], True, "ALL", True, False)["psbt"]
+        assert "estimated_vsize" not in node.analyzepsbt(psbt)  # one input is still unsigned
+        signed = party_a.walletprocesspsbt(psbt, True, "ALL", True, False)["psbt"]
+        final = node.finalizepsbt(signed, False)["psbt"]
+        accepted = node.testmempoolaccept([node.finalizepsbt(signed)["hex"]])[0]
+        assert_equal(accepted["allowed"], True)
+        for stage, next_role in ((signed, "finalizer"), (final, "extractor")):
+            analyzed = node.analyzepsbt(stage)
+            assert_equal(analyzed["next"], next_role)
+            assert_equal(analyzed["fee"], Decimal("0.01"))
+            assert_equal(analyzed["estimated_vsize"], accepted["vsize"])
+            assert_equal(analyzed["estimated_feerate"], accepted["fees"]["effective-feerate"])
+
+    def test_analyzepsbt_signer_role(self):
+        node = self.nodes[0]
+        party_a, party_b, utxo_a, utxo_b = self.make_parties("role")
+
+        def roles(psbt):
+            analyzed = node.analyzepsbt(psbt)
+            return [i["next"] for i in analyzed["inputs"]], analyzed["next"]
+
+        def spend(utxo):
+            return node.createpsbt([{"txid": utxo["txid"], "vout": utxo["vout"]}],
+                                   [{self.funder.getnewaddress(): utxo["amount"] - Decimal("0.01")}])
+
+        self.log.info("analyzepsbt: the updater is next until a leaf is selected, then the signer")
+        outpoint = f"{utxo_a['txid']}:{utxo_a['vout']}"
+        psbt = spend(utxo_a)
+        assert_equal(roles(psbt), (["updater"], "updater"))
+        with_utxo = node.utxoupdatepsbt(psbt)
+        assert_equal(node.analyzepsbt(with_utxo)["inputs"][0]["has_utxo"], True)
+        assert_equal(roles(with_utxo), (["updater"], "updater"))
+        unsigned = party_a.walletprocesspsbt(psbt, {"sign": False, "p2mr_leaf": {outpoint: 0}})["psbt"]
+        assert_equal(roles(unsigned), (["signer"], "signer"))
+        signed = party_a.walletprocesspsbt(unsigned, {"finalize": False})["psbt"]
+        assert_equal(roles(signed), (["finalizer"], "finalizer"))
+
+        self.log.info("analyzepsbt: the signer is next while a multisig has too few signatures")
+        key_a, key_b = (party.exportpqkey(party.getnewaddress())["pubkey"] for party in (party_a, party_b))
+        node.createwallet(wallet_name="watch_role", descriptors=True, disable_private_keys=True, blank=True)
+        watch = node.get_wallet_rpc("watch_role")
+
+        def fund(body):
+            desc = node.getdescriptorinfo(body)["descriptor"]
+            assert_equal([r["success"] for r in watch.importdescriptors([{"desc": desc, "timestamp": "now"}])], [True])
+            address = node.deriveaddresses(desc)[0]
+            for wallet in (party_a, party_b):
+                assert_equal(wallet.importdescriptors([{"desc": desc, "timestamp": "now"}])[0]["success"], True)
+            self.funder.sendtoaddress(address, 1)
+            self.generatetoaddress(node, 1, self.burn_addr, sync_fun=self.no_op)
+            return next(u for u in watch.listunspent() if u["address"] == address)
+
+        multisig = fund(f"mr(multi_pq(2,{key_a},{key_b}))")
+        psbt = watch.walletprocesspsbt(spend(multisig), {"sign": False})["psbt"]
+        assert_equal(roles(psbt), (["signer"], "signer"))
+        psbt = party_a.walletprocesspsbt(psbt)["psbt"]
+        assert_equal(len(node.decodepsbt(psbt)["inputs"][0]["p2mr_partial_signatures"]), 1)
+        assert_equal(roles(psbt), (["signer"], "signer"))
+        psbt = party_b.walletprocesspsbt(psbt, {"finalize": False})["psbt"]
+        assert_equal(roles(psbt), (["finalizer"], "finalizer"))
+
+        self.log.info("analyzepsbt: the updater is next while a fully signed multisig waits for its lock")
+        key_c = self.funder.exportpqkey(self.funder.getnewaddress())["pubkey"]
+        locktime = node.getblockcount() + 500
+        locked = fund(f"mr(cltv_multi_pq({locktime},2,{key_a},{key_b},{key_c}))")
+        private = [party.listdescriptors(True)["descriptors"] for party in (party_a, party_b)]
+        for tx_locktime, next_role in ((0, "updater"), (locktime, "finalizer")):
+            psbt = node.createpsbt([{"txid": locked["txid"], "vout": locked["vout"], "sequence": 0xfffffffe}],
+                                   [{self.funder.getnewaddress(): Decimal("0.99")}], tx_locktime)
+            psbt = watch.walletprocesspsbt(psbt, {"sign": False})["psbt"]
+            assert_equal(roles(psbt), (["signer"], "signer"))
+            for i, descs in enumerate(private):
+                psbt = node.descriptorprocesspsbt(psbt, [{"desc": d["desc"], "range": d["range"]} if "range" in d else d["desc"] for d in descs], {"finalize": False})["psbt"]
+                assert_equal(len(node.decodepsbt(psbt)["inputs"][0]["p2mr_partial_signatures"]), i + 1)
+                assert_equal(roles(psbt)[1], "signer" if i == 0 else next_role)
+
+        self.log.info("analyzepsbt: the updater is next while an HTLC claim lacks the preimage")
+        htlc = fund(f"mr(htlc_sha256({'11' * 32},{key_a}))")
+        psbt = watch.walletprocesspsbt(spend(htlc), {"sign": False})["psbt"]
+        assert "p2mr_leaf_script" in node.decodepsbt(psbt)["inputs"][0]
+        assert_equal(roles(psbt), (["updater"], "updater"))
+
+    def test_joinpsbts(self):
+        self.log.info("joinpsbts drops the P2MR signatures, and another leaf can be selected")
+        node = self.nodes[0]
+        parties = self.make_parties("join")
+        signed = []
+        for party, utxo in zip(parties[:2], parties[2:]):
+            psbt = node.createpsbt([{"txid": utxo["txid"], "vout": utxo["vout"]}],
+                                   [{self.funder.getnewaddress(): utxo["amount"] - Decimal("0.01")}])
+            psbt = party.walletprocesspsbt(psbt, {"finalize": False})["psbt"]
+            assert_equal(len(node.decodepsbt(psbt)["inputs"][0]["p2mr_partial_signatures"]), 1)
+            signed.append(psbt)
+        psbt = node.joinpsbts(signed)
+        for psbt_in in node.decodepsbt(psbt)["inputs"]:
+            assert "p2mr_partial_signatures" not in psbt_in
+        assert_equal(node.analyzepsbt(psbt)["next"], "signer")
+        for party, utxo in zip(parties[:2], parties[2:]):
+            result = party.walletprocesspsbt(psbt, {"p2mr_leaf": {f"{utxo['txid']}:{utxo['vout']}": 1}})
+            psbt = result["psbt"]
+        assert_equal(result["complete"], True)
+        assert_equal(node.testmempoolaccept([result["hex"]])[0]["allowed"], True)
 
 
 if __name__ == "__main__":

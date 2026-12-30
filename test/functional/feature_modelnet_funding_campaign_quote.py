@@ -12,7 +12,9 @@ The signed-campaign refund_height check must use that release_id:
   local campaign's refund_height;
 - with two local campaigns, an options object is still held to the campaign
   it names, and an empty refund_height is filled from it;
-- exportmodelrecovery with an options object finds the persisted terms.
+- exportmodelrecovery with an options object finds the persisted terms;
+- exportmodelrecovery keeps the refund_height a funding was made with, also
+  when the signed campaign names another one.
 """
 import hashlib
 import json
@@ -107,6 +109,48 @@ class ModelnetFundingCampaignQuoteTest(BitcoinTestFramework):
         assert "error" not in rec, rec.get("error")
         assert_equal(rec.get("descriptor"), frozen_a["descriptor"])
         assert_equal(rec.get("output_script"), frozen_a["output_script"])
+
+        self.log.info("exportmodelrecovery keeps the refund_height a funding was made with")
+        rid_c, kh_c = self.host_release(node, "relC", h + 70)
+        # While the helper is down nothing checks a quote against the signed
+        # campaign, so this funding keeps a refund_height of its own.
+        self.restart_node(0, extra_args=["-modelnet=0", "-modelbind=off", "-modelstorage=8MiB", *MATMUL_OFF])
+        if "w" not in node.listwallets():
+            node.loadwallet("w")
+        w = node.get_wallet_rpc("w")
+        frozen_c = w.preparemodelfunding(rid_c, self.terms(w, kh_c, h + 80))
+        assert_equal(frozen_c["refund_height"], h + 80)
+        assert f"refund({h + 80}," in frozen_c["descriptor"], frozen_c["descriptor"]
+        signed_c = w.signmodelfunding(frozen_c["unsigned_hex"], frozen_c)
+        assert_equal(w.submitmodelfunding(signed_c["hex"], frozen_c)["submitted"], True)
+
+        self.restart_node(0, extra_args=self.extra_args[0])
+        self.wait_until(lambda: node.getmodelnetworkinfo().get("helper_ready"), timeout=60)
+        if "w" not in node.listwallets():
+            node.loadwallet("w")
+        assert_equal(node.getmodelrelease(rid_c)["campaigns"][0]["refund_height"], h + 70)
+        # The persisted refund_height, not the campaign's: it is the height in
+        # the descriptor of the output being recovered.
+        rec = node.exportmodelrecovery(rid_c)
+        assert "error" not in rec, rec.get("error")
+        assert_equal(rec.get("descriptor"), frozen_c["descriptor"])
+        assert_equal(rec.get("refund_height"), h + 80)
+        # The funding's own terms are not refused for differing from the campaign.
+        own_terms = {"release_id": rid_c, "key_hash": kh_c, "claimant": frozen_c["claimant"],
+                     "refund_pubkey": frozen_c["refund_pubkey"], "refund_height": h + 80}
+        rec = node.exportmodelrecovery(own_terms)
+        assert "error" not in rec, rec.get("error")
+        assert_equal(rec.get("descriptor"), frozen_c["descriptor"])
+        assert_equal(rec.get("refund_height"), h + 80)
+        # Without the wallet the same terms still give the funding's descriptor.
+        node.unloadwallet("w")  # w was taken before the last restart; its RPC cookie is stale
+        rec = node.exportmodelrecovery(own_terms)
+        assert "error" not in rec, rec.get("error")
+        assert_equal(rec.get("output_script"), frozen_c["output_script"])
+        assert_equal(rec.get("refund_height"), h + 80)
+        # Terms without a refund_height still take the signed campaign's.
+        rec = node.exportmodelrecovery({k: v for k, v in own_terms.items() if k != "refund_height"})
+        assert_equal(rec.get("refund_height"), h + 70)
 
 
 if __name__ == "__main__":

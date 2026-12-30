@@ -131,7 +131,10 @@ class LocalNode:
                     stream = event.fileobj
                     if mask & selectors.EVENT_WRITE:
                         if offset < len(payload):
-                            offset += os.write(stream.fileno(), payload[offset:offset + 65536])
+                            try:
+                                offset += os.write(stream.fileno(), payload[offset:offset + 65536])
+                            except BrokenPipeError as exc:
+                                raise CustodyError("NODE_REQUEST_REJECTED") from exc
                         if offset == len(payload):
                             selector.unregister(stream)
                             stream.close()
@@ -145,7 +148,11 @@ class LocalNode:
                             target.extend(chunk)
                             if len(target) > (MAX_NODE_REPLY if stream is process.stdout else 4096):
                                 raise CustodyError("NODE_REPLY_LIMIT")
-            if process.wait(timeout=max(0.01, deadline - time.monotonic())) != 0:
+            try:
+                returncode = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise CustodyError("NODE_TIMEOUT") from exc
+            if returncode != 0:
                 raise CustodyError("NODE_RPC_FAILED")
         except BaseException:
             process.kill()
@@ -251,6 +258,8 @@ class CustodyService:
             raise CustodyError("NODE_GENESIS_MISMATCH")
         if self.independent_node is not None and self.independent_node.call("getblockhash", 0) != self.genesis:
             raise CustodyError("VERIFIER_GENESIS_MISMATCH")
+        if not isinstance(supplied_package, dict):
+            raise CustodyError("BCP1_FORMAT")
         if supplied_package.get("format") != "BTXPSBT" or type(supplied_package.get("version")) is not int or supplied_package.get("version") != 1:
             raise CustodyError("BCP1_FORMAT")
         if supplied_package.get("network") != self.network or supplied_package.get("chain") != "BTX":
@@ -265,7 +274,7 @@ class CustodyService:
             raise CustodyError("BCP1_PROFILE")
         if self.independent_node is not None:
             independently_verified = self.independent_node.call("getsigningdigests", supplied_package)
-            if canonical.dumps(independently_verified.get("package")) != canonical.dumps(package):
+            if not isinstance(independently_verified, dict) or canonical.dumps(independently_verified.get("package")) != canonical.dumps(package):
                 raise CustodyError("INDEPENDENT_DIGEST_MISMATCH")
         raw = package.get("unsigned_tx")
         hex_bytes(raw)
@@ -277,11 +286,13 @@ class CustodyService:
         inputs, outputs = package.get("inputs"), decoded.get("vout")
         if not isinstance(inputs, list) or not 1 <= len(inputs) <= 256 or not isinstance(outputs, list) or not 1 <= len(outputs) <= 256:
             raise CustodyError("BCP1_SIZE")
-        if len(decoded.get("vin", [])) != len(inputs):
+        if not isinstance(decoded.get("vin"), list) or len(decoded["vin"]) != len(inputs):
             raise CustodyError("BCP1_INPUT_COUNT")
         total_inputs, key_ids, seen = [], [], set()
         uses_slh = False
         for index, entry in enumerate(inputs):
+            if not isinstance(entry, dict):
+                raise CustodyError("BCP1_INPUT_ENTRY")
             key = self.keys.get(entry.get("pubkey"))
             if key is None:
                 raise CustodyError("UNENROLLED_TREASURY_KEY")
@@ -297,38 +308,49 @@ class CustodyService:
                 raise CustodyError("DUPLICATE_PREVOUT")
             seen.add(prevout)
             raw_input = decoded["vin"][index]
-            if (raw_input.get("txid"), raw_input.get("vout")) != prevout:
+            if not isinstance(raw_input, dict) or (raw_input.get("txid"), raw_input.get("vout")) != prevout:
                 raise CustodyError("RAW_PREVOUT_MISMATCH")
             observed = self.node.call("gettxout", *prevout, True)
             if not isinstance(observed, dict):
                 raise CustodyError("PREVOUT_UNAVAILABLE")
-            value = rpc_atoms(observed["value"])
+            observed_spk = observed.get("scriptPubKey")
+            if not isinstance(observed_spk, dict):
+                raise CustodyError("PREVOUT_VALUE_OR_SCRIPT_MISMATCH")
+            value = rpc_atoms(observed.get("value"))
             if self.independent_node is not None:
                 independent_prevout = self.independent_node.call("gettxout", *prevout, True)
-                if (not isinstance(independent_prevout, dict) or rpc_atoms(independent_prevout["value"]) != value
-                        or independent_prevout.get("scriptPubKey", {}).get("hex") != observed.get("scriptPubKey", {}).get("hex")):
+                independent_spk = independent_prevout.get("scriptPubKey") if isinstance(independent_prevout, dict) else None
+                if (not isinstance(independent_prevout, dict) or not isinstance(independent_spk, dict)
+                        or rpc_atoms(independent_prevout.get("value")) != value
+                        or independent_spk.get("hex") != observed_spk.get("hex")):
                     raise CustodyError("INDEPENDENT_PREVOUT_MISMATCH")
-            if value != entry.get("amount_atoms") or observed.get("scriptPubKey", {}).get("hex") != entry.get("scriptPubKey"):
+            if value != entry.get("amount_atoms") or observed_spk.get("hex") != entry.get("scriptPubKey"):
                 raise CustodyError("PREVOUT_VALUE_OR_SCRIPT_MISMATCH")
             self._p2mr(entry["scriptPubKey"])
             total_inputs.append(value)
             key_ids.append(key.key_id)
         if uses_slh:
-            if not self.allow_slh or self.node.call("getexchangereadiness").get("cryptocore_bcp1_slh_fips205") is not True:
+            readiness = self.node.call("getexchangereadiness")
+            if not self.allow_slh or not isinstance(readiness, dict) or readiness.get("cryptocore_bcp1_slh_fips205") is not True:
                 raise CustodyError("SLH_FIPS205_BCP1_NOT_QUALIFIED")
-            if self.independent_node is not None and self.independent_node.call("getexchangereadiness").get("cryptocore_bcp1_slh_fips205") is not True:
-                raise CustodyError("INDEPENDENT_SLH_FIPS205_BCP1_NOT_QUALIFIED")
+            if self.independent_node is not None:
+                independent_readiness = self.independent_node.call("getexchangereadiness")
+                if not isinstance(independent_readiness, dict) or independent_readiness.get("cryptocore_bcp1_slh_fips205") is not True:
+                    raise CustodyError("INDEPENDENT_SLH_FIPS205_BCP1_NOT_QUALIFIED")
         principal, total_outputs, destinations = [], [], []
         for index, output in enumerate(outputs):
-            if output.get("n") != index:
+            if not isinstance(output, dict) or output.get("n") != index:
                 raise CustodyError("NONCANONICAL_OUTPUT_INDEX")
-            script = output.get("scriptPubKey", {}).get("hex")
+            spk = output.get("scriptPubKey")
+            if not isinstance(spk, dict):
+                raise CustodyError("NON_P2MR_OUTPUT")
+            script = spk.get("hex")
             self._p2mr(script)
-            amount = rpc_atoms(output["value"])
+            amount = rpc_atoms(output.get("value"))
             total_outputs.append(amount)
             if script not in self.change_scripts:
                 principal.append(amount)
-                destination = output["scriptPubKey"].get("address", "script:" + script)
+                destination = spk.get("address", "script:" + script)
                 destinations.append(identifier(destination))
         fee = checked_sum(total_inputs) - checked_sum(total_outputs)
         if fee < 0:

@@ -228,9 +228,13 @@ void PaymentServer::handleURIOrFile(const QString& s)
                     }
                     Q_EMIT message(tr("URI handling"), QString::fromStdString(error_msg),
                         CClientUIInterface::MSG_ERROR);
-                }
-                else
+                } else if (!std::holds_alternative<WitnessV2P2MR>(dest)) {
+                    Q_EMIT message(tr("URI handling"),
+                        tr("Only post-quantum P2MR addresses are supported on BTX."),
+                        CClientUIInterface::MSG_ERROR);
+                } else {
                     Q_EMIT receivedPaymentRequest(recipient);
+                }
             }
             else
                 Q_EMIT message(tr("URI handling"),

@@ -448,6 +448,70 @@ BOOST_AUTO_TEST_CASE(revoked_address_is_rejected_after_postfork_privacy_boundary
     }
 }
 
+BOOST_AUTO_TEST_CASE(address_that_cannot_be_saved_is_not_handed_out)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const auto addresses_before = shielded_wallet->GetAddresses();
+
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK_EXCEPTION(shielded_wallet->GenerateNewAddress(), std::runtime_error,
+                          HasReason("Failed to save the new shielded address"));
+    BOOST_CHECK(shielded_wallet->GetAddresses() == addresses_before);
+
+    // The next address that can be saved survives a reload.
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    const wallet::ShieldedAddress saved = shielded_wallet->GenerateNewAddress();
+    auto expected = addresses_before;
+    expected.push_back(saved);
+    std::sort(expected.begin(), expected.end());
+    BOOST_CHECK(shielded_wallet->GetAddresses() == expected);
+    const auto reloaded = std::make_shared<wallet::CShieldedWallet>(wallet);
+    BOOST_CHECK(WITH_LOCK(reloaded->cs_shielded, return reloaded->GetAddresses()) == expected);
+}
+
+BOOST_AUTO_TEST_CASE(viewing_key_that_cannot_be_saved_is_not_kept)
+{
+    const mlkem::KeyPair key = BuildKeyPair("BTX_ShieldedV2_ChunkScan_Unsaved", 1);
+    const uint256 pk_hash = DeriveUint256("BTX_ShieldedV2_ChunkScan_UnsavedPkHash", 1);
+    const std::vector<unsigned char> sk(key.sk.begin(), key.sk.end());
+    const std::vector<unsigned char> pk(key.pk.begin(), key.pk.end());
+
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const auto addresses_before = shielded_wallet->GetAddresses();
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK(shielded_wallet->GetAddresses() == addresses_before);
+
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    BOOST_CHECK(shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK_EQUAL(shielded_wallet->GetAddresses().size(), addresses_before.size() + 1);
+
+    // A failed second import leaves the saved one in place.
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ImportViewingKey(sk, pk, pk_hash));
+    BOOST_CHECK_EQUAL(shielded_wallet->GetAddresses().size(), addresses_before.size() + 1);
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+}
+
+BOOST_AUTO_TEST_CASE(sent_revocation_is_kept_until_it_can_be_saved)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const wallet::ShieldedAddress addr = shielded_wallet->GenerateNewAddress();
+
+    // z_revokeaddress applies the state after its transaction was sent. It must
+    // stay in memory so that the next successful save writes it.
+    wallet::GetMockableDatabase(wallet).m_pass = false;
+    BOOST_CHECK(!shielded_wallet->ApplyCommittedAddressRevocation(addr));
+    BOOST_CHECK(shielded_wallet->GetAddressLifecycle(addr)->state == wallet::ShieldedAddressLifecycleState::REVOKED);
+
+    wallet::GetMockableDatabase(wallet).m_pass = true;
+    (void)shielded_wallet->GenerateNewAddress();
+    const auto reloaded = std::make_shared<wallet::CShieldedWallet>(wallet);
+    const auto lifecycle = WITH_LOCK(reloaded->cs_shielded, return reloaded->GetAddressLifecycle(addr));
+    BOOST_REQUIRE(lifecycle.has_value());
+    BOOST_CHECK(lifecycle->state == wallet::ShieldedAddressLifecycleState::REVOKED);
+}
+
 BOOST_AUTO_TEST_CASE(block_scan_discovers_owned_egress_output_only_when_chunks_are_canonical)
 {
     const mlkem::KeyPair foreign_recipient_a = BuildKeyPair("BTX_ShieldedV2_ChunkScan_Foreign", 1);
@@ -1232,6 +1296,103 @@ BOOST_AUTO_TEST_CASE(unreadable_encrypted_shielded_state_salvages_generated_addr
         BOOST_CHECK(!stored_state.empty());
         BOOST_CHECK(!batch.ReadShieldedState(stored_state));
     }
+}
+
+// A locked encrypted wallet persists only its public tree and scan cursor in
+// plaintext. That record is tree-only; the encrypted full state never is.
+BOOST_AUTO_TEST_CASE(locked_scan_plaintext_state_is_tree_only_record)
+{
+    const auto read_full_state = [&]() {
+        uint256 state_iv;
+        std::vector<unsigned char> encrypted_state;
+        {
+            wallet::WalletBatch batch(wallet.GetDatabase());
+            BOOST_REQUIRE(batch.ReadCryptedShieldedState(state_iv, encrypted_state));
+        }
+        std::vector<unsigned char> full_state;
+        BOOST_REQUIRE(wallet.WithEncryptionKey([&](const wallet::CKeyingMaterial& master_key) {
+            bool was_authenticated{false};
+            return wallet::DecryptAuthenticatedSecret(master_key,
+                                                      encrypted_state,
+                                                      state_iv,
+                                                      full_state,
+                                                      "shieldedstate",
+                                                      &was_authenticated) &&
+                   was_authenticated;
+        }));
+        return full_state;
+    };
+
+    // The generated address alone makes the full state carry a key set.
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(read_full_state()));
+
+    const CTransaction tx =
+        BuildMinimalV2SendTransaction(owned_addr.pk_hash, owned_kem_pk, 29 * COIN / 100, 0xfb);
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(tx));
+    wallet::ShieldedCoin owned_note;
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        shielded_wallet->ScanBlock(block, /*height=*/1);
+        const auto notes = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        owned_note = notes.front();
+    }
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(read_full_state()));
+
+    std::vector<unsigned char> tree_only;
+    BOOST_REQUIRE(wallet.Lock());
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        shielded_wallet->ScanBlock(CBlock{}, /*height=*/2);
+    }
+    {
+        wallet::WalletBatch batch(wallet.GetDatabase());
+        BOOST_REQUIRE(batch.ReadShieldedState(tree_only));
+    }
+    BOOST_REQUIRE(wallet::IsTreeOnlyShieldedStateRecord(tree_only));
+
+    std::vector<unsigned char> future_version = tree_only;
+    future_version[0] = 0xff; // little-endian state version
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(future_version));
+    std::vector<unsigned char> trailing = tree_only;
+    trailing.push_back(0x00);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(trailing));
+    const std::vector<unsigned char> truncated(tree_only.begin(), tree_only.end() - 1);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(truncated));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(Span<const unsigned char>{}));
+
+    // Notes, witnesses and note classes must each be refused on their own, so
+    // add one entry to one list of the real record at a time. In a version 5
+    // record the key set, note and witness lists follow the tree, and the note
+    // class list comes just before the final flag.
+    DataStream fields{tree_only};
+    uint32_t version{0};
+    uint32_t next_spending_index{0};
+    uint32_t next_kem_index{0};
+    int32_t last_scanned_height{0};
+    uint256 last_scanned_hash;
+    shielded::ShieldedMerkleTree tree{shielded::ShieldedMerkleTree::IndexStorageMode::MEMORY_ONLY};
+    fields >> version >> next_spending_index >> next_kem_index >> last_scanned_height >> last_scanned_hash >> tree;
+    BOOST_REQUIRE_EQUAL(version, 5U);
+    const size_t key_sets_at{tree_only.size() - fields.size()};
+    const auto with_entry = [&](size_t list_at, const auto& list) {
+        BOOST_REQUIRE(tree_only.at(list_at) == 0x00); // empty list
+        std::vector<unsigned char> record(tree_only.begin(), tree_only.begin() + list_at);
+        VectorWriter{record, record.size(), list};
+        record.insert(record.end(), tree_only.begin() + list_at + 1, tree_only.end());
+        return record;
+    };
+    BOOST_REQUIRE(tree_only.at(key_sets_at) == 0x00);
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(
+        with_entry(key_sets_at + 1, std::vector<wallet::ShieldedCoin>{owned_note})));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(with_entry(
+        key_sets_at + 2,
+        std::vector<std::pair<uint256, shielded::ShieldedMerkleWitness>>{
+            {owned_note.commitment, shielded::ShieldedMerkleWitness{}}})));
+    BOOST_CHECK(!wallet::IsTreeOnlyShieldedStateRecord(with_entry(
+        tree_only.size() - 2,
+        std::vector<std::pair<uint256, uint8_t>>{{owned_note.nullifier, uint8_t{0}}})));
 }
 
 BOOST_AUTO_TEST_CASE(owned_legacy_note_is_counted_as_spendable_but_cannot_build_ordinary_v2_send)

@@ -1,5 +1,8 @@
 # Security assurance: what is and is not established
 
+Atlas in this source tree is the 0.34.19 source. v0.34.19 is the shipped release.
+Atlas remains a source candidate. `automatic_spend_atoms` stays `"0"`.
+
 ## Threat model
 
 The intended adversary can control peer/model metadata, model output, imported

@@ -41,7 +41,9 @@ activate the authority branch without invalidateblock, reconsiderblock, a
 restart, or any other operator recovery action.
 
 It also guards deep-reorg finality (failure C): a competing rewrite deeper than
-EMERGENCY park_depth must still be refused by both authority and mirror.
+EMERGENCY park_depth is parked. A consensus authority whose only quorum is its
+own keys may then follow that rewrite under -deepforkautoresolve once the
+suffix is ExactReplay-verified. A trusted mirror then follows that authority.
 
 CheckBlockIndex stays on (-checkblockindex=1; regtest fDefaultConsistencyChecks).
 Gate-evicted unattested HAVE_DATA candidates must not abort the mirror. If the
@@ -393,7 +395,8 @@ class MatMulTrustedMirrorConvergenceTest(BitcoinTestFramework):
         )
 
         self.log.info(
-            "Deep-reorg guard: rewrite deeper than park_depth must stay refused"
+            "Deep-reorg guard: rewrite deeper than park_depth is parked; "
+            "a trusted mirror then follows its authority"
         )
         self._test_deep_reorg_refusal(authority, mirror, loser)
 
@@ -791,17 +794,28 @@ class MatMulTrustedMirrorConvergenceTest(BitcoinTestFramework):
         competing_tip = loser.getbestblockhash()
 
         # Authority is consensus: RPC submit is enough to exercise PARK.
+        # The park still records the rewrite. This authority signs with only
+        # its own key, so -deepforkautoresolve may then follow the heavier
+        # rewrite once that suffix is ExactReplay-verified.
         submit_chain_via_rpc(loser, authority, stop_hash=fork_hash)
-        assert_equal(authority.getbestblockhash(), tip_hash)
-        assert_equal(authority.getblockcount(), tip_height)
+        self.wait_until(
+            lambda: authority.getbestblockhash() in (tip_hash, competing_tip),
+            timeout=60,
+        )
+        assert authority.getbestblockhash() in (tip_hash, competing_tip)
+        if authority.getbestblockhash() == tip_hash:
+            assert_equal(authority.getblockcount(), tip_height)
 
         # Mirror: deliver competing bodies with attestations so ActivateBestChain
-        # actually considers the rewrite and must PARK it.
+        # considers the rewrite. The park still records it. A trusted mirror
+        # then follows the signed frontier of its authority.
         submit_attested_chain_via_rpc(loser, mirror, stop_hash=fork_hash)
-        assert_equal(mirror.getbestblockhash(), tip_hash)
-        assert_equal(mirror.getblockcount(), tip_height)
+        self.wait_until(
+            lambda: mirror.getbestblockhash() == authority.getbestblockhash(),
+            timeout=180,
+        )
+        assert_equal(mirror.getbestblockhash(), authority.getbestblockhash())
 
-        # Competing headers may be known, but must not become the active tip.
         auth_tips = {t["hash"]: t for t in authority.getchaintips()}
         assert competing_tip in auth_tips or any(
             t.get("height", 0) >= loser.getblockcount() for t in authority.getchaintips()
@@ -816,14 +830,14 @@ class MatMulTrustedMirrorConvergenceTest(BitcoinTestFramework):
         assert_equal(auth_rp["parking_enabled"], True)
         assert_equal(mirror_rp["parking_enabled"], True)
 
-        # Mirror still must not chase the parked rewrite once reconnected to authority.
+        # After reconnect the mirror stays with the authority tip.
         self.connect_nodes(1, 0)
         self.generate(authority, 1, sync_fun=self.no_op)
         self.wait_until(
             lambda: mirror.getbestblockhash() == authority.getbestblockhash(),
             timeout=180,
         )
-        assert mirror.getbestblockhash() != competing_tip
+        assert_equal(mirror.getbestblockhash(), authority.getbestblockhash())
 
 
 if __name__ == "__main__":

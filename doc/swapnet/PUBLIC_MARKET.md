@@ -6,7 +6,7 @@ SwapNet is an independently settled native exchange path, not a custodian or a p
 
 ## Wire identity and signatures
 
-An offer is `{body, signature}` signed by the native provider identity under `BTX/SWAPNET/PUBLIC-OFFER/1`. The body binds version, exact BTX network genesis, provider, random offer ID, monotonic sequence, issue/expiry times, kind, exact input/output asset identifiers, tiers and a withdrawal flag. Every amount is a canonical nonnegative decimal integer string in atoms. Floating point never participates in price comparison or authorization.
+An offer is `{body, signature}` signed by the native provider identity under `BTX/SWAPNET/PUBLIC-OFFER/1`. Public CryptoCore signatures on that record are `BTXCCPUB1`. Private financial messages stay separate. `automatic_spend_atoms` stays `0`. New BTX locks stay ML-DSA-44 inside `mr(htlc_sha256(...), refund(...))`. The body binds version, exact BTX network genesis, provider, random offer ID, monotonic sequence, issue/expiry times, kind, exact input/output asset identifiers, tiers and a withdrawal flag. Every amount is a canonical nonnegative decimal integer string in atoms. Floating point never participates in price comparison or authorization.
 
 Each tier specifies exact taker input, gross output, maker fee, maximum receive-network fee and a finite slot count. The minimum net output is gross minus the two disclosed output-side deductions. Outgoing fees remain separately authorized in the paying asset. Public offers do not add an unbounded spend grant.
 
@@ -19,6 +19,8 @@ An indicative offer reserves no financial capacity. It cannot be accepted direct
 A firm offer creates a durable local reservation for its finite slots before publication. Capacity accounting includes other public offers, current outstanding maker quotes, existing mandate-held and spent totals, per-trade and fee limits, and a fresh independently observed local balance. This is a local protocol promise, not proof of reserves or on-chain collateral. A modified maker can lie, and an owner can spend externally; the actual HTLC funding is the stronger counterparty evidence.
 
 A requester chooses one offer revision and tier and signs the request. The maker atomically assigns one available slot to that exact RFQ. A repeated RFQ resolves the same allocation. Two distinct requesters cannot consume the same slot. The generated legacy quote is bound to the requester and original exact economics; a public bound quote cannot change its quantities during proposal handling.
+
+If a mandate rejects a quote after the row is written, the firm slot, maker inventory, and requester quota are released. No transaction is created. The requester receives the decline, and that slot is available again.
 
 ## Capacity handoff
 
@@ -33,6 +35,8 @@ Legacy `swhello` version 2 remains unchanged. New peers exchange `swcap` only af
 Pagination binds each reply to a pending random request token and checks ordering/cursor progress. Receivers verify signatures before accepting records or learning provider routes. Records can be relayed by anyone; no trusted market server controls admission. Bounded route alternatives and retries preserve delivery when one forwarding peer becomes unavailable.
 
 A direct public-tier request is not broadcast to every node when a maker route is known. This reduces information exposure; it is not end-to-end encryption and does not establish anonymity. The private RFQ protocol remains available, with its existing disclosure properties.
+
+A saved public quote request keeps its `request_id` when the native queue throws. Poll `getswapquotes` with that id; the retry uses the same id. The caller still gets the error if the request was never saved.
 
 ## Failure records
 
@@ -77,6 +81,11 @@ standing offer; the other one is then withdrawn as well. A node that was down
 past `renew_until` does not resume. Outside maker mode the renewal waits. Any error
 while preparing or signing the next offer is recorded and retried after 30 seconds
 until `renew_until`.
+
+The renewal writes the successor and its standing-row link in one transaction,
+before dissemination. A failed link does not leave a live unlinked offer. The
+standing row stays on the previous offer, `last_reason` is `RENEW_FAILED`, and
+the same 30-second retry applies.
 
 `getswapmakercapacity` lists each entry under `standing_offers` with its current
 offer ID and expiry, `renew_until`, `state` (`active` or `stopped`) and

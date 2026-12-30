@@ -15,6 +15,7 @@
 #include <rpc/util.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
+#include <shielded/bundle.h>
 #include <tinyformat.h>
 #include <univalue.h>
 #include <util/rbf.h>
@@ -330,15 +331,26 @@ void SignTransactionResultToJSON(CMutableTransaction& mtx, bool complete, const 
     result.pushKV("complete", complete);
     if (inputs_amount_sum) {
         CAmount inout_amount = *inputs_amount_sum;
+        bool valid_fee = true;
+        if (tx.HasShieldedBundle()) {
+            const CAmount shielded_value_balance = GetShieldedTxValueBalance(tx.GetShieldedBundle());
+            if (shielded_value_balance < -MAX_MONEY || shielded_value_balance > MAX_MONEY) {
+                valid_fee = false;
+            } else {
+                inout_amount += shielded_value_balance;
+            }
+        }
         for (const CTxOut& txout : mtx.vout) {
             inout_amount -= txout.nValue;
         }
-        result.pushKV("fee", ValueFromAmount(inout_amount));
-        result.pushKV("feerate",
-            ValueFromAmount(
-                CFeeRate(inout_amount, GetVirtualTransactionSize(tx)).GetFeePerK()
-            )
-        );
+        if (valid_fee) {
+            result.pushKV("fee", ValueFromAmount(inout_amount));
+            result.pushKV("feerate",
+                ValueFromAmount(
+                    CFeeRate(inout_amount, GetVirtualTransactionSize(tx)).GetFeePerK()
+                )
+            );
+        }
     }
     if (!vErrors.empty()) {
         if (result.exists("errors")) {

@@ -2569,6 +2569,7 @@ target_link_libraries(bitcoin_modelnet
     Threads::Threads
   PRIVATE
     bitcoin_consensus
+    btx_commercial
 )
 target_include_directories(bitcoin_modelnet
   PUBLIC

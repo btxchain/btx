@@ -25,10 +25,11 @@ public:
     bool Admit(const std::string& endpoint, const std::string& dest_group, const std::string& source_group, std::int64_t now)
     {
         if (endpoint.empty() || dest_group.empty() || source_group.empty()) return false;
-        if (m_pending.count(endpoint)) {
-            auto& row = m_pending[endpoint];
-            row.dest_group = dest_group;
-            row.source_group = source_group;
+        if (auto it = m_pending.find(endpoint); it != m_pending.end()) {
+            if (it->second.dest_group != dest_group && Count(dest_group, true) >= kPerGroup) return false;
+            if (it->second.source_group != source_group && Count(source_group, false) >= kPerGroup) return false;
+            it->second.dest_group = dest_group;
+            it->second.source_group = source_group;
             return true;
         }
         if (m_pending.size() >= kMaxPending) return false;

@@ -56,6 +56,50 @@ class ApplicationTest(unittest.TestCase):
         quotes=taker.rpc(self.owner,'getswapquotes',{'request_id':r['request_id']})['quotes']
         self.assertEqual(len(quotes),1);self.assertEqual(quotes[0]['minimum_receive_atoms'],'197')
         self.assertEqual(self.apps[0].store.db.execute("SELECT count(*) FROM sn_public_slots WHERE state='quoted'").fetchone()[0],1)
+
+    def test_directed_public_quote_request_survives_transient_queue_error(self):
+        self._assert_public_quote_request_retry(directed=True)
+
+    def test_relayed_public_quote_request_survives_transient_queue_error(self):
+        self._assert_public_quote_request_retry(directed=False)
+
+    def _assert_public_quote_request_retry(self, *, directed):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        taker.alternatives[offer['provider']] = {0: self.now + 120} if directed else {}
+        original_send = taker.send
+        sent = []
+
+        def flaky_send(peer, command, raw):
+            if command == 'sworeq':
+                sent.append(loads(raw)['packet']['body']['request_id'])
+                if len(sent) == 1:
+                    raise RuntimeError('Transport rejected')
+            return original_send(peer, command, raw)
+
+        taker.send = flaky_send
+        request = taker.rpc(self.owner, 'requestpublicswapquote',
+                            {'provider': offer['provider'], 'offer_id': offer['offer_id']})
+        request_id = request['request_id']
+        self.assertEqual(sent, [request_id])
+        self.assertEqual(request['expires_at'], offer['expires_at'])
+        self.assertFalse(request['spending_authority'])
+        self.assertEqual(taker.store.db.execute('SELECT request_id, attempts FROM sn_public_requests').fetchall(),
+                         [(request_id, 1)])
+        self.now += 2
+        self.pump()
+        self.assertEqual(sent, [request_id])
+        self.now += 1
+        self.pump()
+        quote, = taker.rpc(self.owner, 'getswapquotes', {'request_id': request_id})['quotes']
+        self.assertEqual(quote['minimum_receive_atoms'], '197')
+        self.now += 6
+        self.pump()
+        self.assertEqual(sent, [request_id, request_id])
+        self.assertEqual(maker.store.db.execute(
+            "SELECT count(*) FROM sn_public_slots WHERE state='quoted'").fetchone()[0], 1)
+        self.assertEqual(taker.store.db.execute('SELECT count(*) FROM reservations').fetchone()[0], 0)
+
     def test_preview_never_creates_a_mandate_or_reservation(self):
         offer=self.offer()['body'];taker=self.apps[1]
         r=taker.rpc(self.owner,'requestpublicswapquote',{'provider':offer['provider'],'offer_id':offer['offer_id'],'tier':0});self.pump()
@@ -358,5 +402,120 @@ class ApplicationTest(unittest.TestCase):
         self.advance_offer_clock(35)
         self.assertEqual(len(requests), count)
         self.assertEqual(taker.offer_pages, {})
+
+    def test_revoked_mandate_rejection_releases_slot_inventory_and_requester_quota(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        # Revoke the maker's mandate after publishing the 1-slot firm offer.
+        mandates = maker.store.db.execute('SELECT id FROM mandates').fetchall()
+        self.assertEqual(len(mandates), 1)
+        maker.rpc(self.owner, 'revokeswapmandate', {'mandate_id': mandates[0][0]})
+
+        req = taker.rpc(self.owner, 'requestpublicswapquote',
+                        {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        result = taker.rpc(self.owner, 'getswapquotes', {'request_id': req['request_id']})
+        self.assertEqual(result['quotes'], [])
+        self.assertEqual(result['declined']['code'], 'MANDATE_EXPIRED')
+
+        # Neither firm-offer capacity nor maker inventory/requester quota may remain held.
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 0)
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM sn_maker_requesters').fetchone()[0], 0)
+        slot_row = maker.store.db.execute(
+            'SELECT state, rfq_id, requester, quote_id FROM sn_public_slots WHERE offer_id=?',
+            (offer['offer_id'],)).fetchone()
+        self.assertEqual(slot_row, ('available', None, None, None))
+
+    def test_legacy_rfq_mandate_rejection_releases_maker_inventory_and_quota(self):
+        maker, taker = self.apps
+        mandates = maker.store.db.execute('SELECT id FROM mandates').fetchall()
+        maker.rpc(self.owner, 'revokeswapmandate', {'mandate_id': mandates[0][0]})
+        req = taker.rpc(self.owner, 'requestswapquote',
+                        {'sell_asset': BTX, 'buy_asset': BTC, 'sell_atoms': '100'})
+        self.pump()
+        result = taker.rpc(self.owner, 'getswapquotes', {'request_id': req['request_id']})
+        self.assertEqual(result['quotes'], [])
+        self.assertEqual(result['declined']['code'], 'MANDATE_EXPIRED')
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 0)
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM sn_maker_requesters').fetchone()[0], 0)
+
+    def test_spent_mandate_budget_rejection_releases_public_slot_without_bricking_capacity(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        # Consume 900 of the 1000-atom total mandate budget (leaving 100 < 199+10)
+        # so maker.quote succeeds locally while _quote_within_mandate fails BUDGET_LIMIT.
+        mandate_id = maker.store.db.execute('SELECT id FROM mandates').fetchone()[0]
+        with maker.store.transaction() as db:
+            db.execute("UPDATE mandates SET held='900' WHERE id=?", (mandate_id,))
+        req = taker.rpc(self.owner, 'requestpublicswapquote',
+                        {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        result = taker.rpc(self.owner, 'getswapquotes', {'request_id': req['request_id']})
+        self.assertEqual(result['quotes'], [])
+        self.assertEqual(result['declined']['code'], 'BUDGET_LIMIT')
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 0)
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM sn_maker_requesters').fetchone()[0], 0)
+        slot_row = maker.store.db.execute(
+            'SELECT state, rfq_id, requester, quote_id FROM sn_public_slots WHERE offer_id=?',
+            (offer['offer_id'],)).fetchone()
+        self.assertEqual(slot_row, ('available', None, None, None))
+
+        # Once held budget frees up, the exact same 1-slot firm offer can be quoted cleanly.
+        with maker.store.transaction() as db:
+            db.execute("UPDATE mandates SET held='0' WHERE id=?", (mandate_id,))
+        req2 = taker.rpc(self.owner, 'requestpublicswapquote',
+                         {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        self.assertEqual(len(taker.rpc(self.owner, 'getswapquotes', {'request_id': req2['request_id']})['quotes']), 1)
+
+    def _request_firm(self, offer):
+        taker = self.apps[1]
+        request = taker.rpc(self.owner, 'requestpublicswapquote',
+                            {'provider': offer['provider'], 'offer_id': offer['offer_id'], 'tier': 0})
+        self.pump()
+        return taker.rpc(self.owner, 'getswapquotes', {'request_id': request['request_id']})
+
+    def test_firm_slot_is_not_charged_twice_against_the_mandate(self):
+        maker = self.apps[0]
+        # Two slots hold 2 * (399 + 10) of the 1000-atom mandate. Counting a
+        # requested slot once more as a new quote would exceed it.
+        offer = maker.rpc(self.owner, 'publishswapoffer',
+                          {'sell_asset': BTX, 'buy_asset': BTC, 'sizes': ['200'], 'kind': 'firm',
+                           'slots': 2, 'ttl': 120})['offer']['body']
+        self.pump()
+        for _ in range(2):
+            result = self._request_firm(offer)
+            self.assertNotIn('declined', result)
+            self.assertEqual(len(result['quotes']), 1)
+        self.assertEqual(self._request_firm(offer)['declined']['code'], 'OFFER_CAPACITY')
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,count(*) FROM sn_public_slots GROUP BY state').fetchall(), [('quoted', 2)])
+
+    def test_refused_firm_quote_returns_the_slot_for_the_whole_offer_lifetime(self):
+        maker = self.apps[0]
+        offer = self.offer()['body']
+        with maker.store.transaction() as db:
+            db.execute("UPDATE mandates SET held='900'")
+        self.assertEqual(self._request_firm(offer)['declined']['code'], 'BUDGET_LIMIT')
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,quote_id,nonce,expires FROM sn_public_slots').fetchall(),
+            [('available', None, None, offer['expires_at'])])
+
+    def test_repeated_firm_request_keeps_the_quote_that_was_already_sent(self):
+        maker, taker = self.apps
+        offer = self.offer()['body']
+        requests = []
+        receive = maker._receive_public_request
+        def record(body):
+            requests.append(body)
+            receive(body)
+        with patch.object(maker, '_receive_public_request', record):
+            quote, = self._request_firm(offer)['quotes']
+        with maker.store.transaction() as db:
+            db.execute('UPDATE mandates SET revoked=1')
+        receive(requests[0])
+        self.assertEqual(maker.store.db.execute(
+            'SELECT state,quote_id FROM sn_public_slots').fetchall(), [('quoted', quote['id'])])
+        self.assertEqual(maker.store.db.execute('SELECT count(*) FROM maker_quotes').fetchone()[0], 1)
 
 if __name__=='__main__':unittest.main()

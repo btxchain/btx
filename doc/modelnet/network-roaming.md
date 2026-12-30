@@ -1,5 +1,7 @@
 # Network roaming
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Laptops change networks. The model helper must not require a full BTX
 restart.
 

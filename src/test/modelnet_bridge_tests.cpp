@@ -685,6 +685,27 @@ BOOST_AUTO_TEST_CASE(public_download_verified_chunks_before_emission)
     BOOST_CHECK_EQUAL(br.content_type, "application/octet-stream");
     BOOST_CHECK_EQUAL(br.body.size(), 4U);
     BOOST_CHECK_EQUAL(static_cast<unsigned char>(br.body[0]), 3);
+
+    // A suffix range is the last N bytes, and a suffix longer than the file is
+    // the whole file. bytes=-0 and bytes=- select nothing.
+    modelnet::BrowserBridgeResponse tail;
+    BOOST_REQUIRE(modelnet::HandleBridgePublicFile(file_path, "Range: bytes=-3\r\n",
+                                                  Span<const unsigned char>{verified, sizeof(verified)}, tail));
+    BOOST_CHECK_EQUAL(tail.http_status, 200);
+    BOOST_REQUIRE_EQUAL(tail.body.size(), 3U);
+    BOOST_CHECK_EQUAL(static_cast<unsigned char>(tail.body[0]), 6);
+    BOOST_CHECK_EQUAL(static_cast<unsigned char>(tail.body[2]), 8);
+    BOOST_REQUIRE(modelnet::HandleBridgePublicFile(file_path, "Range: bytes=-100\r\n",
+                                                  Span<const unsigned char>{verified, sizeof(verified)}, tail));
+    BOOST_CHECK_EQUAL(tail.http_status, 200);
+    BOOST_REQUIRE_EQUAL(tail.body.size(), sizeof(verified));
+    BOOST_CHECK_EQUAL(static_cast<unsigned char>(tail.body[0]), 1);
+    for (const char* bad : {"Range: bytes=-0\r\n", "Range: bytes=-\r\n"}) {
+        BOOST_REQUIRE(modelnet::HandleBridgePublicFile(file_path, bad,
+                                                      Span<const unsigned char>{verified, sizeof(verified)}, tail));
+        BOOST_CHECK_MESSAGE(tail.http_status == 416, bad);
+    }
+
     bool saw_nosniff = false, saw_csp = false, saw_attach = false, saw_web = false;
     for (const auto& h : br.headers) {
         if (h.first == "X-Content-Type-Options" && h.second == "nosniff") saw_nosniff = true;

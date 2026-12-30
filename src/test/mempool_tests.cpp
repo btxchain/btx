@@ -3,9 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <common/system.h>
+#include <consensus/validation.h>
+#include <interfaces/chain.h>
 #include <policy/policy.h>
 #include <test/util/txmempool.h>
 #include <txmempool.h>
+#include <util/result.h>
 #include <util/time.h>
 
 #include <test/util/setup_common.h>
@@ -903,6 +906,62 @@ BOOST_AUTO_TEST_CASE(dynamic_usage_counts_shielded_indexes)
     pool.m_shielded_nullifiers.clear();
     pool.m_shielded_recovery_commitments.clear();
     pool.m_shielded_settlement_anchor_refs.clear();
+}
+
+// A transaction of MAX_STANDARD_TX_WEIGHT and one child of up to
+// EXTRA_DESCENDANT_TX_SIZE_LIMIT must pass the default ancestor and descendant
+// size limits. The wallet runs checkChainLimits before every send, so a lower
+// limit makes it refuse its own standard transactions, and a large
+// transaction could not be bumped with a child (CPFP) or sent in a package.
+BOOST_AUTO_TEST_CASE(MempoolSizeLimitsFitMaxStandardTx)
+{
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    BOOST_REQUIRE_EQUAL(pool.m_opts.limits.ancestor_size_vbytes, int64_t{DEFAULT_ANCESTOR_SIZE_LIMIT_KVB} * 1'000);
+    BOOST_REQUIRE_EQUAL(pool.m_opts.limits.descendant_size_vbytes, int64_t{DEFAULT_DESCENDANT_SIZE_LIMIT_KVB} * 1'000);
+    TestMemPoolEntryHelper entry;
+
+    // One input whose witness element pads the transaction to exactly `weight`.
+    const auto make_tx_of_weight = [](const COutPoint& prevout, int32_t weight) {
+        CMutableTransaction tx;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = prevout;
+        tx.vin[0].scriptWitness.stack.resize(1);
+        tx.vout.resize(1);
+        tx.vout[0].scriptPubKey = CScript() << OP_11 << OP_EQUAL;
+        tx.vout[0].nValue = 10 * COIN;
+        auto& pad{tx.vin[0].scriptWitness.stack[0]};
+        // The first resize sets the length of the element's size prefix, which
+        // the second resize does not change.
+        pad.resize(static_cast<size_t>(weight / 2));
+        pad.resize(pad.size() + static_cast<size_t>(weight - GetTransactionWeight(CTransaction{tx})));
+        return MakeTransactionRef(tx);
+    };
+    const int32_t child_weight{static_cast<int32_t>(EXTRA_DESCENDANT_TX_SIZE_LIMIT)};
+    const CTransactionRef parent{make_tx_of_weight(COutPoint{Txid::FromUint256(uint256::ONE), 0}, MAX_STANDARD_TX_WEIGHT)};
+    const CTransactionRef child{make_tx_of_weight(COutPoint{parent->GetHash(), 0}, child_weight)};
+    BOOST_REQUIRE_EQUAL(GetTransactionWeight(*parent), MAX_STANDARD_TX_WEIGHT);
+    BOOST_REQUIRE_EQUAL(GetTransactionWeight(*child), child_weight);
+
+    // The wallet's check before it broadcasts the parent.
+    const auto parent_send{m_node.chain->checkChainLimits(parent)};
+    BOOST_CHECK_MESSAGE(parent_send, util::ErrorString(parent_send).original);
+
+    AddToMempool(pool, entry.Fee(10'000).FromTx(parent));
+
+    // The wallet's check before it broadcasts the child.
+    const auto child_send{m_node.chain->checkChainLimits(child)};
+    BOOST_CHECK_MESSAGE(child_send, util::ErrorString(child_send).original);
+
+    LOCK(pool.cs);
+    // The mempool's check when the child arrives.
+    const auto child_ancestors{pool.CalculateMemPoolAncestors(entry.FromTx(child), pool.m_opts.limits)};
+    BOOST_CHECK_MESSAGE(child_ancestors, util::ErrorString(child_ancestors).original);
+
+    // The parent and the child as one package.
+    pool.removeRecursive(*parent, REMOVAL_REASON_DUMMY);
+    BOOST_REQUIRE_EQUAL(pool.size(), 0U);
+    const auto package{pool.CheckPackageLimits({parent, child}, GetVirtualTransactionSize(*parent) + GetVirtualTransactionSize(*child))};
+    BOOST_CHECK_MESSAGE(package, util::ErrorString(package).original);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

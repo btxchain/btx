@@ -1,5 +1,8 @@
 # Build and packaging
 
+Atlas in this source tree is the 0.34.19 source. v0.34.19 is the shipped release.
+Atlas remains a source candidate and is not a qualified Qt replacement.
+
 ## Dependency and compiler prerequisites
 
 The source pins Rust 1.95.0 and direct crate versions. The frontend has no npm

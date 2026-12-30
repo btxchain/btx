@@ -1,6 +1,6 @@
 # Swarm integration in this tree
 
-This tree is **0.35.0rc1**. The process map, the public contract, and the in-process records are in [00_THIS_TREE.md](00_THIS_TREE.md).
+This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The process map, the public contract, and the in-process records are in [00_THIS_TREE.md](00_THIS_TREE.md).
 
 The swarm is the default. With Modelnet compiled, `-modelnet` is on and `btxd` starts the helper and the observer thread. Participation is that thread, not a second daemon.
 
@@ -26,6 +26,12 @@ The observer owns a real `btx-guardd` child through private inherited pipes.
 Each poll supervises that process and publishes a bounded heartbeat in
 `swarm/guard-process.json`; clean shutdown publishes `STOPPED` and reaps the
 child. A guard permit records authorization consumption, not completed work.
+
+On helper start, a `catalog.json` or `watches.json` field of the wrong type is
+kept. The helper starts, and a later save of that damaged file is refused.
+Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not
+stay at 0 percent. A restored retrieve job reports `running` once its worker
+starts. The whole-file shortcut stays until one piece has arrived.
 
 The helper performs bounded private-LAN discovery and strict-PQ1 peer
 observation. Its expiring `native-participation.json` snapshot feeds observer

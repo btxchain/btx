@@ -96,3 +96,18 @@ class Maker:
             with self.store.transaction() as db:db.execute('UPDATE maker_quotes SET signature=? WHERE rfq=?',(sig,rid))
         require(q.live(now),'QUOTE_EXPIRED','Quote expired while signing')
         return SignedQuote(q,sig)
+    def release_uncommitted_quote(self,rfq_id,quote_id):
+        """Release a quote before binding or emission if downstream checks reject it."""
+        with self.store.transaction() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sn_claimed_quotes'").fetchone():
+                if db.execute('SELECT 1 FROM sn_claimed_quotes WHERE quote_id=?',(quote_id,)).fetchone():
+                    return False
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reservations'").fetchone():
+                if db.execute('SELECT 1 FROM reservations WHERE quote_id=?',(quote_id,)).fetchone():
+                    return False
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sn_public_slots'").fetchone():
+                if db.execute("SELECT 1 FROM sn_public_slots WHERE quote_id=? AND state!='allocating'",(quote_id,)).fetchone():
+                    return False
+            db.execute('DELETE FROM maker_quotes WHERE rfq=?',(rfq_id,))
+            db.execute('DELETE FROM sn_maker_requesters WHERE rfq=?',(rfq_id,))
+        return True

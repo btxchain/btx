@@ -166,6 +166,7 @@ std::vector<std::string> BuildHelperArgv(const HelperLaunchConfig& launch)
     if (cfg.relay) argv.push_back("-modelrelay");
     if (!cfg.pwc_chain.empty()) argv.push_back("-pwcchain=" + cfg.pwc_chain);
     if (!cfg.qualification_file.empty()) argv.push_back("-computequalificationfile=" + cfg.qualification_file);
+    if (!cfg.commercial_book.empty()) argv.push_back("-modelcommercialbook=" + cfg.commercial_book);
     if (!cfg.crypto_manifest.empty()) argv.push_back("-modelcryptomanifest=" + cfg.crypto_manifest);
     if (cfg.host_mode == HostMode::AUTO) argv.push_back("-modelhost=auto");
     else if (cfg.host_mode == HostMode::ON) argv.push_back("-modelhost=1");
@@ -215,7 +216,7 @@ bool ArgvContainsWalletMaterial(const std::vector<std::string>& argv)
         const std::string key = a.substr(0, a.find('='));
         const bool path_option = key != a && (key == "-modeldir" || key == "-modelrpcsocket" ||
                                               key == "-modelwatch" || key == "-computequalificationfile" ||
-                                              key == "-modelcryptomanifest");
+                                              key == "-modelcryptomanifest" || key == "-modelcommercialbook");
         const std::string l = ToLower(path_option ? key : a);
         if (l.find("wallet") != std::string::npos) return true;
         if (l.find("cookie") != std::string::npos) return true;

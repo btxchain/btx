@@ -139,7 +139,11 @@ bool StatFilesystem(const fs::path& path, FsStats& out, std::string& err)
 {
     out = {};
     std::error_code ec;
-    fs::create_directories(path);
+    std::filesystem::create_directories(path, ec);
+    if (ec) {
+        err = ec.message();
+        return false;
+    }
     struct statvfs s {};
     if (statvfs(path.c_str(), &s) != 0) {
         err = std::strerror(errno);

@@ -2,7 +2,7 @@
 
 Document: **BTX-SWARM-SPEC-01**, revision **0.1.0**, 19 October 2026.
 
-**Implementation scope:** This tree is **0.35.0rc1**. With ModelNet on, `btxd` runs the swarm as a thread in the monetary process. The thread records observers. It does not spend, and it does not admit a second host. The candidate is not release-qualified. The process map is [00_THIS_TREE.md](00_THIS_TREE.md).
+**Implementation scope:** This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. With ModelNet on, `btxd` runs the swarm as a thread in the monetary process. The thread records observers. It does not spend, and it does not admit a second host. The candidate is not release-qualified. The process map is [00_THIS_TREE.md](00_THIS_TREE.md).
 
 ## Mission and boundaries
 
@@ -49,7 +49,12 @@ observation. Its expiring `native-participation.json` snapshot feeds observer
 membership and locally verified shared-model families. Fresh headless implicit
 `auto` storage uses a bounded 1 GiB cache; explicit zero, saved refusal and
 owner-selected limits take precedence. Eligible first-model acquisition uses
-the existing verified download worker. Acquiring bytes and observing a family
+the existing verified download worker. Whole-file retrieve progress counts
+streamed bytes, so `getmodeljob` does not stay at 0 percent. A restored
+retrieve job reports `running` once its worker starts. The whole-file shortcut
+stays until one piece has arrived. On helper start, a `catalog.json` or
+`watches.json` field of the wrong type is kept. The helper starts, and a later
+save of that damaged file is refused. Acquiring bytes and observing a family
 do not authorize computation, private data access or spending.
 
 Production observer startup no longer calls `NifObserve::Tick`,

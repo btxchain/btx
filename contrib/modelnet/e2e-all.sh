@@ -58,7 +58,7 @@ step "11/12 TLS max_send_fragment=512"
 MODELD="$MODELD" "$ROOT/contrib/modelnet/e2e-tls-fragment.sh" || die "e2e-tls-fragment"
 
 step "12/12 GUI URI source + OS handler"
-"$ROOT/contrib/modelnet/e2e-gui-uri.sh" || die "e2e-gui-uri"
+BIN_DIR="$BIN" "$ROOT/contrib/modelnet/e2e-gui-uri.sh" || die "e2e-gui-uri"
 
 step "13/16 default peer-follow (no getmodel)"
 MODELD="$MODELD" "$ROOT/contrib/modelnet/e2e-peer-follow.sh" || die "e2e-peer-follow"

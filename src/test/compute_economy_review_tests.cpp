@@ -305,6 +305,47 @@ BOOST_AUTO_TEST_CASE(grant_never_starts_before_agreement)
 
 // P2. A receipt field of the wrong type must not block settlement of every
 // other agreement on the node, whether it arrives by import or is already on disk.
+// A record file of the local store with a field of the wrong type threw out
+// of EnvelopeFromJson ("signature": 5) or VerifySignedEnvelope ("signer_id":
+// 5). Load then stopped with the store marked loaded but not corrupt, so the
+// next call used a store with the files read so far.
+BOOST_AUTO_TEST_CASE(type_broken_local_record_fails_the_store_closed)
+{
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("envelope_version", 1);
+    body.pushKV("record_type", "ComputeOffer");
+    body.pushKV("network_id", modelnet::PwcNetworkId("regtest").Hex());
+    body.pushKV("signer_id", 5);
+    body.pushKV("public_key_hex", "00");
+    body.pushKV("delegation_id", "");
+    body.pushKV("payload", UniValue(UniValue::VOBJ));
+    UniValue bad_signature(UniValue::VOBJ);
+    bad_signature.pushKV("body", body);
+    bad_signature.pushKV("signature", 5);
+    UniValue bad_signer(UniValue::VOBJ);
+    bad_signer.pushKV("body", body);
+    bad_signer.pushKV("signature", "00");
+    int n = 0;
+    for (const UniValue& record : {bad_signature, bad_signer}) {
+        std::vector<unsigned char> pk, sk;
+        const fs::path dir = NewDir(m_path_root, "type-broken-" + std::to_string(++n), pk, sk);
+        fs::create_directories(dir / "compute" / "offers");
+        {
+            std::ofstream out(dir / "compute" / "offers" / "broken.json");
+            out << record.write();
+        }
+        const std::string me = HexStr(pk);
+        UniValue req(UniValue::VOBJ);
+        req.pushKV("offer", Offer(me, Keys({me}), Keys({me}), "PREPAID", 1'000'000, "type-broken"));
+        req.pushKV("now_ms", 1000);
+        BOOST_CHECK(Refused(dir, "createcomputeoffer", req, "COMPUTE_RECORD_INVALID"));
+        BOOST_CHECK(Refused(dir, "createcomputeoffer", req, "COMPUTE_RECORD_INVALID"));
+        // Without the broken file the same offer is created.
+        fs::remove(dir / "compute" / "offers" / "broken.json");
+        BOOST_CHECK(!CreateOffer(dir, req["offer"]).empty());
+    }
+}
+
 BOOST_AUTO_TEST_CASE(malformed_receipt_cannot_block_settlement)
 {
     std::vector<unsigned char> pk, sk, kpk, ksk;
@@ -734,6 +775,47 @@ BOOST_AUTO_TEST_CASE(expired_job_cannot_be_settled)
     b.pushKV("now_ms", 4000);
     const UniValue bal = Call(dir, "getcomputebalance", b);
     BOOST_CHECK_EQUAL(bal["credited_p1e_microunits"].getInt<uint64_t>(), 10U);
+}
+
+// importcomputereceipt settles a job as acceptcomputejobresult and
+// issuecomputereceipt do: not after it expired, when a later job may have
+// taken its credit room.
+BOOST_AUTO_TEST_CASE(imported_receipt_cannot_settle_an_expired_job)
+{
+    std::vector<unsigned char> pk, sk;
+    const fs::path dir = NewDir(m_path_root, "r-import-expired", pk, sk);
+    const std::string me = HexStr(pk);
+    std::vector<unsigned char> kpk, ksk;
+    std::string err;
+    BOOST_REQUIRE(modelnet::GenerateMlDsa44(kpk, ksk, err));
+    const std::string offer = CreateOffer(dir, Offer(me, Keys({me}), Keys({me, HexStr(kpk)}), "PREPAID", 10, "imp-exp"));
+    const std::string aid = Call(dir, "issuecomputeagreement", AgreementReq(offer, me, 1000, 9'000'000, "imp"))["agreement_id"].get_str();
+
+    // J1 expires at 3000; J2 then takes its room and is settled.
+    const UniValue j1 = Call(dir, "createcomputejob", JobReq(aid, me, 10, "j1", 2000, 3000));
+    UniValue j2_receipt;
+    BOOST_REQUIRE(TrySettleByJob(dir, aid, me, 10, "j2", 3500, j2_receipt));
+
+    // Another listed issuer signs a receipt for the expired J1.
+    UniValue rp(UniValue::VOBJ);
+    rp.pushKV("record_type", "compute_receipt_v1");
+    rp.pushKV("schema_version", 1);
+    rp.pushKV("agreement_id", aid);
+    rp.pushKV("job_id", j1["job_id"]);
+    rp.pushKV("subject_pubkey", me);
+    rp.pushKV("profile_id", pwc::ProfileIdHex(pwc::ToyProfile()));
+    rp.pushKV("credited_p1e_microunits", 10);
+    rp.pushKV("verification_method", "ISSUER_ACCEPTANCE");
+    rp.pushKV("evidence_commitment", "out-j1");
+    rp.pushKV("accepted_at_ms", 4000);
+    rp.pushKV("nonce", std::string(32, '5'));
+    BOOST_CHECK(Refused(dir, "importcomputereceipt", Envelope(SignEnvelope("ComputeReceipt", kpk, ksk, rp), 4000),
+                        "COMPUTE_JOB_EXPIRED"));
+
+    UniValue b(UniValue::VOBJ);
+    b.pushKV("agreement_id", aid);
+    b.pushKV("now_ms", 4000);
+    BOOST_CHECK_EQUAL(Call(dir, "getcomputebalance", b)["credited_p1e_microunits"].getInt<uint64_t>(), 10U);
 }
 
 #ifndef WIN32

@@ -22,6 +22,15 @@ import tempfile
 
 
 PLATFORM_SEPARATOR = ";"
+PLATFORM_ID_ALIASES = {
+    "linux-x86_64-cpu": "linux-x86_64",
+    "linux-x86_64-cuda": "linux-x86_64-cuda12",
+    "macos-arm64-metal": "macos-arm64",
+}
+
+
+def canonical_platform_id(platform_id: str) -> str:
+    return PLATFORM_ID_ALIASES.get(platform_id, platform_id)
 
 
 def repo_root_from_script() -> Path:
@@ -168,6 +177,7 @@ def parse_platform_spec(raw_spec: str) -> dict[str, Path | str]:
     platform_id, btxd_raw, btx_cli_raw = (part.strip() for part in parts[:3])
     if not platform_id or not btxd_raw or not btx_cli_raw:
         raise ValueError(f"Invalid --platform-spec {raw_spec!r}; no field may be empty")
+    platform_id = canonical_platform_id(platform_id)
     btxd = Path(btxd_raw).expanduser().resolve()
     btx_cli = Path(btx_cli_raw).expanduser().resolve()
     if not btxd.is_file():
@@ -320,11 +330,12 @@ def build_publish_command(
 def build_smoke_install_command(args: argparse.Namespace, repo_root: Path) -> list[str] | None:
     if not args.smoke_platform:
         return None
+    smoke_platform = canonical_platform_id(args.smoke_platform)
     bundle_dir = Path(args.bundle_dir).resolve()
     install_dir = (
         Path(args.smoke_install_dir).resolve()
         if args.smoke_install_dir
-        else default_smoke_install_dir(bundle_dir, args.smoke_platform)
+        else default_smoke_install_dir(bundle_dir, smoke_platform)
     )
     return [
         sys.executable,
@@ -332,7 +343,7 @@ def build_smoke_install_command(args: argparse.Namespace, repo_root: Path) -> li
         "--release-manifest",
         str(bundle_dir / "btx-release-manifest.json"),
         "--platform",
-        args.smoke_platform,
+        smoke_platform,
         "--install-dir",
         str(install_dir),
         "--force",

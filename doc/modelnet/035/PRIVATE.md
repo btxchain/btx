@@ -1,5 +1,7 @@
 # BTX 0.35 private gates — historical snapshot (2026-10-13)
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Status: PRIVATE DEVELOPMENT / NOT RELEASE QUALIFIED. This document is not an announcement and not a production signature.
 
 This note records the private integration state and operator-reported runs on 2026-10-13, before the 0.35 release candidate. Its version strings, build inventory, and acceptance counts describe that snapshot, not the current checkout. The private evidence directory is not a portable qualification record for this tree. For current behavior see [lab research](../../lab-peer-research.md), [lab slices](../../release/0.35.0-lab-slices.md), and [swarm integration](../swarm/INTEGRATION.md).

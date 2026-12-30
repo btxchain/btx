@@ -818,8 +818,6 @@ struct RCExactGemmCacheEntry {
     std::string deficit_reason;
 };
 std::map<RCExactGemmCacheKey, RCExactGemmCacheEntry> g_rc_exact_gemm_cache;
-/** Most recent RC gate deficit (including cache hits). Surfaced by Resolve*. */
-std::string g_last_rc_gate_deficit;
 std::mutex g_rc_resolution_status_mu;
 ResolvedRCExactGemm g_rc_resolution_status;
 
@@ -859,9 +857,9 @@ ResolvedRCExactGemm RecordRCResolution(ResolvedRCExactGemm out)
 }
 
 /** Prefer the concrete self-qual deficit over a generic "no backend" label. */
-std::string RCSelfQualFailureReason(std::string_view fallback)
+std::string RCSelfQualFailureReason(const std::string& deficit, std::string_view fallback)
 {
-    if (!g_last_rc_gate_deficit.empty()) return g_last_rc_gate_deficit;
+    if (!deficit.empty()) return deficit;
     return std::string{fallback};
 }
 
@@ -895,7 +893,8 @@ matmul::v4::lt::ExactGemmBackend GateExactGemmWithRCSelfQualUncached(
 } // namespace
 
 matmul::v4::lt::ExactGemmBackend GateExactGemmWithRCSelfQualCached(
-    matmul::v4::lt::ExactGemmBackend backend, const char* provider_label, int32_t epoch)
+    matmul::v4::lt::ExactGemmBackend backend, const char* provider_label, int32_t epoch,
+    std::string* deficit_out)
 {
     RCExactGemmCacheKey key;
     key.label = provider_label != nullptr ? provider_label : "device";
@@ -906,7 +905,7 @@ matmul::v4::lt::ExactGemmBackend GateExactGemmWithRCSelfQualCached(
         std::lock_guard<std::mutex> lock(g_rc_exact_gemm_cache_mu);
         const auto it = g_rc_exact_gemm_cache.find(key);
         if (it != g_rc_exact_gemm_cache.end()) {
-            g_last_rc_gate_deficit = it->second.deficit_reason;
+            if (deficit_out != nullptr) *deficit_out = it->second.deficit_reason;
             return it->second.backend;
         }
     }
@@ -917,10 +916,10 @@ matmul::v4::lt::ExactGemmBackend GateExactGemmWithRCSelfQualCached(
 
     {
         std::lock_guard<std::mutex> lock(g_rc_exact_gemm_cache_mu);
-        g_last_rc_gate_deficit = deficit;
         const auto [it, inserted] = g_rc_exact_gemm_cache.emplace(
             key, RCExactGemmCacheEntry{gated, deficit});
         (void)inserted;
+        if (deficit_out != nullptr) *deficit_out = it->second.deficit_reason;
         return it->second.backend;
     }
 }
@@ -930,7 +929,6 @@ void ResetRCExactGemmResolveCacheForTest()
     {
         std::lock_guard<std::mutex> lock(g_rc_exact_gemm_cache_mu);
         g_rc_exact_gemm_cache.clear();
-        g_last_rc_gate_deficit.clear();
     }
     {
         std::lock_guard<std::mutex> lock(g_rc_resolution_status_mu);
@@ -1024,8 +1022,9 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
             native.gemm_s8s8 = &RcOzakiNativeMxfp4GemmS8S8;
             // S32S8 not used by coupled lobe GEMMs; leave null so HasDeviceGemms is
             // false for LT-style checks — RC Dispatch only needs gemm_s8s8.
-            out.backend =
-                GateExactGemmWithRCSelfQualCached(native, "rc_ozaki_mxfp4", /*epoch=*/-1);
+            std::string deficit;
+            out.backend = GateExactGemmWithRCSelfQualCached(
+                native, "rc_ozaki_mxfp4", /*epoch=*/-1, &deficit);
             out.provider = out.backend.gemm_s8s8 != nullptr ? "rc_ozaki_mxfp4" : "cpu";
             out.self_qualified = out.backend.gemm_s8s8 != nullptr;
             out.automatic_policy_eligible =
@@ -1034,7 +1033,7 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
                 matmul::v4::rc::kRcOzakiMxfp4ProductionEligible;
             out.reason = out.self_qualified
                 ? "native_rc_ozaki_self_qualified"
-                : RCSelfQualFailureReason("native_rc_ozaki_self_qual_failed");
+                : RCSelfQualFailureReason(deficit, "native_rc_ozaki_self_qual_failed");
             out.qualification_scope =
                 out.self_qualified ? "toy_and_scaled_medium" : "none";
             return RecordRCResolution(std::move(out));
@@ -1092,8 +1091,9 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
             metal.rc_phase1 =
                 &matmul_v4::metal::LaunchRcExactReplayPhase1;
         }
-        out.backend =
-            GateExactGemmWithRCSelfQualCached(metal, "metal_rc_exact", /*epoch=*/-1);
+        std::string deficit;
+        out.backend = GateExactGemmWithRCSelfQualCached(
+            metal, "metal_rc_exact", /*epoch=*/-1, &deficit);
         out.self_qualified = out.backend.gemm_s8s8 != nullptr;
         if (out.self_qualified) {
             out.provider = matmul_v4::metal::RcOzakiMetalExactPanelsBackend();
@@ -1106,7 +1106,7 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
                 policy == RCAccelerationPolicy::ProductionPreferred;
             out.qualification_scope = "toy_and_scaled_medium";
         } else {
-            out.reason = RCSelfQualFailureReason("metal_rc_episode_self_qual_failed");
+            out.reason = RCSelfQualFailureReason(deficit, "metal_rc_episode_self_qual_failed");
         }
         return RecordRCResolution(std::move(out));
     }
@@ -1142,8 +1142,9 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
         // Distinct cache key so a prior plain-LT CUDA resolve cannot drop fused slots.
         provider_label = provider_label.empty() ? "cuda_rc_exact" : (provider_label + "_rc_exact");
     }
-    out.backend =
-        GateExactGemmWithRCSelfQualCached(backend, provider_label.c_str(), /*epoch=*/-1);
+    std::string deficit;
+    out.backend = GateExactGemmWithRCSelfQualCached(
+        backend, provider_label.c_str(), /*epoch=*/-1, &deficit);
     out.self_qualified = out.backend.gemm_s8s8 != nullptr;
     out.automatic_policy_eligible = out.self_qualified &&
         policy == RCAccelerationPolicy::ProductionPreferred;
@@ -1155,7 +1156,7 @@ ResolvedRCExactGemm ResolveExactGemmBackendForRC()
     // / gemm_s8s8_mismatch_*) over a generic policy/backend label.
     out.reason = out.self_qualified
         ? "generic_exactgemm_and_rc_self_qualified"
-        : RCSelfQualFailureReason("no_rc_self_qualified_device_backend");
+        : RCSelfQualFailureReason(deficit, "no_rc_self_qualified_device_backend");
     out.qualification_scope =
         out.self_qualified ? "toy_and_scaled_medium" : "none";
     return RecordRCResolution(std::move(out));

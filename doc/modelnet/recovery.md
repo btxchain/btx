@@ -1,5 +1,6 @@
 # Recovery walkthrough (B0 DOC-03)
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
 This is an operator walkthrough for **this tree**. It is not a packaged
 `acceptance-matrix.csv` PASS and not a rewrite of B0.
 
@@ -10,10 +11,32 @@ HTLC RPCs.
 
 `btxd` and `btx-modeld` are separate processes. If the helper dies:
 
-1. Monetary RPC, mempool, and ExactReplay keep running.
-2. Model RPCs on `btxd` fail closed until the helper unix socket is back.
-3. Restart **only** `btx-modeld` with the same `-modeldir`. Do not replace a
-   live production `btxd.real`.
+Monetary RPC, mempool, and ExactReplay keep running. Model operations on `btxd`
+fail closed until the helper socket is back. Keep the running monetary node
+and its executable (`btxd.real` in packaged installs) in place while
+recovering the helper.
+
+- **Default node-managed helper.** If `btxd` launched `btx-modeld`, let that
+  node restart its helper. If the helper stays unavailable, check the node log
+  for the startup error and verify that the configured helper executable is
+  available before retrying.
+- **Separate helper.** If `btxd` connects to an explicit `modelrpcsocket`,
+  restart the existing helper service or process with the same `-modeldir`
+  and `-modelrpcsocket` as before. For a standalone helper with no node, use
+  its existing launch method and model directory.
+
+On the node, run `btx-cli getmodelnetworkinfo` and check that `helper_ready`
+is `true` before retrying ModelNet commands. For a standalone scratch helper,
+run `btx-model --socket <path> doctor` with its configured socket. See
+[ModelNet service setup](../init.md#native-model-network-helper-separate-process)
+for the two ownership modes.
+
+On helper start, a `catalog.json`, `watches.json`, `channels.json`,
+`safety_advisories.json`, or `bounty-store.json` field of the wrong type is
+kept. The helper starts. Catalog, watch, and channel saves are refused until
+the file is repaired. Safety keeps the other reports and refuses to save over
+the damaged file. A restored `bounty-store.json` reloads chain facts before
+the next change is saved.
 
 Catalog pieces that were committed under `modeldir/store/` survive. Leftover
 `tmp/` files are ignored (STORE-07).
@@ -43,7 +66,11 @@ partially signed template.
 
 Keep the fetcher `-modeldir`. Re-run `getmodel` with the same URI. Verified
 pieces stay; corrupt piece bytes are refused. Do not delete scratch on
-failure if you intend to resume.
+failure if you intend to resume. Whole-file retrieve progress counts streamed
+bytes, so `getmodeljob` does not stay at 0 percent, and a helper restart can
+show the bytes already written. A restored retrieve job reports `running`
+once its worker starts. The whole-file shortcut stays until one piece has
+arrived.
 
 Granite-sized fixtures belong on **disk**, never on tmpfs `/tmp`.
 

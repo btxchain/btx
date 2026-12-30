@@ -31,6 +31,7 @@
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QStringList>
 #include <QTimer>
@@ -43,13 +44,67 @@
 
 namespace {
 
+int64_t SafeUniInt64Val(const UniValue& v, int64_t fallback = 0)
+{
+    if (!v.isNum()) return fallback;
+    try {
+        return v.getInt<int64_t>();
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
+int64_t SafeUniInt64(const UniValue& obj, const char* key, int64_t fallback = 0)
+{
+    if (!obj.isObject() || !obj.exists(key)) return fallback;
+    return SafeUniInt64Val(obj[key], fallback);
+}
+
+int SafeUniIntVal(const UniValue& v, int fallback = 0)
+{
+    if (!v.isNum()) return fallback;
+    try {
+        return v.getInt<int>();
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
+int SafeUniInt(const UniValue& obj, const char* key, int fallback = 0)
+{
+    if (!obj.isObject() || !obj.exists(key)) return fallback;
+    return SafeUniIntVal(obj[key], fallback);
+}
+
+double SafeUniRealVal(const UniValue& v, double fallback = 0.0)
+{
+    if (!v.isNum()) return fallback;
+    try {
+        return v.get_real();
+    } catch (const std::exception&) {
+        return fallback;
+    }
+}
+
+double SafeUniReal(const UniValue& obj, const char* key, double fallback = 0.0)
+{
+    if (!obj.isObject() || !obj.exists(key)) return fallback;
+    return SafeUniRealVal(obj[key], fallback);
+}
+
+bool SafeUniBool(const UniValue& obj, const char* key, bool fallback = false)
+{
+    if (!obj.isObject() || !obj.exists(key) || !obj[key].isBool()) return fallback;
+    return obj[key].get_bool();
+}
+
 QString FormatProfileLabel(const UniValue& model)
 {
     if (model.exists("format") && model["format"].isStr()) {
         return QString::fromStdString(model["format"].get_str());
     }
     if (model.exists("format_profile")) {
-        const int fp = model["format_profile"].getInt<int>();
+        const int fp = SafeUniInt(model, "format_profile", 0);
         if (fp == 2) return QStringLiteral("GGUF");
         if (fp == 1) return QStringLiteral("SafeTensors");
     }
@@ -70,9 +125,9 @@ QString HumanBytes(int64_t bytes)
 
 int64_t ModelByteSize(const UniValue& model)
 {
-    if (model.exists("size_bytes")) return model["size_bytes"].getInt<int64_t>();
-    if (model.exists("bytes")) return model["bytes"].getInt<int>();
-    if (model.exists("size")) return model["size"].getInt<int>();
+    if (model.exists("size_bytes") && model["size_bytes"].isNum()) return SafeUniInt64(model, "size_bytes", -1);
+    if (model.exists("bytes") && model["bytes"].isNum()) return SafeUniInt64(model, "bytes", -1);
+    if (model.exists("size") && model["size"].isNum()) return SafeUniInt64(model, "size", -1);
     return -1;
 }
 
@@ -104,19 +159,19 @@ QString ModelDisplayName(const UniValue& model)
 QString ProvidersLine(const UniValue& model)
 {
     if (const UniValue* av = NestedAvailability(model)) {
-        const int total = av->exists("providers_total") ? (*av)["providers_total"].getInt<int>() : 0;
-        const int complete = av->exists("providers_complete") ? (*av)["providers_complete"].getInt<int>() : 0;
-        const int partial = av->exists("providers_partial") ? (*av)["providers_partial"].getInt<int>() : 0;
+        const int total = SafeUniInt(*av, "providers_total", 0);
+        const int complete = SafeUniInt(*av, "providers_complete", 0);
+        const int partial = SafeUniInt(*av, "providers_partial", 0);
         return QObject::tr("providers %1 (complete %2, partial %3)").arg(total).arg(complete).arg(partial);
     }
-    if (model.exists("providers_total")) {
-        const int total = model["providers_total"].getInt<int>();
-        const int complete = model.exists("providers_complete") ? model["providers_complete"].getInt<int>() : 0;
-        const int partial = model.exists("providers_partial") ? model["providers_partial"].getInt<int>() : 0;
+    if (model.exists("providers_total") && model["providers_total"].isNum()) {
+        const int total = SafeUniInt(model, "providers_total", 0);
+        const int complete = SafeUniInt(model, "providers_complete", 0);
+        const int partial = SafeUniInt(model, "providers_partial", 0);
         return QObject::tr("providers %1 (complete %2, partial %3)").arg(total).arg(complete).arg(partial);
     }
-    if (model.exists("observed_sources")) {
-        return QObject::tr("observed_sources %1").arg(model["observed_sources"].getInt<int>());
+    if (model.exists("observed_sources") && model["observed_sources"].isNum()) {
+        return QObject::tr("observed_sources %1").arg(SafeUniInt(model, "observed_sources", 0));
     }
     return QStringLiteral("—");
 }
@@ -127,9 +182,9 @@ QString AvailabilityLine(const UniValue& model)
         if (av->exists("class") && (*av)["class"].isStr()) {
             return QString::fromStdString((*av)["class"].get_str());
         }
-        if (av->exists("reconstructable")) {
-            const bool recon = (*av)["reconstructable"].get_bool();
-            const bool fragile = av->exists("fragile") && (*av)["fragile"].get_bool();
+        if (av->exists("reconstructable") && (*av)["reconstructable"].isBool()) {
+            const bool recon = SafeUniBool(*av, "reconstructable", false);
+            const bool fragile = SafeUniBool(*av, "fragile", false);
             if (fragile) return QStringLiteral("fragile");
             return recon ? QStringLiteral("reconstructable") : QStringLiteral("partial");
         }
@@ -140,8 +195,8 @@ QString AvailabilityLine(const UniValue& model)
     if (model.exists("availability") && model["availability"].isStr()) {
         return QString::fromStdString(model["availability"].get_str());
     }
-    if (model.exists("complete")) {
-        return model["complete"].get_bool() ? QStringLiteral("complete") : QStringLiteral("partial");
+    if (model.exists("complete") && model["complete"].isBool()) {
+        return SafeUniBool(model, "complete", false) ? QStringLiteral("complete") : QStringLiteral("partial");
     }
     return QStringLiteral("—");
 }
@@ -166,12 +221,9 @@ QString PublisherLine(const UniValue& model)
 
 bool ModelMatchesFormatFilter(const UniValue& model, const std::string& filter)
 {
+    if (filter.empty()) return true;
     const QString fmt = FormatProfileLabel(model);
-    if (filter == "GGUF") return fmt.compare(QStringLiteral("GGUF"), Qt::CaseInsensitive) == 0;
-    if (filter == "SafeTensors") {
-        return fmt.compare(QStringLiteral("SafeTensors"), Qt::CaseInsensitive) == 0;
-    }
-    return true;
+    return fmt.compare(QString::fromStdString(filter), Qt::CaseInsensitive) == 0;
 }
 
 bool ModelMatchesNeedle(const UniValue& model, const QString& needle_lower)
@@ -213,7 +265,7 @@ QString FormatPercentField(const UniValue& v)
         return s;
     }
     if (v.isNum()) {
-        const double d = v.get_real();
+        const double d = SafeUniRealVal(v, 0.0);
         QString s = QString::number(d, 'f', 1);
         if (s.endsWith(QStringLiteral(".0"))) s.chop(2);
         return s + QLatin1Char('%');
@@ -225,7 +277,7 @@ QString FormatBytesPerSecField(const UniValue& v)
 {
     if (v.isNull()) return {};
     if (v.isNum()) {
-        return HumanBytes(static_cast<int64_t>(v.get_real())) + QStringLiteral("/s");
+        return HumanBytes(static_cast<int64_t>(SafeUniRealVal(v, 0.0))) + QStringLiteral("/s");
     }
     if (v.isStr()) {
         const QString s = QString::fromStdString(v.get_str()).trimmed();
@@ -356,9 +408,9 @@ QString FormatJobLine(const UniValue& job, const QString& label)
     }
     if (!job.isObject()) return {};
     QString line = label + QStringLiteral(": ");
-    if (job.exists("active") && job["active"].get_bool()) {
+    if (SafeUniBool(job, "active", false)) {
         line += QStringLiteral("active");
-    } else if (job.exists("running") && job["running"].get_bool()) {
+    } else if (SafeUniBool(job, "running", false)) {
         line += QStringLiteral("running");
     } else if (job.exists("state") && job["state"].isStr()) {
         line += QString::fromStdString(job["state"].get_str());
@@ -381,9 +433,9 @@ QString FormatResourceGovernorStatus(const UniValue& info)
     if (info.exists("mode") && info["mode"].isStr()) {
         lines << QObject::tr("Mode: %1").arg(QString::fromStdString(info["mode"].get_str()));
     }
-    if (info.exists("enabled")) {
-        lines << QObject::tr("Enabled: %1").arg(info["enabled"].get_bool() ? QStringLiteral("yes")
-                                                                           : QStringLiteral("no"));
+    if (info.exists("enabled") && info["enabled"].isBool()) {
+        lines << QObject::tr("Enabled: %1").arg(SafeUniBool(info, "enabled", false) ? QStringLiteral("yes")
+                                                                                   : QStringLiteral("no"));
     }
     if (info.exists("system_idle_state") && info["system_idle_state"].isStr()) {
         lines << QObject::tr("System idle: %1")
@@ -397,13 +449,13 @@ QString FormatResourceGovernorStatus(const UniValue& info)
             if (gpu.exists("id") && gpu["id"].isStr()) {
                 gpu_line = QString::fromStdString(gpu["id"].get_str());
             }
-            if (gpu.exists("mining_active") && gpu["mining_active"].get_bool()) {
+            if (SafeUniBool(gpu, "mining_active", false)) {
                 gpu_line += QStringLiteral(" mining");
-                if (gpu.exists("mining_intensity")) {
-                    gpu_line += QStringLiteral(" @") + QString::number(gpu["mining_intensity"].getInt<int>()) +
+                if (gpu.exists("mining_intensity") && gpu["mining_intensity"].isNum()) {
+                    gpu_line += QStringLiteral(" @") + QString::number(SafeUniInt(gpu, "mining_intensity", 0)) +
                                 QStringLiteral("%");
                 }
-            } else if (gpu.exists("mining_allowed") && !gpu["mining_allowed"].get_bool()) {
+            } else if (gpu.exists("mining_allowed") && gpu["mining_allowed"].isBool() && !SafeUniBool(gpu, "mining_allowed", true)) {
                 gpu_line += QStringLiteral(" mining disallowed");
             }
             const QString pause = UniStrField(gpu, "pause_reason");
@@ -457,7 +509,7 @@ QString FormatReadyFlag(const UniValue& v)
         if (!s.isEmpty()) return s;
     }
     if (v.isNum()) {
-        return v.getInt<int>() != 0 ? QObject::tr("yes") : QObject::tr("no");
+        return SafeUniRealVal(v, 0.0) != 0.0 ? QObject::tr("yes") : QObject::tr("no");
     }
     return QString::fromStdString(v.write());
 }
@@ -552,14 +604,14 @@ QString FormatSetupDoctor(const UniValue& info, const QString& rpc_name, QString
             int64_t bytes = -1;
             int64_t used = -1;
             if ((*q).exists("bytes") && (*q)["bytes"].isNum()) {
-                bytes = (*q)["bytes"].getInt<int64_t>();
+                bytes = SafeUniInt64(*q, "bytes", -1);
             } else if ((*q).exists("quota_bytes") && (*q)["quota_bytes"].isNum()) {
-                bytes = (*q)["quota_bytes"].getInt<int64_t>();
+                bytes = SafeUniInt64(*q, "quota_bytes", -1);
             }
             if ((*q).exists("used_bytes") && (*q)["used_bytes"].isNum()) {
-                used = (*q)["used_bytes"].getInt<int64_t>();
+                used = SafeUniInt64(*q, "used_bytes", -1);
             } else if ((*q).exists("used") && (*q)["used"].isNum()) {
-                used = (*q)["used"].getInt<int64_t>();
+                used = SafeUniInt64(*q, "used", -1);
             }
             if (bytes >= 0 && used >= 0) {
                 lines << QObject::tr("Quota: %1 used / %2").arg(HumanBytes(used), HumanBytes(bytes));
@@ -569,17 +621,17 @@ QString FormatSetupDoctor(const UniValue& info, const QString& rpc_name, QString
                 lines << QObject::tr("Quota: %1").arg(QString::fromStdString(q->write()));
             }
         } else if (q->isNum()) {
-            lines << QObject::tr("Quota: %1").arg(HumanBytes(q->getInt<int64_t>()));
+            lines << QObject::tr("Quota: %1").arg(HumanBytes(SafeUniInt64Val(*q, -1)));
         } else if (q->isStr() && !q->get_str().empty()) {
             lines << QObject::tr("Quota: %1").arg(QString::fromStdString(q->get_str()));
         }
     } else if (const UniValue* qb = pick("quota_bytes")) {
         if (qb->isNum()) {
-            const int64_t bytes = qb->getInt<int64_t>();
+            const int64_t bytes = SafeUniInt64Val(*qb, -1);
             const UniValue* used = pick("used_bytes");
             if (used && used->isNum()) {
                 lines << QObject::tr("Quota: %1 used / %2")
-                             .arg(HumanBytes(used->getInt<int64_t>()), HumanBytes(bytes));
+                             .arg(HumanBytes(SafeUniInt64Val(*used, -1)), HumanBytes(bytes));
             } else {
                 lines << QObject::tr("Quota: %1").arg(HumanBytes(bytes));
             }
@@ -655,7 +707,7 @@ QString Dev348PickStr(const UniValue& obj, const char* const* keys, size_t n)
             return obj[key].get_bool() ? QObject::tr("yes") : QObject::tr("no");
         }
         if (obj[key].isNum()) {
-            return QString::number(obj[key].getInt<int64_t>());
+            return QString::fromStdString(obj[key].getValStr());
         }
     }
     return {};
@@ -752,7 +804,7 @@ QString Dev348SafeDisplay(const std::string& key, const QString& value)
 int64_t Dev348IntField(const UniValue& obj, const char* key, int64_t def = 0)
 {
     if (!obj.exists(key) || obj[key].isNull()) return def;
-    if (obj[key].isNum()) return obj[key].getInt<int64_t>();
+    if (obj[key].isNum()) return SafeUniInt64Val(obj[key], def);
     if (obj[key].isStr()) {
         try {
             return static_cast<int64_t>(std::stoll(obj[key].get_str()));
@@ -887,7 +939,7 @@ QString FormatDev348Activity(const UniValue* sequence, bool sequence_rpc,
     if (sequence && sequence->isObject()) {
         seq = Dev348IntField(*sequence, "sequence", 0);
     } else if (sequence && sequence->isNum()) {
-        seq = sequence->getInt<int64_t>();
+        seq = SafeUniInt64Val(*sequence, 0);
     }
     lines << QObject::tr("sequence=%1").arg(QString::number(seq));
     const UniValue* arr = nullptr;
@@ -973,7 +1025,7 @@ bool CapabilitySmokeBlocked(const UniValue& result)
         if (CapJsonTrue(p, "smoke_blocked")) return true;
         if (CapJsonFalse(p, "runtime_ready")) return true;
         if (CapJsonFalse(p, "first_useful_result") && p.exists("percent_ready") && p["percent_ready"].isNum()
-            && p["percent_ready"].getInt<int>() >= 100) {
+            && SafeUniReal(p, "percent_ready", 0.0) >= 100.0) {
             return true;
         }
     }
@@ -1021,7 +1073,7 @@ UniValue SanitizeCapabilityJson(const UniValue& v, bool smoke_blocked, bool wake
             int percent = -1;
             for (const auto& pk : v[k].getKeys()) {
                 if (pk == "percent_ready") {
-                    if (v[k][pk].isNum()) percent = v[k][pk].getInt<int>();
+                    if (v[k][pk].isNum()) percent = SafeUniIntVal(v[k][pk], static_cast<int>(SafeUniRealVal(v[k][pk], -1.0)));
                     continue;
                 }
                 if (pk == "automatic_spend_atoms") {
@@ -1234,18 +1286,45 @@ QString ModelNetPage::callRpc(const std::string& method, const UniValue& params)
 #endif
 }
 
-std::optional<UniValue> ModelNetPage::tryRpc(const std::string& method, const UniValue& params) const
+std::optional<UniValue> ModelNetPage::tryRpc(const std::string& method, const UniValue& params, QString* error_out) const
 {
 #ifdef ENABLE_MODELNET
-    if (!m_client_model) return std::nullopt;
+    if (!m_client_model) {
+        if (error_out) {
+            *error_out = tr("Node RPC is not connected. Use btx-cli %1 on the restricted local model endpoint.")
+                .arg(QString::fromStdString(method));
+        }
+        return std::nullopt;
+    }
     try {
         return m_client_model->node().executeRpc(method, params, /*uri=*/"");
+    } catch (const UniValue& e) {
+        if (error_out) {
+            *error_out = QString::fromStdString(e.write(2)) + QLatin1Char('\n') +
+                         tr("If the node cannot reach btx-modeld, the same method is available via btx-cli %1.")
+                             .arg(QString::fromStdString(method));
+        }
+        return std::nullopt;
+    } catch (const std::exception& e) {
+        if (error_out) {
+            *error_out = QString::fromStdString(e.what()) + QLatin1Char('\n') +
+                         tr("Use btx-cli %1 against the restricted local model endpoint.")
+                             .arg(QString::fromStdString(method));
+        }
+        return std::nullopt;
     } catch (...) {
+        if (error_out) {
+            *error_out = tr("Use btx-cli %1 against the restricted local model endpoint.")
+                .arg(QString::fromStdString(method));
+        }
         return std::nullopt;
     }
 #else
-    (void)method;
     (void)params;
+    if (error_out) {
+        *error_out = tr("Model network support was not compiled into this GUI. Use btx-cli %1.")
+            .arg(QString::fromStdString(method));
+    }
     return std::nullopt;
 #endif
 }
@@ -1398,7 +1477,7 @@ void ModelNetPage::refreshDev348WatchesActivity()
         if (sequence->isObject()) {
             seq = Dev348IntField(*sequence, "sequence", 0);
         } else if (sequence->isNum()) {
-            seq = sequence->getInt<int64_t>();
+            seq = SafeUniInt64Val(*sequence, 0);
         }
         const int64_t cursor = seq > page_max ? seq - page_max : 0;
         req.pushKV("cursor", cursor);
@@ -1497,15 +1576,9 @@ void ModelNetPage::updateCoverageLabel(int result_count, const UniValue* meta)
     if (meta) {
         if (meta->exists("coverage") && (*meta)["coverage"].isObject()) {
             const UniValue& cov = (*meta)["coverage"];
-            if (cov.exists("connected_peers_queried")) {
-                connected_peers = cov["connected_peers_queried"].getInt<int>();
-            }
-            if (cov.exists("index_peers_queried")) {
-                index_peers = cov["index_peers_queried"].getInt<int>();
-            }
-            if (cov.exists("local") && cov["local"].get_bool()) {
-                local_only = true;
-            }
+            connected_peers = SafeUniInt(cov, "connected_peers_queried", 0);
+            index_peers = SafeUniInt(cov, "index_peers_queried", 0);
+            local_only = SafeUniBool(cov, "local", false);
         } else if (meta->exists("coverage") && (*meta)["coverage"].isStr()) {
             local_only = (*meta)["coverage"].get_str() == "local-only preview";
         }
@@ -1582,20 +1655,20 @@ void ModelNetPage::renderModelCards(const UniValue& models, const UniValue* meta
         else if (m.exists("economy") && m["economy"].isObject() && m["economy"]["release"].isObject()) {
             rel = &m["economy"]["release"];
         }
-        if (rel && (*rel).exists("target_atoms") && (*rel)["target_atoms"].getInt<int64_t>() > 0) {
-            const int64_t target = (*rel)["target_atoms"].getInt<int64_t>();
-            const int64_t confirmed = (*rel).exists("confirmed_funded_atoms") ? (*rel)["confirmed_funded_atoms"].getInt<int64_t>() : 0;
-            const int64_t remaining = (*rel).exists("remaining_atoms") ? (*rel)["remaining_atoms"].getInt<int64_t>() : 0;
+        const int64_t target = rel ? SafeUniInt64(*rel, "target_atoms", 0) : 0;
+        if (rel && target > 0) {
+            const int64_t confirmed = SafeUniInt64(*rel, "confirmed_funded_atoms", 0);
+            const int64_t remaining = SafeUniInt64(*rel, "remaining_atoms", 0);
             QString pct = QStringLiteral("—");
-            if ((*rel).exists("funded_percent")) {
-                pct = QString::number((*rel)["funded_percent"].get_real(), 'f', 1) + QStringLiteral("%");
+            if ((*rel).exists("funded_percent") && (*rel)["funded_percent"].isNum()) {
+                pct = QString::number(SafeUniReal(*rel, "funded_percent", 0.0), 'f', 1) + QStringLiteral("%");
             }
-            const bool known = !(*rel).exists("value_known") || (*rel)["value_known"].get_bool();
+            const bool known = SafeUniBool(*rel, "value_known", true);
             fund_line = known
                 ? tr("Release campaign · %1 confirmed / %2 target · %3 remaining · %4")
                       .arg(confirmed).arg(target).arg(remaining).arg(pct)
                 : tr("Release campaign · pledged %1 · confirmed funding unknown")
-                      .arg((*rel).exists("pledged_atoms") ? (*rel)["pledged_atoms"].getInt<int64_t>() : 0);
+                      .arg(SafeUniInt64(*rel, "pledged_atoms", 0));
         }
         auto* life_line = new QLabel(tr("Lifecycle: %1%2")
                                          .arg(life.toHtmlEscaped(),
@@ -1632,10 +1705,9 @@ void ModelNetPage::renderModelCards(const UniValue& models, const UniValue* meta
                 if (a.isStr() && a.get_str() == "FUND_RELEASE") fundable = true;
             }
         }
-        if (m.exists("release") && m["release"].isObject()) {
-            const UniValue& rel = m["release"];
-            if (rel.exists("release_id") && rel["release_id"].isStr()) release_id = QString::fromStdString(rel["release_id"].get_str());
-            else if (rel.exists("id") && rel["id"].isStr()) release_id = QString::fromStdString(rel["id"].get_str());
+        if (rel) {
+            if (rel->exists("release_id") && (*rel)["release_id"].isStr()) release_id = QString::fromStdString((*rel)["release_id"].get_str());
+            else if (rel->exists("id") && (*rel)["id"].isStr()) release_id = QString::fromStdString((*rel)["id"].get_str());
         }
         if (fundable) {
             auto* fund_btn = new QPushButton(tr("Fund Release"));
@@ -1678,7 +1750,7 @@ void ModelNetPage::renderModelCards(const UniValue& models, const UniValue* meta
     }
 }
 
-void ModelNetPage::renderSearchResponse(const UniValue& result)
+void ModelNetPage::renderSearchResponse(const UniValue& result, bool start_poll)
 {
     UniValue models(UniValue::VARR);
     if (result.exists("results") && result["results"].isArray()) {
@@ -1700,39 +1772,43 @@ void ModelNetPage::renderSearchResponse(const UniValue& result)
     if (fmt || !needle.isEmpty()) {
         models = FilterModelsArray(models, needle, fmt);
     }
-    if (result.exists("results_returned")) {
-        m_last_results_returned = result["results_returned"].getInt<int>();
+    if (result.exists("results_returned") && result["results_returned"].isNum()) {
+        m_last_results_returned = SafeUniInt(result, "results_returned", 0);
     } else {
         m_last_results_returned = static_cast<int>(models.isArray() ? models.getValues().size() : 0);
     }
     renderModelCards(models, &result);
 
-    if (result.exists("query_id") && result["query_id"].isStr()) {
-        pollSearchStatus(result["query_id"].get_str(), 0);
+    if (start_poll && result.exists("query_id") && result["query_id"].isStr()) {
+        pollSearchStatus(result["query_id"].get_str(), 0, m_search_generation);
     }
 }
 
-void ModelNetPage::pollSearchStatus(const std::string& query_id, int attempt)
+void ModelNetPage::pollSearchStatus(const std::string& query_id, int attempt, uint64_t generation)
 {
-    if (attempt >= 12 || query_id.empty() || m_last_search_method.empty()) return;
+    if (generation != m_search_generation || attempt >= 12 || query_id.empty() || m_last_search_method.empty()) return;
     UniValue params(UniValue::VARR);
     params.push_back(query_id);
     const auto status = tryRpc("getsearchstatus", params);
-    if (!status) return;
+    if (!status || generation != m_search_generation) return;
 
-    const std::string state = status->exists("state") ? (*status)["state"].get_str() : std::string{};
-    const int returned = status->exists("results_returned") ? (*status)["results_returned"].getInt<int>() : 0;
+    const std::string state = (status->exists("state") && (*status)["state"].isStr())
+                                  ? (*status)["state"].get_str()
+                                  : std::string{};
+    const int returned = SafeUniInt(*status, "results_returned", 0);
     const bool more_results = returned > m_last_results_returned;
 
     if (more_results) {
         const auto refreshed = tryRpc(m_last_search_method, m_last_search_params);
-        if (refreshed) {
-            renderSearchResponse(*refreshed);
+        if (refreshed && generation == m_search_generation) {
+            renderSearchResponse(*refreshed, /*start_poll=*/false);
         }
     }
 
-    if (state == "RUNNING") {
-        QTimer::singleShot(600, this, [this, query_id, attempt]() { pollSearchStatus(query_id, attempt + 1); });
+    if (state == "RUNNING" && generation == m_search_generation) {
+        QTimer::singleShot(600, this, [this, query_id, attempt, generation]() {
+            pollSearchStatus(query_id, attempt + 1, generation);
+        });
     }
 }
 
@@ -1770,6 +1846,8 @@ void ModelNetPage::onSearchTextChanged(const QString& text)
 void ModelNetPage::runModelSearch()
 {
 #ifdef ENABLE_MODELNET
+    ++m_search_generation;
+    ++m_campaign_generation;
     if (!m_client_model) {
         ui->modelsOutput->setPlainText(
             tr("Node RPC is not connected. Connect the wallet to a node, or use btx-cli searchmodels."));
@@ -1834,9 +1912,10 @@ void ModelNetPage::runModelSearch()
     m_last_results_returned = 0;
 
     ui->modelsOutput->setPlainText(QString::fromStdString(method) + QStringLiteral(" …"));
-    const auto result = tryRpc(method, params);
+    QString err;
+    const auto result = tryRpc(method, params, &err);
     if (!result) {
-        ui->modelsOutput->setPlainText(callRpc(method, params));
+        ui->modelsOutput->setPlainText(err);
         ui->searchCoverageLabel->setText(tr("Search failed — see detail pane."));
         return;
     }
@@ -1846,6 +1925,7 @@ void ModelNetPage::runModelSearch()
         tr("%1 (read-only; no auto-fetch)\n").arg(QString::fromStdString(method)) +
         QString::fromStdString(result->write(2)));
 #else
+    ++m_campaign_generation;
     ui->modelsOutput->setPlainText(tr("Model network support was not compiled into this GUI."));
 #endif
 }
@@ -1873,6 +1953,7 @@ void ModelNetPage::onResultCopyUri()
 
 void ModelNetPage::showModelPlan(const QString& full_uri)
 {
+    ++m_campaign_generation;
     if (full_uri.isEmpty()) {
         ui->modelsOutput->setPlainText(tr("No btx:// URI for this result."));
         return;
@@ -1902,12 +1983,14 @@ void ModelNetPage::onResultFundBounty()
 {
     UniValue params(UniValue::VARR);
     params.push_back(UniValue(UniValue::VOBJ));
+    QPointer<ModelNetPage> self(this);
     const auto reply = QMessageBox::question(
         this,
         tr("Confirm bounty inspection"),
         tr("preparebountyfunding / inspectbountytransaction will be shown. This page will not broadcast. There is no automatic spend."),
         QMessageBox::Yes | QMessageBox::Cancel,
         QMessageBox::Cancel);
+    if (!self) return;
     if (reply != QMessageBox::Yes) {
         ui->modelsOutput->setPlainText(tr("Bounty funding cancelled. No transaction was created or broadcast."));
         return;
@@ -1947,25 +2030,24 @@ void ModelNetPage::onResultCache()
 
 void ModelNetPage::showFundPlan(const QString& release_id)
 {
+    ++m_campaign_generation;
     if (release_id.isEmpty()) {
         ui->modelsOutput->setPlainText(tr("No release id on this card."));
         return;
     }
     UniValue params(UniValue::VARR);
     params.push_back(release_id.toStdString());
-    UniValue opts(UniValue::VOBJ);
-    opts.pushKV("automatic_spend_atoms", 0);
-    params.push_back(opts);
-    const auto result = tryRpc("preparefundmodelrelease", params);
+    QString err;
+    const auto result = tryRpc("preparefundmodelrelease", params, &err);
     if (!result) {
         ui->modelsOutput->setPlainText(
-            tr("preparefundmodelrelease failed.\n") + callRpc("preparefundmodelrelease", params));
+            tr("preparefundmodelrelease failed.\n") + err);
         return;
     }
     auto field = [&](const char* k) -> QString {
         if (!result->exists(k)) return QStringLiteral("—");
         const UniValue& v = (*result)[k];
-        if (v.isNum()) return QString::number(v.getInt<int64_t>());
+        if (v.isNum()) return QString::fromStdString(v.getValStr());
         if (v.isStr()) return QString::fromStdString(v.get_str());
         if (v.isBool()) return v.get_bool() ? QStringLiteral("true") : QStringLiteral("false");
         return QString::fromStdString(v.write());
@@ -1979,12 +2061,13 @@ void ModelNetPage::showFundPlan(const QString& release_id)
     lines << tr("Fee (atoms): %1").arg(field("fee_atoms"));
     lines << tr("Fee cap (atoms): %1").arg(field("fee_cap_atoms"));
     lines << tr("SHA-256 hashlock: %1").arg(field("key_hash"));
-    lines << tr("Hashlock algorithm: %1").arg(field("hashlock_algorithm").isEmpty() ? field("htlc") : field("hashlock_algorithm"));
+    lines << tr("Hashlock algorithm: %1").arg(result->exists("hashlock_algorithm") ? field("hashlock_algorithm") : field("htlc"));
     lines << tr("Refund height: %1").arg(field("refund_height"));
     lines << tr("Descriptor: %1").arg(field("descriptor"));
-    lines << tr("Next: signmodelfunding, then submitmodelfunding.");
+    lines << tr("Next: preparemodelfunding, then signmodelfunding and submitmodelfunding.");
     lines << QString();
     lines << QString::fromStdString(result->write(2));
+    QPointer<ModelNetPage> self(this);
     const auto reply = QMessageBox::question(
         this,
         tr("Confirm funding inspection"),
@@ -1992,6 +2075,7 @@ void ModelNetPage::showFundPlan(const QString& release_id)
             .arg(field("amount_atoms"), field("fee_atoms"), field("key_hash"), field("refund_height"), release_id),
         QMessageBox::Yes | QMessageBox::Cancel,
         QMessageBox::Cancel);
+    if (!self) return;
     if (reply != QMessageBox::Yes) {
         ui->modelsOutput->setPlainText(tr("Funding cancelled. No transaction was created or broadcast."));
         return;
@@ -2001,6 +2085,7 @@ void ModelNetPage::showFundPlan(const QString& release_id)
 
 void ModelNetPage::showCachePlan(const QString& release_id)
 {
+    ++m_campaign_generation;
     if (release_id.isEmpty()) {
         ui->modelsOutput->setPlainText(tr("No release id on this card."));
         return;
@@ -2015,13 +2100,10 @@ void ModelNetPage::showCachePlan(const QString& release_id)
 void ModelNetPage::pollFeedSequence()
 {
 #ifdef ENABLE_MODELNET
-    if (!m_client_model) return;
+    if (!m_client_model || !isVisible()) return;
     const auto st = tryRpc("getmodelfeedsequence", UniValue(UniValue::VARR));
     if (!st) return;
-    int64_t seq = 0;
-    if (st->exists("feed_sequence") && (*st)["feed_sequence"].isNum()) {
-        seq = (*st)["feed_sequence"].getInt<int64_t>();
-    }
+    const int64_t seq = SafeUniInt64(*st, "feed_sequence", 0);
     if (seq <= 0 || seq == m_feed_sequence) return;
     const bool first = m_feed_sequence == 0;
     m_feed_sequence = seq;
@@ -2046,21 +2128,25 @@ void ModelNetPage::pollFeedSequence()
 #endif
 }
 
-void ModelNetPage::pollCampaign(const QString& id, int attempt)
+void ModelNetPage::pollCampaign(const QString& id, int attempt, uint64_t generation)
 {
-    if (attempt >= 20 || id.isEmpty()) return;
+    if (generation != m_campaign_generation || attempt >= 20 || id.isEmpty()) return;
     UniValue params(UniValue::VARR);
     params.push_back(id.toStdString());
     const auto status = tryRpc("getmodelreleaseeconomics", params);
+    if (generation != m_campaign_generation) return;
     if (status) {
         ui->modelsOutput->setPlainText(
             tr("getmodelreleaseeconomics (live; no restart)\n") + QString::fromStdString(status->write(2)));
     }
-    QTimer::singleShot(1500, this, [this, id, attempt]() { pollCampaign(id, attempt + 1); });
+    QTimer::singleShot(1500, this, [this, id, attempt, generation]() {
+        pollCampaign(id, attempt + 1, generation);
+    });
 }
 
 void ModelNetPage::showModelDetails(const QString& full_uri)
 {
+    ++m_campaign_generation;
     if (full_uri.isEmpty()) {
         ui->modelsOutput->setPlainText(tr("No btx:// URI for this result."));
         return;
@@ -2071,7 +2157,10 @@ void ModelNetPage::showModelDetails(const QString& full_uri)
         tr("getmodeleconomyentry + getmodeldirectoryentry (read-only)\n") +
         callRpc("getmodeleconomyentry", params) + QLatin1Char('\n') +
         callRpc("getmodeldirectoryentry", params));
-    pollCampaign(full_uri, 0);
+    const uint64_t generation = m_campaign_generation;
+    QTimer::singleShot(1500, this, [this, full_uri, generation]() {
+        pollCampaign(full_uri, 0, generation);
+    });
 }
 
 void ModelNetPage::onPublishSearchRecord()
@@ -2108,9 +2197,10 @@ void ModelNetPage::onPublishSearchRecord()
     UniValue params(UniValue::VARR);
     params.push_back(id.toStdString());
     params.push_back(meta);
-    const auto result = tryRpc("publishmodelsearchrecord", params);
+    QString err;
+    const auto result = tryRpc("publishmodelsearchrecord", params, &err);
     if (!result) {
-        ui->publishOutput->setPlainText(callRpc("publishmodelsearchrecord", params));
+        ui->publishOutput->setPlainText(err);
         return;
     }
     ui->publishOutput->setPlainText(
@@ -2227,12 +2317,12 @@ void ModelNetPage::onImportModel()
     if (looks_share) {
         UniValue share_params(UniValue::VARR);
         share_params.push_back(path.toStdString());
-        const auto preview = tryRpc("openmodelshare", share_params);
+        QString err;
+        const auto preview = tryRpc("openmodelshare", share_params, &err);
         if (!preview) {
             showImportShare(UniValue(UniValue::VOBJ));
             ui->publishOutput->setPlainText(
-                tr("openmodelshare (preview only; never retrieves or spends)\n") +
-                callRpc("openmodelshare", share_params));
+                tr("openmodelshare (preview only; never retrieves or spends)\n") + err);
             return;
         }
         showImportShare(*preview);
@@ -2247,10 +2337,11 @@ void ModelNetPage::onImportModel()
     UniValue params(UniValue::VARR);
     params.push_back(path.toStdString());
     params.push_back(opts);
-    const auto result = tryRpc("importmodel", params);
+    QString err;
+    const auto result = tryRpc("importmodel", params, &err);
     if (!result) {
         showImportShare(UniValue(UniValue::VOBJ));
-        ui->publishOutput->setPlainText(callRpc("importmodel", params));
+        ui->publishOutput->setPlainText(err);
         return;
     }
     if (result->exists("model_id") && (*result)["model_id"].isStr()) {
@@ -2285,29 +2376,31 @@ void ModelNetPage::refreshTransfersAndShares()
     const QString rpc_note = tr("\n\nRPC: %1 (same name as CLI). This page never calls getmodel/importmodel automatically.");
 
     QString downloads;
-    if (const auto xfer = tryRpc("getmodeltransfers", UniValue(UniValue::VARR))) {
+    QString xfer_err;
+    if (const auto xfer = tryRpc("getmodeltransfers", UniValue(UniValue::VARR), &xfer_err)) {
         downloads = tr("getmodeltransfers\n") + FormatTransfersPane(*xfer);
     } else {
-        downloads = tr("getmodeltransfers unavailable on this node.\n") +
-                    callRpc("getmodeltransfers");
+        downloads = tr("getmodeltransfers unavailable on this node.\n") + xfer_err;
     }
     downloads += QLatin1Char('\n') + tr("getmodeljob") + QLatin1Char('\n');
-    if (const auto job = tryRpc("getmodeljob", UniValue(UniValue::VARR))) {
+    QString job_err;
+    if (const auto job = tryRpc("getmodeljob", UniValue(UniValue::VARR), &job_err)) {
         const QString job_rates = TransferRateSuffixFromRow(*job);
         if (!job_rates.isEmpty()) {
             downloads += tr("getmodeljob rates: %1").arg(job_rates) + QLatin1Char('\n');
         }
         downloads += QString::fromStdString(job->write(2));
     } else {
-        downloads += callRpc("getmodeljob");
+        downloads += job_err;
     }
     ui->downloadsOutput->setPlainText(downloads + rpc_note.arg(QStringLiteral("getmodeltransfers, getmodeljob")));
 
     QString shared = tr("Seeded/shared inventory is the same listmodels RPC. Demand-seed is -modelseed=auto after a positive budget; this page does not advertise new models by itself.");
-    if (const auto listed = tryRpc("listmodels", UniValue(UniValue::VARR))) {
+    QString list_err;
+    if (const auto listed = tryRpc("listmodels", UniValue(UniValue::VARR), &list_err)) {
         shared += QLatin1String("\n\n") + tr("listmodels") + QLatin1Char('\n') + FormatTransfersPane(*listed);
     } else {
-        shared += QLatin1String("\n\n") + callRpc("listmodels");
+        shared += QLatin1String("\n\n") + list_err;
     }
     ui->sharedOutput->setPlainText(shared + rpc_note.arg(QStringLiteral("listmodels, getmodeltransfers")));
 }

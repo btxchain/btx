@@ -75,6 +75,17 @@ std::optional<int64_t> CCoinControl::GetInputWeight(const COutPoint& outpoint) c
     return it != m_selected.end() ? it->second.GetInputWeight() : std::nullopt;
 }
 
+void CCoinControl::SetInputSigOps(const COutPoint& outpoint, int64_t sigop_cost)
+{
+    m_selected[outpoint].SetInputSigOps(sigop_cost);
+}
+
+std::optional<int64_t> CCoinControl::GetInputSigOps(const COutPoint& outpoint) const
+{
+    const auto it = m_selected.find(outpoint);
+    return it != m_selected.end() ? it->second.GetInputSigOps() : std::nullopt;
+}
+
 std::optional<uint32_t> CCoinControl::GetSequence(const COutPoint& outpoint) const
 {
     const auto it = m_selected.find(outpoint);
@@ -85,6 +96,17 @@ std::pair<std::optional<CScript>, std::optional<CScriptWitness>> CCoinControl::G
 {
     const auto it = m_selected.find(outpoint);
     return it != m_selected.end() ? m_selected.at(outpoint).GetScripts() : std::make_pair(std::nullopt, std::nullopt);
+}
+
+bool CCoinControl::SetP2MRLeaf(const COutPoint& outpoint, std::optional<uint32_t> index, std::vector<unsigned char> script)
+{
+    return m_p2mr_leaves.emplace(outpoint, SelectedP2MRLeaf{index, std::move(script)}).second;
+}
+
+std::optional<CCoinControl::SelectedP2MRLeaf> CCoinControl::GetP2MRLeaf(const COutPoint& outpoint) const
+{
+    const auto it = m_p2mr_leaves.find(outpoint);
+    return it != m_p2mr_leaves.end() ? std::optional<SelectedP2MRLeaf>{it->second} : std::nullopt;
 }
 
 void PreselectedInput::SetTxOut(const CTxOut& txout)
@@ -111,6 +133,16 @@ void PreselectedInput::SetInputWeight(int64_t weight)
 std::optional<int64_t> PreselectedInput::GetInputWeight() const
 {
     return m_weight;
+}
+
+void PreselectedInput::SetInputSigOps(int64_t sigop_cost)
+{
+    m_sigop_cost = sigop_cost;
+}
+
+std::optional<int64_t> PreselectedInput::GetInputSigOps() const
+{
+    return m_sigop_cost;
 }
 
 void PreselectedInput::SetSequence(uint32_t sequence)

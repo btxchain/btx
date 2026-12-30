@@ -1,4 +1,7 @@
 # BTX 0.34.8
+
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 ## Cognitive Reserve Framework v1.1
 ### Treasury, capital allocation and institutional hosted integration
 

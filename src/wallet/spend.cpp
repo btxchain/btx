@@ -159,13 +159,15 @@ static bool IsP2MROutput(const CScript& script_pubkey)
 }
 
 static bool AllowWatchOnlyP2MRSizingFallback(
-    const CCoinControl* coin_control)
+    const CCoinControl* coin_control, const COutPoint& outpoint)
 {
     // Descriptor wallets classify a known descriptor as spendable even when
     // it contains no private keys, so IsMine() cannot distinguish this case.
-    // Only an explicit watch-only funding request may use the conservative
-    // structural maximum when no locally signable P2MR path is available.
-    return coin_control && coin_control->fAllowWatchOnly;
+    // Only an explicit watch-only funding request, or an external input that
+    // the caller selected and whose signer is not this wallet, may use the
+    // conservative structural maximum when no locally signable P2MR path is
+    // available.
+    return coin_control && (coin_control->fAllowWatchOnly || coin_control->IsExternalSelected(outpoint));
 }
 
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoint, const SigningProvider* provider, bool can_grind_r, const CCoinControl* coin_control, unsigned int bytes_per_sigop)
@@ -173,11 +175,21 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint outpoin
     if (!provider) return -1;
 
     if (IsP2MROutput(txout.scriptPubKey)) {
-        if (!HasGenericP2MRSigningPath(txout.scriptPubKey, *provider)) return -1;
         int64_t sigop_cost{0};
+        if (coin_control) {
+            if (const auto leaf = coin_control->GetP2MRLeaf(outpoint)) {
+                const auto weight{CalculateSpecificP2MRLeafInputWeight(
+                    txout.scriptPubKey, *provider, leaf->index, leaf->script,
+                    coin_control->m_preferred_pq_signing_algo,
+                    AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint), &sigop_cost)};
+                return weight ? static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, bytes_per_sigop)) : -1;
+            }
+        }
+        if (!HasGenericP2MRSigningPath(txout.scriptPubKey, *provider)) return -1;
         const auto weight{CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *provider, &sigop_cost)};
         return weight ? static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, bytes_per_sigop)) : -1;
     }
+    if (coin_control && coin_control->GetP2MRLeaf(outpoint)) return -1;
 
     if (const auto desc = InferDescriptor(txout.scriptPubKey, *provider)) {
         if (const auto weight = MaxInputWeight(*desc, CTxIn{outpoint}, coin_control, true, can_grind_r)) {
@@ -197,9 +209,25 @@ static unsigned int BytesPerSigOp(const CWallet* wallet)
 
 int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet, const CCoinControl* coin_control)
 {
+    return CalculateMaximumSignedInputSize(txout, COutPoint(), wallet, coin_control);
+}
+
+int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoint, const CWallet* wallet, const CCoinControl* coin_control)
+{
     if (IsP2MROutput(txout.scriptPubKey)) {
         const auto signing_provider{GetP2MRSigningProvider(wallet, coin_control, txout.scriptPubKey)};
         int64_t sigop_cost{0};
+        if (coin_control) {
+            if (const auto leaf = coin_control->GetP2MRLeaf(outpoint)) {
+                if (const auto weight = CalculateSpecificP2MRLeafInputWeight(
+                        txout.scriptPubKey, *signing_provider, leaf->index, leaf->script,
+                        coin_control->m_preferred_pq_signing_algo,
+                        AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint), &sigop_cost)) {
+                    return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
+                }
+                return -1;
+            }
+        }
         if (const auto weight = CalculateSelectedP2MRInputWeight(
                 txout.scriptPubKey,
                 *signing_provider,
@@ -209,7 +237,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet, 
             // on this input's share of the sigop-adjusted transaction vsize.
             return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
         }
-        if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
+        if (AllowWatchOnlyP2MRSizingFallback(coin_control, outpoint) &&
             HasGenericP2MRSigningPath(txout.scriptPubKey, *signing_provider)) {
             if (const auto weight = CalculateMaximumP2MRInputWeight(txout.scriptPubKey, *signing_provider, &sigop_cost)) {
                 return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
@@ -217,6 +245,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet, 
         }
         return -1;
     }
+    if (coin_control && coin_control->GetP2MRLeaf(outpoint)) return -1;
     const std::unique_ptr<SigningProvider> provider = GetSolvingProvider(wallet, coin_control, txout.scriptPubKey);
     return CalculateMaximumSignedInputSize(txout, COutPoint(), provider.get(), wallet->CanGrindR(), coin_control);
 }
@@ -229,6 +258,27 @@ static std::unique_ptr<Descriptor> GetDescriptor(const CWallet* wallet, const CC
     return InferDescriptor(script_pubkey, *provider);
 }
 
+/** Sigop cost of an input whose weight the caller provided. A weight says nothing about
+ *  sigops, and relay policy charges a P2MR spend for whichever is larger, so take the
+ *  sigops from the leaf this wallet would sign with, or else from the known leaves. */
+static int64_t GetSigOpsForProvidedWeight(const CWallet& wallet, const CCoinControl& coin_control,
+                                          const COutPoint& outpoint, const CScript& script_pubkey)
+{
+    if (const auto sigops = coin_control.GetInputSigOps(outpoint)) return *sigops;
+    if (!IsP2MROutput(script_pubkey)) return 0;
+    const auto provider{GetP2MRSigningProvider(&wallet, &coin_control, script_pubkey)};
+    int64_t sigop_cost{0};
+    if (const auto leaf = coin_control.GetP2MRLeaf(outpoint)) {
+        return CalculateSpecificP2MRLeafInputWeight(script_pubkey, *provider, leaf->index, leaf->script,
+                                                    coin_control.m_preferred_pq_signing_algo,
+                                                    /*allow_watch_only=*/true, &sigop_cost) ? sigop_cost : 0;
+    }
+    if (CalculateSelectedP2MRInputWeight(script_pubkey, *provider, coin_control.m_preferred_pq_signing_algo, &sigop_cost)) return sigop_cost;
+    if (HasGenericP2MRSigningPath(script_pubkey, *provider) &&
+        CalculateMaximumP2MRInputWeight(script_pubkey, *provider, &sigop_cost)) return sigop_cost;
+    return 0;
+}
+
 /** Infer the maximum size of this input after it will be signed. */
 static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const CCoinControl* coin_control,
                                                   const CTxIn& txin, const CTxOut& txo, const bool tx_is_segwit,
@@ -238,11 +288,20 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
     // If weight was provided, use that.
     std::optional<int64_t> weight;
     if (coin_control && (weight = coin_control->GetInputWeight(txin.prevout))) {
+        sigop_cost = GetSigOpsForProvidedWeight(*wallet, *coin_control, txin.prevout, txo.scriptPubKey);
         return weight.value();
     }
 
     if (IsP2MROutput(txo.scriptPubKey)) {
         const auto signing_provider{GetP2MRSigningProvider(wallet, coin_control, txo.scriptPubKey)};
+        if (coin_control) {
+            if (const auto leaf = coin_control->GetP2MRLeaf(txin.prevout)) {
+                return CalculateSpecificP2MRLeafInputWeight(
+                    txo.scriptPubKey, *signing_provider, leaf->index, leaf->script,
+                    coin_control->m_preferred_pq_signing_algo,
+                    AllowWatchOnlyP2MRSizingFallback(coin_control, txin.prevout), &sigop_cost);
+            }
+        }
         if (const auto selected_weight = CalculateSelectedP2MRInputWeight(
                 txo.scriptPubKey,
                 *signing_provider,
@@ -250,7 +309,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
                 &sigop_cost)) {
             return selected_weight;
         }
-        if (AllowWatchOnlyP2MRSizingFallback(coin_control) &&
+        if (AllowWatchOnlyP2MRSizingFallback(coin_control, txin.prevout) &&
             HasGenericP2MRSigningPath(txo.scriptPubKey, *signing_provider)) {
             const auto maximum_weight = CalculateMaximumP2MRInputWeight(txo.scriptPubKey, *signing_provider, &sigop_cost);
             if (!maximum_weight) return {};
@@ -258,6 +317,7 @@ static std::optional<int64_t> GetSignedTxinWeight(const CWallet* wallet, const C
         }
         return {};
     }
+    if (coin_control && coin_control->GetP2MRLeaf(txin.prevout)) return {};
 
     // Otherwise, use the maximum satisfaction size provided by the descriptor.
     std::unique_ptr<Descriptor> desc{GetDescriptor(wallet, coin_control, txo.scriptPubKey)};
@@ -419,9 +479,6 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
     }
     for (const COutPoint& outpoint : selected_inputs) {
         int64_t input_bytes = coin_control.GetInputWeight(outpoint).value_or(-1);
-        if (input_bytes != -1) {
-            input_bytes = GetVirtualTransactionSize(input_bytes, 0, 0);
-        }
         CTxOut txout;
         if (auto ptr_wtx = wallet.GetWalletTx(outpoint.hash)) {
             // Clearly invalid input, fail
@@ -430,7 +487,7 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
             }
             txout = ptr_wtx->tx->vout.at(outpoint.n);
             if (input_bytes == -1) {
-                input_bytes = CalculateMaximumSignedInputSize(txout, &wallet, &coin_control);
+                input_bytes = CalculateMaximumSignedInputSize(txout, outpoint, &wallet, &coin_control);
             }
         } else {
             // The input is external. We did not find the tx in mapWallet.
@@ -440,6 +497,11 @@ util::Result<PreSelectedInputs> FetchSelectedInputs(const CWallet& wallet, const
             }
 
             txout = *out;
+        }
+
+        if (coin_control.GetInputWeight(outpoint)) {
+            const int64_t sigop_cost{GetSigOpsForProvidedWeight(wallet, coin_control, outpoint, txout.scriptPubKey)};
+            input_bytes = GetVirtualTransactionSize(input_bytes, sigop_cost, BytesPerSigOp(&wallet));
         }
 
         if (input_bytes == -1) {
@@ -1676,11 +1738,17 @@ util::Result<CreatedTransactionResult> CreateTransaction(
         CWallet& wallet,
         const std::vector<CRecipient>& vecSend,
         std::optional<unsigned int> change_pos,
-        const CCoinControl& coin_control,
+        const CCoinControl& coin_control_in,
         bool sign,
         bool* inputs_failed)
 {
     AssertLockHeld(wallet.cs_wallet);
+
+    // Inside the ML-DSA disable window CWallet::SignTransaction signs the
+    // SLH-DSA leaf. Size and fund the transaction for that leaf too, so the
+    // fee covers its larger witness and sigop cost.
+    CCoinControl coin_control{coin_control_in};
+    coin_control.m_preferred_pq_signing_algo = wallet.PQSigningAlgoForNextBlock(coin_control.m_preferred_pq_signing_algo);
 
     if (vecSend.empty()) {
         return util::Error{_("Transaction must have at least one recipient")};

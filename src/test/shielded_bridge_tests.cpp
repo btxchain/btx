@@ -2255,4 +2255,17 @@ BOOST_AUTO_TEST_CASE(bridge_batch_authorization_tags_leaf_ids_after_activation)
                 shielded::ComputeBridgeBatchLeafDestinationTag(authorization, activation_height));
 }
 
+BOOST_AUTO_TEST_CASE(bridge_proof_deserialize_truncated_returns_nullopt)
+{
+    const std::vector<uint8_t> truncated{0x01, 0x02};
+    BOOST_CHECK_NO_THROW({
+        const auto verifier_proof = shielded::DeserializeBridgeVerifierSetProof(truncated);
+        BOOST_CHECK(!verifier_proof.has_value());
+    });
+    BOOST_CHECK_NO_THROW({
+        const auto policy_proof = shielded::DeserializeBridgeProofPolicyProof(truncated);
+        BOOST_CHECK(!policy_proof.has_value());
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

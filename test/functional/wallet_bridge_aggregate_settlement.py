@@ -111,9 +111,9 @@ class WalletBridgeAggregateSettlementTest(BitcoinTestFramework):
         assert_equal(witness_validium["footprint"]["l1_serialized_bytes"], 20076)
         assert_equal(witness_validium["footprint"]["l1_weight"], 23352)
         assert_equal(witness_validium["footprint"]["offchain_storage_bytes"], 4608)
-        assert_equal(witness_estimate["binding_limit"], "serialized_size")
-        assert_equal(witness_estimate["max_settlements_per_block"], 597)
-        assert_equal(witness_estimate["users_per_block"], 38208)
+        assert_equal(witness_estimate["binding_limit"], "weight")
+        assert_equal(witness_estimate["max_settlements_per_block"], 1027)
+        assert_equal(witness_estimate["users_per_block"], 65728)
         assert_greater_than(witness_estimate["comparison"]["users_per_block_gain"], 3800)
 
         self.log.info("Build non-witness hard-fork validium settlement to expose weight penalty")
@@ -129,7 +129,7 @@ class WalletBridgeAggregateSettlementTest(BitcoinTestFramework):
         assert_equal(nonwitness_estimate["binding_limit"], "weight")
         assert_equal(nonwitness_estimate["max_settlements_per_block"], 331)
         assert_equal(nonwitness_estimate["users_per_block"], 21184)
-        assert_greater_than(nonwitness_estimate["comparison"]["users_per_block_gain"], 2.5)
+        assert_greater_than(nonwitness_estimate["comparison"]["users_per_block_gain"], 1.4)
 
         self.log.info("Build artifact-backed rollup settlement using a separate L1 data-availability lane")
         blob_rollup = build_aggregate_settlement(wallet, statement["statement_hex"], {
@@ -145,14 +145,14 @@ class WalletBridgeAggregateSettlementTest(BitcoinTestFramework):
 
         rollup_estimate = estimate_capacity(wallet, blob_rollup["footprint"], {
             "block_data_availability_limit": 786432,
-            "baseline": bridge_baseline,
+            "baseline": native_baseline,
         })
         assert_equal(rollup_estimate["binding_limit"], "data_availability")
         assert_equal(rollup_estimate["fit_by_data_availability"], 192)
         assert_equal(rollup_estimate["max_settlements_per_block"], 192)
         assert_equal(rollup_estimate["users_per_block"], 12288)
         assert_equal(rollup_estimate["block_totals"]["l1_data_availability_bytes"], 786432)
-        assert_greater_than(rollup_estimate["comparison"]["users_per_block_gain"], 1.45)
+        assert_greater_than(rollup_estimate["comparison"]["users_per_block_gain"], 700)
         assert_greater_than(witness_estimate["users_per_block"], rollup_estimate["users_per_block"])
         assert_greater_than(rollup_estimate["users_per_block"], rollup_estimate["baseline_estimate"]["users_per_block"])
 

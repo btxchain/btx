@@ -582,6 +582,44 @@ def test_initially_stopped_node():
                     _kill_datadir_daemon(scenario.target_datadir)
 
 
+def test_failed_cold_start_keeps_previous_installation():
+    with Scenario("cold-start-rollback", {"BTX_AUTOUPDATE": "0", "BTX_AUTOUPDATE_PID": "",
+                                         "BTX_TEST_PGREP_PID": "", "BTX_START_IF_STOPPED": "1",
+                                         "BTX_TEST_RESTART_UNHEALTHY": "1"}) as scenario:
+        stop_process(scenario.target)
+        (scenario.target_datadir / "pid").unlink()
+        install = scenario.tmp / "install"
+        previous = install / "releases" / "old"
+        (previous / "bin").mkdir(parents=True)
+        write_executable(previous / "bin" / "btxd",
+                         '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\n'
+                         'touch "$BTX_TEST_ACTION_LOG.previous-started"\n')
+        write_executable(previous / "bin" / "btx-cli", '#!/bin/sh\nprintf "previous CLI\\n"\n')
+        (previous / "manifest.json").write_text('{"git_commit": "old"}', encoding="utf-8")
+        current = install / "current"
+        current.symlink_to(previous, target_is_directory=True)
+
+        try:
+            result = scenario.run_installer()
+            assert_failure(result)
+            if not (scenario.target_datadir / "source-btxd.pids").is_file():
+                raise AssertionError("the candidate never started")
+            if ("health-probe", "failed") not in _status_events(install / "status.jsonl"):
+                raise AssertionError(f"unexpected installer failure: {result.stderr}")
+            if current.resolve() != previous.resolve():
+                raise AssertionError(f"failed cold start left active release {current.resolve().name}, expected old")
+            cli = scenario.tmp / "links" / "btx-cli"
+            if subprocess.check_output([cli, "--version"], text=True).strip() != "previous CLI":
+                raise AssertionError("public CLI did not return to the previous release")
+            if scenario.action_log.with_suffix(".log.previous-started").exists():
+                raise AssertionError("rollback unexpectedly started the previously stopped daemon")
+            failed_pid = int((scenario.target_datadir / "source-btxd.pids").read_text(encoding="utf8").strip())
+            if _pid_alive(failed_pid):
+                raise AssertionError("the failed candidate is still running after rollback")
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+
+
 def test_unhealthy_restart_triggers_rollback_path():
     # New binary stays up but never becomes RPC-healthy -> probe fails. With no previous release to
     # roll back to, the installer must abort (non-zero) with a health-probe message rather than
@@ -653,7 +691,8 @@ def _status_events(path):
             map(json.loads, path.read_text(encoding="utf8").splitlines())]
 
 
-def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False, restart=True, intermediate=False):
+def _check_running_release(*, already_current=False, same_commit_copy=False, unhealthy=False,
+                           restart=True, intermediate=False, serving_current=False):
     with Scenario("running-release") as scenario:
         install = scenario.tmp / "install"
         current = install / "current"
@@ -694,6 +733,10 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
             (staged / "manifest.json").write_text(json.dumps({"git_commit": "b" * 40}), encoding="utf8")
             current.unlink()
             current.symlink_to(staged)
+        elif serving_current:
+            current.unlink()
+            current.symlink_to(running)
+            shutil.rmtree(requested)
 
         scenario.target = subprocess.Popen([str(running / "bin" / "btxd"), f"-datadir={datadir}"])
         try:
@@ -722,11 +765,16 @@ def _check_running_release(*, already_current=False, same_commit_copy=False, unh
             elif not restart:
                 assert_success(result)
                 assert ("complete", "already-current") not in events, events
-                assert ("stop-node", "begin") not in events, "restart-disabled updater stopped the running daemon"
+                assert ("stop-node", "begin") not in events and scenario.target.poll() is None, (
+                    f"restart-disabled updater stopped the running daemon: pid_alive={scenario.target.poll() is None}"
+                )
                 assert ("restart", "pending") in events
                 assert "running node still needs a restart" in result.stdout
                 if intermediate:
                     assert current.resolve() == staged.resolve()
+                if serving_current:
+                    assert current.resolve() == running
+                    assert (requested / "bin" / "btxd").is_file()
                 assert scenario.target.poll() is None
             elif unhealthy:
                 assert ("rollback", "begin") in events, events
@@ -770,6 +818,10 @@ def test_already_installed_release_rolls_back_to_the_old_running_daemon():
 
 def test_already_installed_release_reports_pending_restart_when_disabled():
     _check_running_release(restart=False)
+
+
+def test_restart_disabled_keeps_the_current_serving_release():
+    _check_running_release(restart=False, serving_current=True)
 
 
 def test_three_version_rollback_recovers_the_running_daemon():
@@ -1421,6 +1473,7 @@ def main():
         test_manual_mode_refuses_ambiguous_processes,
         test_healthy_restart_passes_health_probe,
         test_initially_stopped_node,
+        test_failed_cold_start_keeps_previous_installation,
         test_unhealthy_restart_triggers_rollback_path,
         test_rollback_stops_the_release_that_failed_its_probe,
         test_already_current_running_release_does_not_restart,
@@ -1428,6 +1481,7 @@ def main():
         test_already_installed_release_replaces_the_old_running_daemon,
         test_already_installed_release_rolls_back_to_the_old_running_daemon,
         test_already_installed_release_reports_pending_restart_when_disabled,
+        test_restart_disabled_keeps_the_current_serving_release,
         test_three_version_rollback_recovers_the_running_daemon,
         test_three_version_healthy_upgrade_activates_the_new_daemon,
         test_three_version_upgrade_can_stage_without_restarting,

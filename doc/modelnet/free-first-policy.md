@@ -1,5 +1,7 @@
 # Free-first policy
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 Normative: root addendum §5 (D03). Not CSV PASS.
 
 v1.1 D03: retrieval is **free-first, reciprocal-first, market-second**.

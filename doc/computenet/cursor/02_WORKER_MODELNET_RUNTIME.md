@@ -1,0 +1,15 @@
+# Cursor agent — Worker isolation, metering and ModelNet runtime
+
+Read `ORCHESTRATOR.md`, original worker/meter chapters, `doc/computenet/worker.md`, current worker/controller/child/sandbox code, service admission, actual resource governor and optional ModelNet bridge. Own the worker/runtime/bridge paths assigned by the coordinator; propose narrow shared-anchor edits for its integration owner.
+
+Preserve the currently working fresh sealed CPU exec and finite engine profile. Its identity/policy/artifact/input/job/lease/attempt bindings, no-GO-before-Start handshake, no inherited wallet/RPC secrets, bounded private socket/token and zero-before-READY/START behavior are required. Validate fresh local READY plus cancellation/reaping qualification before a provider advertises capacity. A manually launched child must not authorize itself.
+
+Exercise the actual sandbox, syscall denials, descriptor/environment restrictions, pinned executable seal, CPU affinity, memory/process/disk/network limits, governor pressure, maximum active/wall time, cancellation, child trees, supervisor death and restart recovery. Preserve the actual physical-stop observation; do not free capacity from a timeout or invent recovery receipts. Signed usage and worker events need monotonic cumulative time with exact finite interval semantics. Reproduce existing stop-race regression before broadening runtime behavior.
+
+Complete required broader runtimes only with reviewed implementation: independent ModelNet URI/model/artifact/manifest verification plus exported file/piece digests and immutable descriptors; an explicitly allowlisted pinned model/container/microVM image; resource/network/output policy; per-tenant storage/cache isolation; derivative release grant checks. Model identity alone never authorizes executable selection, private input or publication. The existing bridge is a verifier, not a qualified inference engine.
+
+Use real GPU hardware and target device isolation if available; otherwise implement safe refusal and record GPU gates NOT_RUN/BLOCKED with exact needed environment. Do not relabel fixed seccomp CPU isolation as a general OCI container, microVM or confidential computing. Qualify macOS/Windows separately; no unsandboxed fallback. Keep all private customer workload claims disabled until actual independent controls and tests exist.
+
+Coordinate a real provider/requester service flow using CryptoCore signatures, explicit owner mandate, pinned public workload, READY, Start, cumulative usage, result bytes and physical teardown. Single-host native execution is meaningful; document host count accurately. Provide an independent deterministic output vector and exact binary hash. Measure a full hour only if actually run, preserving machine load/timing details.
+
+Return tested source, build/test/worker receipts, exact runtime capability matrix, operator recovery notes and per-acceptance evidence. Keep initial failures and targeted repairs. Do not change monetary validation or add vendor application business logic.

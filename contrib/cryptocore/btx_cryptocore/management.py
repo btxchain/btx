@@ -55,6 +55,8 @@ def dispatch(backend, request: dict) -> dict:
     if type(request["version"]) is not int or request["version"] != 1 or type(request["parameters"]) is not dict:
         raise ValueError("management request version")
     op, args = request["operation"], request["parameters"]
+    if type(op) is not str:
+        raise ValueError("management operation not allowlisted")
     now = time.time_ns() // 1_000_000
     if op == "key-create":
         canonical.exact_keys(args, {"key_ref", "algorithm", "purpose", "allowed_contexts_b64"})
@@ -152,7 +154,10 @@ def dispatch(backend, request: dict) -> dict:
         # Preserve byte binding for historical release-1 records. Release-2
         # uses the native verifier and deployment launcher's policy projection.
         # A caller-supplied digest is never treated as evidence of this file.
-        if args["envelope"]["manifest"].get("format") == "BTXCC-RELEASE-2":
+        envelope = args["envelope"]
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("manifest"), dict):
+            raise ValueError("release envelope manifest required")
+        if envelope["manifest"].get("format") == "BTXCC-RELEASE-2":
             provider_digest = policy_digest(backend, provider_manifest)
         else:
             provider_digest = backend.digest(provider_bytes).hex()

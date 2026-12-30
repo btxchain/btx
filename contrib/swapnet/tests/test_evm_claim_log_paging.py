@@ -35,8 +35,11 @@ class Book:
 
 
 class Chain:
-    def __init__(self, tip, funding, claim, claimed=True, empty_once=0):
+    def __init__(self, tip, funding, claim, claimed=True, empty_once=0, *,
+                 has_receipt=True, present=True, exact=True, conflicting=False, canonical=True):
         self.tip, self.funding, self.claim, self.claimed = tip, funding, claim, claimed
+        self.has_receipt, self.present, self.exact = has_receipt, present, exact
+        self.conflicting, self.canonical = conflicting, canonical
         self.queries = []
         # How many reads that cover the claim answer [] first, as a node behind
         # a load balancer or with an unfinished log index can.
@@ -52,16 +55,18 @@ def driver(chain, book=None):
     d.verify_terms = lambda t: None
     d.clock = lambda: ChainClock('evm', chain.tip, NOW, NOW, 1, 24)
     d.adapter = SimpleNamespace(observe=lambda lid, exp, now: LegObservation(
-        True, True, True, 1, True, chain.claimed, False, False, now))
+        chain.present, chain.exact, True, 1, True, chain.claimed, False, chain.conflicting, now))
 
     def rpc(method, *args):
         if method == 'eth_getTransactionReceipt':
+            if not chain.has_receipt:
+                return None
             return {'blockNumber': hex(chain.funding), 'blockHash': '0x' + 'ab' * 32, 'status': '0x1',
                     'logs': [{'address': CONTRACT, 'topics': [LOCKED, '0x' + LOCK]}]}
         if method == 'eth_getBlockByNumber':
             if args[0] == 'latest':
                 return {'number': hex(chain.tip), 'hash': '0x' + 'ee' * 32}
-            return {'number': args[0], 'hash': '0x' + 'ab' * 32}
+            return {'number': args[0], 'hash': '0x' + ('ab' if chain.canonical else 'ff') * 32}
         if method == 'eth_getLogs':
             lo, hi = int(args[0]['fromBlock'], 16), int(args[0]['toBlock'], 16)
             chain.queries.append((lo, hi))
@@ -142,3 +147,63 @@ def test_paging_never_stops_for_good():
         driver(chain, book).observe(TERMS, REF)
     paged = [q[0] for q in chain.queries if q[0] < 4_000 - CLAIM_LOG_RANGE + 1]
     assert paged == [1_000, 2_024] * 3
+
+
+UNKNOWN_REF = {'txid': '0x' + '00' * 32, 'lock_id': LOCK, 'salt': 'bb' * 32}
+
+
+def test_adopted_unknown_tx_finds_recent_claim_preimage():
+    # Both finalized Claimed storage and a newly mined claim while finalized
+    # storage still says Locked must yield the preimage within one recent read.
+    for claimed in (True, False):
+        chain = Chain(tip=45_000_000, funding=None, claim=44_999_990, claimed=claimed, has_receipt=False)
+        report = driver(chain).observe(TERMS, UNKNOWN_REF)
+        assert report.preimage == SECRET.hex()
+        assert report.blockhash == ''
+        assert len(chain.queries) == 1 and each_read_fits(chain)
+
+
+def test_adopted_unknown_tx_pages_backward_from_tip_for_older_claim():
+    # On a high-height EVM chain (e.g. BNB/ETH mainnet), paging backward from
+    # just before the recent window finds an older claim in bounded steps.
+    tip = 45_000_000
+    claim = tip - 2_500
+    chain = Chain(tip=tip, funding=None, claim=claim, claimed=True, has_receipt=False)
+    book = Book()
+    results = [driver(chain, book).observe(TERMS, UNKNOWN_REF).preimage for _ in range(3)]
+    assert results[0] is None
+    assert results[1] == SECRET.hex()
+    assert results[2] == SECRET.hex()
+    assert each_read_fits(chain)
+    # The winning window stays pinned across tip advances (and restarts sharing the journal).
+    chain.tip += 5_000
+    assert driver(chain, book).observe(TERMS, UNKNOWN_REF).preimage == SECRET.hex()
+
+
+def test_adopted_unknown_tx_backward_paging_wraps_at_genesis():
+    chain = Chain(tip=3_500, funding=None, claim=None, claimed=True, has_receipt=False)
+    book = Book()
+    for _ in range(6):
+        assert driver(chain, book).observe(TERMS, UNKNOWN_REF).preimage is None
+    assert each_read_fits(chain)
+    paged = [q for q in chain.queries if q[1] < 3_500]
+    assert paged == [(1_453, 2_476), (429, 1_452), (0, 428)] * 2
+
+
+def test_adopted_unknown_tx_controls_and_non_canonical_receipt():
+    # Present but unclaimed lock reads only the recent window (no backward paging).
+    chain = Chain(tip=45_000_000, funding=None, claim=None, claimed=False, has_receipt=False)
+    assert driver(chain).observe(TERMS, UNKNOWN_REF).preimage is None
+    assert len(chain.queries) == 1
+
+    # Absent or conflicting lock with no receipt performs zero log reads.
+    for kwargs in ({'present': False}, {'exact': False}, {'conflicting': True}):
+        c = Chain(tip=45_000_000, funding=None, claim=44_999_990, claimed=True, has_receipt=False, **kwargs)
+        assert driver(c).observe(TERMS, UNKNOWN_REF).preimage is None
+        assert c.queries == []
+
+    # Non-canonical receipt still clears obs and skips log reads.
+    reorged = Chain(tip=20_000, funding=8_000, claim=19_990, claimed=True, has_receipt=True, canonical=False)
+    rep = driver(reorged).observe(TERMS, REF)
+    assert not rep.observation.present and rep.preimage is None and reorged.queries == []
+

@@ -10,6 +10,8 @@ src/swapnet/runtime.cpp, contrib/swapnet/swapnet/embedded.py):
 - The node opens with swhello "2:<genesis hash>" and admits a peer only after
   the same frame comes back.
 - A frame larger than 64 KiB is dropped before the SwapNet transport sees it.
+- A frame containing an embedded NUL byte is rejected by the SwapNet
+  transport before the runtime sees it.
 - A frame the runtime cannot use is dropped: counted in packet_errors, or
   logged once as an ignored peer fault when it is not valid UTF-8.
 - Each frame costs 1 + size/8192 tokens from a per-peer bucket of 16 that
@@ -102,6 +104,13 @@ class SwapNetFramesTest(BitcoinTestFramework):
         peer.send_message(msg_swprov(b"[" * MAX_FRAME))  # at the bound: taken, then dropped
         assert_equal(self.settle(peer, base + 1), base + 1)
 
+        self.log.info("Frames containing embedded NUL bytes are rejected by the transport")
+        self.refill()
+        base = self.settle(peer)
+        for msg in (msg_swreceipt(b"\x00"), msg_swprov(b"{}\x00")):
+            peer.send_message(msg)
+        assert_equal(self.settle(peer), base)
+
         self.log.info("Frames the runtime cannot use are dropped one by one")
         junk = [
             msg_swprov(b"[]"),
@@ -110,7 +119,6 @@ class SwapNetFramesTest(BitcoinTestFramework):
             msg_swrfq(b"null"),
             msg_swquote(b"{" * 64),
             msg_swterms(b'{"packet":{},"hops":9}'),
-            msg_swreceipt(b"\x00"),
             msg_swprov(b"\xff\xfe"),  # not UTF-8
         ]
         self.refill()

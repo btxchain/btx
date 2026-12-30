@@ -6,6 +6,7 @@
 
 import os
 
+from test_framework.p2p import P2P_SERVICES, P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -17,6 +18,7 @@ from test_framework.wallet_util import generate_keypair
 
 ACTIVATION_HEIGHT = 6
 DISABLED_HEIGHT = 2_147_483_647
+NODE_ATTESTED_UTXO_SNAPSHOT = 1 << 32
 
 
 TRUST_WARNING = (
@@ -131,6 +133,38 @@ class AttestedUtxoSnapshotP2PTest(BitcoinTestFramework):
         dst = os.path.join(mirror_a.datadir_path, "regtest", "fetched.dat")
         assert_equal(os.path.getsize(src), os.path.getsize(dst))
 
+        self.log.info("Out-of-range timeout_ms and colliding output paths are refused")
+        for timeout_ms in (-1, 0, 3_600_001, 2**62):
+            assert_raises_rpc_error(
+                -8,
+                "timeout_ms must be between 1 and 3600000",
+                mirror_a.fetchattestedutxosnapshot,
+                "bad.dat",
+                "bad.manifest",
+                dump["base_hash"],
+                -1,
+                timeout_ms,
+            )
+        for body, manifest in (
+            ("same.dat", "same.dat"),
+            ("same.dat", os.path.join("sub", "..", "same.dat")),
+            ("pair.manifest.tmp", "pair.manifest"),
+            ("pair.dat", "pair.dat.tmp"),
+        ):
+            assert_raises_rpc_error(
+                -8,
+                "path and manifest_path must not be equal or each other's .tmp file",
+                mirror_a.fetchattestedutxosnapshot,
+                body,
+                manifest,
+                dump["base_hash"],
+                -1,
+                60000,
+            )
+        for name in ("bad.dat", "bad.manifest", "same.dat", "pair.dat",
+                     "pair.dat.tmp", "pair.manifest", "pair.manifest.tmp"):
+            assert not os.path.exists(os.path.join(mirror_a.datadir_path, "regtest", name))
+
         self.log.info("Insufficient quorum rejects before body download")
         self.connect_nodes(2, 0)
         # Fresh connection after the offer is already active.
@@ -161,15 +195,24 @@ class AttestedUtxoSnapshotP2PTest(BitcoinTestFramework):
         # Restart node 2 as a normal threshold-1 mirror to accept re-serve.
         self.stop_node(2, expected_stderr=TRUST_WARNING.format(2))
         self.start_node(2, extra_args=self.mirror_args)
+
+        self.log.info("Default peer choice prefers an outbound server to a lower-id inbound peer")
+        # This inbound peer claims the service bit and connects first, so it
+        # has the lowest NodeId. It cannot serve a snapshot.
+        self.nodes[2].add_p2p_connection(
+            P2PInterface(), services=P2P_SERVICES | NODE_ATTESTED_UTXO_SNAPSHOT)
         self.connect_nodes(2, 1)
-        self.wait_until(lambda: any(
+        self.wait_until(lambda: sum(
             "ATTESTED_UTXO_SNAPSHOT" in (p.get("servicesnames") or [])
             for p in self.nodes[2].getpeerinfo()
-        ))
+        ) == 2)
+        server = [p for p in self.nodes[2].getpeerinfo() if not p["inbound"]]
+        assert_equal(len(server), 1)
         fetched_b = self.nodes[2].fetchattestedutxosnapshot(
             "from_mirror.dat", "from_mirror.manifest", "", -1, 60000
         )
         assert_equal(fetched_b["block_hash"], dump["base_hash"])
+        assert_equal(fetched_b["peer_id"], server[0]["id"])
 
         mirror_a.withdrawattestedutxosnapshot()
 

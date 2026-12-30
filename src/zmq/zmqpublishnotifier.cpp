@@ -39,6 +39,7 @@ namespace Consensus {
 struct Params;
 }
 
+static GlobalMutex g_zmq_publish_mutex;
 static std::multimap<std::string, CZMQAbstractPublishNotifier*> mapPublishNotifiers;
 
 static const char *MSG_HASHBLOCK = "hashblock";
@@ -109,6 +110,7 @@ static bool IsZMQAddressIPV6(const std::string &zmq_address)
 
 bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
 {
+    LOCK(g_zmq_publish_mutex);
     assert(!psocket);
     m_fatal_error.clear();
 
@@ -131,6 +133,7 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
         {
             zmqError("Failed to set outbound message high water mark");
             zmq_close(psocket);
+            psocket = nullptr;
             return false;
         }
 
@@ -139,6 +142,7 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
         if (rc != 0) {
             zmqError("Failed to set SO_KEEPALIVE");
             zmq_close(psocket);
+            psocket = nullptr;
             return false;
         }
 
@@ -148,6 +152,7 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
         if (rc != 0) {
             zmqError("Failed to set ZMQ_IPV6");
             zmq_close(psocket);
+            psocket = nullptr;
             return false;
         }
 
@@ -160,6 +165,7 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
                 m_fatal_error = "Unable to bind ZMQ address " + address + ": " + zmq_strerror(zmq_errno_value);
             }
             zmq_close(psocket);
+            psocket = nullptr;
             return false;
         }
 
@@ -181,6 +187,7 @@ bool CZMQAbstractPublishNotifier::Initialize(void *pcontext)
 
 void CZMQAbstractPublishNotifier::Shutdown()
 {
+    LOCK(g_zmq_publish_mutex);
     // Early return if Initialize was not called
     if (!psocket) return;
 
@@ -212,7 +219,8 @@ void CZMQAbstractPublishNotifier::Shutdown()
 
 bool CZMQAbstractPublishNotifier::SendZmqMessage(const char *command, const void* data, size_t size)
 {
-    assert(psocket);
+    LOCK(g_zmq_publish_mutex);
+    if (!psocket) return false;
 
     /* send three parts, command & data & a LE 4byte sequence number */
     unsigned char msgseq[sizeof(uint32_t)];

@@ -53,9 +53,20 @@ int main() { try {
     auto first=std::async(std::launch::async,[&]{make().accept("organization",3,c);});
     auto second=std::async(std::launch::async,[&]{make().accept("organization",3,c);});first.get();second.get();
     check(read(file)==record(3,'3'));
+    // Pre-existing stale temp files matching upcoming counter values must not block checkpoint replacement.
+    Bytes d(48,0x44);
+    for (int i=0; i<16; ++i) {
+        write(state/(".checkpoint."+std::to_string(getpid())+"."+std::to_string(i)), "stale");
+    }
+    write(guard,record(4,'4'));
+    make().accept("organization",4,d);
+    check(read(file)==record(4,'4'));
+    for (int i=0; i<16; ++i) {
+        std::filesystem::remove(state/(".checkpoint."+std::to_string(getpid())+"."+std::to_string(i)));
+    }
     rejected([&]{make().accept("organization",0,c);});
-    rejected([&]{make().accept("organization",3,ByteView(c).first(47));});
-    check(read_authority_file(guard,geteuid(),1024).size()==record(3,'3').size());
+    rejected([&]{make().accept("organization",4,ByteView(d).first(47));});
+    check(read_authority_file(guard,geteuid(),1024).size()==record(4,'4').size());
     Enrollment original{"organization","node","gateway","endpoint","custody",a,1,1,100,500,false};
     auto rotated=original;rotated.spki_sha384=b;rotated.credential_version=2;rotated.revocation_epoch=2;
     TrustStore trust;trust.replace("organization",1,{original});

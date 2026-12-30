@@ -45,6 +45,7 @@
 #endif
 
 #include <event2/buffer.h>
+#include <event2/http.h>
 #include <event2/keyvalq_struct.h>
 #include <support/events.h>
 
@@ -916,6 +917,10 @@ static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, co
 
     // Synchronously look up hostname
     raii_evhttp_connection evcon = obtain_evhttp_connection_base(base.get(), host, port);
+    // libevent applies evhttp_connection_set_max_body_size to the reply as well
+    // as the request. Leave the client uncapped so btx-cli can read a JSON-RPC
+    // reply larger than the server's 64 MiB request limit. The server still
+    // refuses a request body above DEFAULT_HTTP_MAX_BODY_SIZE.
 
     // Set connection timeout
     {

@@ -1,5 +1,7 @@
 # Resource-governor policy
 
+v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+
 Priority (high to low):
 
 1. Foreground user / agent

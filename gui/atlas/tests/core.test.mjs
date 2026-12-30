@@ -55,6 +55,7 @@ test('surface unknown properties rejected',()=>{const s=surface();s.root.script=
 test('surface actual UTF-8 budget',()=>{const s=surface();s.root={type:'stack',children:Array.from({length:40},()=>({type:'text',text:'😀'.repeat(500)}))};assert.throws(()=>validateSurface(s));});
 test('surface revision digest changes with data declaration',async()=>{const s=surface(),a=await surfaceDigest(s);s.revision=2;assert.notEqual(await surfaceDigest(s),a);});
 test('agent context excludes wallets secrets endpoints and prompts',()=>{const c=redactAgentContext({getwalletinfo:{result:{private_key:'secret'}},getmodelnetworkinfo:{result:{enabled:true,path:'/secret',endpoint:'1.2.3.4',prompt:'secret'}}});const s=JSON.stringify(c);assert.ok(!s.includes('secret'));assert.ok(!s.includes('1.2.3.4'));assert.deepEqual(c.authorizes,[]);});
+test('agent context reads native listmodels format from share.format',()=>{const c=redactAgentContext({listmodels:{result:{models:[{model_id:'m1',bytes_verified:true,incomplete:false,share:{format:'SafeTensors'}}]}}});assert.equal(c.models[0].format,'SafeTensors');});
 const flow=()=>({schema:'btx.atlas.workflow/1',id:'test',status:'LOCAL_DRAFT_NOT_AUTHORIZED',nodes:[{id:'a',kind:'input',label:'Input',position:[0,0]},{id:'b',kind:'model',label:'Model',position:[200,0]}],edges:[]});
 test('workflow cycle denied',()=>{const f=addEdge(flow(),'a','b');assert.throws(()=>addEdge(f,'b','a'));});
 test('workflow is not executable authority',()=>assert.equal(validateWorkflow(flow()).status,'LOCAL_DRAFT_NOT_AUTHORIZED'));

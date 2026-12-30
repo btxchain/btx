@@ -123,6 +123,64 @@ def test_upload_download_and_rejects() -> None:
     assert_true(names == [oid], names)
 
 
+def test_download_integrity_and_symlink_safety() -> None:
+    import os
+
+    substate = ROOT / "security-state"
+    substate.mkdir()
+    decoy = ROOT / "secret-decoy.bin"
+    decoy_bytes = b"outside-state-secret"
+    decoy.write_bytes(decoy_bytes)
+
+    good_bytes = b"verified-lfs-object-v1"
+    good_oid = hashlib.sha256(good_bytes).hexdigest()
+    good_384 = hashlib.sha384(good_bytes).hexdigest()
+    bad_384 = ("0" if good_384[0] != "0" else "1") + good_384[1:]
+
+    # 1. Corrupt bytes stored under a valid oid must be rejected on download.
+    corrupt_bytes = b"tampered-lfs-object-v1"
+    corrupt_oid = hashlib.sha256(b"expected-original-bytes").hexdigest()
+    (substate / corrupt_oid).write_bytes(corrupt_bytes)
+
+    # 2. Symlink at an oid path pointing outside state must be rejected.
+    sym_oid = hashlib.sha256(decoy_bytes).hexdigest()
+    os.symlink(decoy, substate / sym_oid)
+
+    # 3. Pre-existing symlink at .{oid}.tmp must not be followed or overwrite decoy on upload.
+    tmp_symlink = substate / f".{good_oid}.tmp"
+    os.symlink(decoy, tmp_symlink)
+
+    script = "\n".join(
+        [
+            json.dumps({"event": "init", "operation": "download"}),
+            json.dumps({"event": "download", "oid": corrupt_oid, "size": len(corrupt_bytes)}),
+            json.dumps({"event": "download", "oid": sym_oid, "size": len(decoy_bytes)}),
+            json.dumps(
+                {
+                    "event": "upload",
+                    "oid": good_oid,
+                    "size": len(good_bytes),
+                    "sha384": good_384,
+                    "bytes": base64.b64encode(good_bytes).decode("ascii"),
+                }
+            ),
+            json.dumps({"event": "download", "oid": good_oid, "size": len(good_bytes), "sha384": bad_384}),
+            json.dumps({"event": "download", "oid": good_oid, "size": len(good_bytes), "sha384": good_384}),
+            json.dumps({"event": "terminate"}),
+        ]
+    ) + "\n"
+    code, out, err = run_helper(script, state=substate)
+    assert_true(code == 0, f"exit {code} stderr={err!r} stdout={out!r}")
+    assert_true(err == "", err)
+    parsed = events(out)
+    assert_true(parsed[1]["event"] == "error" and parsed[1]["error"]["code"] == "BTX035_DIGEST", parsed[1])
+    assert_true(parsed[2]["event"] == "error" and parsed[2]["error"]["code"] == "BTX035_MISSING", parsed[2])
+    assert_true(parsed[3]["event"] == "complete" and parsed[3]["oid"] == good_oid, parsed[3])
+    assert_true(decoy.read_bytes() == decoy_bytes, "decoy file was modified through tmp symlink")
+    assert_true(parsed[4]["event"] == "error" and parsed[4]["error"]["code"] == "BTX035_DIGEST", parsed[4])
+    assert_true(parsed[5]["event"] == "complete" and base64.b64decode(parsed[5]["bytes"]) == good_bytes, parsed[5])
+
+
 def main() -> int:
     if ROOT.exists():
         shutil.rmtree(ROOT)
@@ -132,6 +190,7 @@ def main() -> int:
     try:
         test_helper_does_not_shell()
         test_upload_download_and_rejects()
+        test_download_integrity_and_symlink_safety()
         print("PASS")
     except Exception as exc:
         traceback.print_exc()

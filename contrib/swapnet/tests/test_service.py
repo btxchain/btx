@@ -15,6 +15,20 @@ def provider(seq=1):
     b={'version':1,'network':NET,'identity':'maker','sequence':seq,'issued_at':NOW,'expires_at':NOW+300,
        'pairs':[{'sell':BTX,'buy':BTC}],'settlement':['sha256-htlc-v1']}
     return {'body':b,'signature':signature('maker','BTX/SWAPNET/PROVIDER/1:'+digest('BTX/SWAPNET/PROVIDER/1',b))}
+def test_catalog_ingest_does_not_fsync_the_journal_connection(store):
+    flags=[]
+    original=store.transaction
+    def wrapped(*, durable=True):
+        flags.append(durable)
+        return original(durable=durable)
+    store.transaction=wrapped
+    try:
+        assert Catalog(store,NET,verify).ingest(provider(),NOW)=='maker'
+    finally:
+        store.transaction=original
+    assert flags==[False]
+    assert store.db.execute('PRAGMA synchronous').fetchone()[0]==2
+
 def test_catalog_replay_and_search(store):
     c=Catalog(store,NET,verify);assert c.ingest(provider(),NOW)=='maker'
     assert len(c.search(NOW,BTX,BTC)['providers'])==1

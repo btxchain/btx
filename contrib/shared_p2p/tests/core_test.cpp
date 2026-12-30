@@ -12,5 +12,18 @@ int main(){using namespace btx::p2p;Core c;c.Start(std::string(64,'a'));
  assert(c.PublishVerified(Service::SwapNet,{"offer","revision",2,200},100));
  assert(c.Page(Service::ModelNet,"",10,100).empty());assert(c.Page(Service::SwapNet,"",10,100).size()==1);
  assert(c.Page(Service::SwapNet,"",10,201).empty());c.Close(Service::SwapNet,s);assert(!c.Charge(Service::SwapNet,s,1,true));
+ // Expired routes must be evicted when the 8192-identity cap is reached.
+ for(int i=0;i<8192;++i)assert(c.LearnRoute(Service::ModelNet,"id-"+std::to_string(i),"hop",200,100));
+ assert(c.Routes(Service::ModelNet,"id-0",5000).empty());
+ assert(c.LearnRoute(Service::ModelNet,"fresh-id","hop-new",5200,5000));
+ assert(c.Routes(Service::ModelNet,"fresh-id",5000)==std::vector<std::string>{"hop-new"});
+ // Expired ComputeNet catalog entries keep high-water protection below cap,
+ // but must not permanently brick publishing once 2048 keys have expired.
+ assert(c.EnableComputeNet());
+ for(int i=0;i<2048;++i)assert(c.PublishVerified(Service::ComputeNet,{"cn-"+std::to_string(i),"payload",1,200+i},100));
+ assert(c.Page(Service::ComputeNet,"",10,5000).empty());
+ assert(!c.PublishVerified(Service::ComputeNet,{"cn-2047","replayed",1,5200},5000));
+ assert(c.PublishVerified(Service::ComputeNet,{"fresh-cn","fresh-payload",1,5200},5000));
+ assert(c.Page(Service::ComputeNet,"",10,5000).size()==1);
  std::cout<<"shared-core service isolation, replay, budgets and expiry passed\n";
 }

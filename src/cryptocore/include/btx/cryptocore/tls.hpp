@@ -4,6 +4,7 @@
 #include <openssl/ssl.h>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <shared_mutex>
@@ -72,7 +73,11 @@ public:
     ~TlsChannel();
     TlsChannel(const TlsChannel&) = delete;
     TlsChannel& operator=(const TlsChannel&) = delete;
-    void handshake();
+    // current_peer, when set, runs after TLS has verified the peer certificate
+    // and before enrollment is checked. It returns the enrollment to check, so
+    // authority published since construction applies to this handshake. It never
+    // runs for a peer that does not hold a certificate under the trusted roots.
+    void handshake(const std::function<Enrollment()>& current_peer = {});
     void send(ByteView frame);
     Bytes receive();
     void check_authorized() { authorize(); }

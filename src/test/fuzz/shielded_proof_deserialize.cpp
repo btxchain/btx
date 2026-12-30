@@ -148,7 +148,11 @@ FUZZ_TARGET(shielded_merkle_tree_deserialize)
     shielded::ShieldedMerkleTree tree;
     if (!TryDeserialize(buffer, tree)) return;
 
-    (void)tree.Root();
+    // Root() throws on a deserialized tree with size 1 and no left leaf.
+    try {
+        (void)tree.Root();
+    } catch (const std::ios_base::failure&) {
+    }
     (void)tree.Size();
     (void)tree.IsEmpty();
 

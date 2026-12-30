@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:btx:computenet:v1:fields:commercial_terms",
+  "title": "Native ComputeNet commercial_terms decoded fields",
+  "type": "object",
+  "description": "String-valued canonical native Fields view. No signature or authority is conferred by JSON Schema validation.",
+  "properties": {
+    "native_asset": {
+      "const": "BTX"
+    },
+    "native_price_atoms_per_hour": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "offer_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "operator_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "price_per_hour": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 20,
+      "description": "Canonical unsigned decimal. Native ValidateFields and Ledger enforce exact arithmetic and contextual ceilings."
+    },
+    "quote_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "swapnet_operator_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "unit_account_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "unit_code": {
+      "type": "string",
+      "pattern": "^[A-Z0-9]{2,8}$"
+    }
+  },
+  "required": [
+    "native_asset",
+    "native_price_atoms_per_hour",
+    "offer_id",
+    "operator_name",
+    "price_per_hour",
+    "quote_id",
+    "swapnet_operator_id",
+    "unit_account_id",
+    "unit_code"
+  ],
+  "additionalProperties": false
+}

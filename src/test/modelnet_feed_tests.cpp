@@ -316,6 +316,50 @@ BOOST_AUTO_TEST_CASE(feed_load_skips_malformed_objects)
     BOOST_CHECK(rejected);
 }
 
+// createmodelrelease on a hosted model signs the release record with
+// metadata_sequence 2, so a peer noted it only as MODEL_METADATA_UPDATED. The
+// publisher notes the campaign itself with NoteCampaign; a peer never did, and
+// its NEW_RELEASE_CAMPAIGNS feed never listed another node's campaign.
+BOOST_AUTO_TEST_CASE(peer_release_record_lists_the_campaign_once)
+{
+    using namespace modelnet;
+    const auto campaigns = [](FeedStore& feed) {
+        FeedQuery q;
+        q.mode = FeedMode::NEW_RELEASE_CAMPAIGNS;
+        std::string next;
+        std::vector<std::string> out;
+        for (const auto& ev : feed.Query(q, 5'000, next)) out.push_back(ev.release_id);
+        return out;
+    };
+    const auto release_record = [](uint8_t tag, uint64_t sequence, bool signed_record) {
+        ModelSearchRecord r;
+        r.model_id.data[0] = tag;
+        r.artifact_id.data[0] = static_cast<unsigned char>(tag + 1);
+        r.canonical_name = "release";
+        r.display_name = "release";
+        r.release_id = std::string(95, '0') + static_cast<char>('0' + tag);
+        r.metadata_sequence = sequence;
+        r.campaign_created_at = 1'000;
+        if (signed_record) r.sig.assign(8, 0x5a);
+        return r;
+    };
+
+    FeedStore peer;
+    const auto updated = release_record(1, 2, /*signed_record=*/true);
+    BOOST_CHECK(peer.NoteSearchRecord(updated, 1'000));
+    BOOST_REQUIRE_EQUAL(campaigns(peer).size(), 1U);
+    BOOST_CHECK_EQUAL(campaigns(peer)[0], updated.release_id);
+    // The same campaign from NoteCampaign, as on the publisher, stays one event.
+    BOOST_CHECK(peer.NoteCampaign(CampaignFromSearchRecord(updated), 1'001));
+    BOOST_CHECK_EQUAL(campaigns(peer).size(), 1U);
+    // A first record (sequence 1) is already a campaign event: still one each.
+    BOOST_CHECK(peer.NoteSearchRecord(release_record(2, 1, /*signed_record=*/true), 1'002));
+    BOOST_CHECK_EQUAL(campaigns(peer).size(), 2U);
+    // An unsigned row is not a campaign announcement.
+    BOOST_CHECK(peer.NoteSearchRecord(release_record(3, 2, /*signed_record=*/false), 1'003));
+    BOOST_CHECK_EQUAL(campaigns(peer).size(), 2U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 

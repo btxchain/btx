@@ -33,7 +33,7 @@ from btx_cr11 import (  # noqa: E402
 )
 
 CATALOG = Path(__file__).resolve().parents[1] / "schemas" / "operations-v1.1.json"
-EXAMPLES = Path("/home/administrator/btx-0.34.7-private/src/modelnet/crf/examples/valid")
+EXAMPLES = HERE.parents[3] / "src" / "modelnet" / "crf" / "examples" / "valid"
 
 
 def _noop_auth(_method: str, _url: str) -> dict[str, str]:

@@ -111,7 +111,12 @@ const QStringList historyFilter = QStringList()
     << "importdescriptors"
     << "restorewalletbundle"
     << "restorewalletbundlearchive"
-    << "z_importviewingkey";
+    << "z_importviewingkey"
+    // BTX commands that accept raw HTLC release secrets or preimages
+    << "buildmodelhtlcclaim"
+    << "claimmodelrelease"
+    << "createmodelrelease"
+    << "finalizepsbt";
 
 }
 

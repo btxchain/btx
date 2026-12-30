@@ -1,0 +1,17 @@
+{
+  "artifact_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "asset": "BTX",
+  "fee_cap_atoms": "0",
+  "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "max_active_ms": "1000",
+  "max_atoms": "1000",
+  "offer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "policy_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "price_atoms_per_hour": "3600000",
+  "profile_id": "btx-cpu-matmul-v1",
+  "ready_deadline_ms": "1800000060000",
+  "request_id": "0000000000000000000000000000000000000000000000000000000000000000",
+  "requester_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "runtime_profile": "btx-cpu-matmul-v1",
+  "slots": "1"
+}

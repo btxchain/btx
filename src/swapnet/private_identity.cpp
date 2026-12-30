@@ -43,7 +43,7 @@ struct PrivateIdentity::Impl {
     Impl(const std::string& file,const std::string& n,const std::string& l,bool regtest):network(n),local(l){
         manifest=parse(textfile(file));auto options=::config(manifest);
         require(regtest||options.mode==Mode::Approved,"private financial signer test mode is regtest-only");
-        if(options.mode==Mode::Approved)(void)readfile(file,1024*1024,false,true);
+        if(options.mode==Mode::Approved){manifest=parse(textfile(file,true));options=::config(manifest);}
         provider=std::make_shared<Provider>(options);config=manifest["swapnet_identity"];
         shape(config,{"version","network","local_identity","key_ref","algorithm","keys"});
         require(num(config,"version")==1&&str(config,"network")==network&&str(config,"local_identity")==local,

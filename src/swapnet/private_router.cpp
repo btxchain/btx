@@ -10,7 +10,9 @@
 #include <deque>
 #include <ctime>
 #include <fcntl.h>
+#include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <netinet/in.h>
 #include <poll.h>
@@ -24,6 +26,7 @@
 using namespace btx::cryptocore;
 namespace swapnet {
 namespace {
+constexpr std::size_t kMaxPendingHandshakes = 8;
 void check(bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }
 struct Socket {
     int fd{-1};
@@ -79,6 +82,17 @@ bool PrivateRouter::EnvelopeScope(const std::string& network,const std::string& 
         (command=="swrfq"&&body["recipient"].get_str()=="*"&&body["kind"].isStr()&&body["kind"].get_str()=="rfq");
 }
 struct PrivateRouter::Impl {
+    struct HandshakeAttempt {
+        int fd{-1}; // Protected by Impl::mutex; cleared before close() so shutdown() never hits a reused fd.
+        std::atomic<bool> done{false};
+        std::thread worker;
+    };
+    struct ReadySession {
+        int fd{-1};
+        std::unique_ptr<TlsChannel> channel;
+        std::unique_ptr<PrivateSession> wire; // References *channel; declared after channel so destroyed first.
+        Enrollment expected;
+    };
     struct Peer {
         PrivateEndpoint endpoint;
         std::thread worker;
@@ -87,6 +101,9 @@ struct PrivateRouter::Impl {
         bool admitted{false};
         Enrollment authenticated_peer;
         std::deque<Frame> out;
+        std::mutex refresh_mutex; // Never acquired while holding Impl::mutex.
+        std::list<std::unique_ptr<HandshakeAttempt>> pending;
+        std::optional<ReadySession> ready;
         explicit Peer(PrivateEndpoint e):endpoint(std::move(e)){}
         ~Peer(){if(listener>=0)close(listener);}
     };
@@ -112,6 +129,56 @@ struct PrivateRouter::Impl {
             peers.emplace(e.peer,std::make_unique<Peer>(std::move(e)));
         }
     }
+    Enrollment refresh_peer(Peer& peer) {
+        std::lock_guard lock(peer.refresh_mutex);
+        return peer.endpoint.refresh();
+    }
+    void reap_finished(Peer& peer) {
+        std::list<std::unique_ptr<HandshakeAttempt>> finished;
+        {
+            std::lock_guard lock(mutex);
+            for(auto it=peer.pending.begin();it!=peer.pending.end();){
+                if((*it)->done.load(std::memory_order_acquire)){
+                    auto next=std::next(it);
+                    finished.splice(finished.end(),peer.pending,it);
+                    it=next;
+                }else{
+                    ++it;
+                }
+            }
+        }
+        for(auto& h:finished){
+            if(h->worker.joinable())h->worker.join();
+        }
+    }
+    void abort_and_join_pending(Peer& peer) {
+        std::list<std::unique_ptr<HandshakeAttempt>> all;
+        {
+            std::lock_guard lock(mutex);
+            for(auto& h:peer.pending){
+                if(h->fd>=0)::shutdown(h->fd,SHUT_RDWR);
+            }
+            all.splice(all.end(),peer.pending);
+        }
+        for(auto& h:all){
+            if(h->worker.joinable())h->worker.join();
+        }
+    }
+    void discard_ready(Peer& peer) {
+        std::optional<ReadySession> stale;
+        {
+            std::lock_guard lock(mutex);
+            if(peer.ready.has_value()){
+                stale=std::move(peer.ready);
+                peer.ready.reset();
+            }
+        }
+        if(stale.has_value()){
+            Socket sock(stale->fd);
+            stale->wire.reset();
+            stale->channel.reset();
+        }
+    }
     int connect_peer(const Peer& peer) {
         Socket socket(::socket(AF_INET,SOCK_STREAM,0));check(socket.fd>=0,"SwapNet private TCP socket");
         nonblocking(socket.fd);const auto addr=address(peer.endpoint);
@@ -132,23 +199,9 @@ struct PrivateRouter::Impl {
         }
         const int result_fd=socket.fd;socket.fd=-1;return result_fd;
     }
-    int accept_peer(const Peer& peer) {
+    void serve_authenticated(Peer& peer,TlsChannel& channel,PrivateSession& wire,int fd) {
         while(!stop){
-            pollfd p{peer.listener,POLLIN,0};const int rc=poll(&p,1,100);
-            if(rc<0&&errno==EINTR)continue;
-            check(rc>=0,"SwapNet private listener failed");
-            if(rc>0){int fd=::accept(peer.listener,nullptr,nullptr);if(fd<0){if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;throw std::runtime_error("SwapNet private accept");}return fd;}
-        }
-        return -1;
-    }
-    void session(Peer& peer,int fd) {
-        auto expected=peer.endpoint.refresh();
-        TlsChannel channel(peer.endpoint.context,peer.endpoint.trust,expected,network,fd,
-                           peer.endpoint.listen,std::chrono::seconds(3));
-        channel.handshake();PrivateSession wire(channel);wire.Authenticate(network,local,peer.endpoint.identity);
-        {std::lock_guard lock(mutex);check(!stop,"SwapNet private stopped");peer.authenticated_peer=expected;peer.admitted=true;}
-        while(!stop){
-            (void)peer.endpoint.refresh();channel.check_authorized();
+            (void)refresh_peer(peer);channel.check_authorized();
             for(unsigned n=0;n<8;++n){
                 std::optional<Frame> frame;
                 {std::lock_guard lock(mutex);if(peer.out.empty())break;frame=std::move(peer.out.front());peer.out.pop_front();}
@@ -171,6 +224,118 @@ struct PrivateRouter::Impl {
             }
         }
     }
+    void connect_session(Peer& peer,int fd) {
+        auto expected=refresh_peer(peer);
+        TlsChannel channel(peer.endpoint.context,peer.endpoint.trust,expected,network,fd,
+                           false,std::chrono::seconds(3));
+        channel.handshake();PrivateSession wire(channel);wire.Authenticate(network,local,peer.endpoint.identity);
+        {std::lock_guard lock(mutex);check(!stop,"SwapNet private stopped");peer.authenticated_peer=expected;peer.admitted=true;}
+        serve_authenticated(peer,channel,wire,fd);
+    }
+    std::optional<ReadySession> accept_authenticated(Peer& peer) {
+        while(!stop){
+            reap_finished(peer);
+            {
+                std::optional<ReadySession> handoff;
+                std::list<std::unique_ptr<HandshakeAttempt>> losers;
+                {
+                    std::lock_guard lock(mutex);
+                    if(peer.ready.has_value()){
+                        handoff=std::move(peer.ready);
+                        peer.ready.reset();
+                        for(auto& h:peer.pending){
+                            if(h->fd>=0)::shutdown(h->fd,SHUT_RDWR);
+                        }
+                        losers.splice(losers.end(),peer.pending);
+                    }
+                }
+                if(handoff.has_value()){
+                    for(auto& h:losers){
+                        if(h->worker.joinable())h->worker.join();
+                    }
+                    return handoff;
+                }
+            }
+            pollfd p{peer.listener,POLLIN,0};const int rc=poll(&p,1,50);
+            if(rc<0&&errno==EINTR)continue;
+            if(rc<0){
+                abort_and_join_pending(peer);
+                discard_ready(peer);
+                throw std::runtime_error("SwapNet private listener failed");
+            }
+            if(rc>0){
+                while(!stop){
+                    int fd=::accept(peer.listener,nullptr,nullptr);
+                    if(fd<0){
+                        if(errno==EAGAIN||errno==EWOULDBLOCK)break;
+                        if(errno==EINTR)continue;
+                        abort_and_join_pending(peer);
+                        discard_ready(peer);
+                        throw std::runtime_error("SwapNet private accept");
+                    }
+                    bool launched=false;
+                    {
+                        std::lock_guard lock(mutex);
+                        if(peer.pending.size()<kMaxPendingHandshakes&&!peer.ready.has_value()&&!stop){
+                            auto attempt=std::make_unique<HandshakeAttempt>();
+                            attempt->fd=fd;
+                            HandshakeAttempt* raw=attempt.get();
+                            peer.pending.push_back(std::move(attempt));
+                            try{
+                                raw->worker=std::thread([this,&peer,raw,fd]{
+                                    sigset_t blocked;sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);
+                                    if(pthread_sigmask(SIG_BLOCK,&blocked,nullptr)!=0){
+                                        {std::lock_guard lock(mutex);++rejected;raw->fd=-1;}
+                                        close(fd);
+                                        raw->done.store(true,std::memory_order_release);
+                                        return;
+                                    }
+                                    bool transferred=false;
+                                    try{
+                                        nonblocking(fd);
+                                        auto expected=refresh_peer(peer);
+                                        auto channel=std::make_unique<TlsChannel>(peer.endpoint.context,peer.endpoint.trust,
+                                                                                  expected,network,fd,true,std::chrono::seconds(3));
+                                        channel->handshake();
+                                        auto wire=std::make_unique<PrivateSession>(*channel);
+                                        wire->Authenticate(network,local,peer.endpoint.identity);
+                                        std::lock_guard lock(mutex);
+                                        if(!stop&&!peer.admitted&&!peer.ready.has_value()){
+                                            raw->fd=-1; // Ownership transfers to peer.ready.fd.
+                                            peer.ready=ReadySession{fd,std::move(channel),std::move(wire),std::move(expected)};
+                                            for(auto& h:peer.pending){
+                                                if(h.get()!=raw&&h->fd>=0)::shutdown(h->fd,SHUT_RDWR);
+                                            }
+                                            transferred=true;
+                                        }else{
+                                            ++rejected;
+                                            raw->fd=-1;
+                                        }
+                                    }catch(...){
+                                        std::lock_guard lock(mutex);
+                                        ++rejected;
+                                        raw->fd=-1;
+                                    }
+                                    if(!transferred)close(fd);
+                                    raw->done.store(true,std::memory_order_release);
+                                });
+                                launched=true;
+                            }catch(...){
+                                peer.pending.pop_back();
+                                ++rejected;
+                            }
+                        }else{
+                            ++rejected;
+                        }
+                    }
+                    if(!launched)close(fd);
+                }
+            }
+        }
+        abort_and_join_pending(peer);
+        discard_ready(peer);
+        return std::nullopt;
+    }
     void work(Peer& peer) {
         // OpenSSL's socket BIO uses write(2). Keep a disconnected peer from
         // delivering SIGPIPE to the daemon even outside its normal init path.
@@ -179,16 +344,48 @@ struct PrivateRouter::Impl {
         sigset_t blocked;sigemptyset(&blocked);sigaddset(&blocked,SIGPIPE);
         if(pthread_sigmask(SIG_BLOCK,&blocked,nullptr)!=0){std::lock_guard lock(mutex);++rejected;return;}
         while(!stop){
-            try{
-                Socket socket(peer.endpoint.listen?accept_peer(peer):connect_peer(peer));if(socket.fd<0)break;
-                nonblocking(socket.fd);
-                {std::lock_guard lock(mutex);peer.active=socket.fd;}
-                try{session(peer,socket.fd);}catch(...){std::lock_guard lock(mutex);++rejected;}
-                {std::lock_guard lock(mutex);peer.admitted=false;peer.active=-1;peer.out.clear();
-                 in.erase(std::remove_if(in.begin(),in.end(),[&](const Frame& frame){return frame.peer==peer.endpoint.peer;}),in.end());++reconnects;}
-            }catch(...){std::lock_guard lock(mutex);++rejected;peer.admitted=false;peer.active=-1;}
-            for(unsigned n=0;n<10&&!stop;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if(peer.endpoint.listen){
+                try{
+                    auto ready=accept_authenticated(peer);
+                    if(!ready)break;
+                    Socket socket(ready->fd); // Destroyed after wire and channel.
+                    auto channel=std::move(ready->channel);
+                    auto wire=std::move(ready->wire);
+                    bool admitted=false;
+                    {
+                        std::lock_guard lock(mutex);
+                        if(!stop){
+                            peer.active=socket.fd;
+                            peer.authenticated_peer=std::move(ready->expected);
+                            peer.admitted=true;
+                            admitted=true;
+                        }
+                    }
+                    if(!admitted)break;
+                    try{serve_authenticated(peer,*channel,*wire,socket.fd);}catch(...){std::lock_guard lock(mutex);++rejected;}
+                    {std::lock_guard lock(mutex);peer.admitted=false;peer.active=-1;peer.out.clear();
+                     in.erase(std::remove_if(in.begin(),in.end(),[&](const Frame& frame){return frame.peer==peer.endpoint.peer;}),in.end());++reconnects;}
+                }catch(...){
+                    {std::lock_guard lock(mutex);++rejected;peer.admitted=false;peer.active=-1;}
+                    for(unsigned n=0;n<10&&!stop;++n){
+                        // Brief backoff on listener failures (e.g. EMFILE), not on rejected probes.
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                }
+            }else{
+                try{
+                    Socket socket(connect_peer(peer));if(socket.fd<0)break;
+                    nonblocking(socket.fd);
+                    {std::lock_guard lock(mutex);peer.active=socket.fd;}
+                    try{connect_session(peer,socket.fd);}catch(...){std::lock_guard lock(mutex);++rejected;}
+                    {std::lock_guard lock(mutex);peer.admitted=false;peer.active=-1;peer.out.clear();
+                     in.erase(std::remove_if(in.begin(),in.end(),[&](const Frame& frame){return frame.peer==peer.endpoint.peer;}),in.end());++reconnects;}
+                }catch(...){std::lock_guard lock(mutex);++rejected;peer.admitted=false;peer.active=-1;}
+                for(unsigned n=0;n<10&&!stop;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
         }
+        abort_and_join_pending(peer);
+        discard_ready(peer);
     }
 };
 PrivateRouter::PrivateRouter(std::string network,std::string local,std::vector<PrivateEndpoint> endpoints,std::string policy)
@@ -201,12 +398,12 @@ void PrivateRouter::Start(){
     try{
         // Bind and validate all endpoints before a worker can deliver anything.
         for(auto& [id,peer]:m->peers){
-            (void)id;(void)peer->endpoint.refresh();peer->endpoint.context->provider()->require_healthy();
+            (void)id;(void)m->refresh_peer(*peer);peer->endpoint.context->provider()->require_healthy();
             if(peer->endpoint.listen){
                 peer->listener=::socket(AF_INET,SOCK_STREAM,0);check(peer->listener>=0,"SwapNet private listener socket");
                 nonblocking(peer->listener);int reuse=1;setsockopt(peer->listener,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse));
                 const auto addr=address(peer->endpoint);
-                check(bind(peer->listener,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr))==0&&listen(peer->listener,4)==0,
+                check(bind(peer->listener,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr))==0&&listen(peer->listener,16)==0,
                       "SwapNet private endpoint bind failed");
             }
         }
@@ -214,7 +411,18 @@ void PrivateRouter::Start(){
     }catch(...){Stop();throw;}
 }
 void PrivateRouter::Stop(){
-    {std::lock_guard lock(m->mutex);m->stop=true;for(auto& [id,peer]:m->peers){(void)id;if(peer->active>=0)shutdown(peer->active,SHUT_RDWR);}}
+    {
+        std::lock_guard lock(m->mutex);
+        m->stop=true;
+        for(auto& [id,peer]:m->peers){
+            (void)id;
+            if(peer->active>=0)::shutdown(peer->active,SHUT_RDWR);
+            if(peer->ready&&peer->ready->fd>=0)::shutdown(peer->ready->fd,SHUT_RDWR);
+            for(auto& h:peer->pending){
+                if(h->fd>=0)::shutdown(h->fd,SHUT_RDWR);
+            }
+        }
+    }
     for(auto& [id,peer]:m->peers){(void)id;if(peer->worker.joinable())peer->worker.join();}
     std::lock_guard lock(m->mutex);for(auto& [id,peer]:m->peers){(void)id;if(peer->listener>=0){close(peer->listener);peer->listener=-1;}peer->admitted=false;peer->out.clear();}
     m->in.clear();m->started=false;
@@ -238,7 +446,7 @@ std::optional<Frame> PrivateRouter::TakeInbound(){
     // Revalidate at the dispatcher boundary, not only at socket receive time.
     // A frame waiting in a queue cannot outlive revocation or key rotation.
     try{
-        (void)peer->endpoint.refresh();
+        (void)m->refresh_peer(*peer);
         if(!peer->endpoint.trust->permits(authenticated,authenticated.spki_sha384,std::time(nullptr)))return {};
     }catch(...){std::lock_guard lock(m->mutex);++m->rejected;return {};}
     std::lock_guard lock(m->mutex);

@@ -71,7 +71,7 @@ class ModelStore {
 public:
     explicit ModelStore(fs::path root, uint64_t quota_bytes);
     const fs::path& Root() const { return m_root; }
-    uint64_t QuotaBytes() const { return m_quota.max_bytes; }
+    uint64_t QuotaBytes() const;
     bool PutVerifiedPiece(const Digest48& artifact, uint32_t file_index, uint32_t piece_index,
                            Span<const unsigned char> bytes, const Digest48& expected_leaf, std::string& err);
     /** Replace a same-sized damaged piece using bytes from a verified local import. */

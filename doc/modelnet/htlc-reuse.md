@@ -1,5 +1,7 @@
 # Model release campaigns reuse 0.34.6 HTLC
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 0.34.7 does **not** add `htlc_sha256_tx` or a new HTLC opcode.
 
 It **does** expose `buildmodelhtlcclaim` / `buildmodelhtlcrefund` as

@@ -13,11 +13,14 @@ from swapnet.policy import ChainClock, Deadline, SafetyPolicy
 NOW = 1_900_000_000
 POLICY = SafetyPolicy()
 LONG = Deadline('height', 12_000)
+# A timestamp short is planned against a six-hour window, so the long height
+# lock cannot keep the 12_000-block fixture used with a slow BTC short.
+LONG_TIMESTAMP = Deadline('height', 10_500)
 OWN = ChainClock('btx', 10_000, NOW, NOW, 45, 180)
 
 
-def reveal(short, clock):
-    return POLICY.validate_deadlines(LONG, short, OWN, clock, NOW)
+def reveal(short, clock, long=LONG):
+    return POLICY.validate_deadlines(long, short, OWN, clock, NOW)
 
 
 def refused(short, clock):
@@ -37,7 +40,7 @@ def test_old_tip_counts_against_a_timestamp_lock():
     tip = NOW - 5000
     short = Deadline('timestamp', NOW - 100)  # already refundable on the real chain
     refused(short, ChainClock('evm', 100, tip, NOW, 1, 24))
-    assert reveal(Deadline('timestamp', NOW + 5000), ChainClock('evm', 100, NOW - 12, NOW, 1, 24))
+    assert reveal(Deadline('timestamp', NOW + 5000), ChainClock('evm', 100, NOW - 12, NOW, 1, 24), LONG_TIMESTAMP)
 
 
 def test_utxo_driver_measures_age_from_the_tip_header_not_the_median_time():
@@ -62,4 +65,4 @@ def test_initiator_does_not_reveal_on_an_old_short_chain_tip(age, action):
     funded = LegObservation(True, True, True, 100, True, False, False, False, NOW)
     short = Deadline('timestamp', NOW - age + 4900)
     tip = ChainClock('evm', 100, NOW - age, NOW, 1, 24)
-    assert decide(session, funded, funded, OWN, tip, LONG, short, POLICY, NOW) == action
+    assert decide(session, funded, funded, OWN, tip, LONG_TIMESTAMP, short, POLICY, NOW) == action

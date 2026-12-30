@@ -7,6 +7,15 @@
 #ifdef BTX_SWAPNET_CRYPTOCORE
 #include <swapnet/private_router.h>
 #include <swapnet/private_identity.h>
+#include <btx/cryptocore/provider.hpp>
+#include <filesystem>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <sddl.h>
+#endif
 #endif
 #include <chainparams.h>
 #include <clientversion.h>
@@ -16,6 +25,7 @@
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <common/args.h>
+#include <common/signmessage.h>
 #include <crypto/hex_base.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -27,8 +37,10 @@
 #include <netbase.h>
 #include <netgroup.h>
 #include <shared_p2p/runtime.h>
+#include <commercial/book.h>
 #include <swapnet/directory_candidates.h>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -99,9 +111,23 @@ bool NativeObjectAbsent(const UniValue& error) {
     }
     return false;
 }
+// 64 lowercase hex is a commercial id. Any other string is an operator name.
+// An empty allowlist admits both.
+bool SwapNetAllowlistAdmits(const std::string& identity_hex) {
+    auto& book = btx::commercial::Book::Instance();
+    const bool hex64 = identity_hex.size() == 64 && std::all_of(identity_hex.begin(), identity_hex.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+    try {
+        if (hex64) return book.Admits(btx::p2p::Service::SwapNet, btx::commercial::ParseId(identity_hex));
+        return book.AdmitsName(btx::p2p::Service::SwapNet, identity_hex);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 const std::set<std::string> NATIVE_METHODS={
  "getblockchaininfo","getblockhash","getblockcount","getbestblockhash","getblockheader","getblock",
- "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress",
+ "getrawtransaction","gettxout","scantxoutset","getmempoolentry","gettxspendingprevout","getdescriptorinfo","deriveaddresses","validateaddress","listsinceblock",
  "decodescript","decodepsbt","decoderawtransaction","createpsbt","finalizepsbt","sendrawtransaction","testmempoolaccept",
  "listwallets","getwalletinfo","getnewaddress","getaddressinfo","listunspent","listlockunspent","lockunspent","gettransaction","listtransactions",
  "exportpqkey","walletcreatefundedpsbt","walletprocesspsbt","importdescriptors","signmessage","verifymessage","_swapnet_import_htlc","_swapnet_connect_peer","_swapnet_note_candidate","_swapnet_peer_group","_shared_p2p"};
@@ -193,6 +219,8 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
         if (op=="status") return out.write();
         if (op=="learn") {
             if (!body.exists("identity")||!body.exists("peer")||!body.exists("expires_at")) throw std::runtime_error("Missing route scope");
+            if (body["identity"].isStr() && !SwapNetAllowlistAdmits(body["identity"].get_str()))
+                throw std::runtime_error("counterparty is outside the SwapNet allowlist");
             const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             out.pushKV("recorded",core.LearnRoute(btx::p2p::Service::SwapNet,body["identity"].get_str(),body["peer"].get_str(),body["expires_at"].getInt<int64_t>(),now));
             return out.write();
@@ -227,6 +255,13 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
             // this internal bridge does not go through that table.
             node.wallet_loader->assignContextHACK(r.context);
             result=bridge(r);
+        } else if (method=="verifymessage") {
+            // SwapNet checks stored directory records while btxd starts, when
+            // the RPC table still refuses every call (RPC warmup). A signature
+            // check needs neither the chain nor a wallet, so do it directly.
+            if (r.params.size()!=3 || !r.params[0].isStr() || !r.params[1].isStr() || !r.params[2].isStr())
+                throw std::runtime_error("Invalid verifymessage request");
+            result=UniValue(MessageVerify(r.params[0].get_str(),r.params[1].get_str(),r.params[2].get_str())==MessageVerificationResult::OK);
         } else result=tableRPC.execute(r);
     } catch (const UniValue& error) {
         if (NativeObjectAbsent(error)) throw NativeAbsent();
@@ -235,6 +270,209 @@ std::string CoreCall(node::NodeContext& node,const std::string& wallet,const std
     auto text=result.write(); if(text.size()>4*1024*1024) throw std::runtime_error("Native result exceeds bound");
     return text;
 }
+#ifdef BTX_SWAPNET_CRYPTOCORE
+class PublicIdentity {
+public:
+    PublicIdentity(std::shared_ptr<btx::cryptocore::Provider> provider, std::filesystem::path directory)
+        : provider_(std::move(provider)), directory_(std::move(directory)) {}
+    std::string Call(node::NodeContext& node, const std::string& wallet, const std::string& method, const std::string& params) {
+        std::lock_guard<std::mutex> lock(mu_);
+        UniValue args;
+        if (!args.read(params) || !args.isArray()) throw std::runtime_error("public signature parameters");
+        if (method == "_swapnet_public_sign") return sign(node, wallet, args);
+        if (method == "_swapnet_public_verify") {
+            bool ok = false;
+            try { if (args.size()==3 && args[0].isStr() && args[1].isStr() && args[2].isStr()) ok = verify(node, wallet, args[0].get_str(), args[1].get_str(), args[2].get_str()); }
+            catch (const std::exception&) { ok = false; }
+            return UniValue(ok).write();
+        }
+        throw std::runtime_error("public signature method");
+    }
+private:
+    static std::string hex_of(btx::cryptocore::ByteView bytes) {
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string out; out.reserve(bytes.size()*2);
+        for (auto b : bytes) { out.push_back(digits[b>>4]); out.push_back(digits[b&15]); }
+        return out;
+    }
+    static btx::cryptocore::Bytes unhex(const std::string& text) {
+        auto nibble = [](char c) {
+            if (c>='0' && c<='9') return c-'0';
+            if (c>='a' && c<='f') return c-'a'+10;
+            throw std::runtime_error("public signature encoding");
+        };
+        if (text.empty() || text.size()%2 || text.size()>16384) throw std::runtime_error("public signature encoding");
+        btx::cryptocore::Bytes out; out.reserve(text.size()/2);
+        for (std::size_t i = 0; i < text.size(); i += 2) out.push_back(static_cast<std::uint8_t>((nibble(text[i])<<4) | nibble(text[i+1])));
+        return out;
+    }
+    static void write_new(const std::filesystem::path& path, btx::cryptocore::ByteView bytes) {
+#if defined(_WIN32)
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr))
+            throw std::runtime_error("public identity permissions");
+        struct Free { PSECURITY_DESCRIPTOR p; ~Free() { if (p) LocalFree(p); } } hold{sd};
+        SECURITY_ATTRIBUTES attr{sizeof(attr), sd, FALSE};
+        HANDLE raw = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &attr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) throw std::runtime_error("public identity store");
+        DWORD wrote = 0;
+        const BOOL ok = WriteFile(raw, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote, nullptr) && wrote == bytes.size() && FlushFileBuffers(raw);
+        CloseHandle(raw);
+        if (!ok) throw std::runtime_error("public identity store");
+#else
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) throw std::runtime_error("public identity store");
+        std::size_t done = 0;
+        while (done < bytes.size()) {
+            const auto n = ::write(fd, bytes.data()+done, bytes.size()-done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { ::close(fd); throw std::runtime_error("public identity store"); }
+            done += static_cast<std::size_t>(n);
+        }
+        struct stat st{};
+        const bool durable = ::fsync(fd)==0 && ::fstat(fd, &st)==0 && st.st_uid==::geteuid() && (st.st_mode & 077)==0 && st.st_size==static_cast<off_t>(bytes.size());
+        ::close(fd);
+        if (!durable) throw std::runtime_error("public identity permissions");
+#endif
+    }
+    // Publish a complete file under its final name, or no file at all.
+    static void write_published(const std::filesystem::path& path, btx::cryptocore::ByteView bytes) {
+        auto staged = path;
+        staged += ".new";
+        std::error_code ec;
+        std::filesystem::remove(staged, ec);
+        try {
+            write_new(staged, bytes);
+            std::filesystem::rename(staged, path);
+        } catch (...) {
+            std::filesystem::remove(staged, ec);
+            throw;
+        }
+#if !defined(_WIN32)
+        const int dir = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const bool durable = dir >= 0 && ::fsync(dir) == 0;
+        if (dir >= 0) ::close(dir);
+        if (!durable) throw std::runtime_error("public identity store");
+#endif
+    }
+    static btx::cryptocore::Bytes read_owned(const std::filesystem::path& path, std::size_t exact) {
+#if defined(_WIN32)
+        HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) throw std::runtime_error("public identity store");
+        LARGE_INTEGER size{};
+        const BOOL sized = GetFileSizeEx(raw, &size);
+        btx::cryptocore::Bytes out(exact);
+        DWORD got = 0;
+        const BOOL ok = sized && size.QuadPart == static_cast<LONGLONG>(exact) && ReadFile(raw, out.data(), static_cast<DWORD>(exact), &got, nullptr) && got == exact;
+        CloseHandle(raw);
+        if (!ok) throw std::runtime_error("public identity store");
+        return out;
+#else
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) throw std::runtime_error("public identity store");
+        struct stat st{};
+        btx::cryptocore::Bytes out(exact);
+        std::size_t done = 0;
+        while (done < exact) {
+            const auto n = ::read(fd, out.data()+done, exact-done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            done += static_cast<std::size_t>(n);
+        }
+        unsigned char extra = 0;
+        const auto tail = ::read(fd, &extra, 1);
+        const bool owned = ::fstat(fd, &st)==0 && st.st_uid==::geteuid() && (st.st_mode & 077)==0 && S_ISREG(st.st_mode) && done==exact && tail==0;
+        ::close(fd);
+        if (!owned) throw std::runtime_error("public identity permissions");
+        return out;
+#endif
+    }
+    void load() {
+        if (key_.valid()) return;
+        std::filesystem::create_directories(directory_);
+        if (std::filesystem::is_symlink(directory_)) throw std::runtime_error("public identity store");
+        std::filesystem::permissions(directory_, std::filesystem::perms::owner_all);
+        const auto kek_path = directory_ / "kek";
+        const auto seal_path = directory_ / "key.seal";
+        const bool kek_exists = std::filesystem::exists(kek_path);
+        const bool seal_exists = std::filesystem::exists(seal_path);
+        const auto aad = btx::cryptocore::bytes_of(std::string_view("BTX/SWAPNET/PUBLIC-IDENTITY/1"));
+        // key.seal is published last. Without it there is no key to recover, so a
+        // kek left by an interrupted first start is replaced.
+        if (!seal_exists) {
+            auto kek = provider_->random(32);
+            auto generated = provider_->generate_key(btx::cryptocore::Algorithm::MlDsa44);
+            auto priv = provider_->export_private_der(generated);
+            auto box = provider_->seal(kek, priv, aad);
+            btx::cryptocore::Bytes packed;
+            const char magic[] = "BTXPUBK1";
+            packed.insert(packed.end(), reinterpret_cast<const std::uint8_t*>(magic), reinterpret_cast<const std::uint8_t*>(magic)+8);
+            packed.insert(packed.end(), box.nonce.begin(), box.nonce.end());
+            packed.insert(packed.end(), box.tag.begin(), box.tag.end());
+            packed.insert(packed.end(), box.ciphertext.begin(), box.ciphertext.end());
+            write_published(kek_path, kek);
+            write_published(seal_path, packed);
+            key_ = std::move(generated);
+            return;
+        }
+        if (!kek_exists) throw std::runtime_error("public identity store");
+        auto kek_bytes = read_owned(kek_path, 32);
+        auto packed = read_owned_bounded(seal_path);
+        if (packed.size() < 37 || std::string(packed.begin(), packed.begin()+8) != "BTXPUBK1") throw std::runtime_error("public identity store");
+        btx::cryptocore::AeadBox box;
+        std::copy_n(packed.begin()+8, 12, box.nonce.begin());
+        std::copy_n(packed.begin()+20, 16, box.tag.begin());
+        box.ciphertext.assign(packed.begin()+36, packed.end());
+        auto opened = provider_->open(kek_bytes, box, aad);
+        key_ = provider_->import_private_der(btx::cryptocore::Algorithm::MlDsa44, opened, btx::cryptocore::KeyOrigin::ImportedUnqualified);
+    }
+    static btx::cryptocore::Bytes read_owned_bounded(const std::filesystem::path& path) {
+        auto size = std::filesystem::file_size(path);
+        if (size < 37 || size > 65536) throw std::runtime_error("public identity store");
+        return read_owned(path, static_cast<std::size_t>(size));
+    }
+    std::string sign(node::NodeContext& node, const std::string& wallet, const UniValue& args) {
+        if (wallet.empty() || args.size()!=2 || !args[0].isStr() || !args[1].isStr()) throw std::runtime_error("public signature request");
+        const auto address = args[0].get_str();
+        const auto message = args[1].get_str();
+        if (address.empty() || address.size()>128 || message.empty() || message.size()>65536) throw std::runtime_error("public signature request");
+        load();
+        const auto pub = provider_->export_public_der(key_);
+        const auto sig = provider_->sign(key_, btx::cryptocore::bytes_of(message), btx::cryptocore::bytes_of(std::string_view("BTX/SWAPNET/PUBLIC-SIGNATURE/1")));
+        const auto pub_hex = hex_of(pub);
+        const auto pin = hex_of(provider_->hash(btx::cryptocore::Digest::Sha384, pub));
+        UniValue bind(UniValue::VARR); bind.push_back(address); bind.push_back("BTX/SWAPNET/PUBLIC-KEY/1:"+pin);
+        UniValue wallet_sig;
+        if (!wallet_sig.read(CoreCall(node, wallet, "signmessage", bind.write())) || !wallet_sig.isStr() || wallet_sig.get_str().empty() || wallet_sig.get_str().find(':') != std::string::npos)
+            throw std::runtime_error("public key binding");
+        return UniValue("BTXCCPUB1:"+pub_hex+":"+hex_of(sig)+":"+wallet_sig.get_str()).write();
+    }
+    bool verify(node::NodeContext& node, const std::string& wallet, const std::string& address, const std::string& signature, const std::string& message) const {
+        constexpr std::string_view prefix = "BTXCCPUB1:";
+        if (address.empty() || address.size()>128 || message.empty() || message.size()>65536 || signature.compare(0, prefix.size(), prefix) != 0) return false;
+        const auto body = signature.substr(prefix.size());
+        const auto first = body.find(':');
+        const auto second = first == std::string::npos ? std::string::npos : body.find(':', first+1);
+        if (first == std::string::npos || second == std::string::npos) return false;
+        const auto pub = unhex(body.substr(0, first));
+        const auto sig = unhex(body.substr(first+1, second-first-1));
+        const auto wallet_sig = body.substr(second+1);
+        // BTX signmessage returns BIP-322 PQ witness stacks (~5,024 chars ML-DSA-44,
+        // ~10,564 chars SLH-DSA-128s), not compact 88-char ECDSA signatures.
+        if (wallet_sig.empty() || wallet_sig.size()>16384) return false;
+        auto key = provider_->import_public_der(btx::cryptocore::Algorithm::MlDsa44, pub);
+        if (!provider_->verify(key, btx::cryptocore::bytes_of(message), sig, btx::cryptocore::bytes_of(std::string_view("BTX/SWAPNET/PUBLIC-SIGNATURE/1")))) return false;
+        const auto pin = hex_of(provider_->hash(btx::cryptocore::Digest::Sha384, pub));
+        UniValue bind(UniValue::VARR); bind.push_back(address); bind.push_back(wallet_sig); bind.push_back("BTX/SWAPNET/PUBLIC-KEY/1:"+pin);
+        UniValue result;
+        return result.read(CoreCall(node, wallet, "verifymessage", bind.write())) && result.isBool() && result.get_bool();
+    }
+    std::mutex mu_;
+    std::shared_ptr<btx::cryptocore::Provider> provider_;
+    std::filesystem::path directory_;
+    btx::cryptocore::Key key_;
+};
+#endif
 }
 void SetWalletBridge(WalletBridge bridge) { std::lock_guard<std::mutex> lock(g_mutex);g_wallet_bridge=std::move(bridge); }
 void SetupArgs(ArgsManager& args) {
@@ -281,6 +519,7 @@ bool StartNode(node::NodeContext& node, std::string& error) {
 #ifdef BTX_SWAPNET_CRYPTOCORE
         std::shared_ptr<PrivateRouter> private_router;
         std::shared_ptr<PrivateIdentity> private_identity;
+        std::shared_ptr<PublicIdentity> public_identity;
         if(private_required){
             const bool regtest=args.GetChainType()==ChainType::REGTEST;
             std::string app_config;
@@ -320,17 +559,45 @@ bool StartNode(node::NodeContext& node, std::string& error) {
         config.pushKV("directory_url", args.GetArg("-swapneturl", ""));
         config.pushKV("directory_endpoint", args.GetArg("-swapnetendpoint", ""));
         config.pushKV("datadir",fs::PathToString(args.GetDataDirNet()));config.pushKV("wallet",args.GetArg("-swapnetwallet",""));
+#ifdef BTX_SWAPNET_CRYPTOCORE
+        {
+            auto provider=std::make_shared<btx::cryptocore::Provider>(btx::cryptocore::Config::public_test());
+            provider->require_healthy();
+            if(provider->mode()!=btx::cryptocore::Mode::PublicTest)
+                throw std::runtime_error("SwapNet public CryptoCore provider must stay unqualified");
+            public_identity=std::make_shared<PublicIdentity>(provider, std::filesystem::path(fs::PathToString(args.GetDataDirNet())) / "swapnet-public-identity");
+            const auto digest=provider->hash(btx::cryptocore::Digest::Sha384,btx::cryptocore::bytes_of(genesis));
+            std::string digest_hex;digest_hex.reserve(digest.size()*2);
+            static constexpr char kHex[]="0123456789abcdef";
+            for(auto byte:digest){digest_hex.push_back(kHex[byte>>4]);digest_hex.push_back(kHex[byte&15]);}
+            config.pushKV("cryptocore_active",true);
+            config.pushKV("cryptocore_mode","PUBLIC_TEST");
+            config.pushKV("cryptocore_network_sha384",digest_hex);
+        }
+#endif
         try {
             btx::p2p::StartRuntime(genesis, args.GetDataDirNet() / "shared-p2p", GetRandHash().GetHex());
         } catch (const std::exception& e) {
+            // A path that can be shortened does not throw. One that still does
+            // not fit stops startup. Other control-plane errors stay non-fatal.
+            if (std::string(e.what()).find("does not fit in sun_path") != std::string::npos) {
+                btx::p2p::StopRuntime();
+                error = e.what();
+                LogPrintf("SwapNet: startup failed (%s). No funds were authorized by startup.\n", error);
+                return false;
+            }
             LogPrintf("SwapNet: shared control plane did not start (%s). Peer discovery continues. No funds were authorized by startup.\n", e.what());
         }
         Callbacks callbacks;
 #ifdef BTX_SWAPNET_CRYPTOCORE
-        callbacks.core=[&node,private_identity](const auto& wallet,const auto& method,const auto& params){
+        callbacks.core=[&node,private_identity,public_identity](const auto& wallet,const auto& method,const auto& params){
             if(method=="_swapnet_private_sign"||method=="_swapnet_private_verify"||method=="_swapnet_private_verify_evidence"){
                 if(!wallet.empty()||!private_identity)throw std::runtime_error("qualified private financial signer unavailable");
                 return private_identity->Call(method,params);
+            }
+            if(method=="_swapnet_public_sign"||method=="_swapnet_public_verify"){
+                if(!public_identity)throw std::runtime_error("public CryptoCore signer unavailable");
+                return public_identity->Call(node,wallet,method,params);
             }
             return CoreCall(node,wallet,method,params);
         };
@@ -375,7 +642,12 @@ void StopNode() {
 }
 void PeerReady(PeerId peer) {if(auto r=Current())r->Wire().PeerReady(peer,NowMS());}
 void PeerClosed(PeerId peer) {if(auto r=Current())r->Wire().PeerClosed(peer);}
-bool Receive(PeerId peer,const std::string& command,const std::string& payload) {if(auto r=Current())return r->Wire().Receive(peer,command,payload,NowMS());return false;}
+bool Receive(PeerId peer,const std::string& command,const std::string& payload) {
+    // Payload bytes are not an authenticated identity. Do not reject the peer here.
+    // SwapNetAllowlistAdmits runs on route learn when body["identity"] is present.
+    if(auto r=Current())return r->Wire().Receive(peer,command,payload,NowMS());
+    return false;
+}
 std::vector<Frame> Drain(PeerId peer) {
     std::vector<Frame> frames;if(auto r=Current())for(int i=0;i<8;++i){auto f=r->Wire().TakeOutboundForPeer(peer);if(!f)break;frames.push_back(std::move(*f));}return frames;
 }

@@ -14,7 +14,7 @@ void send_ready(int fd,char ready) { if(write(fd,&ready,1)!=1)_exit(2);close(fd)
 pid_t listen_as(const std::string& path,uid_t owner,gid_t group,int ready_fd,bool impostor=false) {
     auto pid=fork();require(pid>=0,"fork server");if(pid)return pid;
     if(!impostor && (setgroups(0,nullptr)!=0||setgid(group)!=0||setuid(owner)!=0)) { send_ready(ready_fd,'S');_exit(77); }
-    Fd socket_fd(socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0));if(socket_fd.n<0){send_ready(ready_fd,'S');_exit(77);}
+    Fd socket_fd(socket(AF_UNIX,SOCK_STREAM,0));if(socket_fd.n<0){send_ready(ready_fd,'S');_exit(77);}
     sockaddr_un addr{};addr.sun_family=AF_UNIX;std::copy(path.begin(),path.end(),addr.sun_path);
     if(bind(socket_fd.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))!=0){send_ready(ready_fd,'E');_exit(2);}
     if(impostor&&chown(path.c_str(),owner,group)!=0){send_ready(ready_fd,'E');_exit(2);}

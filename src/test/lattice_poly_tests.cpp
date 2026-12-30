@@ -8,6 +8,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 using namespace shielded::lattice;
 
 BOOST_FIXTURE_TEST_SUITE(lattice_poly_tests, BasicTestingSetup)
@@ -93,6 +95,19 @@ BOOST_AUTO_TEST_CASE(inf_norm_computation)
     p.coeffs[1] = -200;
     p.coeffs[2] = 50;
     BOOST_CHECK_EQUAL(p.InfNorm(), 200);
+}
+
+BOOST_AUTO_TEST_CASE(inf_norm_saturates_int32_min)
+{
+    Poly256 p{};
+    p.coeffs[0] = std::numeric_limits<int32_t>::min();
+    BOOST_CHECK_EQUAL(p.InfNorm(), std::numeric_limits<int32_t>::max());
+
+    Poly256 p_mixed{};
+    p_mixed.coeffs[0] = -123;
+    p_mixed.coeffs[1] = std::numeric_limits<int32_t>::min();
+    p_mixed.coeffs[2] = 456;
+    BOOST_CHECK_EQUAL(p_mixed.InfNorm(), std::numeric_limits<int32_t>::max());
 }
 
 BOOST_AUTO_TEST_CASE(pack_unpack_roundtrip)

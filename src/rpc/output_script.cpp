@@ -369,7 +369,11 @@ static RPCHelpMan getdescriptorinfo()
             result.pushKV("checksum", GetDescriptorChecksum(request.params[0].get_str()));
             result.pushKV("isrange", descs.at(0)->IsRange());
             result.pushKV("issolvable", descs.at(0)->IsSolvable());
-            result.pushKV("hasprivatekeys", provider.keys.size() > 0);
+            const bool has_private_keys = !provider.keys.empty() ||
+                std::any_of(descs.begin(), descs.end(), [](const auto& d) {
+                    return d && d->ExtractPQSeed().has_value();
+                });
+            result.pushKV("hasprivatekeys", has_private_keys);
             return result;
         },
     };

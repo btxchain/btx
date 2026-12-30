@@ -46,10 +46,30 @@ bool VerifyManifestAgainstRequest(const UniValue& manifest, VerifiedManifest& ou
     ModelCore core;
     core.version = 2;
     if (manifest.exists("format_profile") && manifest["format_profile"].isNum()) {
-        core.format_profile = static_cast<uint16_t>(manifest["format_profile"].getInt<int>());
+        try {
+            const int v = manifest["format_profile"].getInt<int>();
+            if (v < 0 || v > std::numeric_limits<uint16_t>::max()) {
+                err = "format_profile";
+                return false;
+            }
+            core.format_profile = static_cast<uint16_t>(v);
+        } catch (const std::exception&) {
+            err = "format_profile";
+            return false;
+        }
     }
     if (manifest.exists("execution_profile") && manifest["execution_profile"].isNum()) {
-        core.execution_profile = static_cast<uint16_t>(manifest["execution_profile"].getInt<int>());
+        try {
+            const int v = manifest["execution_profile"].getInt<int>();
+            if (v < 0 || v > std::numeric_limits<uint16_t>::max()) {
+                err = "execution_profile";
+                return false;
+            }
+            core.execution_profile = static_cast<uint16_t>(v);
+        } catch (const std::exception&) {
+            err = "execution_profile";
+            return false;
+        }
     }
     std::set<std::string> lower_paths;
     std::string prev_path;
@@ -76,11 +96,17 @@ bool VerifyManifestAgainstRequest(const UniValue& manifest, VerifiedManifest& ou
             err = "role";
             return false;
         }
-        if (f["size"].getInt<int64_t>() < 0) {
+        try {
+            const int64_t sz = f["size"].getInt<int64_t>();
+            if (sz < 0) {
+                err = "file size";
+                return false;
+            }
+            cf.size = static_cast<uint64_t>(sz);
+        } catch (const std::exception&) {
             err = "file size";
             return false;
         }
-        cf.size = f["size"].getInt<uint64_t>();
         if (!Digest48::FromHex(f["sha384"].get_str(), cf.sha384, err)) return false;
         if (!Digest48::FromHex(f["pieces_root"].get_str(), cf.pieces_root, err)) return false;
         std::string lower = cf.path;

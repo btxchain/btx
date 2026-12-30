@@ -1,8 +1,8 @@
 # BTX Download-and-Go Guide
 
-> **Downloads:** [v0.34.16 stable](https://github.com/btxchain/btx/releases/tag/v0.34.16)
-> and [v0.34.18 prerelease](https://github.com/btxchain/btx/releases/tag/v0.34.18).
-> [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is the previous prerelease.
+> **Downloads:** [v0.34.19](https://github.com/btxchain/btx/releases/tag/v0.34.19).
+> [v0.34.18](https://github.com/btxchain/btx/releases/tag/v0.34.18) is the previous shipped release.
+> [v0.34.17](https://github.com/btxchain/btx/releases/tag/v0.34.17) is a historical prerelease.
 > Start with the [manual archive verification](#download-and-verify-the-archive).
 > For a fresh mainnet chainstate, use the compiled
 > [assumeutxo-228000](https://github.com/btxchain/btx/releases/tag/assumeutxo-228000)
@@ -50,23 +50,32 @@ paths, see [BTX Mining Node Snapshot Runbook](btx-mining-node-snapshot-runbook.m
 
 ### Download and verify the archive
 
-The stable page offers Linux x86-64 CPU and CUDA 13 archives. The v0.34.18
-prerelease offers the Linux x86-64 CPU archive, and a CUDA 13 archive when
-that asset is on the page. The uploads omit Qt, macOS and Windows binaries.
-The stable upload also explicitly omits Atlas. CUDA 13 requires a compatible
-NVIDIA driver on the host. The v0.34.18 prerelease requires GLIBC 2.38,
-GLIBCXX 3.4.32 and CXXABI 1.3.15. Ubuntu 22.04 is below that glibc floor.
-Review the compatibility notes on the release page for the exact asset. The
-CUDA binary does not embed the commit.
+The published download is v0.34.19.
+
+The release page offers the Linux x86-64 CPU archive, a CUDA 13 archive, and
+an Apple Silicon archive. The uploads omit Qt and Windows binaries. Atlas
+remains a source candidate. The published v0.34.19 CUDA 13 archive is a
+Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`,
+`sm_120`, and `sm_121`. CUDA 13 requires a compatible NVIDIA driver on the
+host. An RTX 20-series card (`sm_75`) starts and falls back to CPU. That
+fallback is expected. Ampere and Ada have no matching image in that published
+archive. The runtime probe rejecting compute capability below 8.0 is a
+separate check from the fatbin image list. `gpu_qualified` stays false.
+The Linux archives require GLIBC 2.38, GLIBCXX 3.4.32 and CXXABI 1.3.15.
+Ubuntu 22.04 is below that glibc floor. Review the compatibility notes on
+the release page for the exact asset. The CUDA binary does not embed the
+commit. The archives include ZeroMQ. `SHA256SUMS` is unsigned.
+v0.34.19 does not publish a `snapshot_manifest`, so `--preset miner`
+stops. Extract the archive and use the scripts in `contrib/mining/`.
+`automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 
 Run the example in a fresh download directory to keep archive contents separate.
-It selects the stable CPU archive. To test the prerelease, change
-`release_tag` to `v0.34.18`. For a CUDA 13 archive, set `archive_variant=-cuda13`.
+It selects the CPU archive. For a CUDA 13 archive, set `archive_variant=-cuda13`.
 
 ```bash
 (
   set -eu
-  release_tag=v0.34.16
+  release_tag=v0.34.19
   archive_variant=""
   asset="btx-${release_tag#v}-x86_64-linux-gnu${archive_variant}.tar.gz"
   release_url="https://github.com/btxchain/btx/releases/download/$release_tag"
@@ -79,10 +88,10 @@ It selects the stable CPU archive. To test the prerelease, change
 )
 ```
 
-Both `SHA256SUMS` files are unsigned. A matching checksum checks that the
+`SHA256SUMS` is unsigned. A matching checksum checks that the
 file matches GitHub's published bytes. It does not authenticate a signer.
-The stable upload has no release manifest. The prerelease has a manifest
-with no detached checksum signature. Use the manual steps for either upload.
+The v0.34.19 upload includes `btx-release-manifest.json` with no detached
+checksum signature. Use the manual steps.
 Run the shipped `bin/btxd` and `bin/btx-cli` from the extracted directory.
 The following examples assume that directory’s `bin/` is on your path.
 
@@ -141,12 +150,15 @@ installer keeps its temporary download cache in a sibling
 It applies only to tags that actually publish those files. Linux **signed
 final** bundles may include CPU-only, CUDA 12, and CUDA 13 x86_64 archives;
 see [Linux Release Build Variants](linux-release-builds.md) for the supported
-GPU hardware and target-host NVIDIA driver requirements. The published
-`linux-x86_64-cuda12` archive is Blackwell-only (`sm_100a` / `sm_120` /
-`sm_120a`); do not pass `--platform linux-x86_64-cuda12` for Ampere, Ada,
-Hopper, or RTX 4090. On a signed final that publishes a matching CUDA 13
-asset, `--platform linux-x86_64-cuda13` selects that fatbin. v0.34.8 did
-not publish `cuda13`.
+GPU hardware and target-host NVIDIA driver requirements. A historical
+published `linux-x86_64-cuda12` archive is Blackwell-only (`sm_100a` /
+`sm_120` / `sm_120a`); do not pass `--platform linux-x86_64-cuda12` for
+Ampere, Ada, Hopper, or RTX 4090. v0.34.19 publishes a CUDA 13 archive
+and does not publish a CUDA 12 archive. That published CUDA 13 archive is
+a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
+`sm_110`, `sm_120`, and `sm_121`. Ampere and Ada have no matching image
+in that published archive. `--platform linux-x86_64-cuda13` selects that
+fatbin. v0.34.8 did not publish `cuda13`.
 For private GitHub releases, set `BTX_GITHUB_TOKEN`, `GITHUB_TOKEN`, or
 `GH_TOKEN` before running the installer so it can authenticate the manifest and
 archive fetches through the GitHub release asset API. The same token env vars
@@ -499,6 +511,12 @@ To keep this workflow usable for binary users, every release should ship:
 - updated `m_assumeutxo_data` in `src/kernel/chainparams.cpp`
 - a release build that has passed the BTX assumeutxo functional coverage
 - the snapshot SHA256 in the manifest and/or release notes
+
+v0.34.19 is the shipped release. It published the Linux CPU archive, the
+CUDA 13 archive, and the Apple Silicon archive, plus unsigned `SHA256SUMS`
+and `btx-release-manifest.json`. It did not publish a CUDA 12 archive, a
+`snapshot_manifest`, or `SHA256SUMS.asc`. A fresh mainnet chainstate uses
+the compiled assumeutxo-228000 snapshot with `loadtxoutset`.
 
 `contrib/faststart/btx-agent-setup.py` relies on the release manifest to select
 the correct archive automatically, so the bundle contract matters just as much

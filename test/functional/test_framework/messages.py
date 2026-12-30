@@ -51,16 +51,30 @@ MAX_PROTOCOL_MESSAGE_LENGTH = 16 * 1000 * 1000  # Maximum length of incoming pro
 MAX_HEADERS_RESULTS = 2000  # Number of headers sent in one getheaders result
 MAX_INV_SIZE = 50000  # Maximum number of entries in an 'inv' protocol message
 
+# Service bits, as in ServiceFlags (src/protocol.h). Every name the node can
+# report in servicesnames needs a NODE_ constant here.
 NODE_NONE = 0
 NODE_NETWORK = (1 << 0)
 NODE_BLOOM = (1 << 2)
 NODE_WITNESS = (1 << 3)
 NODE_COMPACT_FILTERS = (1 << 6)
+NODE_SHIELDED = (1 << 8)
 NODE_NETWORK_LIMITED = (1 << 10)
 NODE_P2P_V2 = (1 << 11)
+NODE_UTREEXO = (1 << 12)
+NODE_UTREEXO_ARCHIVE = (1 << 13)
+NODE_UTREEXO_TMP = (1 << 24)
+NODE_MATMUL_TRUSTED_MIRROR = (1 << 25)
 NODE_REPLACE_BY_FEE = (1 << 26)
 NODE_MATMUL_CONSENSUS = (1 << 27)
+NODE_MATMUL_ECONOMIC = (1 << 28)
+NODE_MALICIOUS = (1 << 29)
 NODE_DANDELION = (1 << 30)
+NODE_MATMUL_ATTESTATION_ARCHIVE = (1 << 31)
+NODE_ATTESTED_UTXO_SNAPSHOT = (1 << 32)
+NODE_MATMUL_DISCOVERY = (1 << 33)
+NODE_MODEL_RELAY = (1 << 34)
+NODE_MODEL_HOST = (1 << 35)
 
 MSG_TX = 1
 MSG_BLOCK = 2

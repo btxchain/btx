@@ -74,15 +74,24 @@ class Store:
             self.db.close()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, durable=True):
         with self.lock:
-            self.db.execute("BEGIN IMMEDIATE")
+            # Catalog advertisements are re-fetched from peers. Do not fsync the
+            # shared journal connection on the message thread for those writes.
+            # NORMAL and BEGIN sit inside try so a throw still restores FULL.
             try:
-                yield self.db
-                self.db.execute("COMMIT")
-            except BaseException:
-                self.db.execute("ROLLBACK")
-                raise
+                if not durable:
+                    self.db.execute("PRAGMA synchronous=NORMAL")
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    yield self.db
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+            finally:
+                if not durable:
+                    self.db.execute("PRAGMA synchronous=FULL")
 
     def _audit(self, db, event):
         raw = dumps(event)

@@ -1,0 +1,19 @@
+{
+  "original_requirements": 146,
+  "status_counts": {
+    "PASS": 108,
+    "FAIL": 0,
+    "BLOCKED": 10,
+    "NOT_RUN": 28
+  },
+  "template_sha256": "ddc37f8b9db32a3113301745e0c2adb7f31449d606e4d576a98c4d1cda686df1",
+  "assessment_sha256": "8964bab77ca61db03ec48a6f7a65285aa03a5f079bdb2b8a43f3d3381f4a8a09",
+  "production_qualified": false,
+  "crypto_mode_of_local_tests": "PUBLIC_TEST",
+  "two_physical_hosts_qualified": false,
+  "gpu_qualified": false,
+  "native_payment_qualified": false,
+  "macos_windows_execution_qualified": false,
+  "evidence_paths": "src/test/doc/contrib paths relative to BTX source root; evidence/provenance and other package artifact paths relative to package root",
+  "assessment_policy": "Human-reviewed evidence; source/docs do not prove execution. Package gates use executed clean candidate proof; delivered external verification must bind the final refreshed archive and identical tested native source."
+}

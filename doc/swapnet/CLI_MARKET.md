@@ -30,3 +30,15 @@ python3 contrib/swapnet/tools/btx_market.py --regtest --receipt-file receipt.jso
 `--receipt-file` supplies the unchanged export as the RPC's `receipt` field. A file already containing `{"receipt": {...}}` still uses `--request`.
 
 The reviewed Atlas UI is preferable for interactive monetary consent. CLI confirmation is an explicit operator action and must use a preview generated for the same authenticated principal and wallet.
+
+## Operator notes
+
+`request-public` returns the saved `request_id` when the native queue throws after the request is stored. Poll that id. The command still returns the error if the request was never saved.
+
+`publish` with `renew_until` writes each successor and its standing-row link in one transaction. A failed link does not leave a live unlinked offer. The standing row stays on the previous offer.
+
+A mandate that rejects a quote after the row is written releases the firm slot, maker inventory, and requester quota. No transaction is created. Confirmation leaves `automatic_spend_atoms` at `0`.
+
+A responder can refund its own leg when the counterparty client is refused, times out, or has no RPC cookie. An ordinary RPC failure does not broadcast that refund.
+
+Public CryptoCore signatures are `BTXCCPUB1`. Private financial messages stay separate. New BTX locks stay ML-DSA-44 inside `mr(htlc_sha256(...), refund(...))`.

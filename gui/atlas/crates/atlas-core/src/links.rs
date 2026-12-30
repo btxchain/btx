@@ -10,8 +10,16 @@ pub fn preview_target(value: &str) -> Option<String> {
     // macOS hands a document opened from Finder over as a file URL, not as a path.
     let path = match value.strip_prefix("file://") {
         Some(rest) => file_url_path(rest)?,
-        None => PathBuf::from(value),
+        None => {
+            if is_unc_or_device_path(value) {
+                return None;
+            }
+            PathBuf::from(value)
+        }
     };
+    if is_unc_or_device_path(path.to_str()?) {
+        return None;
+    }
     let name = path.file_name()?.to_str()?;
     if !name.to_ascii_lowercase().ends_with(".btx") || name.len() < 5 {
         return None;
@@ -23,6 +31,16 @@ pub fn preview_target(value: &str) -> Option<String> {
         return None;
     }
     Some(text.to_owned())
+}
+
+fn is_unc_or_device_path(s: &str) -> bool {
+    s.contains('\0')
+        || s.starts_with("//")
+        || s.starts_with("/\\")
+        || s.starts_with("\\/")
+        || s.starts_with("\\\\")
+        || s.starts_with("\\\\?\\")
+        || s.starts_with("\\\\.\\")
 }
 
 /// The local path of a file URL: no host but `localhost`, no query or fragment, and percent
@@ -50,6 +68,9 @@ fn file_url_path(rest: &str) -> Option<PathBuf> {
         bytes.push(byte);
     }
     let mut path = String::from_utf8(bytes).ok()?;
+    if is_unc_or_device_path(&path) || path.starts_with("/\\\\") {
+        return None;
+    }
     let raw = path.as_bytes();
     if raw.len() >= 3
         && raw[0] == b'/'
@@ -57,6 +78,9 @@ fn file_url_path(rest: &str) -> Option<PathBuf> {
         && matches!(raw[2], b':' | b'\\')
     {
         path.remove(0);
+    }
+    if is_unc_or_device_path(&path) {
+        return None;
     }
     Some(PathBuf::from(path))
 }
@@ -153,5 +177,31 @@ mod tests {
             file_url_path("/home/Atlas%20Request.btx"),
             Some(PathBuf::from("/home/Atlas Request.btx"))
         );
+    }
+    #[test]
+    fn unc_and_device_paths_are_rejected() {
+        for raw in [
+            r"\\server\share\a.btx",
+            "//server/share/a.btx",
+            r"\\?\C:\a.btx",
+            r"\\.\pipe\a.btx",
+            "/\\server/share/a.btx",
+            "file:////server/share/a.btx",
+            "file://localhost//server/share/a.btx",
+            "file:///%5c%5cserver/share/a.btx",
+            "file:///%5c%5c.%5cpipe%5ca.btx",
+            r"file:///\\?\C:\a.btx",
+        ] {
+            assert!(preview_target(raw).is_none(), "{raw}");
+        }
+        for rest in [
+            "//server/share/a.btx",
+            "/\\server/share/a.btx",
+            "/%5c%5cserver/share/a.btx",
+            "/%5c%5c.%5cpipe%5ca.btx",
+            r"/\\?\C:\a.btx",
+        ] {
+            assert!(file_url_path(rest).is_none(), "{rest}");
+        }
     }
 }

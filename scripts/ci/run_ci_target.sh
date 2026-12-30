@@ -42,12 +42,18 @@ tmp_free_kb() {
 }
 
 cleanup_stale_ci_roots() {
-  local tmp_root
+  local tmp_root stale_dir owner_pid
   tmp_root="$(tmp_root_dir)"
   if [[ ! -d "${tmp_root}" ]]; then
     return
   fi
   while IFS= read -r -d '' stale_dir; do
+    # The wrapper names its roots with its PID. Nested build activity may leave
+    # the root timestamp untouched, so keep it while that PID is still live.
+    owner_pid="${stale_dir##*-}"
+    if [[ ! "${owner_pid}" =~ ^[1-9][0-9]*$ ]] || kill -0 "${owner_pid}" 2>/dev/null; then
+      continue
+    fi
     rm -rf "${stale_dir}" || true
   done < <(find "${tmp_root}" -maxdepth 1 -type d -name 'btx-ci-root-*' -mmin +120 -print0 2>/dev/null)
 }

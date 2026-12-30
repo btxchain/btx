@@ -125,7 +125,13 @@ class BlobStore:
                 pinned.append(id);parts.append({"digest":id,"bytes":len(data)})
             artifact=sha.hexdigest()
             manifest={"version":1,"artifact":artifact,"bytes":size,"pieces":parts}
-            with self.db.tx() as c:c.execute("INSERT OR REPLACE INTO artifact VALUES(?,?,?,1)",(realm,artifact,encode(manifest,4*1024*1024).decode()))
+            encoded=encode(manifest,4*1024*1024).decode()
+            with self.db.tx() as c:
+                row=c.execute("SELECT manifest FROM artifact WHERE realm=? AND digest=?",(realm,artifact)).fetchone()
+                if row is not None:
+                    require(row[0]==encoded,"MANIFEST_CONFLICT")
+                    return manifest
+                c.execute("INSERT INTO artifact VALUES(?,?,?,1)",(realm,artifact,encoded))
             return manifest
         finally:
             with self.db.tx() as c:
@@ -147,7 +153,29 @@ class BlobStore:
             if i<len(m["pieces"])-1:require(p["bytes"]==PIECE_BYTES,"PIECE_GEOMETRY")
             total+=p["bytes"]
         require(total==m["bytes"],"MANIFEST_SIZE")
-        with self.db.tx() as c:c.execute("INSERT OR REPLACE INTO artifact VALUES(?,?,?,0)",(realm,m["artifact"],encode(m,4*1024*1024).decode()))
+        encoded=encode(m,4*1024*1024).decode()
+        with self.db.tx() as c:
+            row=c.execute("SELECT manifest,verified FROM artifact WHERE realm=? AND digest=?",(realm,m["artifact"])).fetchone()
+            if row is not None:
+                require(row[0]==encoded,"MANIFEST_CONFLICT")
+                if row[1]:
+                    return
+        missing=self.missing(realm,m)
+        verified=0
+        if not missing:
+            sha=hashlib.sha384();size=0
+            for p in m["pieces"]:
+                with self.lease_piece(realm,p["digest"]) as data:
+                    require(len(data)==p["bytes"],"PIECE_SIZE");sha.update(data);size+=len(data)
+            require(size==m["bytes"] and sha.hexdigest()==m["artifact"],"ARTIFACT_DIGEST")
+            verified=1
+        with self.db.tx() as c:
+            row=c.execute("SELECT manifest,verified FROM artifact WHERE realm=? AND digest=?",(realm,m["artifact"])).fetchone()
+            if row is not None:
+                require(row[0]==encoded,"MANIFEST_CONFLICT")
+                if row[1]:
+                    return
+            c.execute("INSERT OR REPLACE INTO artifact VALUES(?,?,?,?)",(realm,m["artifact"],encoded,verified))
     def missing(self,realm,m):
         return [p for p in m["pieces"] if not self.db.db.execute("SELECT 1 FROM piece WHERE realm=? AND digest=?",(realm,p["digest"])).fetchone()]
     def stream(self,realm,id):

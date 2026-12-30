@@ -88,9 +88,23 @@ class SafetyPolicy:
             require(not c.stalled and 0 <= now-c.observed_at <= self.max_observation_age_seconds,
                     "STALE_CHAIN", "Chain observation is stale or stalled")
 
+    def short_lock_horizon_seconds(self):
+        # Coordinator plans a six-hour short window, or four reveal margins.
+        return max(21600, 4 * self.reveal_margin_seconds)
+
+    def _deadline_slack_seconds(self):
+        return self.quote_ttl_seconds + self.planning_headroom_seconds + self.max_observation_age_seconds
+
+    def _worst_horizon_seconds(self, deadline, clock, horizon):
+        """Worst-case seconds a planned horizon occupies on this lock domain."""
+        if deadline.domain == "timestamp":
+            return horizon
+        blocks = (horizon + clock.fastest_block_seconds - 1) // clock.fastest_block_seconds
+        return blocks * clock.slowest_block_seconds
+
     def validate_deadlines(self, long, short, clock_a, clock_b, now):
         self.check_clocks(now, clock_a, clock_b)
-        a_min, _ = long.remaining(clock_a)
+        a_min, a_max = long.remaining(clock_a)
         _, b_max = short.remaining(clock_b)
         require(a_min >= b_max + self.settlement_margin_seconds, "UNSAFE_TIMEOUT", "Long leg does not conservatively outlive short leg")
         confirm_wait=self.confirmations(clock_b.family)*clock_b.fastest_block_seconds
@@ -98,6 +112,19 @@ class SafetyPolicy:
         # tip then overstates the time left. Count the time since the tip as already spent.
         left=short.remaining(clock_b)[0]-clock_b.tip_age(now)
         require(left > self.reveal_margin_seconds+confirm_wait, "LATE_REVEAL", "Short leg is too close to expiry")
+        # Upper bounds: a taker must not pin maker funds for an arbitrarily long lock.
+        # Caps follow the planned short window, stretched by each clock's slowest
+        # spacing, plus quote, planning, observation, and confirmation slack.
+        horizon = self.short_lock_horizon_seconds()
+        slack = self._deadline_slack_seconds()
+        short_cap = (self._worst_horizon_seconds(short, clock_b, horizon) + slack
+                     + self.confirmations(clock_b.family) * clock_b.slowest_block_seconds)
+        require(b_max <= short_cap, "UNSAFE_TIMEOUT", "Short leg lock is too long")
+        long_horizon = (self._worst_horizon_seconds(short, clock_b, horizon)
+                        + self.settlement_margin_seconds + self.planning_headroom_seconds)
+        long_cap = (self._worst_horizon_seconds(long, clock_a, long_horizon) + slack
+                    + self.confirmations(clock_a.family) * clock_a.slowest_block_seconds)
+        require(a_max <= long_cap, "UNSAFE_TIMEOUT", "Long leg lock is too long")
         return True
 
 @dataclass(frozen=True)

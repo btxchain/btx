@@ -912,6 +912,63 @@ BOOST_AUTO_TEST_CASE(seed_takes_the_artifact_id_and_skips_an_incomplete_replica)
     BOOST_CHECK(e.admission != modelnet::AdmissionLevel::SEEDING);
 }
 
+// pinmodel, unpinmodel and seedmodel report a failed save. The model keeps the
+// pin and the seeding it had, or the next save would write the change after all.
+// Seeding is stopped even then: a safety report stops it the same way.
+BOOST_AUTO_TEST_CASE(pin_and_seed_are_unchanged_when_the_save_fails)
+{
+    const fs::path tmp = m_path_root / "pin-seed-save-failed";
+    const fs::path cat_dir = tmp / "cat";
+    std::string err;
+    modelnet::ModelCatalog cat{cat_dir, 1 << 20};
+    const auto id = ImportTiny(cat, tmp / "src", 0x73, false).model_id;
+    BOOST_REQUIRE_MESSAGE(cat.Seed(id, false, err), err);
+    modelnet::CatalogEntry before;
+    BOOST_REQUIRE(cat.Find(id, before));
+
+    // A directory at the temp path fails the save of catalog.json only.
+    const fs::path blocker = cat_dir / "catalog.json.tmp";
+    const auto check = [&](const std::string& step, bool pinned, bool seeded, modelnet::AdmissionLevel admission) {
+        modelnet::CatalogEntry now;
+        BOOST_REQUIRE(cat.Find(id, now));
+        BOOST_CHECK_MESSAGE(now.pinned == pinned, step + ": pinned");
+        BOOST_CHECK_MESSAGE(now.seeded == seeded, step + ": seeded");
+        BOOST_CHECK_MESSAGE(now.admission == admission, step + ": admission");
+        BOOST_CHECK_MESSAGE(cat.Store().IsPinned(now.artifact_id) == pinned, step + ": store pin");
+    };
+    fs::create_directory(blocker);
+    BOOST_CHECK(!cat.PinModel(id, true, err));
+    check("failed pin", false, false, before.admission);
+    BOOST_CHECK(!cat.Seed(id, true, err));
+    check("failed seed", false, false, before.admission);
+    fs::remove(blocker);
+
+    BOOST_REQUIRE_MESSAGE(cat.Seed(id, true, err), err);
+    BOOST_REQUIRE_MESSAGE(cat.PinModel(id, true, err), err);
+    check("pinned", true, true, modelnet::AdmissionLevel::PINNED);
+    fs::create_directory(blocker);
+    BOOST_CHECK(!cat.PinModel(id, false, err));
+    check("failed unpin", true, true, modelnet::AdmissionLevel::PINNED);
+
+    // unhostmodel stops seeding and reports that the pin is still there.
+    UniValue request(UniValue::VOBJ);
+    request.pushKV("method", "unhostmodel");
+    UniValue params(UniValue::VARR);
+    params.push_back(id.Hex());
+    request.pushKV("params", params);
+    UniValue result;
+    std::string code;
+    err.clear();
+    BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, request, result, code, err));
+    BOOST_CHECK_EQUAL(code, "IO");
+    BOOST_CHECK_EQUAL(err, "catalog write failed");
+    check("failed unhost", true, false, modelnet::AdmissionLevel::PINNED);
+    fs::remove(blocker);
+
+    BOOST_REQUIRE_MESSAGE(cat.PinModel(id, false, err), err);
+    check("unpinned", false, false, modelnet::AdmissionLevel::STRUCTURE_VERIFIED);
+}
+
 BOOST_AUTO_TEST_CASE(demand_seed_skips_incomplete_replica)
 {
     const fs::path tmp = m_path_root / "demand-seed-incomplete";
@@ -1211,6 +1268,37 @@ BOOST_AUTO_TEST_CASE(exportmodelpath_returns_usable_runtime_root_from_pieces)
     if (result.exists("automatic_spend_atoms")) {
         BOOST_CHECK_EQUAL(result["automatic_spend_atoms"].getInt<int64_t>(), 0);
     }
+}
+
+// FETCHING is the admission of a partial copy. PINNED, and the levels LoadLocked
+// gave every entry after a restart, count as verified bytes for the serve route,
+// so pinning a partial copy or restarting the helper made it look complete.
+BOOST_AUTO_TEST_CASE(partial_copy_stays_unverified_after_pin_and_restart)
+{
+    const fs::path tmp = m_path_root / "partial-pin-restart";
+    modelnet::Digest48 id;
+    std::string err;
+    {
+        modelnet::ModelCatalog cat{tmp, 8 << 20};
+        id = ImportTiny(cat, tmp / "src", 0x91, false).model_id;
+        BOOST_REQUIRE_MESSAGE(cat.MarkIncomplete(id, true, err), err);
+        modelnet::CatalogEntry e;
+        for (const bool on : {true, false, true}) {
+            BOOST_REQUIRE_MESSAGE(cat.PinModel(id, on, err), err);
+            BOOST_REQUIRE(cat.Find(id, e));
+            BOOST_CHECK_EQUAL(e.pinned, on);
+            BOOST_CHECK(e.admission == modelnet::AdmissionLevel::FETCHING);
+            BOOST_CHECK(!e.bytes_verified);
+        }
+    }
+    modelnet::ModelCatalog resumed{tmp, 8 << 20};
+    modelnet::CatalogEntry found;
+    BOOST_REQUIRE(resumed.Find(id, found));
+    BOOST_CHECK(found.incomplete);
+    BOOST_CHECK(found.pinned);
+    BOOST_CHECK(found.admission == modelnet::AdmissionLevel::FETCHING);
+    BOOST_CHECK(!found.bytes_verified);
+    BOOST_CHECK(!found.seeded);
 }
 
 // importmodel of the files of a model that a fetch left incomplete added a
@@ -2580,6 +2668,17 @@ BOOST_AUTO_TEST_CASE(import_reservation_and_pin_stay_bounded)
     const auto plain = modelnet::ComputeAutoQuota(fs, params);
     const auto owned = modelnet::ComputeAutoQuota(fs, params, 200);
     BOOST_CHECK(owned.effective_bytes >= plain.effective_bytes);
+}
+
+BOOST_AUTO_TEST_CASE(catalog_wrong_type_does_not_abort)
+{
+    const fs::path dir = m_path_root / "catalog-wrong-type";
+    fs::create_directories(dir);
+    {
+        std::ofstream out{dir / "catalog.json"};
+        out << "{\"models\":[{\"model_id\":5}]}";
+    }
+    BOOST_CHECK_NO_THROW(modelnet::ModelCatalog cat(dir, 8 << 20));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

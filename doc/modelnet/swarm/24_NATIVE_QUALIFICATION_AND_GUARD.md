@@ -1,5 +1,7 @@
 # Native checkpoint, tool, release, and guard implementation
 
+This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+
 This document describes the source paths added on top of PR 245. A successful
 component test is scoped to the executable, input hashes, and observed host in
 its result. It does not set `btx_deployment_qualified`, qualify another operating

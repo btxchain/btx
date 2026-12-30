@@ -730,6 +730,19 @@ BOOST_AUTO_TEST_CASE(unique_todo_hosted_accept_signed_good)
     BOOST_CHECK_EQUAL(acc["automatic_spend_atoms"].getInt<int64_t>(), 0);
 }
 
+BOOST_AUTO_TEST_CASE(unique_todo_hosted_cli_refuses_unknown_command)
+{
+    std::string out, err;
+    BOOST_CHECK_EQUAL(modelnet::RunHostedCli({"btx-hosted", "health"}, out, err), 0);
+    BOOST_CHECK(out.find("\"walletless\":true") != std::string::npos);
+    out.clear();
+    err.clear();
+    // A mistyped "accept" must not report success with the status object.
+    BOOST_CHECK_EQUAL(modelnet::RunHostedCli({"btx-hosted", "acept", "handoff.json"}, out, err), 2);
+    BOOST_CHECK(out.empty());
+    BOOST_CHECK(err.find("acept") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(unique_todo_seedlab_getmodelchannel)
 {
     modelnet::ModelCatalog cat{m_path_root / "todo-ch", 1 << 20};
@@ -841,8 +854,8 @@ BOOST_AUTO_TEST_CASE(unique_todo_gpu_attestor_untouched)
 {
     BOOST_CHECK_EQUAL(CLIENT_VERSION_MAJOR, 0);
     BOOST_CHECK_EQUAL(CLIENT_VERSION_MINOR, 34);
-    BOOST_CHECK_EQUAL(CLIENT_VERSION_BUILD, 18);
-    BOOST_CHECK_EQUAL(std::string(CLIENT_VERSION_STRING), "0.34.18");
+    BOOST_CHECK_EQUAL(CLIENT_VERSION_BUILD, 19);
+    BOOST_CHECK_EQUAL(std::string(CLIENT_VERSION_STRING), "0.34.19");
     BOOST_CHECK(CLIENT_VERSION_IS_RELEASE);
 #ifdef MODELNET_BTXD_PATH
     const std::string p = MODELNET_BTXD_PATH;

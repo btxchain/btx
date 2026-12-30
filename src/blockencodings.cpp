@@ -207,6 +207,14 @@ ReadStatus PartiallyDownloadedBlock::FillBlock(CBlock& block, const std::vector<
     if (vtx_missing.size() != tx_missing_offset)
         return READ_STATUS_INVALID;
 
+    // Compact reconstruction can combine a cmpctblock and a blocktxn that are
+    // each within their message caps into a block above the consensus ceiling.
+    // Reject before the mutation check so an oversized body is invalid even
+    // when it is also mutated, and so it never reaches ProcessNewBlock.
+    if (::GetSerializeSize(TX_WITH_WITNESS(block)) > MAX_BLOCK_SERIALIZED_SIZE) {
+        return READ_STATUS_INVALID;
+    }
+
     // Check for possible mutations early now that we have a seemingly good block
     IsBlockMutatedFn check_mutated{m_check_block_mutated_mock ? m_check_block_mutated_mock : IsBlockMutated};
     if (check_mutated(/*block=*/block,

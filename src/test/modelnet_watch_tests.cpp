@@ -19,6 +19,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <memory>
 
 #include <atomic>
 #include <chrono>
@@ -470,6 +471,46 @@ BOOST_AUTO_TEST_CASE(unreadable_watch_files_are_kept)
     BOOST_REQUIRE(SignSignedChannel(ch, Span<const unsigned char>{sk.data(), sk.size()}, err));
     BOOST_CHECK(!store.ApplySignedChannel(ch, err));
     BOOST_CHECK_EQUAL(read_all("channels.json"), garbage);
+}
+
+// The same for files that are JSON but hold a field of the wrong type. It threw
+// out of the constructor, and the helper did not start.
+BOOST_AUTO_TEST_CASE(watch_files_with_a_wrong_type_are_kept)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-wrong-type";
+    fs::create_directories(dir);
+    const std::string watches{R"({"watches":[{"watch_id":"a","kind":"PUBLISHER","publisher_id":"p"},{"watch_id":"b","created_at":"x"}]})"};
+    const std::string channels{R"({"channels":[{"name":"n","channel":"stable","sequence":"x"}]})"};
+    std::ofstream(dir / "watches.json", std::ios::binary) << watches;
+    std::ofstream(dir / "channels.json", std::ios::binary) << channels;
+    const auto read_all = [&](const char* name) {
+        std::ifstream in(dir / name, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    std::unique_ptr<ModelWatchStore> store;
+    BOOST_REQUIRE_NO_THROW(store = std::make_unique<ModelWatchStore>(dir));
+    std::string err;
+    ModelWatch w;
+    w.kind = WatchKind::PUBLISHER;
+    w.publisher_id = "pub-w";
+    BOOST_CHECK(!store->PutWatch(w, err));
+    BOOST_CHECK_EQUAL(err, "watches.json cannot be read; it is kept and not replaced");
+    BOOST_CHECK_EQUAL(read_all("watches.json"), watches);
+
+    std::vector<unsigned char> pk, sk;
+    BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+    Digest48 mid{};
+    mid.data[0] = 0x33;
+    SignedChannel ch;
+    ch.pubkey = pk;
+    ch.name = "coder";
+    ch.channel = "stable";
+    BOOST_REQUIRE(EncodeResource(ResourceKind::MODEL, mid, ch.target_uri, err));
+    ch.sequence = 1;
+    BOOST_REQUIRE(SignSignedChannel(ch, Span<const unsigned char>{sk.data(), sk.size()}, err));
+    BOOST_CHECK(!store->ApplySignedChannel(ch, err));
+    BOOST_CHECK_EQUAL(read_all("channels.json"), channels);
 }
 
 BOOST_AUTO_TEST_CASE(watch_longpoll_timeout)

@@ -8,10 +8,12 @@ export function swapnetWorkspace(app){
  const root=el('div',{class:'page'},heading('SwapNet','Direct BTX liquidity. Compare signed offers, approve exact trades, and retain independent recovery.'));
  const status=el('div',{class:'surface-stack'}),review=el('section',{class:'panel'}),content=el('div',{class:'surface-stack'});
  const wallet=el('select',{'aria-label':'Native BTX wallet'}),walletRow=el('label',{},'Native wallet ',wallet);
- let epoch=0,selectedRequest=null,auth=null,contextRevision=0,reviewSequence=0,alive=true,readyApproval=null,executePending=0;
+ let epoch=0,selectedRequest=null,auth=null,contextRevision=0,reviewSequence=0,alive=true,readyApproval=null,executePending=0,unnamedWalletOption;
  let refreshPanel=showMarkets,discoveryObservation=null,emptyMarket=null;
- const context=()=>({revision:contextRevision,epoch:app.bridge.epoch,wallet:wallet.value||null});
- const current=c=>alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===(wallet.value||null)&&(c.review===undefined||c.review===reviewSequence);
+ const walletLabel=name=>name===''?'Unnamed wallet (empty name)':JSON.stringify(name);
+ const selectedWallet=()=>wallet.value===unnamedWalletOption?'':wallet.value||null;
+ const context=()=>({revision:contextRevision,epoch:app.bridge.epoch,wallet:selectedWallet()});
+ const current=c=>alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===selectedWallet()&&(c.review===undefined||c.review===reviewSequence);
  const stale=()=>Object.assign(Error('The market context changed. Review a fresh operation.'),{code:'STALE_CONTEXT'});
  const discard=id=>{void app.bridge.cancel(id).catch(()=>{});};
  const retireReady=(expected=null)=>{if(readyApproval&&(expected===null||readyApproval===expected)){const id=readyApproval;readyApproval=null;discard(id);}};
@@ -54,8 +56,8 @@ export function swapnetWorkspace(app){
    },'primary');
    const cancel=button('Cancel',async()=>{
     if(!current(c))return;readyApproval=null;reviewSequence++;
-    try{await app.bridge.cancel(id);}catch(e){if(alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===(wallet.value||null)&&reviewSequence===c.review+1)failure(e);return;}
-    if(alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===(wallet.value||null)&&reviewSequence===c.review+1)review.replaceChildren(note('Cancelled. No new action was authorized.'));
+    try{await app.bridge.cancel(id);}catch(e){if(alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===selectedWallet()&&reviewSequence===c.review+1)failure(e);return;}
+    if(alive&&c.revision===contextRevision&&c.epoch===app.bridge.epoch&&c.wallet===selectedWallet()&&reviewSequence===c.review+1)review.replaceChildren(note('Cancelled. No new action was authorized.'));
    });
    review.replaceChildren(el('h2',{},method),jsonView(prepared,{open:true,title:'Prepared native operation'}),
     note('Review the exact wallet, asset, amount, fees, beneficiaries and deadlines in the native confirmation. A quote or invitation is not spending authority.'),el('div',{class:'actions'},execute,cancel));
@@ -67,20 +69,19 @@ export function swapnetWorkspace(app){
   const generation=++epoch;status.replaceChildren(note('Reading native discovery and verifier readiness…'));
   try{
    // Let outstanding status reads finish before the panel uses a native read slot.
-   const observations=await Promise.allSettled([read('getswapnetworkinfo',null,c),read('getswapreadiness',null,c),read('getswapmode',null,c),read('getswapauthinfo',null,c)]);
+   const sources=['getswapnetworkinfo','getswapreadiness','getswapmode','getswapauthinfo'];
+   const observations=await Promise.allSettled(sources.map(method=>read(method,null,c)));
    if(generation!==epoch||!current(c))return;
-   const failed=observations.find(result=>result.status==='rejected');
-   if(failed){
-    status.replaceChildren(note(failed.reason?.message||String(failed.reason),'warning'));
-    if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
-   }else{
-    const [network,readiness,mode,who]=observations.map(result=>result.value);auth=who;
-    const discovery=mode?.discovery_enabled;
-    discoveryObservation={epoch:c.epoch,wallet:c.wallet,enabled:discovery};
-    const label=discovery===true?'on':discovery===false?'off':'unknown';
-    status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode?.mode??'unknown'}. Discovery: ${label}. Existing authorized swaps continue recovery.`),
-     note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
-   }
+   const [network,readiness,mode,who]=observations.map(result=>result.value);
+   auth=who??null;
+   const discovery=mode?.discovery_enabled;
+   discoveryObservation={epoch:c.epoch,wallet:c.wallet,enabled:discovery};
+   const label=discovery===true?'on':discovery===false?'off':'unknown';
+   const failures=observations.flatMap(({status,reason},i)=>status==='rejected'
+    ?[note(`${sources[i]}: ${reason?.message||String(reason)}`,'warning')]:[]);
+   status.replaceChildren(box('Participation and readiness',note(`Mode: ${mode?.mode??'unknown'}. Discovery: ${label}.`),
+    ...failures,note('A local full verifier is required for each chain before settlement. Advertised liquidity is not a proof of reserves.'),jsonView({network,readiness,caller:who},{open:false,title:'Native observations'})));
+   if(refreshPanel===showMarkets&&emptyMarket)emptyMarket.textContent=emptyMarketText(c);
    if(refreshPanel)await refreshPanel();
   }catch(e){
    if(generation!==epoch||!current(c))return;
@@ -180,7 +181,15 @@ export function swapnetWorkspace(app){
   const localFee=text('Maximum maker outgoing fees (output atoms)'),refundFee=text('Maker refund budget (output atoms)'),claimFee=text('Maker claim budget (input atoms)');
   const mandate=text('Existing maker mandate ID'),hours=text('Market lifetime in hours','24'),sizes=text('Public standard sizes, comma-separated input atoms');
   const kind=el('select',{'aria-label':'Public offer kind'},el('option',{value:'indicative'},'Indicative'),el('option',{value:'firm'},'Reserved firm'));
-  const expiresAt=()=>Math.floor(Date.now()/1000)+Math.floor(Number(value(hours.input))*3600);
+  const expiresAt=()=>{
+   const raw=value(hours.input),n=Number(raw);
+   if(!raw||!Number.isFinite(n)||n<=0)throw Error('Market lifetime in hours must be a positive number.');
+   const seconds=Math.floor(n*3600);
+   if(!Number.isSafeInteger(seconds)||seconds<1)throw Error('Market lifetime in hours must be at least 1 second.');
+   const expires=Math.floor(Date.now()/1000)+seconds;
+   if(!Number.isSafeInteger(expires))throw Error('Market lifetime in hours is out of range.');
+   return expires;
+  };
   const market=()=>({sell_asset:value(sell.input),buy_asset:value(buy.input),numerator:atomString(value(numerator.input),{positive:true}),
    denominator:atomString(value(denominator.input),{positive:true}),max_input_atoms:atomString(value(maximum.input),{positive:true}),maker_fee_atoms:atomString(value(makerFee.input)),
    max_receive_network_fee_atoms:atomString(value(receiveFee.input)),expires_at:expiresAt()});
@@ -303,8 +312,11 @@ export function swapnetWorkspace(app){
   // Loaded wallets belong to the connection; switching panels only invalidates auto-selection.
   if(!alive||app.bridge.epoch!==startup.epoch)return;
   if(Array.isArray(names)){
-   for(const name of names)wallet.append(el('option',{value:name},name));
-   if(names.length===1&&current(startup))wallet.value=names[0];
+   const namesInUse=new Set(names);
+   unnamedWalletOption='@atlas-unnamed-wallet';
+   while(namesInUse.has(unnamedWalletOption))unnamedWalletOption+=':';
+   for(const name of names)wallet.append(el('option',{value:name===''?unnamedWalletOption:name},walletLabel(name)));
+   if(names.length===1&&current(startup))wallet.value=names[0]===''?unnamedWalletOption:names[0];
   }
   await refresh();
  })();

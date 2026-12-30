@@ -3,11 +3,13 @@
 // file COPYING or https://opensource.org/license/mit/.
 
 #include <bitcoin-build-config.h>
+#include <crypto/common.h>
 #include <modelnet/bounty.h>
 #include <modelnet/catalog.h>
 #include <primitives/transaction.h>
 #include <modelnet/canonical_codec.h>
 #include <modelnet/crypto.h>
+#include <modelnet/event_journal.h>
 #include <modelnet/helper.h>
 #include <modelnet/http_bridge.h>
 #include <modelnet/identity.h>
@@ -1008,6 +1010,289 @@ BOOST_AUTO_TEST_CASE(unreadable_bounty_store_is_not_replaced)
     BOOST_CHECK(read().find(bounty_id) != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(unreadable_bounty_store_keeps_last_good_memory)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-unreadable-memory";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    BOOST_REQUIRE_MESSAGE(store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err), err);
+    const auto draft_count = [&] {
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("listbountydrafts", UniValue(UniValue::VOBJ), result, code, err), err);
+        return result["drafts"].size();
+    };
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    std::string saved;
+    {
+        std::ifstream in{file, std::ios::binary};
+        saved.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    BOOST_REQUIRE(!saved.empty());
+
+    {
+        std::ofstream out{file, std::ios::trunc};
+        out << "{";
+    }
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    // The helper binds before every bounty RPC. Last-good memory must survive
+    // more than the first Bind after the file becomes unreadable.
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    BOOST_CHECK(!store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err));
+    BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+    std::ifstream in{file, std::ios::binary};
+    BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), "{");
+    {
+        std::ofstream out{file, std::ios::trunc | std::ios::binary};
+        out << saved;
+    }
+    store.Bind(dir, ZeroNet());
+    BOOST_CHECK_EQUAL(draft_count(), 1U);
+}
+
+// The store may start while its file is missing or unreadable. When the file is
+// put back, its chain facts must be read before the next change saves over them.
+BOOST_AUTO_TEST_CASE(restored_bounty_store_keeps_its_chain_facts)
+{
+    using namespace modelnet;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    UniValue result;
+    std::string code, err;
+    for (const bool cut_short : {false, true}) {
+        const fs::path dir = m_path_root / (cut_short ? "bounty-restored-cut" : "bounty-restored-missing");
+        fs::create_directories(dir);
+        const fs::path file = dir / "bounty-store.json";
+        // The helper binds before every bounty RPC.
+        const auto call = [&](BountyStore& store, const std::string& method, const UniValue& params) {
+            store.Bind(dir, ZeroNet());
+            code.clear();
+            err.clear();
+            BOOST_REQUIRE_MESSAGE(store.Dispatch(method, params, result, code, err), method + ": " + err);
+        };
+        const auto fact = [](char c) {
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("outpoint", std::string(64, c) + ":0");
+            o.pushKV("bounty_id", "b");
+            o.pushKV("lot_id", std::string{c});
+            o.pushKV("amount_atoms", "100000");
+            o.pushKV("confirmations", 6);
+            o.pushKV("height", 120);
+            return o;
+        };
+        UniValue id(UniValue::VARR);
+        id.push_back("b");
+        const auto facts = [&](BountyStore& store) {
+            call(store, "getbountyfunding", id);
+            return result["facts"].isArray() ? result["facts"].size() : 0;
+        };
+        {
+            BountyStore store;
+            call(store, "observebountychain", one(fact('a')));
+            call(store, "observebountychain", one(fact('c')));
+            BOOST_REQUIRE_EQUAL(facts(store), 2U);
+        }
+        const fs::path good = dir / "good.json";
+        fs::rename(file, good);
+        BountyStore store;
+        if (cut_short) {
+            std::ofstream{file} << "{";
+            call(store, "listbountydrafts", UniValue(UniValue::VOBJ));
+            fs::remove(file);
+        }
+        call(store, "listbountydrafts", UniValue(UniValue::VOBJ));
+        fs::copy_file(good, file, fs::copy_options::overwrite_existing);
+        BOOST_CHECK_EQUAL(facts(store), 2U);
+        call(store, "createbountydraft", one(DefaultTerms(ZeroNet())));
+        BountyStore restarted;
+        BOOST_CHECK_EQUAL(facts(restarted), 2U);
+
+        // Saving the first file of a store is not a repair: the undo steps stay.
+        fs::remove(file);
+        BountyStore fresh;
+        call(fresh, "observebountychain", one(fact('d')));
+        BOOST_CHECK_EQUAL(facts(fresh), 1U);
+        call(fresh, "reorgbountychain", UniValue(UniValue::VARR));
+        BOOST_CHECK_EQUAL(facts(fresh), 0U);
+    }
+}
+
+// The same for a file that is JSON but holds a record that does not parse: its
+// other records must not be merged into the last good memory.
+BOOST_AUTO_TEST_CASE(malformed_bounty_record_keeps_last_good_memory)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-malformed-memory";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    UniValue params(UniValue::VARR);
+    params.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(store.Dispatch("createbountydraft", params, result, code, err), err);
+    const auto drafts = [&] {
+        store.Bind(dir, ZeroNet());
+        result = UniValue(UniValue::VOBJ);
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("listbountydrafts", UniValue(UniValue::VOBJ), result, code, err), err);
+        return result["drafts"].write();
+    };
+    const auto write = [&](const std::string& text) {
+        std::ofstream out{file, std::ios::trunc | std::ios::binary};
+        out << text;
+    };
+    const std::string good = drafts();
+    std::string saved;
+    {
+        std::ifstream in{file, std::ios::binary};
+        saved.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const std::string other{R"("drafts":{"other":{"draft_id":"other"}})"};
+    for (const std::string& bad : std::vector<std::string>{
+             "{" + other + R"(,"terms":{"broken":5}})",
+             "{" + other + R"(,"challenges":{"broken":5}})",
+             "{" + other + R"(,"nominations":{"n":["broken"]}})",
+             "{" + other + R"(,"seq":"x"})",
+             "{" + other + R"(,"epoch":"x"})"}) {
+        for (const bool after_unreadable : {false, true}) {
+            if (after_unreadable) {
+                write("{");
+                BOOST_CHECK_EQUAL(drafts(), good);
+            }
+            write(bad);
+            for (int i = 0; i < 3; ++i) BOOST_CHECK_MESSAGE(drafts() == good, bad);
+            BOOST_CHECK(!store.Dispatch("createbountydraft", params, result, code, err));
+            BOOST_CHECK_EQUAL(drafts(), good);
+            std::ifstream in{file, std::ios::binary};
+            BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), bad);
+            write(saved);
+            BOOST_CHECK_EQUAL(drafts(), good);
+        }
+    }
+    BOOST_CHECK_MESSAGE(store.Dispatch("createbountydraft", params, result, code, err), err);
+}
+
+// A bounty-store.json that parses as JSON but holds a field of the wrong type
+// threw out of Load (and so out of Bind), past the unreadable-file handling
+// above. A signed record whose signature is not a string threw in
+// EnvelopeFromJson; with that fixed it must not be dropped at the next save.
+BOOST_AUTO_TEST_CASE(type_broken_bounty_store_is_not_replaced)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-store-type-broken";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    std::string code, err;
+    UniValue result;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    const auto draft = [&](BountyStore& store) {
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return store.Dispatch("createbountydraft", one(DefaultTerms(ZeroNet())), result, code, err);
+    };
+    const auto read = [&] {
+        std::ifstream in{file, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    {
+        BountyStore store;
+        store.Bind(dir, ZeroNet());
+        BOOST_REQUIRE_MESSAGE(draft(store), err);
+        UniValue pub(UniValue::VOBJ);
+        pub.pushKV("draft_id", result["draft_id"].get_str());
+        BOOST_REQUIRE_MESSAGE(store.Dispatch("publishbounty", one(pub), result, code, err), err);
+    }
+    UniValue good;
+    BOOST_REQUIRE(good.read(read()));
+    BOOST_REQUIRE(good["terms"].isObject() && good["terms"].size() > 0);
+
+    UniValue bad_signature = good;
+    {
+        UniValue terms = good["terms"];
+        const std::string key = terms.getKeys()[0];
+        UniValue env = terms[key];
+        env.pushKV("signature", 5);
+        terms.pushKV(key, env);
+        bad_signature.pushKV("terms", terms);
+    }
+    UniValue bad_epoch = good;
+    bad_epoch.pushKV("epoch", "not a number");
+    for (const UniValue& broken : {bad_signature, bad_epoch}) {
+        {
+            std::ofstream out{file, std::ios::trunc};
+            out << broken.write();
+        }
+        const std::string before{read()};
+        BountyStore restarted;
+        BOOST_CHECK_NO_THROW(restarted.Bind(dir, ZeroNet()));
+        BOOST_CHECK(!draft(restarted));
+        BOOST_CHECK_EQUAL(err, "bounty-store.json cannot be read; repair it before changing bounties");
+        BOOST_CHECK(read() == before);
+    }
+
+    // Repaired: changes save again.
+    {
+        std::ofstream out{file, std::ios::trunc};
+        out << good.write();
+    }
+    BountyStore repaired;
+    repaired.Bind(dir, ZeroNet());
+    BOOST_CHECK_MESSAGE(draft(repaired), err);
+}
+
+// The two parsers return an error for a field of the wrong type instead of
+// throwing.
+BOOST_AUTO_TEST_CASE(envelope_parsers_refuse_wrong_types)
+{
+    using namespace modelnet;
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("envelope_version", 1);
+    body.pushKV("record_type", "ComputeOffer");
+    body.pushKV("network_id", ZeroNet().Hex());
+    body.pushKV("signer_id", 5);
+    body.pushKV("public_key_hex", "00");
+    body.pushKV("delegation_id", "");
+    body.pushKV("payload", UniValue(UniValue::VOBJ));
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("body", body);
+    o.pushKV("signature", 5);
+    SignedEnvelope env;
+    std::string err;
+    bool ok{true};
+    BOOST_CHECK_NO_THROW(ok = EnvelopeFromJson(o, env, err));
+    BOOST_CHECK(!ok);
+    o.pushKV("signature", "00");
+    BOOST_REQUIRE(EnvelopeFromJson(o, env, err));
+    BOOST_CHECK_NO_THROW(ok = VerifySignedEnvelope(env, ZeroNet(), err));
+    BOOST_CHECK(!ok);
+    BOOST_CHECK_EQUAL(err, "wrong signer");
+}
+
 BOOST_AUTO_TEST_CASE(bounty_signed_records_survive_a_store_restart)
 {
     // The store saves drafts, bounties, submissions, jobs and awards, but kept
@@ -1182,6 +1467,60 @@ BOOST_AUTO_TEST_CASE(bounty_council_entry_is_one_key)
         p.council_keys = {bad, slh(0x43)};
         BOOST_CHECK(!BuildBountyEscrowDescriptor(p, err));
         BOOST_CHECK_EQUAL(err, "pk_slh() key must be SLH-DSA-128s hex");
+    }
+#endif
+}
+
+BOOST_AUTO_TEST_CASE(bounty_escrow_refund_after_award)
+{
+#ifdef ENABLE_WALLET
+    using namespace wallet;
+    std::string err;
+    BountyEscrowPlan base;
+    base.award_height = 400;
+    base.threshold = 2;
+    base.principal_atoms = 50'000;
+    base.council_keys = {HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x10)), HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x11))};
+    base.refund_key = HexStr(Pattern(MLDSA44_PUBKEY_SIZE, 0x31));
+
+    BountyEscrowPlan valid = base;
+    valid.refund_height = 401;
+    BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(valid, err), err);
+    const std::string descriptor = valid.descriptor;
+    const CScript script = valid.output_script;
+    // Refund after award keeps the same mr(cltv_multi_pq(...), refund(...)) form.
+    BountyEscrowPlan again = base;
+    again.refund_height = 401;
+    BOOST_REQUIRE_MESSAGE(BuildBountyEscrowDescriptor(again, err), err);
+    BOOST_CHECK_EQUAL(again.descriptor, descriptor);
+    BOOST_CHECK(again.output_script == script);
+    BOOST_CHECK(descriptor.find("cltv_multi_pq(400,2,") != std::string::npos);
+    BOOST_CHECK(descriptor.find("refund(401,") != std::string::npos);
+
+    CMutableTransaction funding;
+    funding.version = 2;
+    funding.vout.emplace_back(valid.principal_atoms, script);
+    valid.unsigned_txid = funding.GetHash().ToUint256();
+    UniValue insp;
+    BOOST_REQUIRE_MESSAGE(InspectBountyTransaction(valid, funding, insp, err), err);
+
+    // Equal or lower refund height opens the refund leaf no later than the
+    // award leaf, so the builder refuses and funding inspect does too.
+    for (const uint32_t refund_height : {400U, 399U, 1U}) {
+        BountyEscrowPlan bad = base;
+        bad.refund_height = refund_height;
+        err.clear();
+        BOOST_CHECK(!BuildBountyEscrowDescriptor(bad, err));
+        BOOST_CHECK_EQUAL(err, "refund_height must exceed award_height");
+        BOOST_CHECK(bad.descriptor.empty());
+        CMutableTransaction tx;
+        tx.version = 2;
+        tx.vout.emplace_back(bad.principal_atoms, script);
+        bad.unsigned_txid = tx.GetHash().ToUint256();
+        UniValue bad_insp;
+        err.clear();
+        BOOST_CHECK(!InspectBountyTransaction(bad, tx, bad_insp, err));
+        BOOST_CHECK_EQUAL(err, "refund_height must exceed award_height");
     }
 #endif
 }
@@ -3695,6 +4034,111 @@ BOOST_AUTO_TEST_CASE(bounty_store_keeps_its_state_when_a_save_is_cut_short)
 }
 #endif
 
+// A write that could not be saved is reported as failed. It must not stay in
+// memory either: the next save would write it, and after a restart the store
+// would hold a change its caller was told had failed.
+BOOST_AUTO_TEST_CASE(bounty_store_drops_a_change_that_was_not_saved)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-save-failed";
+    fs::create_directories(dir);
+    BindModelEventJournal(dir);
+    BountyStore store;
+    store.Bind(dir, ZeroNet());
+    UniValue result;
+    std::string code, err;
+    const auto call_on = [&](BountyStore& s, const std::string& method, const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return s.Dispatch(method, params, result, code, err);
+    };
+    const auto call = [&](const std::string& method, const UniValue& obj) { return call_on(store, method, obj); };
+    const auto obj = [](const std::vector<std::pair<std::string, UniValue>>& fields) {
+        UniValue o(UniValue::VOBJ);
+        for (const auto& [key, value] : fields) o.pushKV(key, value);
+        return o;
+    };
+    // A directory at the temp path fails the save of this one file only.
+    const fs::path blocker = dir / "bounty-store.json.tmp";
+    const auto fails_to_save = [&](const std::string& method, const UniValue& request) {
+        fs::create_directory(blocker);
+        const bool done = call(method, request);
+        fs::remove(blocker);
+        BOOST_CHECK_MESSAGE(!done, method + " reported success although nothing was saved");
+        BOOST_CHECK_EQUAL(code, "IO");
+        BOOST_CHECK(!err.empty());
+    };
+    const auto count = [&](const std::string& method, const char* key) {
+        BOOST_REQUIRE_MESSAGE(call(method, UniValue(UniValue::VOBJ)), err);
+        return result[key].size();
+    };
+
+    // The first save of all fails: the store stays empty.
+    fails_to_save("createbountydraft", obj({{"title", "not saved"}}));
+    BOOST_CHECK_EQUAL(count("listbountydrafts", "drafts"), 0U);
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 0U);
+
+    UniValue draft_terms = DefaultTerms(ZeroNet());
+    BOOST_REQUIRE_MESSAGE(call("createbountydraft", draft_terms), err);
+    const std::string draft = result["draft_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(call("createagentmandate", obj({{"owner_approval_ref", "ok"}, {"total_atoms", "1000"}, {"per_action_atoms", "500"}})), err);
+    const std::string mandate = result["mandate_id"].get_str();
+    BOOST_REQUIRE_MESSAGE(call("observebountychain", obj({{"outpoint", "a:0"}, {"bounty_id", "b"}, {"amount_atoms", "100"}})), err);
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 2U);
+    const size_t published = BoundModelEventJournal()->Size();
+
+    fails_to_save("createbountydraft", obj({{"title", "not saved"}}));
+    fails_to_save("deletebountydraft", obj({{"draft_id", draft}}));
+    fails_to_save("publishbounty", obj({{"draft_id", draft}}));
+    fails_to_save("watchbounty", obj({{"bounty_id", "b"}}));
+    fails_to_save("createagentmandate", obj({{"owner_approval_ref", "ok"}, {"total_atoms", "7"}, {"per_action_atoms", "7"}}));
+    const UniValue reserve = obj({{"mandate_id", mandate}, {"idempotency_key", "k"}, {"amount_atoms", 400}});
+    fails_to_save("reservemandate", reserve);
+    fails_to_save("observebountychain", obj({{"outpoint", "a:1"}, {"bounty_id", "b"}, {"amount_atoms", "50"}}));
+    UniValue lots(UniValue::VARR);
+    lots.push_back(obj({{"outpoint", "a:2"}, {"lot_id", "l"}, {"amount_atoms", "50"}}));
+    fails_to_save("importbountyrecovery", obj({{"bounty_id", "b"}, {"lots", lots}}));
+
+    const auto check_saved_state = [&](BountyStore& s) {
+        BOOST_REQUIRE(call_on(s, "listbountydrafts", UniValue(UniValue::VOBJ)));
+        BOOST_REQUIRE_EQUAL(result["drafts"].size(), 1U);
+        BOOST_REQUIRE(call_on(s, "searchbounties", UniValue(UniValue::VOBJ)));
+        BOOST_CHECK_EQUAL(result["results"].size(), 0U);
+        BOOST_REQUIRE(call_on(s, "getagentmandate", obj({{"mandate_id", mandate}})));
+        BOOST_CHECK_EQUAL(result["used_atoms"].get_str(), "400");
+        BOOST_CHECK_EQUAL(s.Chain().ConfirmedAtoms("b"), 100);
+        BOOST_CHECK(s.Chain().Get("a:1") == nullptr);
+        BOOST_CHECK(s.Chain().Get("a:2") == nullptr);
+    };
+    // Nothing of it is listed or published, and the numbering has no gap.
+    BOOST_CHECK_EQUAL(count("getbountyevents", "events"), 2U);
+    BOOST_CHECK_EQUAL(result["cursor"].get_str(), "2");
+    BOOST_CHECK_EQUAL(BoundModelEventJournal()->Size(), published);
+    BOOST_CHECK_EQUAL(count("getagentactivity", "activity"), 0U);
+    BOOST_REQUIRE(call("getagentmandate", obj({{"mandate_id", mandate}})));
+    BOOST_CHECK_EQUAL(result["used_atoms"].get_str(), "0");
+
+    // The same reservation again is done, saved and counted once.
+    BOOST_REQUIRE_MESSAGE(call("reservemandate", reserve), err);
+    check_saved_state(store);
+    // The next save did not write any of it.
+    {
+        BountyStore reloaded;
+        reloaded.Bind(dir, ZeroNet());
+        check_saved_state(reloaded);
+    }
+    // The observed fact can still be undone.
+    BOOST_REQUIRE_MESSAGE(call("reorgbountychain", obj({{"bounty_id", "b"}})), err);
+    BOOST_CHECK_EQUAL(store.Chain().ConfirmedAtoms("b"), 0);
+    // A saved event is published, once.
+    const size_t before_publish = BoundModelEventJournal()->Size();
+    BOOST_REQUIRE_MESSAGE(call("publishbounty", obj({{"draft_id", draft}})), err);
+    BOOST_CHECK_EQUAL(BoundModelEventJournal()->Size(), before_publish + 1);
+}
+
 // The research identity signs this node's bounty, search, safety and service
 // records. A file that is there but cannot be parsed (a write cut short by a
 // crash, an edit by hand) must not be replaced by a new key: the old key would
@@ -3783,6 +4227,166 @@ BOOST_AUTO_TEST_CASE(helper_keeps_an_unreadable_research_identity)
         BOOST_CHECK_EQUAL(ReadWhole(ident), broken);
     }
     GlobalSafety().ResetForTests();
+}
+
+// searchbounties and getmodelbounties with a scope other than LOCAL add what
+// each fanout peer's ext/search reply carries. They passed its cards and
+// records on unparsed, and one record whose object_kind was not a string threw
+// and failed the whole search.
+BOOST_AUTO_TEST_CASE(network_bounty_search_takes_verified_peer_records_only)
+{
+    using namespace modelnet;
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+    const int64_t now = 500'000; // MakeSigned records expire at 1'000'000
+    const auto signed_bounty = [&](const std::string& name, uint8_t tag) {
+        auto r = MakeSigned(name, pk, sk, tag);
+        r.object_kind = "BOUNTY";
+        r.bounty_id = r.model_id.Hex();
+        BOOST_REQUIRE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err));
+        BOOST_REQUIRE_MESSAGE(VerifySearchRecord(r, now, err), err);
+        return r;
+    };
+    const auto good = signed_bounty("Japanese repository maintenance", 0x41);
+
+    UniValue bad_kind = SearchRecordToJson(signed_bounty("Bounty with a numeric kind", 0x42));
+    bad_kind.pushKV("object_kind", 5);
+    UniValue first_records(UniValue::VARR);
+    first_records.push_back(bad_kind);
+    first_records.push_back(SearchRecordToJson(good));
+    UniValue first(UniValue::VOBJ);
+    first.pushKV("records", first_records);
+    UniValue cards;
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(first, now));
+    BOOST_CHECK_EQUAL(cards.size(), 1U);
+
+    // The unsigned result card, a record changed after signing, a record whose
+    // bounty_id is not its signed model_id and a MODEL record add nothing.
+    auto tampered = signed_bounty("Tampered bounty", 0x43);
+    tampered.short_description = "changed after signing";
+    auto relabelled = signed_bounty("Relabelled bounty", 0x44);
+    relabelled.bounty_id = good.model_id.Hex();
+    SearchHit hit;
+    hit.rec = good;
+    UniValue results(UniValue::VARR);
+    results.push_back(SearchResultCard(hit));
+    UniValue records(UniValue::VARR);
+    records.push_back(SearchRecordToJson(tampered));
+    records.push_back(SearchRecordToJson(relabelled));
+    records.push_back(SearchRecordToJson(MakeSigned("A model, not a bounty", pk, sk, 0x45)));
+    records.push_back(SearchRecordToJson(good));
+    UniValue reply(UniValue::VOBJ);
+    reply.pushKV("results", results);
+    reply.pushKV("records", records);
+    BOOST_CHECK_NO_THROW(cards = PeerBountySearchCards(reply, now));
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), good.model_id.Hex());
+    BOOST_CHECK_EQUAL(cards[0]["object_kind"].get_str(), "BOUNTY");
+    BOOST_CHECK(cards[0]["signed_metadata"].get_bool());
+
+    // An expired record adds nothing either.
+    BOOST_CHECK_EQUAL(PeerBountySearchCards(reply, 2'000'000).size(), 0U);
+}
+
+// publishbounty marks the signed BOUNTY record local_catalog. ext/search hid
+// every local_catalog row a peer may not list as a model, so a NETWORK
+// searchbounties reply arrived with no record for PeerBountySearchCards to
+// take, while searchmodels would have kept that verified record.
+BOOST_AUTO_TEST_CASE(peer_ext_search_lists_a_published_bounty_record)
+{
+    using namespace modelnet;
+    GlobalSafety().ResetForTests();
+    const fs::path dir = m_path_root / "peer-ext-search-published-bounty";
+    ModelCatalog cat{dir, 1 << 20};
+    UniValue result;
+    std::string code, err;
+    UniValue draft_params(UniValue::VARR);
+    draft_params.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("createbountydraft", draft_params), result, code, err), err);
+    UniValue pub(UniValue::VOBJ);
+    pub.pushKV("draft_id", result["draft_id"].get_str());
+    UniValue pub_params(UniValue::VARR);
+    pub_params.push_back(pub);
+    result = UniValue(UniValue::VOBJ);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("publishbounty", pub_params), result, code, err), err);
+    const std::string bounty_id = result["bounty_id"].get_str();
+    BOOST_REQUIRE(!bounty_id.empty());
+
+    NativeRequest nreq;
+    nreq.method = "POST";
+    nreq.path = "/btx-model/2/ext/search";
+    nreq.body = "{\"filters\":{\"object_kind\":\"BOUNTY\"}}";
+    NativeResponse nresp;
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_REQUIRE_EQUAL(nresp.status, 200);
+    UniValue reply;
+    BOOST_REQUIRE(reply.read(nresp.body) && reply.isObject());
+    BOOST_REQUIRE(reply.exists("records") && reply["records"].isArray());
+    bool saw = false;
+    for (const auto& recj : reply["records"].getValues()) {
+        if (recj.isObject() && recj.exists("bounty_id") && recj["bounty_id"].isStr() &&
+            recj["bounty_id"].get_str() == bounty_id) {
+            saw = true;
+        }
+    }
+    BOOST_CHECK(saw);
+
+    const UniValue cards = PeerBountySearchCards(reply, 1);
+    BOOST_REQUIRE_EQUAL(cards.size(), 1U);
+    BOOST_CHECK_EQUAL(cards[0]["bounty_id"].get_str(), bounty_id);
+    BOOST_CHECK_EQUAL(cards[0]["object_kind"].get_str(), "BOUNTY");
+
+    BOOST_REQUIRE(GlobalSafety().LocalReport(
+        bounty_id, SAFETY_TARGET_MODEL, SAFETY_MALWARE, "operator", 1700000000, err));
+    BOOST_REQUIRE(HandleNativeRequest(cat, nreq, nresp));
+    BOOST_CHECK(nresp.body.find(bounty_id) == std::string::npos);
+    GlobalSafety().ResetForTests();
+}
+
+// The feed RPCs re-read the whole search index into the feed, and a bounty's
+// record became a MODEL_PUBLISHED event: getmodelfeed listed the bounty as a
+// model, on the publisher and, once the record travels, on its peers.
+BOOST_AUTO_TEST_CASE(model_feed_leaves_out_bounty_records)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "model-feed-without-bounties";
+    const fs::path model = dir / "feed-model-src";
+    fs::create_directories(model);
+    const std::string hdr = "{\"__metadata__\":{\"case\":\"feed-model-next-to-bounty\"}}";
+    std::vector<unsigned char> st(8 + hdr.size());
+    WriteLE64(st.data(), hdr.size());
+    std::copy(hdr.begin(), hdr.end(), st.begin() + 8);
+    {
+        std::ofstream f(model / "feed.safetensors", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    ModelCatalog cat{dir, 1 << 20};
+    UniValue result;
+    std::string code, err;
+    UniValue hostp(UniValue::VARR);
+    hostp.push_back(fs::PathToString(model));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("hostmodel", hostp), result, code, err), code + " " + err);
+    const std::string model_id = result["model_id"].get_str();
+    UniValue draftp(UniValue::VARR);
+    draftp.push_back(DefaultTerms(ZeroNet()));
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("createbountydraft", draftp), result, code, err), code + " " + err);
+    UniValue pub(UniValue::VOBJ);
+    pub.pushKV("draft_id", result["draft_id"].get_str());
+    UniValue pubp(UniValue::VARR);
+    pubp.push_back(pub);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("publishbounty", pubp), result, code, err), code + " " + err);
+    const std::string bounty_id = result["bounty_id"].get_str();
+
+    UniValue q(UniValue::VOBJ);
+    q.pushKV("scope", "LOCAL");
+    q.pushKV("limit", 100);
+    UniValue feedp(UniValue::VARR);
+    feedp.push_back(q);
+    BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, HelperRpc("getmodelfeed", feedp), result, code, err), code + " " + err);
+    const std::string feed = result.write();
+    BOOST_CHECK(feed.find(model_id) != std::string::npos);
+    BOOST_CHECK(feed.find(bounty_id) == std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

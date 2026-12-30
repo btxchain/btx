@@ -15,21 +15,20 @@ from pathlib import Path
 
 def unix_rpc(sock: Path, method: str, params=None, timeout=30.0):
     params = params if params is not None else []
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
-    s.connect(str(sock))
-    payload = json.dumps({"jsonrpc": "1.0", "id": 1, "method": method, "params": params}) + "\n"
-    s.sendall(payload.encode())
-    s.shutdown(socket.SHUT_WR)
-    data = b""
-    while True:
-        chunk = s.recv(1 << 20)
-        if not chunk:
-            break
-        data += chunk
-        if b"\n" in data:
-            break
-    s.close()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(str(sock))
+        payload = json.dumps({"jsonrpc": "1.0", "id": 1, "method": method, "params": params}) + "\n"
+        s.sendall(payload.encode())
+        s.shutdown(socket.SHUT_WR)
+        data = b""
+        while True:
+            chunk = s.recv(1 << 20)
+            if not chunk:
+                break
+            data += chunk
+            if b"\n" in data:
+                break
     reply = json.loads(data.decode())
     if reply.get("error"):
         raise RuntimeError(reply["error"])
@@ -38,6 +37,7 @@ def unix_rpc(sock: Path, method: str, params=None, timeout=30.0):
 
 class Handler(socketserver.BaseRequestHandler):
     sock: Path
+    CLIENT_TIMEOUT_S = 10.0
 
     def _json(self, code: int, obj: dict):
         body = json.dumps(obj, separators=(",", ":")).encode()
@@ -52,6 +52,7 @@ class Handler(socketserver.BaseRequestHandler):
         self.request.sendall(hdr.encode() + body)
 
     def handle(self):
+        self.request.settimeout(self.CLIENT_TIMEOUT_S)
         try:
             raw = self.request.recv(8192).decode("utf-8", errors="replace")
         except OSError:
@@ -100,6 +101,11 @@ class Handler(socketserver.BaseRequestHandler):
         self._json(404, {"error": "not found"})
 
 
+class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def main():
     if len(sys.argv) != 3:
         print(f"usage: {sys.argv[0]} UNIX_SOCK PORT", file=sys.stderr)
@@ -107,15 +113,18 @@ def main():
     sock = Path(sys.argv[1])
     port = int(sys.argv[2])
     Handler.sock = sock
-    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", port), Handler)
-    httpd.daemon_threads = True
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    print(port, flush=True)
+    httpd = ReusableThreadingTCPServer(("127.0.0.1", port), Handler)
     try:
-        t.join()
-    except KeyboardInterrupt:
-        httpd.shutdown()
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        print(httpd.server_address[1], flush=True)
+        try:
+            t.join()
+        except KeyboardInterrupt:
+            httpd.shutdown()
+            t.join(timeout=5.0)
+    finally:
+        httpd.server_close()
 
 
 if __name__ == "__main__":

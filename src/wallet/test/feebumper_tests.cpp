@@ -2,14 +2,29 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
+#include <consensus/amount.h>
 #include <consensus/validation.h>
+#include <key_io.h>
+#include <node/types.h>
 #include <policy/policy.h>
+#include <pqkey.h>
 #include <primitives/transaction.h>
+#include <script/interpreter.h>
+#include <script/pqm.h>
 #include <script/script.h>
+#include <script/sign.h>
+#include <script/signingprovider.h>
+#include <util/rbf.h>
 #include <util/strencodings.h>
+#include <util/translation.h>
+#include <validation.h>
+#include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
+#include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
+#include <wallet/wallet.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -54,6 +69,113 @@ BOOST_AUTO_TEST_CASE(external_max_weight_test)
     CheckMaxWeightComputation("", {"3042021f0f8906f0394979d5b737134773e5b88bf036c7d63542301d600ab677ba5a59021f0e9fe07e62c113045fa1c1532e2914720e8854d189c4f5b8c88f57956b704401", "0359edba11ed1a0568094a6296a16c4d5ee4c8cfe2f5e2e6826871b5ecf8188f79"}, "00149961a78658030cc824af4c54fbf5294bec0cabdd", p2wpkh_expected);
     // P2WSH HTLC
     CheckMaxWeightComputation("", {"3042021f5c4c29e6b686aae5b6d0751e90208592ea96d26bc81d78b0d3871a94a21fa8021f74dc2f971e438ccece8699c8fd15704c41df219ab37b63264f2147d15c34d801", "01", "6321024cf55e52ec8af7866617dc4e7ff8433758e98799906d80e066c6f32033f685f967029000b275210214827893e2dcbe4ad6c20bd743288edad21100404eb7f52ccd6062fd0e7808f268ac"}, "002089e84892873c679b1129edea246e484fd914c2601f776d4f2f4a001eb8059703", p2wsh_expected);
+}
+
+BOOST_FIXTURE_TEST_CASE(psbtbumpfee_counts_external_p2mr_witness_sigops, TestChain100Setup)
+{
+    CPQKey slh_key;
+    slh_key.MakeNewKey(PQAlgorithm::SLH_DSA_128S);
+    const std::vector<unsigned char> leaf = BuildP2MRScript(PQAlgorithm::SLH_DSA_128S, slh_key.GetPubKey());
+    const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, leaf);
+    const CScript ext_spk = GetScriptForDestination(WitnessV2P2MR{leaf_hash});
+
+    // Fund the external SLH-DSA P2MR output using coinbase 0 and confirm it in a block.
+    CMutableTransaction fund_mtx;
+    fund_mtx.vin.emplace_back(m_coinbase_txns.at(0)->GetHash(), 0);
+    const CAmount ext_value = 10 * COIN;
+    fund_mtx.vout.emplace_back(ext_value, ext_spk);
+    fund_mtx.vout.emplace_back(m_coinbase_txns.at(0)->vout.at(0).nValue - ext_value - 2000,
+                               GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+    {
+        FillableSigningProvider fund_provider;
+        BOOST_REQUIRE(fund_provider.AddKey(coinbaseKey));
+        MutableTransactionSignatureCreator creator(fund_mtx, 0, m_coinbase_txns.at(0)->vout.at(0).nValue, SIGHASH_ALL);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(fund_provider, creator, m_coinbase_txns.at(0)->vout.at(0).scriptPubKey, sigdata));
+        UpdateInput(fund_mtx.vin[0], sigdata);
+    }
+    const CTransactionRef fund_tx = MakeTransactionRef(fund_mtx);
+    CreateAndProcessBlock({fund_mtx}, GetScriptForDestination(PKHash(coinbaseKey.GetPubKey())));
+
+    auto wallet = CreateSyncedWallet(*m_node.chain, WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain()), coinbaseKey);
+    const CTxDestination change_dest = *Assert(wallet->GetNewChangeDestination(OutputType::P2MR));
+
+    // Build an unconfirmed collaborative tx: external SLH-DSA P2MR input + wallet coinbase 1 -> wallet change.
+    // The SLH-DSA leaf charges 500 witness sigops = 10,000 vbytes under default -bytespersigop=20,
+    // well above its ~1,980-vbyte serialized weight. Pay 120,000 sats (~12 sat/vB).
+    const CAmount orig_fee_target = 120'000;
+    const COutPoint wallet_prevout{m_coinbase_txns.at(1)->GetHash(), 0};
+    const CAmount wallet_in_value = m_coinbase_txns.at(1)->vout.at(0).nValue;
+
+    CMutableTransaction orig_mtx;
+    orig_mtx.vin.emplace_back(COutPoint{fund_tx->GetHash(), 0}, CScript{}, MAX_BIP125_RBF_SEQUENCE);
+    orig_mtx.vin.emplace_back(wallet_prevout, CScript{}, MAX_BIP125_RBF_SEQUENCE);
+    orig_mtx.vout.emplace_back(ext_value + wallet_in_value - orig_fee_target, GetScriptForDestination(change_dest));
+
+    FlatSigningProvider ext_provider;
+    ext_provider.pq_keys.emplace(slh_key.GetPubKey(), slh_key);
+    P2MRSpendData sd;
+    sd.scripts[leaf].insert({P2MR_LEAF_VERSION});
+    ext_provider.p2mr_spends.emplace(WitnessV2P2MR{leaf_hash}, std::move(sd));
+    {
+        PrecomputedTransactionData txdata;
+        txdata.Init(orig_mtx, {fund_tx->vout.at(0), m_coinbase_txns.at(1)->vout.at(0)}, /*force=*/true);
+        MutableTransactionSignatureCreator creator(orig_mtx, 0, ext_value, &txdata, SIGHASH_DEFAULT);
+        SignatureData sigdata;
+        BOOST_REQUIRE(ProduceSignature(ext_provider, creator, ext_spk, sigdata));
+        UpdateInput(orig_mtx.vin[0], sigdata);
+    }
+    {
+        LOCK(wallet->cs_wallet);
+        std::map<COutPoint, Coin> coins;
+        coins[COutPoint{fund_tx->GetHash(), 0}] = Coin{fund_tx->vout.at(0), 1, false};
+        coins[wallet_prevout] = Coin{m_coinbase_txns.at(1)->vout.at(0), 1, true};
+        std::map<int, bilingual_str> input_errors;
+        BOOST_REQUIRE(wallet->SignTransaction(orig_mtx, coins, SIGHASH_ALL, input_errors));
+    }
+
+    const CTransactionRef orig_tx = MakeTransactionRef(orig_mtx);
+    {
+        LOCK(::cs_main);
+        const MempoolAcceptResult mem_res = m_node.chainman->ProcessTransaction(orig_tx);
+        BOOST_REQUIRE_MESSAGE(mem_res.m_result_type == MempoolAcceptResult::ResultType::VALID, mem_res.m_state.ToString());
+    }
+    wallet->transactionAddedToMempool(orig_tx);
+
+    const int64_t slh_sigops = static_cast<int64_t>(CountWitnessSigOps(orig_tx->vin[0].scriptSig, ext_spk, &orig_tx->vin[0].scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS));
+    BOOST_REQUIRE_EQUAL(slh_sigops, 500);
+    const int64_t bytes_per_sigop = wallet->chain().bytesPerSigOp();
+    const int64_t min_sigop_vsize = slh_sigops * bytes_per_sigop;
+
+    LOCK(wallet->cs_wallet);
+    // Case 1: psbtbumpfee-style call without fee_rate must raise total fee above old_fee and cover sigop-vsize.
+    {
+        CCoinControl cc;
+        cc.m_signal_bip125_rbf = true;
+        std::vector<bilingual_str> errors;
+        CAmount old_fee = 0;
+        CAmount new_fee = 0;
+        CMutableTransaction bumped;
+        const auto res = CreateRateBumpTransaction(*wallet, orig_tx->GetHash(), cc, errors, old_fee, new_fee, bumped, /*require_mine=*/false, {});
+        BOOST_REQUIRE_MESSAGE(res == Result::OK, (errors.empty() ? std::string("unknown error") : errors[0].original));
+        BOOST_CHECK_EQUAL(old_fee, orig_fee_target);
+        BOOST_CHECK_MESSAGE(new_fee > old_fee, "bump without fee_rate must exceed old_fee=" << old_fee << ", got new_fee=" << new_fee);
+    }
+
+    // Case 2: explicit 15 sat/vB (> ~12 sat/vB original) must succeed and size external SLH-DSA input at >= 10,000 vbytes.
+    {
+        CCoinControl cc;
+        cc.m_signal_bip125_rbf = true;
+        cc.m_feerate = CFeeRate(15'000);
+        cc.fOverrideFeeRate = true;
+        std::vector<bilingual_str> errors;
+        CAmount old_fee = 0;
+        CAmount new_fee = 0;
+        CMutableTransaction bumped;
+        const auto res = CreateRateBumpTransaction(*wallet, orig_tx->GetHash(), cc, errors, old_fee, new_fee, bumped, /*require_mine=*/false, {});
+        BOOST_REQUIRE_MESSAGE(res == Result::OK, (errors.empty() ? std::string("unknown error") : errors[0].original));
+        BOOST_CHECK_GE(new_fee, CFeeRate(15'000).GetFee(min_sigop_vsize));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

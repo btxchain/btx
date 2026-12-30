@@ -1,5 +1,52 @@
 // Copyright (c) 2026 The BTX developers. MIT license.
 #include <btx/cryptocore/replay_store.hpp>
+#if defined(_WIN32)
+#include "win_trust.hpp"
+#include <array>
+namespace btx::cryptocore {
+PersistentReplayStore::PersistentReplayStore(std::shared_ptr<Provider> provider,const std::string& path):provider_(std::move(provider)),directory_path_(path){
+    if(!provider_)throw CryptoError(ErrorCode::InvalidArgument,"replay provider required");
+    provider_->require_healthy();
+    wintrust::walk(std::filesystem::path(path),false,true);
+}
+PersistentReplayStore::~PersistentReplayStore(){}
+bool PersistentReplayStore::consume(const MessageBinding& binding,ByteView hash){
+    provider_->require_healthy();
+    if(hash.size()!=48)throw CryptoError(ErrorCode::InvalidArgument,"SHA-384 authenticated wire hash required");
+    Bytes input;auto word=[&](const std::string& s){
+        if(s.empty()||s.size()>256)throw CryptoError(ErrorCode::InvalidArgument,"invalid replay binding");
+        const auto n=static_cast<std::uint32_t>(s.size());
+        for(int shift=24;shift>=0;shift-=8)input.push_back(static_cast<std::uint8_t>(n>>shift));
+        input.insert(input.end(),s.begin(),s.end());
+    };
+    if(binding.network.size()!=64||!binding.sequence)throw CryptoError(ErrorCode::InvalidArgument,"invalid replay binding");
+    word("BTX/CryptoCore/Replay/v1");word(binding.network);word(binding.application);word(binding.sender);word(binding.recipient);word(binding.operation_id);
+    input.insert(input.end(),{0,0,0,8});
+    for(int shift=56;shift>=0;shift-=8)input.push_back(static_cast<std::uint8_t>(binding.sequence>>shift));
+    const auto digest=provider_->hash(Digest::Sha384,input);
+    static constexpr char digits[]="0123456789abcdef";
+    std::string name;for(auto b:digest){name.push_back(digits[b>>4]);name.push_back(digits[b&15]);}name+=".replay";
+    auto full=std::filesystem::path(directory_path_)/name;
+    HANDLE raw=CreateFileW(full.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(raw==INVALID_HANDLE_VALUE){if(GetLastError()==ERROR_FILE_EXISTS)return false;throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");}
+    struct Close{HANDLE h;~Close(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} guard{raw};
+    std::array<std::uint8_t,8> magic{'B','T','X','R','P','L','Y','1'};
+    Bytes record(magic.begin(),magic.end());record.insert(record.end(),hash.begin(),hash.end());
+    DWORD wrote=0;if(!WriteFile(raw,record.data(),static_cast<DWORD>(record.size()),&wrote,nullptr)||wrote!=record.size()||!FlushFileBuffers(raw))
+        throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
+    // FlushFileBuffers returns ERROR_ACCESS_DENIED on a GENERIC_READ directory handle.
+    // Flush a writable directory handle only, and never delete the replay record.
+    const auto directory=std::filesystem::path(directory_path_);
+    HANDLE dir=CreateFileW(directory.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    const bool writable_dir=dir!=INVALID_HANDLE_VALUE;
+    if(!writable_dir)dir=CreateFileW(directory.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if(dir==INVALID_HANDLE_VALUE)throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
+    Close dir_guard{dir};
+    if(writable_dir&&!FlushFileBuffers(dir))throw CryptoError(ErrorCode::CryptoFailure,"replay persistence failed; do not retry the financial effect");
+    provider_->require_healthy();return true;
+}
+}
+#else
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -80,3 +127,4 @@ bool PersistentReplayStore::consume(const MessageBinding& binding,ByteView hash)
     }catch(...){if(fd>=0)close(fd);throw;}
 }
 }
+#endif

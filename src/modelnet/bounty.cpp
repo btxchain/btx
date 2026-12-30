@@ -740,7 +740,8 @@ bool VerifySignedEnvelope(const SignedEnvelope& env, const NetworkId& expected_n
     }
     const auto pk = ParseHex(env.body["public_key_hex"].get_str());
     const Digest48 sid = ResearchIdentityId(Span<const unsigned char>{pk.data(), pk.size()});
-    if (!env.body.exists("signer_id") || sid.Hex() != env.body["signer_id"].get_str()) {
+    if (!env.body.exists("signer_id") || !env.body["signer_id"].isStr() ||
+        sid.Hex() != env.body["signer_id"].get_str()) {
         err = "wrong signer";
         return false;
     }
@@ -767,7 +768,13 @@ bool EnvelopeFromJson(const UniValue& o, SignedEnvelope& env, std::string& err)
         return false;
     }
     env.body = o["body"];
-    if (o.exists("signature")) env.signature = ParseHex(o["signature"].get_str());
+    if (o.exists("signature")) {
+        if (!o["signature"].isStr()) {
+            err = "signature";
+            return false;
+        }
+        env.signature = ParseHex(o["signature"].get_str());
+    }
     if (o.exists("record_id") && o["record_id"].isStr()) {
         if (!Digest48::FromHex(o["record_id"].get_str(), env.record_id, err)) return false;
     } else if (!EnvelopeDigest(env.body, env.record_id, err)) {
@@ -1160,8 +1167,29 @@ bool BountyStore::Load(std::string& err)
     // reorgbountychain uses.
     const bool load_chain{m_chain_dir != m_dir};
     m_chain_dir = m_dir;
+    auto clear_maps = [&] {
+        m_chain.Clear();
+        m_epoch = 0;
+        m_seq = 0;
+        m_drafts.clear();
+        m_bounties.clear();
+        m_rounds.clear();
+        m_submissions.clear();
+        m_eval_jobs.clear();
+        m_awards.clear();
+        m_watches.clear();
+        m_mandates.clear();
+        m_budgets.clear();
+        m_terms.clear();
+        m_pledges.clear();
+        m_noms.clear();
+        m_appointments.clear();
+        m_eval_plans.clear();
+        m_eval_reports.clear();
+        m_challenges.clear();
+    };
     // Facts of another directory must not be saved into this one.
-    if (load_chain) m_chain.Clear();
+    if (load_chain) clear_maps();
     // A missing file is an empty store. One that is there but cannot be read
     // or is not an object may hold bounties, mandates and spent budgets: keep
     // it, and refuse to save over it (PersistLocked) until it is repaired. A
@@ -1172,11 +1200,77 @@ bool BountyStore::Load(std::string& err)
     const bool present = ec ? ec != std::errc::no_such_file_or_directory : fs::exists(st);
     UniValue o;
     m_unreadable = present && (!ReadJson(path, o) || !o.isObject());
-    // Read the chain facts once the file is repaired, or the next save drops them.
-    if (m_unreadable) m_chain_dir.clear();
-    if (!present || m_unreadable) return true;
-    if (o.exists("epoch")) m_epoch = o["epoch"].getInt<int64_t>();
-    if (o.exists("seq")) m_seq = o["seq"].getInt<int64_t>();
+    // Keep last-good memory for this directory. Clearing m_chain_dir here used
+    // to make the next Bind treat the directory as new and empty the maps.
+    // The next successful read reloads the repaired file.
+    if (m_unreadable) {
+        m_reload_file = true;
+        return true;
+    }
+    // A file that appears later was put back: read all of it, the chain facts
+    // too, before a change saves over it. PersistLocked() ends this when the
+    // store writes the file itself.
+    if (!present) {
+        m_reload_file = true;
+        return true;
+    }
+    // A record of the wrong type, or a signed record that does not parse,
+    // makes the file unreadable like a file that is not JSON: keep it and
+    // refuse to save over it, rather than drop the record at the next save.
+    // Parse what can fail first, so that such a file does not change the
+    // last good memory.
+    bool malformed{false};
+    std::optional<int64_t> epoch, seq;
+    using Envelopes = std::map<std::string, SignedEnvelope>;
+    using EnvelopeLists = std::map<std::string, std::vector<SignedEnvelope>>;
+    Envelopes terms, pledges, eval_reports, challenges;
+    EnvelopeLists noms, appointments;
+    try {
+        if (o.exists("epoch")) epoch = o["epoch"].getInt<int64_t>();
+        if (o.exists("seq")) seq = o["seq"].getInt<int64_t>();
+        const auto parse = [&](const UniValue& j, SignedEnvelope& env) {
+            if (EnvelopeFromJson(j, env, err)) return true;
+            malformed = true;
+            return false;
+        };
+        const auto parse_envelopes = [&](const char* k, Envelopes& dst) {
+            if (!o.exists(k) || !o[k].isObject()) return;
+            for (const auto& key : o[k].getKeys()) {
+                SignedEnvelope env;
+                if (parse(o[k][key], env)) dst[key] = std::move(env);
+            }
+        };
+        const auto parse_envelope_lists = [&](const char* k, EnvelopeLists& dst) {
+            if (!o.exists(k) || !o[k].isObject()) return;
+            for (const auto& key : o[k].getKeys()) {
+                if (!o[k][key].isArray()) continue;
+                auto& list = dst[key];
+                for (const auto& j : o[k][key].getValues()) {
+                    SignedEnvelope env;
+                    if (parse(j, env)) list.push_back(std::move(env));
+                }
+            }
+        };
+        parse_envelopes("terms", terms);
+        parse_envelopes("pledges", pledges);
+        parse_envelope_lists("nominations", noms);
+        parse_envelope_lists("appointments", appointments);
+        parse_envelopes("eval_reports", eval_reports);
+        parse_envelopes("challenges", challenges);
+    } catch (const std::exception& e) {
+        err = e.what();
+        malformed = true;
+    }
+    const bool reload{m_reload_file};
+    m_reload_file = malformed;
+    if (malformed) {
+        m_unreadable = true;
+        // The first read of a directory has no last good memory: show what parsed.
+        if (!load_chain) return true;
+    }
+    if (reload && !load_chain) clear_maps();
+    if (epoch) m_epoch = *epoch;
+    if (seq) m_seq = *seq;
     auto load_map = [&](const char* k, auto& dst) {
         if (!o.exists(k) || !o[k].isObject()) return;
         for (const auto& key : o[k].getKeys()) dst[key] = o[k][key];
@@ -1189,6 +1283,7 @@ bool BountyStore::Load(std::string& err)
     load_map("awards", m_awards);
     load_map("watches", m_watches);
     load_map("mandates", m_mandates);
+    load_map("eval_plans", m_eval_plans);
     // A mandate whose budget is missing or unreadable keeps no budget, so
     // reservemandate refuses it rather than starting from zero.
     if (o.exists("mandate_budgets") && o["mandate_budgets"].isObject()) {
@@ -1199,42 +1294,18 @@ bool BountyStore::Load(std::string& err)
             if (slot->LoadState(o["mandate_budgets"][id], budget_err)) m_budgets[id] = std::move(slot);
         }
     }
-    if (o.exists("terms") && o["terms"].isObject()) {
-        for (const auto& key : o["terms"].getKeys()) {
-            SignedEnvelope env;
-            if (EnvelopeFromJson(o["terms"][key], env, err)) m_terms[key] = env;
-        }
-    }
-    // The signed pledges, nominations, appointments, evaluation reports and
-    // challenges and the evaluation plans are loaded like the terms.
-    auto load_envelopes = [&](const char* k, std::map<std::string, SignedEnvelope>& dst) {
-        if (!o.exists(k) || !o[k].isObject()) return;
-        for (const auto& key : o[k].getKeys()) {
-            SignedEnvelope env;
-            if (EnvelopeFromJson(o[k][key], env, err)) dst[key] = env;
-        }
+    const auto merge = [](auto& src, auto& dst) {
+        for (auto& [key, value] : src) dst[key] = std::move(value);
     };
-    auto load_envelope_lists = [&](const char* k, std::map<std::string, std::vector<SignedEnvelope>>& dst) {
-        if (!o.exists(k) || !o[k].isObject()) return;
-        for (const auto& key : o[k].getKeys()) {
-            if (!o[k][key].isArray()) continue;
-            auto& list = dst[key];
-            list.clear();
-            for (const auto& j : o[k][key].getValues()) {
-                SignedEnvelope env;
-                if (EnvelopeFromJson(j, env, err)) list.push_back(env);
-            }
-        }
-    };
-    load_envelopes("pledges", m_pledges);
-    load_envelope_lists("nominations", m_noms);
-    load_envelope_lists("appointments", m_appointments);
-    load_envelopes("eval_reports", m_eval_reports);
-    load_envelopes("challenges", m_challenges);
-    load_map("eval_plans", m_eval_plans);
+    merge(terms, m_terms);
+    merge(pledges, m_pledges);
+    merge(noms, m_noms);
+    merge(appointments, m_appointments);
+    merge(eval_reports, m_eval_reports);
+    merge(challenges, m_challenges);
     // A store written before the chain facts were saved has no "chain" entry;
     // an unreadable one leaves the facts empty, as before.
-    if (load_chain && o.exists("chain")) {
+    if ((load_chain || reload) && o.exists("chain")) {
         std::string chain_err;
         (void)m_chain.LoadState(o["chain"], chain_err);
     }
@@ -1293,7 +1364,9 @@ bool BountyStore::PersistLocked(std::string& err) const
     // Watch-only chain facts (observebountychain, importbountyrecovery); without
     // them getbountyfunding and exportbountyrecovery were empty after a restart.
     o.pushKV("chain", m_chain.SaveState());
-    return WriteJson(m_dir / "bounty-store.json", o, err);
+    if (!WriteJson(m_dir / "bounty-store.json", o, err)) return false;
+    m_reload_file = false;
+    return true;
 }
 
 bool BountyStore::Save(std::string& err) const
@@ -1392,8 +1465,110 @@ UniValue BountyStore::Event(const std::string& kind, const std::string& bounty_i
 {
     UniValue e = MakeBountyEvent(kind, bounty_id, payload, m_seq, m_epoch);
     AppendEventLocked(e);
-    PublishBountyEvent(e);
+    m_unsaved_events.push_back(e);
     return e;
+}
+
+BountyStore::MemorySnapshot BountyStore::CaptureLocked() const
+{
+    MemorySnapshot snap;
+    snap.drafts = m_drafts;
+    snap.terms = m_terms;
+    snap.bounties = m_bounties;
+    snap.noms = m_noms;
+    snap.appointments = m_appointments;
+    snap.pledges = m_pledges;
+    snap.rounds = m_rounds;
+    snap.submissions = m_submissions;
+    snap.eval_plans = m_eval_plans;
+    snap.eval_jobs = m_eval_jobs;
+    snap.eval_reports = m_eval_reports;
+    snap.challenges = m_challenges;
+    snap.awards = m_awards;
+    snap.watches = m_watches;
+    snap.mandates = m_mandates;
+    snap.events = m_events;
+    snap.idem = m_idem;
+    snap.idem_order = m_idem_order;
+    snap.idem_replies = m_idem_replies;
+    snap.idem_reply_bytes = m_idem_reply_bytes;
+    snap.activity = m_activity;
+    snap.revoked_delegations = m_revoked_delegations;
+    snap.seq = m_seq;
+    snap.epoch = m_epoch;
+    snap.event_bytes = m_event_bytes;
+    snap.chain = m_chain;
+    snap.chain_dir = m_chain_dir;
+    snap.unreadable = m_unreadable;
+    snap.reload_file = m_reload_file;
+    snap.budget = m_budget.SaveState();
+    for (const auto& [id, budget] : m_budgets) snap.budgets[id] = budget->SaveState();
+    return snap;
+}
+
+void BountyStore::RestoreLocked(MemorySnapshot snapshot)
+{
+    m_drafts = std::move(snapshot.drafts);
+    m_terms = std::move(snapshot.terms);
+    m_bounties = std::move(snapshot.bounties);
+    m_noms = std::move(snapshot.noms);
+    m_appointments = std::move(snapshot.appointments);
+    m_pledges = std::move(snapshot.pledges);
+    m_rounds = std::move(snapshot.rounds);
+    m_submissions = std::move(snapshot.submissions);
+    m_eval_plans = std::move(snapshot.eval_plans);
+    m_eval_jobs = std::move(snapshot.eval_jobs);
+    m_eval_reports = std::move(snapshot.eval_reports);
+    m_challenges = std::move(snapshot.challenges);
+    m_awards = std::move(snapshot.awards);
+    m_watches = std::move(snapshot.watches);
+    m_mandates = std::move(snapshot.mandates);
+    m_events = std::move(snapshot.events);
+    m_unsaved_events.clear();
+    m_idem = std::move(snapshot.idem);
+    m_idem_order = std::move(snapshot.idem_order);
+    m_idem_replies = std::move(snapshot.idem_replies);
+    m_idem_reply_bytes = snapshot.idem_reply_bytes;
+    m_activity = std::move(snapshot.activity);
+    m_revoked_delegations = std::move(snapshot.revoked_delegations);
+    m_seq = snapshot.seq;
+    m_epoch = snapshot.epoch;
+    m_event_bytes = snapshot.event_bytes;
+    m_chain = std::move(snapshot.chain);
+    m_chain_dir = std::move(snapshot.chain_dir);
+    m_unreadable = snapshot.unreadable;
+    m_reload_file = snapshot.reload_file;
+    std::string ignored;
+    (void)m_budget.LoadState(snapshot.budget, ignored);
+    m_budgets.clear();
+    for (const auto& [id, state] : snapshot.budgets) {
+        auto slot = std::make_unique<MandateBudget>();
+        if (slot->LoadState(state, ignored)) m_budgets[id] = std::move(slot);
+    }
+}
+
+void BountyStore::DropUnsavedLocked(std::optional<BountyChainIndex>&& saved_chain, MemorySnapshot before)
+{
+    // The events of this request are the newest ones.
+    for (size_t n = m_unsaved_events.size(); n > 0 && !m_events.empty(); --n) {
+        m_event_bytes -= std::min(m_event_bytes, m_events.back().write().size());
+        m_events.pop_back();
+    }
+    m_unsaved_events.clear();
+    // Load() clears the store and reads the file again when the directory is
+    // new. It would also drop the undo stack that reorgbountychain uses, so
+    // the chain facts are kept here as they were before the change.
+    BountyChainIndex chain = saved_chain ? std::move(*saved_chain) : std::move(m_chain);
+    m_chain_dir.clear();
+    std::string ignored;
+    (void)Load(ignored);
+    // An unreadable file cannot refill the maps Load() just cleared. Keep the
+    // last good in-memory store, aside from this request's unsaved events.
+    if (m_unreadable) {
+        RestoreLocked(std::move(before));
+        return;
+    }
+    m_chain = std::move(chain);
 }
 
 void BountyStore::AppendEventLocked(const UniValue& event)
@@ -1520,10 +1695,21 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         err = e;
         return false;
     };
+    m_unsaved_events.clear();
+    MemorySnapshot before = CaptureLocked();
+    std::optional<BountyChainIndex> saved_chain; // set where a method changes the chain facts
     auto ok = [&]() {
-        // Report a failed save. Remember the result only once it is saved, so
-        // a retry with the same request saves again.
-        if (!PersistLocked(err)) return fail("IO", err);
+        // Report a failed save and drop what it did not save: the next save
+        // would write it although the caller was told it failed. Remember the
+        // result only once it is saved, so a retry with the same request saves
+        // again, and publish the events only then.
+        if (!PersistLocked(err)) {
+            const std::string save_err = err;
+            DropUnsavedLocked(std::move(saved_chain), std::move(before));
+            return fail("IO", save_err);
+        }
+        for (const auto& event : m_unsaved_events) PublishBountyEvent(event);
+        m_unsaved_events.clear();
         if (!skip_idem) Remember(method, idem_key, idem_request, result);
         return true;
     };
@@ -2167,7 +2353,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         const std::string sid = a.exists("submission_id") ? a["submission_id"].get_str() : "";
         auto it = m_submissions.find(sid);
         UniValue spec(UniValue::VOBJ);
-        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"].get_str() : "EXACT_CHECKS");
+        spec.pushKV("profile_id", a.exists("profile_id") ? a["profile_id"] : UniValue("EXACT_CHECKS"));
         if (a.exists("required_files")) spec.pushKV("required_files", a["required_files"]);
         UniValue sub = (it != m_submissions.end() && it->second.exists("submission")) ? it->second["submission"] : a;
         UniValue plan;
@@ -2653,11 +2839,12 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         act.pushKV("key", a["idempotency_key"]);
         act.pushKV("amount_atoms", std::to_string(amount));
         act.pushKV("mandate_id", mid);
-        m_activity[a["idempotency_key"].get_str()] = act;
         result.setObject();
         result.pushKV("reserved", amount);
         result.pushKV("used", bit->second->Used());
-        return ok();
+        if (!ok()) return false;
+        m_activity[a["idempotency_key"].get_str()] = act;
+        return true;
     }
 
     if (method == "observebountychain") {
@@ -2691,6 +2878,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
             if (!AddMoneyAtoms(confirmed, f.amount_atoms, err))
                 return fail("INVALID_PARAMETER", err.empty() ? "total MoneyRange" : err);
         }
+        saved_chain = m_chain;
         m_chain.Observe(f);
         result = m_chain.Snapshot(f.bounty_id);
         return ok();
@@ -2758,6 +2946,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
     if (method == "importbountyrecovery") {
         const UniValue a = ObjArg(params, 0);
         const UniValue man = a.exists("manifest") ? a["manifest"] : a;
+        saved_chain = m_chain;
         if (!m_chain.ImportManifest(man, err)) return fail("REJECTED", err);
         result.setObject();
         result.pushKV("imported", true);

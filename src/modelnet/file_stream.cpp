@@ -6,6 +6,7 @@
 
 #include <crypto/sha384.h>
 #include <modelnet/qualification.h>
+#include <modelnet/s3_client.h>
 #include <span.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -86,8 +87,9 @@ bool WholeFileStreamShouldFallBack(uint64_t file_bytes, uint64_t got_bytes, int6
     if (deadline_ms <= 0) return true;
     if (elapsed_ms >= deadline_ms) return true;
     if (got_bytes >= file_bytes) return false;
-    if (got_bytes == 0) {
-        // No sample yet. A silent stream must not consume the transfer deadline.
+    if (got_bytes < PIECE_SIZE) {
+        // A TLS record is not a rate sample. Keep the shortcut until one piece
+        // has arrived, or until the silent-stream bound.
         return elapsed_ms >= std::min<int64_t>(deadline_ms, 30000);
     }
     if (elapsed_ms <= 0) return false;
@@ -472,17 +474,16 @@ bool FileStreamHydration::Ingest(const FileStreamReadFn& read, bool resume, std:
         err = "missing stream reader";
         return false;
     }
-    if (resume) {
-        m_st.origin_range_ops += 1;
-    } else {
-        m_st.origin_get_ops += 1;
-    }
-    std::vector<unsigned char> tmp(1 << 16);
+    std::vector<unsigned char> tmp(kCloudStreamChunkBytes);
+    bool ranged = resume;
     while (m_st.bytes_ingested + m_buf_fill < m_expected_size) {
         const uint64_t remain = m_expected_size - m_st.bytes_ingested - m_buf_fill;
         const size_t want = static_cast<size_t>(std::min<uint64_t>(tmp.size(), remain));
         size_t got = 0;
         if (!read(want, tmp.data(), got, err)) return false;
+        if (ranged) m_st.origin_range_ops += 1;
+        else m_st.origin_get_ops += 1;
+        ranged = true;
         if (got == 0) break;
         if (!Feed(Span<const unsigned char>{tmp.data(), got}, err)) return false;
     }

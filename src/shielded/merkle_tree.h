@@ -254,8 +254,11 @@ public:
         right_ = DeserializeOptHash(s);
         uint64_t pc{0};
         ::Unserialize(s, COMPACTSIZE(pc));
-        if (pc > MERKLE_DEPTH) {
-            throw std::ios_base::failure("ShieldedMerkleTree: parent_count > MERKLE_DEPTH");
+        // Depth 0 lives in left_/right_. parents_ holds depths 1..MERKLE_DEPTH-1,
+        // so a parent count of MERKLE_DEPTH cannot be a valid frontier and would
+        // write past auth_path[MERKLE_DEPTH] during recovery-exit verification.
+        if (pc >= MERKLE_DEPTH) {
+            throw std::ios_base::failure("ShieldedMerkleTree: parent_count >= MERKLE_DEPTH");
         }
         parents_.resize(pc);
         for (auto& p : parents_) {
@@ -328,6 +331,9 @@ private:
     {
         uint8_t f{0};
         ::Unserialize(s, f);
+        if (f > 1) {
+            throw std::ios_base::failure("ShieldedMerkleTree: non-canonical optional flag");
+        }
         if (f) {
             uint256 v;
             ::Unserialize(s, v);

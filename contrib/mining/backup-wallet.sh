@@ -146,7 +146,8 @@ fi
 
 wallet_cli listdescriptors true > "${descriptors_backup}"
 wallet_cli getwalletinfo > "${walletinfo_backup}"
-shasum -a 256 "${wallet_backup}" > "${checksum_file}"
+# Verify the backup beside the receipt even after both have been copied elsewhere.
+(cd -- "${BACKUP_DIR}" && shasum -a 256 "./${wallet_backup##*/}") > "${checksum_file}"
 
 chmod 600 "${wallet_backup}" "${descriptors_backup}" "${walletinfo_backup}" "${checksum_file}"
 for optional_file in "${integrity_backup}" "${balances_backup}" "${shielded_balance_backup}" "${shielded_addresses_backup}"; do

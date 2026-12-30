@@ -29,10 +29,19 @@ showing no missing `.so` names covers neither. Build from source on the older
 LTS, or see [doc/linux-release-builds.md](linux-release-builds.md) and
 [doc/btx-download-and-go.md](btx-download-and-go.md).
 
-The published 0.35.0rc1 Linux archive is a separate set from those 0.34.8
-assets. In the rc1 report, `btxd` still loads at `GLIBC_2.38`, while `btx-qt`
-and the bundled GnuTLS need `GLIBC_2.43`. That `btxd` imports OpenSSL 3.2
-from the archive's `lib/` directory. Point only that process at `lib/`.
+Published archives are **v0.34.19**. `v0.34.18` is the previous shipped
+release. The v0.34.19 page has the Linux x86-64 CPU archive, a CUDA 13
+archive, and an Apple Silicon archive. The published CUDA 13 archive is
+a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
+`sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`) starts
+and falls back to CPU. Ampere and Ada have no matching image in that
+archive. `gpu_qualified` stays false. The archives include ZeroMQ.
+`SHA256SUMS` is unsigned. `automatic_spend_atoms` stays `"0"`. Consensus
+is unchanged. The published 0.35.0rc1 Linux archive is a historical set,
+separate from those 0.34.8 assets. In the rc1 report, `btxd` still loads
+at `GLIBC_2.38`, while `btx-qt` and the bundled GnuTLS need
+`GLIBC_2.43`. That `btxd` imports OpenSSL 3.2 from the archive's `lib/`
+directory. Point only that process at `lib/`.
 
 ### Linux (Ubuntu/Debian)
 
@@ -139,7 +148,7 @@ branch, use the files in `contrib/prebuilt/windows/`.
 | `BUILD_BENCH` | OFF | Build benchmark binary |
 | `ENABLE_WALLET` | ON | Enable wallet support |
 | `WITH_SQLITE` | auto | SQLite wallet backend |
-| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`. |
+| `WITH_MODELNET` | ON | Native Model Network (`btx-modeld`, `btx-modelcheck`, `btx-open`). Needs OpenSSL 3.5+ with ML-KEM-768 / ML-DSA-44 for the helper. Monetary-only: `-DWITH_MODELNET=OFF`, which also leaves out CryptoCore and ComputeNet. |
 
 ### Platform-Specific Guides
 
@@ -323,6 +332,31 @@ btx-cli -rpcwallet=mywallet z_gettotalbalance
 # Send to shielded address
 btx-cli -rpcwallet=mywallet z_sendmany '[{"address":"btxs1...","amount":1.0}]'
 ```
+
+### 0.34.19 send, fee, and PSBT
+
+Inside the existing ML-DSA mempool window (disable height minus 960 blocks), a
+default send signs the SLH-DSA leaf. Outside the window the default stays
+ML-DSA. No shipped network sets a disable height. An explicit preferred
+algorithm is kept.
+
+`bumpfee` counts sigops on an external input. Shielded relay fee size includes
+transparent-input sigops.
+
+`createpsbt` refuses `p2mr_leaf`. Wallet and descriptor RPCs still apply one.
+
+`sweeptoself` creates one transaction. If more UTXOs remain, `inputs_remaining`
+is not 0. Call it again with `minconf=1`. `getaddressinfo` reports an `mr()`
+descriptor for a P2MR address when re-expanding that descriptor matches the
+script. `analyzepsbt` sizes a signed P2MR input from its real witness.
+After a P2MR multisig leaf has enough signatures, `analyzepsbt` names the
+updater when the lock or template is still unmet. A P2MR input that lacks
+only its signatures still names the signer.
+`psbtbumpfee` can bump a P2MR multisig payment from a cosigner's wallet.
+
+The node refuses a serialized block above 24,000,000 bytes.
+`MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000.
+`automatic_spend_atoms` stays `"0"`.
 
 ### Backup
 
@@ -580,9 +614,13 @@ To verify that the local CUDA backend is compiled and runtime-ready:
 ./build/bin/btx-matmul-backend-info --backend cuda
 ```
 
-Prepackaged Linux releases include separate CPU-only, CUDA 12, and CUDA 13
-archives. See [doc/linux-release-builds.md](linux-release-builds.md) for
-the archive names, supported GPU targets, and NVIDIA driver requirements.
+v0.34.19 publishes a Linux CPU archive and a CUDA 13 archive. The
+published CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe
+lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. An RTX
+20-series card (`sm_75`) starts and falls back to CPU. Ampere and Ada
+have no matching image in that archive. `gpu_qualified` stays false. See
+[doc/linux-release-builds.md](linux-release-builds.md) for the archive
+names, supported GPU targets, and NVIDIA driver requirements.
 
 ---
 

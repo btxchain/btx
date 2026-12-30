@@ -42,6 +42,7 @@ enum class GovernorJob {
     QUALIFICATION,
     CACHE_GC,
     SEARCH_MAINTENANCE,
+    HOSTED_COMPUTE,
 };
 
 enum class ThermalState { UNKNOWN = 0, NORMAL, WARM, HOT, CRITICAL };
@@ -163,7 +164,7 @@ public:
     void ResetPolicy();
     void SetMiningConsent(bool on);
     bool MiningConsent() const { LOCK(m_mutex); return m_mining_consent; }
-    void SetAutoSchedule(bool on) { LOCK(m_mutex); m_auto_schedule = on; }
+    void SetAutoSchedule(bool on);
     bool AutoSchedule() const { LOCK(m_mutex); return m_auto_schedule; }
     void SetUnavailable(bool on);
 
@@ -209,6 +210,10 @@ bool GovernorAuthorizesSpend();
 ResourceGovernor& GlobalResourceGovernor();
 void ResetGlobalResourceGovernorForTest();
 
+/** A load average as a percentage, 0 to 100: one runnable task per hardware
+ *  thread is 100. Fewer than 4 threads count as 4, so that a small host may
+ *  still run its own hosted jobs. */
+int LoadAveragePercent(double load, int threads);
 /** Linux best-effort sample. Unknown metrics stay -1 / UNKNOWN. Never throws. */
 SystemSignals SampleHostSignals();
 

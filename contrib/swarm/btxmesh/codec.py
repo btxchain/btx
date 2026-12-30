@@ -13,6 +13,21 @@ MAX_WIRE = 1024 * 1024
 ID = re.compile(r"^[0-9a-f]{96}$")
 ATOM_MAX = 21_000_000 * 100_000_000  # local exposure ceiling; not an issuance assertion
 
+async def read_limited(stream, limit: int, code: str = "BODY_LIMIT") -> bytes:
+    """Read a whole body of at most limit bytes.
+
+    stream.read(n) returns as soon as any data has arrived, so one call gives
+    only the first part of a larger body.
+    """
+    body = bytearray()
+    while len(body) <= limit:
+        part = await stream.read(limit + 1 - len(body))
+        if not part:
+            return bytes(body)
+        body += part
+    raise MeshError(code)
+
+
 def check(value: Any, depth: int = 0):
     require(depth <= 32, "DEPTH")
     if value is None or type(value) is bool:

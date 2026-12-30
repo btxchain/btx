@@ -96,13 +96,17 @@ BOOST_AUTO_TEST_CASE(stale_active_releases_slot_and_retains_body)
     BOOST_REQUIRE(token);
     auto lease{std::make_shared<int>(1)};
     std::weak_ptr<int> weak_lease{lease};
+    auto owned_pin{std::make_shared<int>(2)};
+    std::weak_ptr<int> weak_owned_pin{owned_pin};
     auto cancelled{std::make_shared<std::atomic_bool>(false)};
-    BOOST_REQUIRE(lifecycle.Queue(*token, lease, cancelled, {}, now));
+    BOOST_REQUIRE(lifecycle.Queue(*token, lease, cancelled, {owned_pin}, now));
     lease.reset();
+    owned_pin.reset();
 
     BOOST_CHECK_EQUAL(lifecycle.ExpireStaleAttempts(now + 6s), 1U);
     BOOST_CHECK(cancelled->load());
     BOOST_CHECK(weak_lease.expired());
+    BOOST_CHECK(weak_owned_pin.expired());
     BOOST_CHECK_EQUAL(lifecycle.RetainedCountForTest(), 1U);
     BOOST_CHECK(lifecycle.NextRetry(uint256{}, now + 6s).has_value());
 }
