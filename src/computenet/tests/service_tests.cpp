@@ -50,6 +50,7 @@ struct Suite {
     std::filesystem::path directory;
     bool keep{false};
     ServiceConfig config;
+    std::shared_ptr<std::atomic<bool>> allow_admission{std::make_shared<std::atomic<bool>>(true)};
     std::unique_ptr<Service> service;
     Caller owner_caller{true,owner_id},requester{false,buyer_id};
     std::map<Id,std::uint64_t> sequences;
@@ -66,7 +67,8 @@ struct Suite {
         config.ledger={genesis,provider_id,owner_id,(directory/"ledger.bin").string()};config.worker_executable=std::filesystem::absolute(executable).string();config.worker_sha256=worker::ExecutableDigest(*provider,config.worker_executable);config.worker_directory=(directory/"worker").string();config.allow_hosting=true;
         // Explicit local qualification policy with a live affinity check.
         // The complete btxd resource governor has separate integration tests.
-        config.admission_gate=[](const worker::JobRequest& job){
+        config.admission_gate=[allow=allow_admission](const worker::JobRequest& job){
+            if(!allow->load())return false;
 #ifdef __linux__
             cpu_set_t cpus;CPU_ZERO(&cpus);return sched_getaffinity(0,sizeof(cpus),&cpus)==0&&CPU_COUNT(&cpus)>0&&job.gpu_devices==0&&!job.confidential_payload&&job.memory_bytes<=128ULL*1024*1024&&job.workload.engine==worker::CPU_ENGINE;
 #else
@@ -403,6 +405,52 @@ struct Suite {
         const auto rebuilt=counts();service->Stop();
         Check(rebuilt==live,("rebuilt counters differ: completed "+std::to_string(rebuilt[0])+", faulted "+std::to_string(rebuilt[1])+", cancelled "+std::to_string(rebuilt[2])).c_str());
     }
+    // Supervisor-detected faults (e.g. RESOURCE_GOVERNOR_REVOKED) emit STOP with
+    // fault_code rather than a child FAULT event. Even after partial accepted
+    // usage, HarvestLocked must sign Kind::Fault and record Outcome::Faulted.
+    void VerifySupervisorFaultRecordsFaulted(){
+        namespace bc=btx::commercial;
+        const auto counts=[&]{const auto r=bc::Book::Instance().Get(btx::p2p::Service::ComputeNet,buyer_id);return std::array<std::uint32_t,3>{r.completed,r.faulted,r.cancelled};};
+        Check(counts()==std::array<std::uint32_t,3>{},"fresh buyer starts with zero counters");
+        const auto lid=StartJob("supervisor-fault",98,5000).lease;
+        const auto attempt=Named("supervisor-fault-attempt");
+        Envelope usage;bool got_usage=false;
+        const auto usage_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(std::chrono::steady_clock::now()<usage_deadline&&!got_usage){
+            for(const auto& e:Receipts(lid))if(e.kind==Kind::Usage&&Number(e.fields,"cumulative_charge_atoms")>0){usage=e;got_usage=true;break;}
+            if(!got_usage)std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        Check(got_usage,"running job emits positive usage receipt before supervisor fault");
+        auto acceptance=Sign(Kind::Acceptance,{{"accepted_active_ms",Field(usage.fields,"cumulative_active_ms")},{"accepted_charge_atoms",Field(usage.fields,"cumulative_charge_atoms")},{"attempt_id",Hex(attempt)},{"lease_id",Hex(lid)},{"receipt_id",Hex(crypto->RecordId(usage))}},buyer);
+        Import(acceptance);
+        allow_admission->store(false);
+        UniValue lease;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<deadline);
+        Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool(),"supervisor fault closes lease with confirmed physical stop");
+        std::size_t faults=0;std::string code;
+        for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault){++faults;code=Field(e.fields,"fault_code");}
+        Check(faults==1&&code=="RESOURCE_GOVERNOR_REVOKED","supervisor fault signs one Kind::Fault with exact fault_code");
+        const auto live=counts();
+        Check(live==std::array<std::uint32_t,3>{0,1,0},("supervisor fault misclassified: completed "+std::to_string(live[0])+", faulted "+std::to_string(live[1])+", cancelled "+std::to_string(live[2])).c_str());
+        service->Stop();service.reset();
+        allow_admission->store(true);
+        int fds[2];Check(pipe(fds)==0,"supervisor fault restart pipe");
+        const auto child=fork();Check(child>=0,"supervisor fault restart child");
+        if(child==0){
+            std::array<std::uint32_t,3> rebuilt{};int exit_code=1;
+            try{
+                service=std::make_unique<Service>(crypto,config);
+                rebuilt=counts();service->Stop();
+                exit_code=write(fds[1],rebuilt.data(),sizeof(rebuilt))==static_cast<ssize_t>(sizeof(rebuilt))?0:1;
+            }catch(const std::exception& e){std::cerr<<"FAIL supervisor fault restart child: "<<e.what()<<'\n';}
+            _exit(exit_code);
+        }
+        close(fds[1]);std::array<std::uint32_t,3> rebuilt{};
+        const auto got=read(fds[0],rebuilt.data(),sizeof(rebuilt));close(fds[0]);
+        int status=0;Check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&got==static_cast<ssize_t>(sizeof(rebuilt)),"supervisor fault restart child finished");
+        Check(rebuilt==live,"supervisor fault outcome matches after restart rebuild");
+    }
 };
 } // namespace
 int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_service_tests /absolute/btx-computed [fresh-evidence-directory]\n";return 2;}
@@ -419,6 +467,7 @@ int main(int argc,char** argv){if(argc<2||argc>3){std::cerr<<"usage: computenet_
         Suite crash_suite(argv[1],"");crash_suite.VerifyCrashBeforeStopObservation();
         Suite policy_suite(argv[1],"");policy_suite.VerifyRefusedPolicyKeepsWorker();
         Suite outcome_suite(argv[1],"");outcome_suite.VerifyOutcomeAfterRestart();
+        Suite supervisor_fault_suite(argv[1],"");supervisor_fault_suite.VerifySupervisorFaultRecordsFaulted();
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL computenet_service_native: "<<e.what()<<'\n';return 1;}
 #endif
