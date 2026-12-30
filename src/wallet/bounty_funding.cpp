@@ -25,6 +25,7 @@
 #include <script/script.h>
 #include <script/signingprovider.h>
 #include <span.h>
+#include <streams.h>
 #include <support/cleanse.h>
 #include <uint256.h>
 #include <util/fs.h>
@@ -573,6 +574,10 @@ UniValue BountyPlanToJson(const BountyEscrowPlan& plan)
         o.pushKV("signed_hex", plan.signed_hex);
         o.pushKV("hex", plan.signed_hex);
     }
+    if (!plan.psbt.empty()) {
+        o.pushKV("psbt", plan.psbt);
+        o.pushKV("signatures", plan.signatures);
+    }
     o.pushKV("complete", plan.complete);
     if (!plan.selected_path.empty()) o.pushKV("selected_path", plan.selected_path);
     if (!plan.mode.empty()) o.pushKV("mode", plan.mode);
@@ -608,6 +613,7 @@ bool ParseBountyPlan(const UniValue& o, BountyEscrowPlan& plan, std::string& err
     S("hashlock_hex", plan.hashlock_hex);
     S("destination", plan.destination);
     S("signed_hex", plan.signed_hex);
+    S("psbt", plan.psbt);
     S("selected_path", plan.selected_path);
     S("mode", plan.mode);
     // Amounts are read like principal_atoms: canonical decimal strings or
@@ -1132,7 +1138,10 @@ bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpend
         LOCK(wallet.cs_wallet);
         found = CollectWalletPQKeys(wallet, want, provider);
     }
-    if (found < need) {
+    // Council members keep their keys in their own wallets: one key is enough
+    // to take part in an award.
+    const bool award = path == BountySpendPath::AWARD;
+    if (found < (award ? 1 : need)) {
         const char* which = path == BountySpendPath::AWARD ? "council" :
                             (claim ? "claimant" : "refund");
         err = strprintf("wallet holds %d of %d required %s keys", found, need, which);
@@ -1145,6 +1154,7 @@ bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpend
         // Prepare RPCs stop here. The witness stays empty; complete is not implied.
         plan.complete = false;
         plan.signed_hex.clear();
+        plan.psbt.clear();
         plan.unsigned_hex = EncodeHexTx(CTransaction(mtx));
         plan.unsigned_txid = mtx.GetHash().ToUint256();
         if (plan.plan_id.empty()) plan.plan_id = plan.unsigned_txid.GetHex();
@@ -1157,9 +1167,43 @@ bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpend
 
     const bool slhdsa_fips205 = wallet.SlhdsaFips205ForNextBlock();
     const PrecomputedTransactionData txdata = PrecomputePSBTData(psbt);
+    if (award && !plan.psbt.empty()) {
+        // Signatures of other council wallets, for exactly this spend. Take
+        // nothing else from the caller's PSBT, and drop those that are not valid.
+        PartiallySignedTransaction given;
+        std::string psbt_err;
+        if (!DecodeBase64PSBT(given, plan.psbt, psbt_err)) {
+            err = "psbt: " + psbt_err;
+            return false;
+        }
+        if (!given.tx || given.inputs.size() != 1 || given.tx->GetHash() != mtx.GetHash()) {
+            err = "psbt is not for this award: outpoint, destination, fee_atoms and award_height must be the same for every council member";
+            return false;
+        }
+        const uint256 leaf_hash = ComputeP2MRLeafHash(P2MR_LEAF_VERSION, award_leaf);
+        for (const auto& [key, sig] : given.inputs[0].m_p2mr_pq_sigs) {
+            if (key.first == leaf_hash && std::find(want.begin(), want.end(), key.second) != want.end() &&
+                IsValidP2MRPartialSigForInput(psbt, /*input_index=*/0, key, sig, txdata, slhdsa_fips205)) {
+                input.m_p2mr_pq_sigs.emplace(key, sig);
+            }
+        }
+    }
+    plan.psbt.clear();
+
     const bool complete = SignPSBTInput(provider, psbt, /*index=*/0, &txdata, SIGHASH_ALL,
                                         /*out_sigdata=*/nullptr, /*finalize=*/true, slhdsa_fips205);
     plan.complete = complete;
+    if (!complete && award && !input.m_p2mr_pq_sigs.empty()) {
+        DataStream ss{};
+        ss << psbt;
+        plan.psbt = EncodeBase64(ss.str());
+        plan.signatures = static_cast<int>(input.m_p2mr_pq_sigs.size());
+        plan.signed_hex.clear();
+        plan.unsigned_hex = EncodeHexTx(CTransaction(mtx));
+        plan.unsigned_txid = mtx.GetHash().ToUint256();
+        if (plan.plan_id.empty()) plan.plan_id = plan.unsigned_txid.GetHex();
+        return true;
+    }
     if (!complete) {
         err = "failed to sign/finalize bounty leaf spend; check locktime, destination, and that this wallet holds the required keys";
         plan.complete = false;

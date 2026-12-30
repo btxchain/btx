@@ -516,9 +516,9 @@ Role: **COUNCIL_TX_SIGNER** · Process boundary: **WALLET** · Effect: **SIGN**
 
 | Argument | Contract |
 |---|---|
-| `options` | the same object as `preparebountyaward`; the wallet builds the spend again and signs it |
+| `options` | the same object as `preparebountyaward`, or the result of another council member's `signbountyaward`; the wallet builds the spend again and signs it |
 
-Result: `CouncilTransactionSignature`.
+Result: `CouncilTransactionSignature`. `complete=false` with `psbt` and `signatures` below the threshold, `complete=true` with `hex` once it is reached.
 Refuse before challenge/deadline/approval gates; fixed key order, actual threshold witness policy.
 
 ## `submitbountyaward`

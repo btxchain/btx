@@ -2529,7 +2529,8 @@ static RPCHelpMan signbountyaward()
 {
     return RPCHelpMan{
         "signbountyaward",
-        "SIGHASH_ALL CLTV council spend of the funded escrow. Exact inspected fingerprint. No implicit ANYONECANPAY.\n",
+        "SIGHASH_ALL CLTV council spend of the funded escrow. Exact inspected fingerprint. No implicit ANYONECANPAY.\n"
+        "Below the threshold the result has complete=false and a psbt. The next council wallet passes that result as its options and adds its signature.\n",
         {{"options", RPCArg::Type::OBJ, RPCArg::Optional::NO, "plan + outpoint + destination", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}},
         RPCResult{RPCResult::Type::OBJ, "", "", {{RPCResult::Type::ELISION, "", "signed"}}},
         RPCExamples{HelpExampleCli("signbountyaward", "'{}'")},

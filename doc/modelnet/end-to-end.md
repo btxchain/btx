@@ -206,6 +206,8 @@ btx-cli searchbounties '{"text":"coding agent","scope":"LOCAL"}'
 # mine past award_height, then council:
 btx-cli preparebountyaward '{"outpoint":"<txid>:<vout>","destination":"<winner>","award_height":…,"refund_height":…,"council_keys":[…],"threshold":2,"refund_key":"…","principal_atoms":"…"}'
 btx-cli signbountyaward '<the same object>'
+# complete=false: the next council member signs that result in their own wallet
+btx-cli signbountyaward '<the signbountyaward result>'
 btx-cli inspectbountyaward '<the signbountyaward result>'
 btx-cli submitbountyaward '{"hex":"<hex from signbountyaward>"}'
 # if the lot is still unspent after refund_height, contributor only:

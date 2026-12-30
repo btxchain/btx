@@ -1480,6 +1480,12 @@ size_t CountPSBTUnsignedInputs(const PartiallySignedTransaction& psbt);
  */
 void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index);
 
+/** Whether sig is a valid P2MR signature for leaf_pubkey (leaf hash and pubkey) on this input. */
+bool IsValidP2MRPartialSigForInput(const PartiallySignedTransaction& psbt, size_t input_index,
+                                   const std::pair<uint256, std::vector<unsigned char>>& leaf_pubkey,
+                                   const std::vector<unsigned char>& sig,
+                                   const PrecomputedTransactionData& txdata, bool slhdsa_fips205);
+
 /**
  * Finalizes a PSBT if possible, combining partial signatures.
  *
