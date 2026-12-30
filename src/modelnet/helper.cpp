@@ -1479,6 +1479,45 @@ ModelSearchRecord DraftSearchFromCatalog(const CatalogEntry& e)
     return rec;
 }
 
+/** Other nodes learn of a release only from the card of its model. A new card
+ *  that names no release keeps the one of the card this node published before,
+ *  also of a removed card: the release itself is still running. */
+void KeepOwnCardRelease(ModelSearchRecord& draft, const ModelSearchRecord& prev)
+{
+    if (!draft.release_id.empty() || prev.release_id.empty()) return;
+    if (!prev.signed_ok || !prev.local_catalog) return;
+    draft.release_id = prev.release_id;
+    draft.release_state = prev.release_state;
+    draft.release_target_atoms = prev.release_target_atoms;
+    draft.key_hash = prev.key_hash;
+    draft.refund_height = prev.refund_height;
+    draft.campaign_created_at = prev.campaign_created_at;
+    draft.ciphertext_artifact_id = prev.ciphertext_artifact_id;
+    draft.assurance = prev.assurance;
+}
+
+/** Importing a model again drafts its card from the files alone. Keep what the
+ *  operator wrote into the card this node published for it before: its names,
+ *  aliases, tags and description. A removed card or a peer's is not taken over. */
+void KeepOwnCardText(ModelSearchRecord& draft, const ModelSearchRecord& prev)
+{
+    if (!prev.signed_ok || !prev.local_catalog || prev.tombstone) return;
+    draft.canonical_name = prev.canonical_name;
+    draft.display_name = prev.display_name;
+    draft.aliases = prev.aliases;
+    draft.publisher_display_name = prev.publisher_display_name;
+    draft.family = prev.family;
+    draft.architecture = prev.architecture;
+    draft.parameter_count = prev.parameter_count;
+    draft.format = prev.format;
+    draft.quantization = prev.quantization;
+    draft.languages = prev.languages;
+    draft.modalities = prev.modalities;
+    draft.tags = prev.tags;
+    draft.short_description = prev.short_description;
+    draft.description = prev.description;
+}
+
 /** Longest a record announced by a peer holds a record cache slot. */
 constexpr int64_t PEER_RECORD_MAX_HOLD_S{7 * DAY_SECONDS};
 
@@ -6033,6 +6072,15 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     }
     ModelSearchRecord rec = DraftSearchFromCatalog(e);
     rec.btx_uri = uri;
+    EnsureSearchBound();
+    EnsureEconomy(cat);
+    {
+        std::lock_guard<std::mutex> lock(g_search_mu);
+        if (const auto* prev = g_search_idx.Get(rec.model_id)) {
+            KeepOwnCardText(rec, *prev);
+            KeepOwnCardRelease(rec, *prev);
+        }
+    }
     if (publish) {
         std::string admission_code;
         if (!LivePathAllowed(e.model_id.Hex(), false, admission_code)) {
@@ -6040,8 +6088,6 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
             err = "admission denied";
             return false;
         }
-        EnsureSearchBound();
-        EnsureEconomy(cat);
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
             if (const auto* prev = g_search_idx.Get(rec.model_id)) {
@@ -9002,7 +9048,10 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
             const auto* prev = g_search_idx.Get(rec.model_id);
-            if (prev) rec.metadata_sequence = prev->metadata_sequence + 1;
+            if (prev) {
+                rec.metadata_sequence = prev->metadata_sequence + 1;
+                KeepOwnCardRelease(rec, *prev);
+            }
         }
         std::string serr;
         if (!SignSearchRecordWithDefaultIdentity(HelperDir(cat), rec, serr)) {
