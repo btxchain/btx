@@ -11,6 +11,7 @@
 
 class uint256;
 enum class FeeEstimateMode;
+struct PartiallySignedTransaction;
 struct bilingual_str;
 
 namespace wallet {
@@ -57,10 +58,25 @@ Result CreateRateBumpTransaction(CWallet& wallet,
     const std::vector<CTxOut>& outputs,
     std::optional<uint32_t> original_change_index = std::nullopt);
 
+//! Infer the preferred PQ signing algorithm to keep on a bumped transaction,
+//! honoring any explicit caller override and the next block's PQ policy.
+std::optional<PQAlgorithm> PreferredPQSigningAlgoForBump(const CWallet& wallet,
+    const uint256& txid,
+    std::optional<PQAlgorithm> override_algo = std::nullopt);
+
+//! Preserve SLH-DSA P2MR leaf selection on unsigned PSBT inputs created from
+//! an SLH-DSA bump candidate so downstream FillPSBT / walletprocesspsbt calls
+//! do not downgrade those inputs back to ML-DSA-44.
+void PopulateBumpPSBTLeafSelections(const CWallet& wallet,
+    const uint256& txid,
+    PartiallySignedTransaction& psbtx,
+    std::optional<PQAlgorithm> preferred_pq_algo);
+
 //! Sign the new transaction,
 //! @return false if the tx couldn't be found or if it was
 //! impossible to create the signature(s)
-bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx);
+bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx,
+    std::optional<PQAlgorithm> preferred_pq_signing_algo = std::nullopt);
 
 //! Commit the bumpfee transaction.
 //! @return success in case of CWallet::CommitTransaction was successful,

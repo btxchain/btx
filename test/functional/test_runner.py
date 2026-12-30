@@ -148,6 +148,7 @@ BASE_SCRIPTS = [
     'wallet_fundrawtransaction.py --descriptors',
     'wallet_recipient_amount_range.py --descriptors',
     'wallet_bumpfee.py --descriptors',
+    'wallet_p2mr_bumpfee_slhdsa.py --descriptors',
     'wallet_import_rescan.py --legacy-wallet',
     'wallet_backup.py --descriptors',
     'feature_segwit.py --descriptors --v1transport',
