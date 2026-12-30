@@ -9059,14 +9059,27 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         std::lock_guard<std::mutex> lock(g_search_mu);
         int limit = 100;
         int64_t after = 0;
+        std::string cursor;
         if (Arg(0).isObject()) {
             if (Arg(0).exists("limit")) limit = Arg(0)["limit"].getInt<int>();
             if (Arg(0).exists("updated_after")) after = Arg(0)["updated_after"].getInt<int64_t>();
+            if (Arg(0).exists("cursor")) cursor = Arg(0)["cursor"].get_str();
         }
-        if (limit > 100) limit = 100;
-        result = g_search_idx.ExportSince(0, limit);
+        limit = std::clamp(limit, 1, 100);
+        // One record more than the page tells whether another page follows.
+        auto page = g_search_idx.List(after, cursor, limit + 1);
+        std::string next_cursor;
+        if (static_cast<int>(page.size()) > limit) {
+            page.pop_back();
+            next_cursor = page.back().model_id.Hex();
+        }
+        UniValue records(UniValue::VARR);
+        for (const auto& rec : page) records.push_back(SearchRecordToJson(rec));
+        result.pushKV("schema_version", 2);
+        result.pushKV("sequence", static_cast<int64_t>(g_search_idx.Sequence()));
+        result.pushKV("records", records);
         result.pushKV("updated_after", after);
-        result.pushKV("next_cursor", "");
+        result.pushKV("next_cursor", next_cursor);
         return true;
     }
     if (method == "importmodelindex") {

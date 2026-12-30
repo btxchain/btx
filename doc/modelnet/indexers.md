@@ -47,7 +47,8 @@ Same handler as `listmodelsearchrecords`. Optional object argument:
 | Field | Default | Max |
 |---|---|---|
 | `limit` | 100 | 100 |
-| `updated_after` | 0 | filter hint (exported with response) |
+| `updated_after` | 0 | only records with this `updated_at` or a later one |
+| `cursor` | empty | `next_cursor` of the page before |
 
 Response:
 
@@ -60,6 +61,9 @@ Response:
   "next_cursor": ""
 }
 ```
+
+One page holds at most 100 records. To export the whole index, repeat the call with `cursor` set to
+`next_cursor` until that is empty.
 
 Never includes wallet paths, monetary addresses, or query logs.
 

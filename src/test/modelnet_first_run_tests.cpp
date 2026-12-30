@@ -1733,6 +1733,68 @@ BOOST_AUTO_TEST_CASE(import_into_a_fresh_helper_keeps_the_saved_policy)
     BOOST_CHECK(left == cut);
 }
 
+// exportmodelindex answered every call with the first 100 records and an empty
+// next_cursor: an indexer never got the rest, and could not see that it was missing.
+BOOST_AUTO_TEST_CASE(index_export_pages_through_every_record)
+{
+    using namespace modelnet;
+    ModelCatalog cat{m_path_root / "export-pages", 8 << 20};
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+    std::string err;
+    UniValue recs(UniValue::VARR);
+    std::vector<unsigned char> pk, sk;
+    for (int i = 0; i < 230; ++i) {
+        // One key may add 64 records.
+        if (i % 60 == 0) BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+        ModelSearchRecord r;
+        r.model_id.data[0] = static_cast<unsigned char>(i);
+        r.model_id.data[1] = 0xe7;
+        r.artifact_id.data[0] = 1;
+        r.canonical_name = r.display_name = "page" + std::to_string(i);
+        r.updated_at = 1000 + i;
+        r.expires_at = now_ms + 3'600'000;
+        r.pubkey = pk;
+        BOOST_REQUIRE_MESSAGE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err), err);
+        recs.push_back(SearchRecordToJson(r));
+    }
+    const auto call = [&](const char* method, const UniValue& arg) {
+        UniValue params(UniValue::VARR);
+        params.push_back(arg);
+        return Dispatch(cat, Rpc(method, params));
+    };
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("records", recs);
+    BOOST_REQUIRE_EQUAL(call("importmodelindex", body)["imported"].getInt<int>(), 230);
+
+    // The index is shared by all tests of this binary; count the records of this one.
+    const auto walk = [&](const char* method, int64_t updated_after, int limit) {
+        std::set<std::string> names;
+        std::string cursor;
+        size_t pages{0};
+        do {
+            UniValue q(UniValue::VOBJ);
+            q.pushKV("limit", limit);
+            q.pushKV("updated_after", updated_after);
+            q.pushKV("cursor", cursor);
+            const UniValue page = call(method, q);
+            BOOST_REQUIRE_LE(page["records"].size(), static_cast<size_t>(limit));
+            for (const auto& rec : page["records"].getValues()) {
+                const std::string name = rec["canonical_name"].get_str();
+                if (name.rfind("page", 0) == 0) BOOST_CHECK_MESSAGE(names.insert(name).second, name << " twice");
+            }
+            cursor = page["next_cursor"].get_str();
+        } while (!cursor.empty() && ++pages < 1000);
+        BOOST_CHECK(cursor.empty());
+        return names;
+    };
+    BOOST_CHECK_EQUAL(walk("exportmodelindex", 0, 100).size(), 230U);
+    BOOST_CHECK_EQUAL(walk("listmodelsearchrecords", 0, 7).size(), 230U);
+    const auto newer = walk("exportmodelindex", 1200, 100);
+    BOOST_CHECK_EQUAL(newer.size(), 30U);
+    BOOST_CHECK(newer.count("page200") == 1 && newer.count("page199") == 0);
+}
+
 // setmodelalias, removemodelalias, removemodelsearchrecord and importmodelindex
 // changed the search index in memory only. search-index.json is what the helper
 // loads after a restart, so each change must be in that file.
