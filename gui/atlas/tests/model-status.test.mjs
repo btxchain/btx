@@ -65,3 +65,20 @@ test('modelRecordRows drops the 201st row', () => {
   assert.equal(rows[199], source[199]);
   assert.equal(rows.includes(source[200]), false);
 });
+
+test('modelRecordRows shows the endpoints a node returns from getmodelpeers', () => {
+  // src/modelnet/helper.cpp: peers is a list of host:port strings.
+  const reply = {
+    peers: ['127.0.0.1:29550', '127.0.0.1:29551'],
+    native_participation: {peer_observations: [
+      {endpoint: '127.0.0.1:29551', transport_pin: 'aa'},
+      {endpoint: '127.0.0.1:29552', transport_pin: 'bb'},
+    ]},
+  };
+  assert.deepEqual(modelRecordRows(reply), [
+    {endpoint: '127.0.0.1:29550', state: 'contact'},
+    {endpoint: '127.0.0.1:29551', state: 'authenticated'},
+    {endpoint: '127.0.0.1:29552', state: 'authenticated'},
+  ]);
+  assert.deepEqual(modelRecordRows({peers: [], native_participation: {peer_observations: []}}), []);
+});
