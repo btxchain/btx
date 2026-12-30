@@ -2012,7 +2012,7 @@ static RPCHelpMan buildmodelhtlcclaim()
                                 {"destination", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Claim destination address"},
                                 {"destination_script", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Claim scriptPubKey hex"},
                                 {"amount_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "HTLC output value; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
-                                {"fee_atoms", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Absolute fee"},
+                                {"fee_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Absolute fee; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                             }},
                         });
 }
@@ -2032,7 +2032,7 @@ static RPCHelpMan buildmodelhtlcrefund()
                                 {"destination", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Refund destination address"},
                                 {"destination_script", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Refund scriptPubKey hex"},
                                 {"amount_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "HTLC output value; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
-                                {"fee_atoms", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Absolute fee"},
+                                {"fee_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Absolute fee; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                             }},
                         });
 }
