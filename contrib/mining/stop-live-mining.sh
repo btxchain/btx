@@ -37,6 +37,16 @@ fi
 
 PIDFILE="${RESULTS_DIR}/live-mining-loop.pid"
 
+# Print the command line of a process, or nothing if it cannot be read.
+# Slim Linux images have no ps. A kernel thread has a name but no command line.
+pid_command() {
+  if [[ -r "/proc/$1/cmdline" ]]; then
+    { tr '\0' ' ' < "/proc/$1/cmdline" && cat "/proc/$1/comm"; } 2>/dev/null || true
+  else
+    ps -ww -p "$1" -o args= 2>/dev/null || true
+  fi
+}
+
 wait_for_pid_exit() {
   local pid="$1"
   local limit="$2"
@@ -52,7 +62,27 @@ wait_for_pid_exit() {
 
 if [[ -f "${PIDFILE}" ]]; then
   pid="$(cat "${PIDFILE}")"
+  # A reboot or crash leaves the PID file behind, and the system can give its
+  # PID to another process. Signal only a live mining loop.
+  signal_pid=0
   if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" >/dev/null 2>&1; then
+    command_line="$(pid_command "${pid}")"
+    case "${command_line}" in
+      *"sh "*live-mining-loop.sh*)
+        signal_pid=1
+        ;;
+      "")
+        if kill -0 "${pid}" >/dev/null 2>&1; then
+          printf 'Could not check that PID %s is a live mining loop; kept PID file %s\n' "${pid}" "${PIDFILE}" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        printf 'PID %s is not a live mining loop; removing stale PID file %s\n' "${pid}" "${PIDFILE}" >&2
+        ;;
+    esac
+  fi
+  if (( signal_pid )); then
     kill "${pid}" >/dev/null 2>&1 || true
     if ! wait_for_pid_exit "${pid}" 5; then
       kill -KILL "${pid}" >/dev/null 2>&1 || true

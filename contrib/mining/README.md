@@ -68,6 +68,9 @@ Best practices:
 - `stop-live-mining.sh` now only stops the supervised loop PID recorded in the
   results directory, so shutting down one helper instance does not kill
   unrelated `btxd` or `btx-cli generatetoaddress` processes on the same host.
+  If a crash or reboot left the PID file behind and its PID now belongs to
+  another process, `stop-live-mining.sh` leaves that process alone and
+  `start-live-mining.sh` starts a new supervisor.
 - When a process supervisor starts mining at boot or login, run
   `start-live-mining.sh --foreground` from a stable `WorkingDirectory` and let
   the supervisor restart that process. Detached mode is intended for interactive

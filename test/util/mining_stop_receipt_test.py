@@ -10,6 +10,7 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "contrib" / "mining" / "stop-live-mining.sh"
 PID = "2147483646"
+LOOP_COMMAND = "bash /srv/btx/contrib/mining/live-mining-loop.sh --wallet=miner"
 BASH_ENV = r"""
 enable -n kill
 fixture_phase=initial
@@ -49,13 +50,17 @@ sleep() {
 
 
 class MiningStopReceiptTest(unittest.TestCase):
-    def invoke(self, *, recorded=True, initially_alive=True, term_exit=99, kill_exit=99):
+    def invoke(self, *, recorded=True, initially_alive=True, term_exit=99, kill_exit=99,
+               process=LOOP_COMMAND):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             commands = root / "commands"
             commands.mkdir()
             for command in ("cat", "rm"):
                 (commands / command).symlink_to(shutil.which(command))
+            ps = commands / "ps"
+            ps.write_text('#!/bin/bash\n[[ -z "$FIXTURE_COMMAND" ]] || printf "%s\\n" "$FIXTURE_COMMAND"\n')
+            ps.chmod(0o700)
             startup = root / "startup.sh"
             startup.write_text(BASH_ENV, encoding="utf-8")
             trace = root / "trace"
@@ -71,6 +76,7 @@ class MiningStopReceiptTest(unittest.TestCase):
                     "PATH": str(commands),
                     "BASH_ENV": str(startup),
                     "FIXTURE_PID": PID,
+                    "FIXTURE_COMMAND": process,
                     "FIXTURE_INITIAL_ALIVE": str(int(initially_alive)),
                     "FIXTURE_TERM_EXIT": str(term_exit),
                     "FIXTURE_KILL_EXIT": str(kill_exit),
@@ -125,6 +131,23 @@ class MiningStopReceiptTest(unittest.TestCase):
                 self.assertEqual(proc.stderr, "")
                 self.assertIsNone(remaining)
                 self.assertEqual(calls, expected)
+
+    def test_reused_pid_is_not_signalled(self):
+        for command in ("/usr/bin/python3 backup.py", "vim contrib/mining/live-mining-loop.sh"):
+            with self.subTest(command=command):
+                proc, calls, remaining = self.invoke(process=command)
+                self.assertEqual(calls, ["probe 1"])
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIsNone(remaining)
+                self.assertIn(f"PID {PID} is not a live mining loop", proc.stderr)
+
+    def test_unknown_process_is_not_signalled(self):
+        proc, calls, remaining = self.invoke(process="")
+        self.assertNotIn("term", calls)
+        self.assertNotIn("forced", calls)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(remaining, PID + "\n")
+        self.assertIn("Could not check", proc.stderr)
 
 
 if __name__ == "__main__":

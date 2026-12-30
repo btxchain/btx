@@ -337,13 +337,38 @@ derive_recommended_action() {
   esac
 }
 
+# Print the command line of a process, or nothing if it cannot be read.
+# Slim Linux images have no ps. A kernel thread has a name but no command line.
+pid_command() {
+  if [[ -r "/proc/$1/cmdline" ]]; then
+    { tr '\0' ' ' < "/proc/$1/cmdline" && cat "/proc/$1/comm"; } 2>/dev/null || true
+  else
+    ps -ww -p "$1" -o args= 2>/dev/null || true
+  fi
+}
+
 supervised_node_running() {
   local pid
+  local command_line
   pid="$(read_supervised_node_pid || true)"
   if [[ -z "${pid}" ]]; then
     return 1
   fi
-  kill -0 "${pid}" >/dev/null 2>&1
+  if ! kill -0 "${pid}" >/dev/null 2>&1; then
+    return 1
+  fi
+  # A custom start command may run the node under any name.
+  if [[ -n "${START_CMD}" ]]; then
+    return 0
+  fi
+  # A crash leaves the PID file behind, and the system can give its PID to
+  # another process, which must not be waited for or stopped as the node.
+  command_line="$(pid_command "${pid}")"
+  case "${command_line}" in
+    ""|*btxd*|*"${DAEMON##*/}"*) return 0 ;;
+  esac
+  log_health "node-pid-stale pid=${pid}"
+  return 1
 }
 
 rpc_cli() {
