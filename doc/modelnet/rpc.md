@@ -580,6 +580,8 @@ bumps `metadata_sequence`.
 ### updatemodelsearchrecord
 
 **Request:** same arity as publish. Bumps `metadata_sequence` from stored record.
+The object is a patch: fields of this node's own record that it does not name
+keep their value. `publishmodelsearchrecord` replaces the whole record.
 
 **Errors:** `REJECTED` on sequence rollback or unsigned override.
 
