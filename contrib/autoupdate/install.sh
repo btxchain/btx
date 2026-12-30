@@ -592,9 +592,13 @@ stage_release_tree() {
         cp -RP "$archive_dir/lib" "$stage/" || exit 1
       fi
     else
+      # The programs of a release archive, except the graphical ones. btxd starts
+      # btx-modeld and btx-guardd from its own directory.
       mkdir "$stage/bin" || exit 1
       local tool
-      for tool in btxd btx-cli btx-wallet btx-util; do
+      for tool in btxd btx-cli btx-wallet btx-util btx-tx btx-modeld btx-guardd btx-security \
+          btx-hcpd btx-hosted btx-open btx-capability btx-capabilityd btx-modelcheck \
+          btx-native-qualify btx-matmul-backend-info; do
         if [[ -x "$bin_dir/$tool" ]]; then
           cp "$bin_dir/$tool" "$stage/bin/$tool" || exit 1
         fi
