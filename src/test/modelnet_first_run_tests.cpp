@@ -1722,6 +1722,65 @@ BOOST_AUTO_TEST_CASE(search_index_changes_are_saved)
     BOOST_CHECK_MESSAGE(has_alias(saved_record(dir_a, model_id), "r16-saved-alias"), "importmodelindex not saved");
 }
 
+// When search-index.json cannot be written (a full disk), a call that changes a
+// search record must fail and leave the record as the file has it.
+BOOST_AUTO_TEST_CASE(search_record_calls_report_a_failed_save)
+{
+    const fs::path root = m_path_root / "search-save-fails";
+    fs::create_directories(root / "m");
+    {
+        const auto st = MinimalSafeTensors();
+        std::ofstream out(root / "m" / "toy.safetensors", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    modelnet::ModelCatalog cat{root, 8 << 20};
+    UniValue hp(UniValue::VARR);
+    hp.push_back(fs::PathToString(root / "m"));
+    const std::string model_id = Dispatch(cat, Rpc("hostmodel", hp))["model_id"].get_str();
+
+    const auto with_name = [&](const std::string& name) {
+        UniValue fields(UniValue::VOBJ);
+        fields.pushKV("canonical_name", name);
+        fields.pushKV("display_name", name);
+        UniValue params(UniValue::VARR);
+        params.push_back(model_id);
+        params.push_back(fields);
+        return params;
+    };
+    UniValue id_only(UniValue::VARR);
+    id_only.push_back(model_id);
+    Dispatch(cat, Rpc("publishmodelsearchrecord", with_name("before")));
+    const std::string record = Dispatch(cat, Rpc("getmodelsearchrecord", id_only)).write();
+    UniValue import_params(UniValue::VARR);
+    import_params.push_back(Dispatch(cat, Rpc("exportmodelindex")));
+    BOOST_REQUIRE_EQUAL(import_params[0]["records"].size(), 1U);
+
+    // Save() writes this file first. A directory that is not empty in its place
+    // fails every write and survives the cleanup.
+    const fs::path blocker = cat.Store().Root().parent_path() / "search-index.json.tmp";
+    fs::create_directories(blocker / "x");
+    const auto fails = [&](modelnet::ModelCatalog& in, const std::string& method, const UniValue& params) {
+        UniValue result;
+        std::string code, err;
+        BOOST_CHECK_MESSAGE(!modelnet::DispatchHelperRpc(in, Rpc(method, params), result, code, err),
+                            method << " answered " << result.write());
+        BOOST_CHECK_MESSAGE(code == "INTERNAL", method << ": " << code << " " << err);
+    };
+    for (const std::string method : {"publishmodelsearchrecord", "updatemodelsearchrecord", "removemodelsearchrecord"}) {
+        fails(cat, method, method == "removemodelsearchrecord" ? id_only : with_name("after"));
+        BOOST_CHECK_EQUAL(Dispatch(cat, Rpc("getmodelsearchrecord", id_only)).write(), record);
+    }
+    fs::remove_all(blocker);
+    Dispatch(cat, Rpc("publishmodelsearchrecord", with_name("after")));
+    BOOST_CHECK_EQUAL(Dispatch(cat, Rpc("getmodelsearchrecord", id_only))["canonical_name"].get_str(), "after");
+
+    const fs::path other_root = m_path_root / "search-import-fails";
+    modelnet::ModelCatalog other{other_root, 8 << 20};
+    fs::create_directories(other.Store().Root().parent_path() / "search-index.json.tmp" / "x");
+    fails(other, "importmodelindex", import_params);
+    BOOST_CHECK_EQUAL(Dispatch(other, Rpc("exportmodelindex"))["records"].size(), 0U);
+}
+
 
 BOOST_AUTO_TEST_CASE(rejected_policy_save_keeps_live_settings_and_allows_retry)
 {

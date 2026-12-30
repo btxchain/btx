@@ -2851,18 +2851,24 @@ static bool SearchIndexWritable(std::string& err_code, std::string& err)
     return false;
 }
 
-// g_search_mu must be held: Save() walks the index that Put() rewrites on
-// the other unix worker. The campaign lock is taken second, as elsewhere.
-static void PersistEconomyLocked(ModelCatalog& cat)
+static void PersistFeedAndCampaigns(ModelCatalog& cat)
 {
     std::string err;
-    (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", err);
     (void)g_feed.Save(err);
     // Save under g_campaign_mu, as the RPCs that change a campaign do. A copy
     // saved after letting go could replace a change saved in between.
     std::lock_guard<std::recursive_mutex> lock(g_campaign_mu);
     if (!CampaignFileWritable(err)) return;
     (void)SaveCampaigns(HelperDir(cat), g_campaigns.List(), err);
+}
+
+// g_search_mu must be held: Save() walks the index that Put() rewrites on
+// the other unix worker. The campaign lock is taken second, as elsewhere.
+static void PersistEconomyLocked(ModelCatalog& cat)
+{
+    std::string err;
+    (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", err);
+    PersistFeedAndCampaigns(cat);
 }
 
 void PersistEconomy(ModelCatalog& cat)
@@ -3089,13 +3095,13 @@ void AfterIndexPut(const ModelSearchRecord& rec, int64_t now_ms, bool new_observ
     }
 }
 
-// Save the proposed index before exposing the alias or its derived events.
-static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
-                            std::string& err_code, std::string& err)
+// Put `rec` in the index only once the file has it, so a call never reports a
+// record that is gone after a restart. g_search_mu must be held.
+static bool SaveSearchRecordLocked(ModelCatalog& cat, const ModelSearchRecord& rec, bool hosted,
+                                   std::string& err_code, std::string& err)
 {
-    std::lock_guard<std::mutex> lock(g_search_mu);
     SearchIndex staged = g_search_idx;
-    if (!staged.Put(rec, ConnNowMs(), err)) {
+    if (!staged.Put(rec, ConnNowMs(), err, {}, hosted)) {
         err_code = "REJECTED";
         if (err.empty()) err = "search put rejected";
         return false;
@@ -3105,6 +3111,15 @@ static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
         return false;
     }
     g_search_idx = std::move(staged);
+    return true;
+}
+
+// Save the proposed index before exposing the alias or its derived events.
+static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
+                            std::string& err_code, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(g_search_mu);
+    if (!SaveSearchRecordLocked(cat, rec, /*hosted=*/false, err_code, err)) return false;
     AfterIndexPut(rec, ConnNowMs());
     return true;
 }
@@ -8917,12 +8932,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         MarkOwnSearchRecord(rec);
         std::lock_guard<std::mutex> lock(g_search_mu);
-        if (!g_search_idx.Put(rec, ConnNowMs(), err, {}, hosted_model)) {
-            err_code = "REJECTED";
-            return false;
-        }
+        if (!SaveSearchRecordLocked(cat, rec, hosted_model, err_code, err)) return false;
         AfterIndexPut(rec, ConnNowMs());
-        PersistEconomyLocked(cat);
+        PersistFeedAndCampaigns(cat);
         const auto* stored = g_search_idx.Get(rec.model_id);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", rec.model_id.Hex());
@@ -8949,10 +8961,14 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         if (!existing->signed_ok) {
+            const bool was_hidden{g_search_idx.Hidden(id)};
             g_search_idx.Hide(id, true);
             // Saved as hidesearchmodel does, or the record comes back after a restart.
-            std::string save_err;
-            (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+            if (!g_search_idx.Save(HelperDir(cat) / "search-index.json", err)) {
+                g_search_idx.Hide(id, was_hidden);
+                err_code = "INTERNAL";
+                return false;
+            }
             result.pushKV("schema_version", 2);
             result.pushKV("tombstone", false);
             result.pushKV("hidden_local", true);
@@ -8979,12 +8995,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         MarkOwnSearchRecord(t);
-        if (!g_search_idx.Put(t, ConnNowMs(), err, {}, replace_peer && hosted_model)) {
-            err_code = "REJECTED";
-            return false;
-        }
-        std::string save_err;
-        (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+        if (!SaveSearchRecordLocked(cat, t, replace_peer && hosted_model, err_code, err)) return false;
         result.pushKV("schema_version", 2);
         result.pushKV("tombstone", true);
         result.pushKV("guaranteed_global_delete", false);
@@ -9015,20 +9026,26 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         int ok = 0, bad = 0;
         std::lock_guard<std::mutex> lock(g_search_mu);
+        SearchIndex staged = g_search_idx;
+        std::vector<ModelSearchRecord> imported;
         for (const auto& recj : Arg(0)["records"].getValues()) {
             ModelSearchRecord rec;
             std::string ierr;
             if (!SearchRecordFromJson(recj, rec, ierr) || !VerifySearchRecord(rec, ConnNowMs(), ierr) ||
-                !g_search_idx.Put(rec, ConnNowMs(), err)) {
+                !staged.Put(rec, ConnNowMs(), err)) {
                 ++bad;
             } else {
-                AfterIndexPut(rec, ConnNowMs());
+                imported.push_back(std::move(rec));
                 ++ok;
             }
         }
         if (ok > 0) {
-            std::string save_err;
-            (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+            if (!staged.Save(HelperDir(cat) / "search-index.json", err)) {
+                err_code = "INTERNAL";
+                return false;
+            }
+            g_search_idx = std::move(staged);
+            for (const auto& rec : imported) AfterIndexPut(rec, ConnNowMs());
         }
         result.pushKV("schema_version", 2);
         result.pushKV("imported", ok);
