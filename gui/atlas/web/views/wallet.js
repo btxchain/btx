@@ -42,7 +42,8 @@ export function walletView(app,{tab}={}){
     summary.replaceChildren(
       metric('Trusted balance',mask(denomination(balances.mine?.trusted)),signingDetail),
       metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),
-      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'),
+      ...usedBalance(balances));
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target||walletLabel(target)),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,target));
@@ -59,6 +60,12 @@ export function walletView(app,{tab}={}){
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));
   }catch(e){if(isCurrent())content.append(note(e.message,'danger'));}
+ }
+ // A wallet created with Avoid reuse reports coins at an address it already spent from as `used`,
+ // and leaves them out of the trusted balance. They are still the owner's and can be spent.
+ function usedBalance(balances){
+  const used=balances.mine?.used;
+  return Number(used)>0?[metric('On reused addresses',mask(denomination(used)),'Spendable, not in the trusted balance')]:[];
  }
  function receiveForm(){
   const amount=el('input',{placeholder:'Optional',inputmode:'decimal',autocomplete:'off',spellcheck:false}),label=el('input',{placeholder:'Optional receiving label',autocomplete:'off'}),message=el('input',{placeholder:'Optional message',autocomplete:'off'}),addressType=el('select',{'aria-label':'Address type'},...[['', 'Node default'],['p2mr','p2mr']].map(([value,text])=>el('option',{value},text))),out=el('div');
