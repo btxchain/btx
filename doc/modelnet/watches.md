@@ -64,7 +64,7 @@ Do not confuse with the **implemented** folder pair
 |---|---|
 | `watchmodelpublisher` | Follow a publisher |
 | `watchmodelcollection` | Follow a collection |
-| `watchmodelquery` | Follow a search query (ordinary search/feed; no extra fanout) |
+| `watchmodelquery` | Follow a search query (ordinary search/feed; no extra fanout). Takes `text` or `query` and the `filters` of `searchmodels`; a filter that an event does not carry, such as `min_provider_count`, is refused |
 | `watchmodel` | Follow one model id |
 | `listmodelwatches` / `getmodelwatch` / `unwatchmodel` | List / inspect / drop |
 

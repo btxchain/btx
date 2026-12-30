@@ -77,6 +77,7 @@ struct EventMatchFields {
     int64_t size_bytes{-1};
     std::vector<std::string> tags;
     std::vector<std::string> languages;
+    std::vector<std::string> modalities;
 };
 
 struct ModelEvent {
