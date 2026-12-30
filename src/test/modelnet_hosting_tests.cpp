@@ -2197,6 +2197,36 @@ BOOST_AUTO_TEST_CASE(generatemodel_gguf_llama_cli)
     test::UnsetEnv("BTX_LLAMA_CLI");
 }
 
+BOOST_AUTO_TEST_CASE(generate_opens_a_split_gguf_from_its_first_shard)
+{
+    // Whatever order the directory lists the shards in, one of these three
+    // layouts finds a later shard before the first one.
+    const auto write = [](const fs::path& path) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary) << "GGUF";
+    };
+    for (const std::string stem : {"a", "model-Q4_K_M", "z"}) {
+        const fs::path dir = m_path_root / "split-gguf" / fs::PathFromString(stem);
+        for (const char* shard : {"00003", "00001", "00004", "00002"}) {
+            write(dir / fs::PathFromString(stem + "-" + shard + "-of-00004.gguf"));
+        }
+        const auto view = modelnet::InspectCheckoutForGenerate(dir);
+        BOOST_CHECK(view.format == modelnet::GenerateFormat::Gguf);
+        BOOST_CHECK_EQUAL(view.weights_path, fs::PathToString(dir / fs::PathFromString(stem + "-00001-of-00004.gguf")));
+    }
+
+    // Only the later shard is there: every directory order gives this one.
+    const fs::path late = m_path_root / "late-gguf";
+    write(late / "m-00002-of-00002.gguf");
+    BOOST_CHECK_EQUAL(modelnet::InspectCheckoutForGenerate(late).weights_path,
+                      fs::PathToString(late / "m-00002-of-00002.gguf"));
+    // A name that only resembles a shard is used as it is.
+    const fs::path single = m_path_root / "single-gguf";
+    write(single / "m-0002-of-0002.gguf");
+    BOOST_CHECK_EQUAL(modelnet::InspectCheckoutForGenerate(single).weights_path,
+                      fs::PathToString(single / "m-0002-of-0002.gguf"));
+}
+
 BOOST_AUTO_TEST_CASE(generatemodel_missing_adapter_is_not_run)
 {
     test::UnsetEnv("BTX_MODEL_GENERATE");

@@ -12,12 +12,14 @@
 #include <modelnet/admission_routes.h>
 #include <modelnet/qualification.h>
 #include <util/fs.h>
+#include <util/strencodings.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unistd.h>
 #include <vector>
@@ -98,6 +100,25 @@ std::string ArchitectureRejectReason(const std::string& architecture)
     if (architecture.empty()) return "missing_architecture";
     if (LowerCopy(architecture) == "custom_auto_map") return "custom_code";
     return "unknown_architecture";
+}
+
+//! llama.cpp opens a split model from its first shard only, and a directory
+//! lists its files in any order. generate_local.py has the same rule.
+void SelectFirstGgufShard(ArtifactGenerateView& v)
+{
+    static constexpr std::string_view PATTERN{"-ddddd-of-ddddd.gguf"};
+    const fs::path path = fs::PathFromString(v.weights_path);
+    std::string name = fs::PathToString(path.filename());
+    if (name.size() <= PATTERN.size()) return;
+    const size_t start = name.size() - PATTERN.size();
+    for (size_t i = 0; i < PATTERN.size(); ++i) {
+        const char c = name[start + i];
+        if (PATTERN[i] == 'd' ? !IsDigit(c) : c != PATTERN[i]) return;
+    }
+    name.replace(start + 1, 5, "00001");
+    const fs::path first = path.parent_path() / fs::PathFromString(name);
+    std::error_code ec;
+    if (fs::is_regular_file(first, ec)) v.weights_path = fs::PathToString(first);
 }
 
 void WalkCheckout(const fs::path& dir, int depth, ArtifactGenerateView& v)
@@ -288,6 +309,7 @@ ArtifactGenerateView InspectCheckoutForGenerate(const fs::path& checkout)
         return v;
     }
     WalkCheckout(checkout, 0, v);
+    if (v.format == GenerateFormat::Gguf) SelectFirstGgufShard(v);
     if (v.exl3_declared && v.format == GenerateFormat::SafeTensors) {
         v.format = GenerateFormat::Exl3;
     }
