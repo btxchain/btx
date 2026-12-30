@@ -122,6 +122,7 @@
 #include <uint256.h>
 
 #ifdef ENABLE_MODELNET
+#include <modelnet/auto_storage.h>
 #include <modelnet/firstrun.h>
 #include <modelnet/model_nat.h>
 #include <modelnet/policy.h>
@@ -1562,6 +1563,43 @@ bilingual_str MatMulRCNextBlockUnverifiableWarning(
         rc_activation_height, shown_provider, shown_reason);
 }
 
+/** Refuse governor and model options whose value cannot be read. They used to
+ * fall back to the default, or to 0, without a message. An empty value keeps
+ * the default for the model options. */
+static bool CheckGovernorAndModelOptions(const ArgsManager& args)
+{
+    for (const std::string name : {"-miningmaxintensity", "-governoridleseconds", "-governorcooldownseconds"}) {
+        if (!args.IsArgSet(name)) continue;
+        const std::string value{args.GetArg(name, "")};
+        if (value.find_first_of("0123456789") == std::string::npos) {
+            return InitError(strprintf(_("Invalid %s value '%s': it must be a number."), name, value));
+        }
+    }
+#ifdef ENABLE_MODELNET
+    if (!args.GetBoolArg("-modelnet", true)) return true;
+    std::string err;
+    uint64_t bytes{0};
+    const std::string storage{args.GetArg("-modelstorage", "auto")};
+    modelnet::StorageMode storage_mode;
+    if (!storage.empty() && !modelnet::ParseModelStorage(storage, storage_mode, bytes, err)) {
+        return InitError(strprintf(_("Invalid -modelstorage value '%s' (%s): use auto, 0 or a size such as 80GiB."), storage, err));
+    }
+    for (const std::string name : {"-modelstorageautocap", "-modelfreespacereserve", "-modeluploadlimit"}) {
+        const std::string value{args.GetArg(name, "")};
+        if (value.empty() || (name == "-modeluploadlimit" && value == "auto")) continue;
+        if (!modelnet::ParseModelBytes(value, bytes, err)) {
+            return InitError(strprintf(_("Invalid %s value '%s' (%s): use a number with an optional unit such as KiB, MiB or GiB."), name, value, err));
+        }
+    }
+    const std::string seed{args.GetArg("-modelseed", "")};
+    modelnet::SeedMode seed_mode;
+    if (!seed.empty() && !modelnet::SeedModeFromName(seed, seed_mode)) {
+        return InitError(strprintf(_("Invalid -modelseed value '%s': use auto, manual or off."), seed));
+    }
+#endif
+    return true;
+}
+
 bool AppInitParameterInteraction(const ArgsManager& args)
 {
 #ifndef BTX_WALLET_CRYPTOCORE
@@ -1604,6 +1642,8 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     if (!warnings.empty()) {
         InitWarning(warnings);
     }
+
+    if (!CheckGovernorAndModelOptions(args)) return false;
 
     const bool auto_update_enabled = node::AutoUpdateEnabled(args, chain);
     if (auto_update_enabled) {
