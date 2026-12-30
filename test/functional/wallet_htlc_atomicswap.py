@@ -23,6 +23,8 @@ Scenarios:
 
 import copy
 import hashlib
+import os
+import sys
 from decimal import Decimal
 
 from test_framework.messages import MAX_BIP125_RBF_SEQUENCE, tx_from_hex
@@ -214,6 +216,18 @@ class WalletHtlcAtomicSwapTest(BitcoinTestFramework):
                 except ValueError:
                     continue
         assert_equal(revealed, True)
+
+        # contrib/wbtx recovers the same preimage from the confirmed claim, also
+        # when it is no longer in the newest block.
+        sys.path.insert(0, os.path.join(self.config["environment"]["SRCDIR"], "contrib", "wbtx"))
+        from btx_wbtx import extract_preimage
+
+        def rpc(method, *args):
+            return getattr(node, method)(*args)
+
+        for _ in range(2):
+            assert_equal(extract_preimage(rpc, claim_txid, want.hex()), preimage)
+            mine_block(self, node, mine_addr)
 
         # === Scenario 2: REFUND after the locktime =============================
         self.log.info("HTLC REFUND: lock, refund after locktime, assert payout")

@@ -468,13 +468,52 @@ def build_refund(rpc_wallet: Rpc, descriptor_with_checksum: str, deposit: Deposi
 
 # ----------------------------- preimage extraction (for the EVM leg) -----------------------------
 
-def extract_preimage(rpc: Rpc, claim_txid: str, expected_sha256_hex: str) -> Optional[bytes]:
+# How far extract_preimage() looks back for a confirmed claim. At one block per 90 seconds this is
+# about five days, longer than the 24 to 48 hour BTX refund window the docs recommend.
+PREIMAGE_LOOKBACK_BLOCKS = 5_000
+
+
+def _is_unknown_transaction(exc: Exception) -> bool:
+    """True iff `exc` is getrawtransaction's 'no such transaction' (-5)."""
+    err = getattr(exc, "error", None)
+    code = err.get("code") if isinstance(err, dict) else getattr(exc, "code", None)
+    return code == -5 or "no such mempool" in str(exc).lower()
+
+
+def _get_transaction(rpc: Rpc, txid: str, max_blocks: int) -> dict:
+    """Return a decoded transaction from the mempool or from one of the last `max_blocks` blocks.
+
+    Without -txindex, getrawtransaction only finds a confirmed transaction when it is told the block.
     """
-    Given a confirmed BTX HTLC CLAIM txid, recover the revealed preimage from its witness so the
+    try:
+        return rpc("getrawtransaction", txid, True)
+    except Exception as e:  # noqa: BLE001
+        if not _is_unknown_transaction(e):
+            raise
+        not_found = e
+    block_hash = rpc("getbestblockhash")
+    for _ in range(max_blocks):
+        block = rpc("getblock", block_hash, 1)
+        if txid in block["tx"]:
+            return rpc("getrawtransaction", txid, True, block_hash)
+        block_hash = block.get("previousblockhash")
+        if block_hash is None:
+            break
+    raise not_found
+
+
+def extract_preimage(rpc: Rpc, claim_txid: str, expected_sha256_hex: str,
+                     max_blocks: int = PREIMAGE_LOOKBACK_BLOCKS) -> Optional[bytes]:
+    """
+    Given a BTX HTLC CLAIM txid, recover the revealed preimage from its witness so the
     counterparty can claim the EVM leg. Scans witness stack items for one whose SHA-256
     equals the expected hashlock.
+
+    The claim may be in the mempool or confirmed. The node does not need -txindex: a confirmed
+    claim is looked up in the last `max_blocks` blocks. An older or unknown txid raises the
+    node's error.
     """
-    tx = rpc("getrawtransaction", claim_txid, True)
+    tx = _get_transaction(rpc, claim_txid, max_blocks)
     want = bytes.fromhex(expected_sha256_hex)
     for vin in tx.get("vin", []):
         for item_hex in vin.get("txinwitness", []) or []:
