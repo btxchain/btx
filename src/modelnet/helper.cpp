@@ -14452,6 +14452,10 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         Digest48 publisher_id;
         (void)EnsureDefaultPublisherIdentity(cfg.modeldir, pk, sk, publisher_id, perr);
     }
+    // Load the search index, aliases, feed and campaigns before anyone can ask.
+    // The calls that only read them do not load them, and would answer as if
+    // this node had none until some other call did.
+    EnsureEconomy(cat);
     const int unix_fd = ListenUnix(cfg.rpc_socket, err);
     if (unix_fd < 0) {
         std::cerr << err << "\n";
