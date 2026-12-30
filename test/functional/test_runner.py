@@ -841,6 +841,7 @@ BTX_BASE_SCRIPTS = [
     'rpc_pq_multisig.py',
     'feature_modelnet_helper.py',
     'feature_model_security_v2.py',
+    'tool_btx_security_configure.py',
     'rpc_modelsecurity_wallet_restriction.py',
     'feature_modelnet_0348.py',
     'feature_modelnet_0348_ops.py',
