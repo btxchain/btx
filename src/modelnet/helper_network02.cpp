@@ -478,7 +478,15 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
     {
         std::lock_guard<std::mutex> lock(g_n02_mu);
         auto it = g_imports.find(plan.plan_id);
-        if (it != g_imports.end() && it->second) {
+        // A plan whose import did not finish is run again below, and so is a
+        // LOCAL one whose model was removed from the catalog since.
+        auto done = [&cat](const ImportCoordinator& job) {
+            if (job.Phase() != ImportPhase::PUBLISH_READY) return false;
+            CatalogEntry entry;
+            return job.Plan().kind != ImportSourceKind::LOCAL || job.Plan().origins.size() > 1 ||
+                   cat.Find(job.FinalModelId(), entry);
+        };
+        if (it != g_imports.end() && it->second && done(*it->second)) {
             result = it->second->StatusJson();
             result.pushKV("idempotent", true);
             result.pushKV("automatic_spend_atoms", 0);
@@ -487,6 +495,14 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
         }
     }
     auto coord = std::make_shared<ImportCoordinator>(plan, HelperRoot(cat) / fs::PathFromString("import-jobs"));
+    // An import that is refused leaves no staging directory behind.
+    struct StagingCleanup {
+        std::shared_ptr<const ImportCoordinator> coord;
+        ~StagingCleanup()
+        {
+            if (coord) coord->DropStaging();
+        }
+    } cleanup{coord};
     if (!coord->PrepareStaging(err)) {
         err_code = "INVALID_PARAMETER";
         return false;
@@ -545,6 +561,8 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
             err_code = "INVALID_PARAMETER";
             return false;
         }
+        // The catalog holds the model now; the staged files were a second copy.
+        coord->DropStaging();
         result = coord->StatusJson();
         result.pushKV("imported", true);
         result.pushKV("automatic_spend_atoms", 0);
@@ -622,7 +640,10 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
     }
 
     std::lock_guard<std::mutex> lock(g_n02_mu);
-    g_imports[plan.plan_id] = std::move(coord);
+    cleanup.coord.reset();
+    auto& job = g_imports[plan.plan_id];
+    if (job) job->DropStaging(); // of the attempt before
+    job = std::move(coord);
     return true;
 }
 
@@ -1151,6 +1172,7 @@ bool DispatchNetwork02RpcOnce(ModelCatalog& cat, const std::string& method, cons
         if (method == "cancelmodelimport") {
             result = it->second->StatusJson();
             result.pushKV("cancelled", true);
+            it->second->DropStaging();
             g_imports.erase(it);
             result.pushKV("automatic_spend_atoms", 0);
             return true;

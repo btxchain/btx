@@ -55,6 +55,8 @@ public:
     bool StageFromSource(ByteSource& src, const ImportFileSpec& spec, uint64_t budget_bytes, std::string& err);
     bool AcceptVerifiedManifest(const VerifiedManifest& vm, std::string& err);
     void NotePieceOrigin(const std::string& type, bool bound);
+    /** Delete the staging directory and the copies in it. */
+    void DropStaging() const;
 
     bool HasFinalModelId() const { return m_verified.has_value(); }
     Digest48 FinalModelId() const;
@@ -67,6 +69,12 @@ public:
 bool ImportRelPathUnsafe(const std::string& rel);
 
 std::unique_ptr<ByteSource> MakePlanByteSource(const ImportPlan& plan, std::string& err);
+
+/** Delete the staging directories under `stage_root` that nothing can use after
+ *  a restart: those of LOCAL imports, whose model is in the catalog, and those
+ *  of imports that did not finish. A finished download from another source is
+ *  the only copy and stays. Returns how many were deleted. */
+size_t RemoveLeftoverImportJobs(const fs::path& stage_root);
 
 } // namespace modelnet
 

@@ -346,6 +346,42 @@ bool ImportCoordinator::AcceptVerifiedManifest(const VerifiedManifest& vm, std::
     return true;
 }
 
+void ImportCoordinator::DropStaging() const
+{
+    std::error_code ec;
+    fs::remove_all(StagingDir(), ec);
+}
+
+size_t RemoveLeftoverImportJobs(const fs::path& stage_root)
+{
+    std::error_code ec;
+    std::vector<fs::path> leftover;
+    for (fs::directory_iterator it{stage_root, ec}, end; !ec && it != end; it.increment(ec)) {
+        std::error_code type_ec;
+        const fs::path dir{it->path()};
+        if (!fs::is_directory(fs::symlink_status(dir, type_ec))) continue;
+        std::ifstream in{dir / fs::PathFromString("staging.json")};
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        UniValue status;
+        if (!status.read(text) || !status.isObject()) continue;
+        const UniValue& kind = status.find_value("kind");
+        const UniValue& phase = status.find_value("phase");
+        const UniValue& origins = status.find_value("origins");
+        if (!kind.isStr() || !phase.isStr()) continue;
+        // With more than one origin the files may have come from another one,
+        // and then the catalog does not have them.
+        const bool local{kind.get_str() == KindName(ImportSourceKind::LOCAL) && origins.isArray() && origins.size() <= 1};
+        if (local || phase.get_str() == PhaseName(ImportPhase::STAGING)) leftover.push_back(dir);
+    }
+    size_t removed{0};
+    for (const auto& dir : leftover) {
+        std::error_code rm_ec;
+        fs::remove_all(dir, rm_ec);
+        if (!rm_ec) ++removed;
+    }
+    return removed;
+}
+
 Digest48 ImportCoordinator::FinalModelId() const
 {
     if (!m_verified) return {};

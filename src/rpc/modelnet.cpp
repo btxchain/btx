@@ -2120,7 +2120,7 @@ BOUNTY_PROXY(getmodelmirror, "Local mirror keep/follow policy. Node role only; n
 BOUNTY_PROXY(setmodelmirror, "Persist publisher/collection/query keep-N. automatic_spend_atoms stays 0.\n")
 BOUNTY_PROXY(executemodelimport, "Execute an ImportPlan. Staging UUID until VerifiedManifest. HF/torrent integrity is not authorship. No live HTTP; no auto-spend.\n")
 BOUNTY_PROXY(getmodelimport, "Import job status. Source integrity is not publisher authorship.\n")
-BOUNTY_PROXY(cancelmodelimport, "Drop a local import job. Never spends.\n")
+BOUNTY_PROXY(cancelmodelimport, "Drop a local import job and delete its staged files. A model that is already in the catalog stays. Never spends.\n")
 BOUNTY_PROXY(resumemodelimport, "Re-prepare staging for a local ImportPlan. No live HTTP.\n")
 BOUNTY_PROXY(publishmodelimport, "Status only until VerifiedManifest is accepted. Does not wallet-sign.\n")
 BOUNTY_PROXY(createbtxpackage, "Binary .btxbundle (secret-scan). Distinct from exportmodellink magnet analog. No secrets.\n")
