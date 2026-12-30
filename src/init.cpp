@@ -3614,11 +3614,14 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     }
 
 #ifdef ENABLE_ZMQ
+    std::vector<bilingual_str> zmq_warnings;
     auto zmq_notification_interface{CZMQNotificationInterface::Create(
         [&chainman = node.chainman](std::vector<uint8_t>& block, const CBlockIndex& index) {
             assert(chainman);
             return chainman->m_blockman.ReadRawBlock(block, WITH_LOCK(cs_main, return index.GetBlockPos()));
-        })};
+        },
+        zmq_warnings)};
+    for (const bilingual_str& warning : zmq_warnings) InitWarning(warning);
     if (!zmq_notification_interface) return InitError(util::ErrorString(zmq_notification_interface));
     g_zmq_notification_interface = std::move(*zmq_notification_interface);
 

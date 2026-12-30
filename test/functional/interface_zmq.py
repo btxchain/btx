@@ -221,6 +221,9 @@ class ZMQTest (BitcoinTestFramework):
 
         # Invalid zmq arguments don't take down the node, see #17185.
         self.restart_node(0, ["-zmqpubrawtx=foo", "-zmqpubhashtx=bar"])
+        self.stop_node(0, expected_stderr=(
+            "Warning: -zmqpubhashtx: nothing is published on bar: Failed to bind address: Invalid argument\n"
+            "Warning: -zmqpubrawtx: nothing is published on foo: Failed to bind address: Invalid argument"))
 
         address = f"tcp://127.0.0.1:{self.zmq_port_base}"
 
