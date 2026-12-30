@@ -182,3 +182,38 @@ test('an uninterrupted full-history export includes both pages from the selected
   assert.ok(lines[101].endsWith('"alpha-export-final"'));
   assert.ok(page.textContent.includes('Exported 101 transactions.'));
 });
+
+test('the history export keeps a sent amount as a number and still guards formula text', async () => {
+  installDom();
+  const create = document.createElement;
+  document.createElement = tag => {
+    const element = create(tag);
+    element.querySelectorAll = selector => findAll(element, n => n.tagName === selector.toUpperCase());
+    return element;
+  };
+  const app = fakeApp();
+  app.preferences = {unit: 'BTX'};
+  app.state.state.wallet = null;
+  app.state.update = value => Object.assign(app.state.state, value);
+  const files = [];
+  app.bridge.read = async method => {
+    if (method === 'listwallets') return {result: ['test']};
+    assert.equal(method, 'listtransactions');
+    return {result: [
+      {txid: 'sent', category: 'send', amount: '-1.50000000', address: '=1+1', confirmations: '3', time: '1'},
+      {txid: 'received', category: 'receive', amount: '2.00000000', address: '-1+1', confirmations: '3', time: '2'},
+    ]};
+  };
+  app.bridge.export = async (text, name) => files.push({text, name});
+  const page = walletView(app, {tab: 'History'});
+  await settle();
+  fire(buttonNamed(page, 'Export this page'), 'click');
+  await settle();
+  assert.equal(files.length, 1);
+  const rows = files[0].text.split('\r\n').map(line => line.slice(1, -1).split('","'));
+  const amount = rows[0].indexOf('amount');
+  const address = rows[0].indexOf('address');
+  assert.deepEqual(rows.slice(1).map(row => row[amount]), ['-1.50000000', '2.00000000']);
+  assert.equal(rows.slice(1).reduce((sum, row) => sum + Number(row[amount]), 0), 0.5);
+  assert.deepEqual(rows.slice(1).map(row => row[address]), ["'=1+1", "'-1+1"]);
+});
