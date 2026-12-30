@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RECOVER = REPO_ROOT / "contrib" / "bridge" / "recover-pending-batch.sh"
 MULTISIG = REPO_ROOT / "contrib" / "pq-multisig" / "local_pq_multisig_setup.sh"
 MEASURE = REPO_ROOT / "contrib" / "matmul-v4" / "measure-hardware.sh"
+MINING_LOOP = REPO_ROOT / "contrib" / "mining" / "live-mining-loop.sh"
 TXID = "11" * 32
 
 # Logs its argv as one JSON line and prints the reply for the first known
@@ -149,6 +150,36 @@ class EmptyArgsTest(unittest.TestCase):
                                                 "-DENABLE_WALLET=ON", "-DWITH_SQLITE=ON", "-DBUILD_TESTS=OFF",
                                                 "-DBUILD_UTIL=ON"])
                 self.assertEqual(calls[1][:2], ["--build", str(build)])
+
+    @unittest.skipUnless(shutil.which("jq"), "live-mining-loop.sh needs jq")
+    def test_mining_loop_survives_its_last_peer_being_disabled(self) -> None:
+        peer = "stale.example:19335"
+        cli = self.write_cli({
+            "getmininginfo": json.dumps({"chain_guard": {
+                "healthy": False, "should_pause_mining": False,
+                "reason": "insufficient_peer_consensus", "recommended_action": "add_outbound_peers"}}),
+            "getpeerinfo": json.dumps([{"addr": peer, "inbound": False, "connection_type": "manual",
+                                        "synced_headers": -1, "synced_blocks": -1}]),
+            "disconnectnode": "null",
+            "setnetworkactive": "true",
+            "addnode": "null",
+            "generatetoaddress": '["block"]',
+        })
+        env = {"BTX_MINING_HOST_OS_FOR_TEST": "Linux", "BTX_MINING_HOST_ARCH_FOR_TEST": "x86_64",
+               "BTX_MINING_MAX_LOOPS": "3", "BTX_MINING_PEER_REMEDIATION_THRESHOLD": "1",
+               "BTX_MINING_PEER_REMEDIATION_COOLDOWN_SECS": "0"}
+        unset = tuple(name for name in os.environ if name.startswith("BTX_"))
+        for n, bash in enumerate(self.bashes):
+            with self.subTest(bash=bash):
+                results = self.tmp / f"mining-{n}"
+                run, calls = self.run_script(bash, [str(MINING_LOOP), f"--cli={cli}", f"--results-dir={results}",
+                                                    f"--bootstrap-peers={peer}", "--address=payout", "--sleep=0"],
+                                             env, unset=unset)
+                health = (results / "live-mining-health.log").read_text(encoding="utf8")
+                self.assertIn(f"peer-mesh-auto-disabled node={peer}", health)
+                self.assertIn("max-loops-reached loops=3", health, run.stderr)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(sum("generatetoaddress" in call for call in calls), 3, calls)
 
 
 if __name__ == "__main__":

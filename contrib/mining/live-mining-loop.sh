@@ -862,7 +862,9 @@ refresh_peer_bootstrap() {
     [[ -n "${node}" ]] || continue
     bootstrap_nodes+=("${node}")
   done < <(collect_bootstrap_nodes)
-  for node in "${bootstrap_nodes[@]}"; do
+  # Every known peer can be disabled at once. An empty array is an unbound
+  # variable to the bash 3.2 of macOS, and set -u would end the supervisor.
+  for node in ${bootstrap_nodes[@]+"${bootstrap_nodes[@]}"}; do
     [[ -n "${node}" ]] || continue
     ((attempted += 1))
     if rpc_cli addnode "${node}" onetry >>"${LOG}" 2>>"${ERR}"; then
