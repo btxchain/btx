@@ -350,6 +350,7 @@ Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
 
 Result: `SubmissionPage`.
 Apply common bounds, errors, versioning, provenance and role rules.
+Each submission is one entry, before and after its reveal. `withdrawn` is set when it was withdrawn by its commitment id or its submission id.
 
 ## `withdrawbountysubmission`
 Role: **CREATOR** · Process boundary: **MODEL_SIGNER** · Effect: **PUBLICATION**
