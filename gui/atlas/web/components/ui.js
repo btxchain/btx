@@ -46,4 +46,7 @@ export function table(rows,columns,{onSelect,pageSize=100,empty='No observed rec
  if(search)root.append(filter);root.append(el('div',{class:'table-scroll'},table),el('div',{class:'pager'},count,button('Previous',()=>{page--;render();}),button('Next',()=>{page++;render();})));render();return root;
 }
 export function mountError(root,error){root.append(note(`${error.code?error.code+' · ':''}${error.message||error}`, 'danger'));}
-export function downloadCSV(rows,columns){const quote=v=>'"'+String(v??'').replace(/"/g,'""').replace(/^[=+@-]/,"'$&")+'"';return[columns.map(quote).join(','),...rows.slice(0,10000).map(r=>columns.map(k=>quote(typeof r[k]==='object'?JSON.stringify(r[k]):r[k])).join(','))].join('\r\n');}
+// A leading =, +, - or @ can start a spreadsheet formula, so such text gets an apostrophe.
+// A plain negative number cannot, and the apostrophe would turn an outgoing amount into text.
+const PLAIN_NUMBER=/^-[0-9]+(?:\.[0-9]+)?$/;
+export function downloadCSV(rows,columns){const quote=v=>{const s=String(v??'').replace(/"/g,'""');return'"'+(PLAIN_NUMBER.test(s)?s:s.replace(/^[=+@-]/,"'$&"))+'"';};return[columns.map(quote).join(','),...rows.slice(0,10000).map(r=>columns.map(k=>quote(typeof r[k]==='object'?JSON.stringify(r[k]):r[k])).join(','))].join('\r\n');}
