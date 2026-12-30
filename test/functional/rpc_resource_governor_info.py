@@ -34,6 +34,27 @@ class ResourceGovernorInfoTest(BitcoinTestFramework):
         assert_equal(info["mode"], "OFF")
         assert_equal(info["enabled"], False)
 
+        self.log.info("A mode set by RPC is kept over a restart")
+        for mode in ("ECO", "OFF"):
+            reply = node.setresourcegovernormode(mode)
+            self.restart_node(0)
+            assert_equal(node.getresourcegovernorinfo()["mode"], mode)
+            assert_equal(reply, {"mode": mode, "persisted": True})
+
+        self.log.info("The command line goes before the saved mode, and does not change it")
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-resourcegovernor=balanced"])
+        assert_equal(node.getresourcegovernorinfo()["mode"], "BALANCED")
+        self.restart_node(0)
+        assert_equal(node.getresourcegovernorinfo()["mode"], "OFF")
+
+        self.log.info("Without settings.json the reply says that the mode is not saved")
+        self.restart_node(0, extra_args=self.extra_args[0] + ["-nosettings"])
+        assert_equal(node.setresourcegovernormode("ECO"), {"mode": "ECO", "persisted": False})
+        assert_equal(node.getresourcegovernorinfo()["mode"], "ECO")
+        self.restart_node(0)
+        assert_equal(node.getresourcegovernorinfo()["mode"], "OFF")
+        assert_equal(node.setresourcegovernormode("AUTO"), {"mode": "AUTO", "persisted": True})
+
         self.log.info("The startup option takes the documented modes and refuses anything else")
         self.restart_node(0, extra_args=self.extra_args[0] + ["-resourcegovernor=off"])
         assert_equal(node.getresourcegovernorinfo()["mode"], "OFF")
