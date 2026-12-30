@@ -716,6 +716,7 @@ BTX_BASE_SCRIPTS = [
     'feature_shielded_prune_reorg.py',
     'wallet_shielded_anchor_window.py',
     'wallet_bcp1_prepare_package.py --descriptors',
+    'wallet_bcp1_cli_package.py --descriptors',
     'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
     'wallet_shielded_ring_size_policy.py',
     'wallet_bcp1_depositpool_rescan.py --descriptors',

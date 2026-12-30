@@ -1270,6 +1270,25 @@ BOOST_AUTO_TEST_CASE(rpc_convert_model_plane_request_objects)
     }
 }
 
+BOOST_AUTO_TEST_CASE(rpc_convert_bcp1_package_string_or_object)
+{
+    const std::string pkg_obj{R"({"format":"BTXPSBT","psbt":"cHNidP8BA"})"};
+    for (const char* method : {"prepareexternalsign", "getsigningdigests", "finalizeexternalsign"}) {
+        BOOST_TEST_CONTEXT(method) {
+            const UniValue positional = RPCConvertValues(method, {pkg_obj});
+            const UniValue named = RPCConvertNamedValues(method, {"package=" + pkg_obj});
+            BOOST_CHECK(positional[0].isObject());
+            BOOST_CHECK(named["package"].isObject());
+            for (const std::string text : {"cHNidP8BA", "02000000", "70"}) {
+                const UniValue p = RPCConvertValues(method, {text});
+                const UniValue n = RPCConvertNamedValues(method, {"package=" + text});
+                BOOST_CHECK(p[0].isStr() && p[0].get_str() == text);
+                BOOST_CHECK(n["package"].isStr() && n["package"].get_str() == text);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rpc_getblockstats_calculate_percentiles_by_weight)
 {
     int64_t total_weight = 200;
