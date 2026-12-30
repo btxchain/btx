@@ -160,6 +160,8 @@ when none matches or verification fails.
 - **Fallback:** a missing/mismatched/unverifiable artifact (or a platform with no
   entry) logs a warning and the installer builds from source — availability is
   preserved without weakening trust. `BTX_PREFER_PREBUILT=0` forces source builds.
+  A source build installs the programs of a release archive that it built, with
+  `btx-modeld` and `btx-guardd` next to `btxd`, except the graphical ones.
 - The prebuilt tarball must contain `bin/btxd`, `bin/btx-cli`, and
   `bin/btx-util`; `bin/btx-wallet` is recommended when built. Shipping
   `btx-util` keeps the next cycle's PQ verifier present. Layout `bin/…`,
