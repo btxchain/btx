@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -132,8 +133,20 @@ class HelperSupervisor {
     std::atomic<bool> m_stop{false};
     std::thread m_thread;
     std::function<bool()> m_shutdown;
+    //! Copies the helper's stderr to debug.log and to our own stderr, which
+    //! goes nowhere with -daemon.
+    std::thread m_log_thread;
+    std::atomic<bool> m_log_stop{false};
+    std::mutex m_log_mu;
+    std::deque<std::string> m_last_lines;
 
     void Loop();
+    void StartHelperLog(int fd);
+    /** Read what the helper left behind, then end the reader. */
+    void FinishHelperLog();
+    void LogHelperLine(std::string line);
+    /** The last lines of the current or last helper process, for status and errors. */
+    std::string LastHelperLines();
     bool SpawnLocked(std::string& err);
     void ClearChildLocked();
     bool WaitReady(int timeout_ms, std::string& err);
