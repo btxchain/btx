@@ -316,6 +316,7 @@ BASE_SCRIPTS = [
     'wallet_createwalletdescriptor.py --descriptors',
     'feature_fee_estimates_persist.py',
     'interface_zmq.py',
+    'interface_zmq_unavailable_address.py',
     'rpc_invalid_address_message.py',
     'rpc_validateaddress.py',
     'interface_bitcoin_cli.py --descriptors',

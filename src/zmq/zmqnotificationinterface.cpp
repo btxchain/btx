@@ -13,6 +13,7 @@
 #include <netbase.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <tinyformat.h>
 #include <validationinterface.h>
 #include <util/result.h>
 #include <util/translation.h>
@@ -48,7 +49,7 @@ std::list<const CZMQAbstractNotifier*> CZMQNotificationInterface::GetActiveNotif
     return result;
 }
 
-util::Result<std::unique_ptr<CZMQNotificationInterface>> CZMQNotificationInterface::Create(std::function<bool(std::vector<uint8_t>&, const CBlockIndex&)> get_block_by_index)
+util::Result<std::unique_ptr<CZMQNotificationInterface>> CZMQNotificationInterface::Create(std::function<bool(std::vector<uint8_t>&, const CBlockIndex&)> get_block_by_index, std::vector<bilingual_str>& warnings)
 {
     std::map<std::string, CZMQNotifierFactory> factories;
     factories["pubhashblock"] = CZMQAbstractNotifier::Create<CZMQPublishHashBlockNotifier>;
@@ -85,7 +86,9 @@ util::Result<std::unique_ptr<CZMQNotificationInterface>> CZMQNotificationInterfa
         std::unique_ptr<CZMQNotificationInterface> notificationInterface(new CZMQNotificationInterface());
         notificationInterface->notifiers = std::move(notifiers);
 
-        if (notificationInterface->Initialize()) {
+        const bool initialized{notificationInterface->Initialize()};
+        warnings = std::move(notificationInterface->m_warnings);
+        if (initialized && !notificationInterface->notifiers.empty()) {
             return notificationInterface;
         }
         if (!notificationInterface->m_fatal_error.empty()) {
@@ -114,14 +117,21 @@ bool CZMQNotificationInterface::Initialize()
         return false;
     }
 
-    for (auto& notifier : notifiers) {
+    for (auto it = notifiers.begin(); it != notifiers.end();) {
+        auto& notifier = *it;
         if (notifier->Initialize(pcontext)) {
             LogDebug(BCLog::ZMQ, "Notifier %s ready (address = %s)\n", notifier->GetType(), notifier->GetAddress());
-        } else {
-            LogDebug(BCLog::ZMQ, "Notifier %s failed (address = %s)\n", notifier->GetType(), notifier->GetAddress());
-            if (!notifier->GetFatalError().empty()) m_fatal_error = notifier->GetFatalError();
+            ++it;
+            continue;
+        }
+        LogDebug(BCLog::ZMQ, "Notifier %s failed (address = %s)\n", notifier->GetType(), notifier->GetAddress());
+        if (!notifier->GetFatalError().empty()) {
+            m_fatal_error = notifier->GetFatalError();
             return false;
         }
+        // Leave out this one only. The others can be on addresses that work.
+        m_warnings.push_back(strprintf(_("-zmq%s: nothing is published on %s: %s"), notifier->GetType(), notifier->GetAddress(), notifier->GetError()));
+        it = notifiers.erase(it);
     }
 
 #ifdef ENABLE_WALLET

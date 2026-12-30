@@ -84,6 +84,11 @@ The socket type is PUB and the address must be a valid ZeroMQ socket
 address. The same address can be used in more than one notification.
 The same notification can be specified more than once.
 
+`btxd` does not start when another program already uses an address. When an
+address cannot be used for another reason, for example an IP address that this
+machine does not have (yet), `btxd` starts with a warning and leaves out that
+notification only. `getzmqnotifications` lists the ones that are active.
+
 The option to set the PUB socket's outbound message high water mark
 (SNDHWM) may be set individually for each notification:
 
