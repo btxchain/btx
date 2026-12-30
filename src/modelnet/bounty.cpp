@@ -1669,6 +1669,13 @@ UniValue BountyStore::Capabilities() const
     return o;
 }
 
+bool BountyStore::Lists(const std::string& bounty_id) const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    const auto it = m_bounties.find(bounty_id);
+    return it != m_bounties.end() && !(it->second.exists("tombstone") && it->second["tombstone"].get_bool());
+}
+
 bool BountyStore::Dispatch(const std::string& method, const UniValue& params, UniValue& result, std::string& err_code,
                           std::string& err)
 {
@@ -2014,8 +2021,22 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         int limit = q.exists("limit") ? q["limit"].getInt<int>() : 50;
         if (limit < 1) limit = 1;
         if (limit > BOUNTY_PAGE_MAX) limit = BOUNTY_PAGE_MAX;
+        const bool local = scope == "LOCAL" || ToUpper(scope) == "LOCAL";
+        // A page continues after the bounty id in next_cursor. The store
+        // sequence that `cursor` returns is no position: it starts over.
+        std::string after;
+        if (local && q.exists("cursor") && q["cursor"].isStr()) {
+            const std::string& c = q["cursor"].get_str();
+            if (c.size() == 96 && IsHex(c)) {
+                after = c;
+            } else if (!c.empty() && !ToIntegral<uint64_t>(c)) {
+                return fail("INVALID_PARAMETER", "cursor");
+            }
+        }
+        std::string next;
         UniValue arr(UniValue::VARR);
-        for (const auto& kv : m_bounties) {
+        for (auto it = after.empty() ? m_bounties.begin() : m_bounties.upper_bound(after); it != m_bounties.end(); ++it) {
+            const auto& kv = *it;
             const UniValue& b = kv.second;
             if (b.exists("tombstone") && b["tombstone"].get_bool()) continue;
             if (!terms.empty()) {
@@ -2024,6 +2045,11 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
                 r.display_name = r.canonical_name;
                 r.short_description = b.exists("description") ? b["description"].get_str() : "";
                 if (RelevanceScore(r, terms) <= 0) continue;
+            }
+            // Only one more match makes the page incomplete.
+            if (static_cast<int>(arr.size()) >= limit) {
+                next = arr[arr.size() - 1]["bounty_id"].get_str();
+                break;
             }
             UniValue card(UniValue::VOBJ);
             card.pushKV("bounty_id", kv.first);
@@ -2034,14 +2060,14 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
             card.pushKV("trust_label", BOUNTY_TRUST_LABEL);
             card.pushKV("wallet", false);
             arr.push_back(card);
-            if (static_cast<int>(arr.size()) >= limit) break;
         }
         result.setObject();
         result.pushKV("schema_version", 1);
         result.pushKV("results", arr);
         result.pushKV("scope", scope);
         result.pushKV("global_complete", false);
-        result.pushKV("complete", scope == "LOCAL" || ToUpper(scope) == "LOCAL");
+        result.pushKV("complete", local && next.empty());
+        if (local) result.pushKV("next_cursor", next);
         result.pushKV("cursor", m_seq > 0 ? std::to_string(m_seq) : "");
         result.pushKV("epoch", static_cast<int64_t>(m_epoch));
         return true;

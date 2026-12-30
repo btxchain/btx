@@ -257,6 +257,8 @@ public:
     void SetNetwork(const NetworkId& n) { m_network = n; }
     BountyChainIndex& Chain() { return m_chain; }
     MandateBudget& Budget() { return m_budget; }
+    //! True when searchbounties lists this bounty from the store.
+    bool Lists(const std::string& bounty_id) const;
 
     bool Dispatch(const std::string& method, const UniValue& params, UniValue& result, std::string& err_code, std::string& err);
     UniValue Capabilities() const;
