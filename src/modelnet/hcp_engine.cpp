@@ -3376,6 +3376,149 @@ bool CanonicalizeHcpBindHost(std::string& host)
     return inet_pton(AF_INET, host.c_str(), &parsed) == 1;
 }
 
+bool ParseHcpHttpFraming(const std::string& header_block, bool& is_chunked, bool& has_cl, size_t& content_len, std::string& err)
+{
+    is_chunked = false;
+    has_cl = false;
+    content_len = 0;
+    err.clear();
+    const auto first_crlf = header_block.find("\r\n");
+    if (first_crlf == std::string::npos) return true;
+    size_t pos = first_crlf + 2;
+    while (pos <= header_block.size()) {
+        const auto eol = header_block.find("\r\n", pos);
+        const std::string line = header_block.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+        pos = (eol == std::string::npos) ? header_block.size() + 1 : eol + 2;
+        if (line.empty()) continue;
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string name = Lower(Trim(line.substr(0, colon)));
+        const std::string val = Trim(line.substr(colon + 1));
+        if (name == "content-length") {
+            if (val.empty()) {
+                err = "invalid content-length";
+                return false;
+            }
+            size_t parsed = 0;
+            for (unsigned char ch : val) {
+                if (ch < '0' || ch > '9') {
+                    err = "invalid content-length";
+                    return false;
+                }
+                const size_t digit = static_cast<size_t>(ch - '0');
+                if (parsed > (std::numeric_limits<size_t>::max() - digit) / 10) {
+                    err = "invalid content-length";
+                    return false;
+                }
+                parsed = parsed * 10 + digit;
+            }
+            if (has_cl && parsed != content_len) {
+                err = "conflicting content-length";
+                return false;
+            }
+            has_cl = true;
+            content_len = parsed;
+        } else if (name == "transfer-encoding") {
+            const std::string lval = Lower(val);
+            size_t tpos = 0;
+            bool seen_any = false;
+            while (tpos <= lval.size()) {
+                const auto comma = lval.find(',', tpos);
+                const std::string tok = Trim(lval.substr(tpos, comma == std::string::npos ? std::string::npos : comma - tpos));
+                tpos = (comma == std::string::npos) ? lval.size() + 1 : comma + 1;
+                if (tok.empty()) continue;
+                seen_any = true;
+                if (tok == "chunked") {
+                    is_chunked = true;
+                } else if (tok != "identity") {
+                    err = "unsupported transfer-encoding";
+                    return false;
+                }
+            }
+            if (!seen_any) {
+                err = "unsupported transfer-encoding";
+                return false;
+            }
+        }
+    }
+    if (is_chunked && has_cl) {
+        err = "conflicting content-length and transfer-encoding";
+        return false;
+    }
+    return true;
+}
+
+bool TryConsumeChunkedBody(std::string& pending, size_t max_body_bytes, std::string& body_out, bool& done, std::string& err)
+{
+    done = false;
+    err.clear();
+    for (;;) {
+        const auto crlf = pending.find("\r\n");
+        if (crlf == std::string::npos) {
+            if (pending.size() > 64) {
+                err = "malformed chunk header";
+                return false;
+            }
+            return true;
+        }
+        std::string size_str = pending.substr(0, crlf);
+        const auto semi = size_str.find(';');
+        if (semi != std::string::npos) size_str.resize(semi);
+        size_str = Trim(size_str);
+        if (size_str.empty()) {
+            err = "malformed chunk size";
+            return false;
+        }
+        size_t chunk_len = 0;
+        for (unsigned char ch : size_str) {
+            size_t d = 0;
+            if (ch >= '0' && ch <= '9') d = ch - '0';
+            else if (ch >= 'a' && ch <= 'f') d = 10 + (ch - 'a');
+            else if (ch >= 'A' && ch <= 'F') d = 10 + (ch - 'A');
+            else {
+                err = "malformed chunk size";
+                return false;
+            }
+            if (chunk_len > (max_body_bytes - body_out.size()) / 16) {
+                err = "chunked body exceeds limit";
+                return false;
+            }
+            chunk_len = chunk_len * 16 + d;
+            if (chunk_len > max_body_bytes - body_out.size()) {
+                err = "chunked body exceeds limit";
+                return false;
+            }
+        }
+        if (chunk_len == 0) {
+            const size_t after_zero = crlf + 2;
+            if (pending.size() >= after_zero + 2 && pending.compare(after_zero, 2, "\r\n") == 0) {
+                pending.erase(0, after_zero + 2);
+                done = true;
+                return true;
+            }
+            const auto tr_end = pending.find("\r\n\r\n", crlf);
+            if (tr_end != std::string::npos) {
+                pending.erase(0, tr_end + 4);
+                done = true;
+                return true;
+            }
+            if (pending.size() - after_zero > max_body_bytes - body_out.size()) {
+                err = "chunked trailers exceed limit";
+                return false;
+            }
+            return true;
+        }
+        const size_t needed = crlf + 2 + chunk_len + 2;
+        if (pending.size() < needed) return true;
+        if (pending.compare(crlf + 2 + chunk_len, 2, "\r\n") != 0) {
+            err = "malformed chunk terminator";
+            return false;
+        }
+        body_out.append(pending, crlf + 2, chunk_len);
+        pending.erase(0, needed);
+    }
+}
+
 // SO_RCVTIMEO bounds one recv() only, so without a total limit a client that
 // keeps sending slowly would hold this single-threaded loop. A request gets
 // this long, in total, to arrive.
@@ -3439,8 +3582,16 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
         const int64_t body_limit = cfg.max_body_bytes > 0 ? cfg.max_body_bytes : 0;
         size_t accum_cap = static_cast<size_t>(body_limit) + 8192;
         std::string reqs;
+        std::string pending;
+        std::string chunked_body;
+        std::string bad_request_msg;
         char buf[4096];
         size_t content_len = 0;
+        size_t header_end = std::string::npos;
+        bool headers_parsed = false;
+        bool is_chunked = false;
+        bool has_cl = false;
+        bool chunked_done = false;
         bool drop_client = false;
         const auto read_deadline{std::chrono::steady_clock::now() + HCP_REQUEST_READ_DEADLINE};
         for (;;) {
@@ -3454,73 +3605,122 @@ int RunHcpDaemon(HcpConfig cfg, const std::string& bind, const fs::path& socket,
                 drop_client = true;
                 break;
             }
-            if (n == 0) break;
-            if (reqs.size() >= accum_cap || static_cast<size_t>(n) > accum_cap - reqs.size()) {
-                drop_client = true;
-                break;
-            }
-            reqs.append(buf, static_cast<size_t>(n));
-            auto blank = reqs.find("\r\n\r\n");
-            if (blank == std::string::npos) continue;
-            const std::string headers = Lower(reqs.substr(0, blank));
-            auto cl = headers.find("content-length:");
-            if (cl != std::string::npos) {
-                content_len = static_cast<size_t>(std::strtoul(headers.c_str() + cl + 15, nullptr, 10));
-            }
-            // Read a CR12 import chunk as far as HandleLocked admits it.
-            const auto sp = reqs.find(' ');
-            const auto sp2 = sp < blank ? reqs.find(' ', sp + 1) : std::string::npos;
-            if (sp2 < blank) {
-                const std::string target = reqs.substr(sp + 1, sp2 - sp - 1);
-                if (IsCrl12StageRequest(reqs.substr(0, sp), target.substr(0, target.find('?')))) {
-                    accum_cap = std::max(accum_cap, static_cast<size_t>(HCP_CR12_MAX_STAGE_BYTES) + 8192);
+            if (n == 0) {
+                if (!headers_parsed) {
+                    drop_client = true;
+                } else if (is_chunked ? !chunked_done : (reqs.size() < header_end + 4 + content_len)) {
+                    bad_request_msg = "incomplete request body";
                 }
-            }
-            if (blank + 4 > accum_cap || content_len > accum_cap - (blank + 4)) {
-                drop_client = true;
                 break;
             }
-            if (reqs.size() >= blank + 4 + content_len) break;
+            if (!headers_parsed) {
+                if (reqs.size() >= accum_cap || static_cast<size_t>(n) > accum_cap - reqs.size()) {
+                    drop_client = true;
+                    break;
+                }
+                reqs.append(buf, static_cast<size_t>(n));
+                header_end = reqs.find("\r\n\r\n");
+                if (header_end == std::string::npos) continue;
+                headers_parsed = true;
+                // Read a CR12 import chunk as far as HandleLocked admits it.
+                const auto sp = reqs.find(' ');
+                const auto sp2 = sp < header_end ? reqs.find(' ', sp + 1) : std::string::npos;
+                if (sp2 < header_end) {
+                    const std::string target = reqs.substr(sp + 1, sp2 - sp - 1);
+                    if (IsCrl12StageRequest(reqs.substr(0, sp), target.substr(0, target.find('?')))) {
+                        accum_cap = std::max(accum_cap, static_cast<size_t>(HCP_CR12_MAX_STAGE_BYTES) + 8192);
+                    }
+                }
+                const std::string header_part = reqs.substr(0, header_end);
+                if (!ParseHcpHttpFraming(header_part, is_chunked, has_cl, content_len, bad_request_msg)) {
+                    break;
+                }
+                if (header_end + 4 > accum_cap) {
+                    drop_client = true;
+                    break;
+                }
+                const size_t max_body_cap = accum_cap - (header_end + 4);
+                if (is_chunked) {
+                    pending = reqs.substr(header_end + 4);
+                    reqs.resize(header_end);
+                    if (!TryConsumeChunkedBody(pending, max_body_cap, chunked_body, chunked_done, bad_request_msg)) {
+                        break;
+                    }
+                    if (chunked_done) break;
+                } else {
+                    if (content_len > max_body_cap) {
+                        drop_client = true;
+                        break;
+                    }
+                    if (reqs.size() >= header_end + 4 + content_len) break;
+                }
+            } else if (is_chunked) {
+                const size_t max_body_cap = accum_cap - (header_end + 4);
+                if (pending.size() > max_body_cap || static_cast<size_t>(n) > max_body_cap - pending.size()) {
+                    drop_client = true;
+                    break;
+                }
+                pending.append(buf, static_cast<size_t>(n));
+                if (!TryConsumeChunkedBody(pending, max_body_cap, chunked_body, chunked_done, bad_request_msg)) {
+                    break;
+                }
+                if (chunked_done) break;
+            } else {
+                if (reqs.size() >= accum_cap || static_cast<size_t>(n) > accum_cap - reqs.size()) {
+                    drop_client = true;
+                    break;
+                }
+                reqs.append(buf, static_cast<size_t>(n));
+                if (reqs.size() >= header_end + 4 + content_len) break;
+            }
         }
         if (drop_client) {
             close(cfd);
             continue;
         }
-        HcpHttpRequest hr;
-        hr.method = "GET";
-        hr.path = "/profile";
-        auto sp = reqs.find(' ');
-        if (sp != std::string::npos) {
-            hr.method = reqs.substr(0, sp);
-            auto sp2 = reqs.find(' ', sp + 1);
-            if (sp2 != std::string::npos) {
-                std::string p = reqs.substr(sp + 1, sp2 - sp - 1);
-                auto q = p.find('?');
-                if (q != std::string::npos) {
-                    hr.path = p.substr(0, q);
-                    hr.query = p.substr(q + 1);
-                } else {
-                    hr.path = p;
+        HcpHttpResponse resp;
+        if (!bad_request_msg.empty()) {
+            resp = Err(400, "BAD_REQUEST", bad_request_msg);
+        } else {
+            HcpHttpRequest hr;
+            hr.method = "GET";
+            hr.path = "/profile";
+            auto sp = reqs.find(' ');
+            if (sp != std::string::npos) {
+                hr.method = reqs.substr(0, sp);
+                auto sp2 = reqs.find(' ', sp + 1);
+                if (sp2 != std::string::npos) {
+                    std::string p = reqs.substr(sp + 1, sp2 - sp - 1);
+                    auto q = p.find('?');
+                    if (q != std::string::npos) {
+                        hr.path = p.substr(0, q);
+                        hr.query = p.substr(q + 1);
+                    } else {
+                        hr.path = p;
+                    }
                 }
             }
+            const std::string header_block = header_end == std::string::npos ? reqs : reqs.substr(0, header_end);
+            const std::string header_l = Lower(header_block);
+            auto authp = header_l.find("authorization:");
+            if (authp != std::string::npos) {
+                auto eol = header_block.find("\r\n", authp);
+                hr.headers["authorization"] = header_block.substr(authp + 14, eol - authp - 14);
+            }
+            auto dpopp = header_l.find("dpop:");
+            if (dpopp != std::string::npos) {
+                auto eol = header_block.find("\r\n", dpopp);
+                hr.headers["dpop"] = header_block.substr(dpopp + 5, eol - dpopp - 5);
+            }
+            if (is_chunked) {
+                hr.body = std::move(chunked_body);
+            } else if (header_end != std::string::npos && has_cl) {
+                hr.body = reqs.substr(header_end + 4, content_len);
+            } else if (header_end != std::string::npos) {
+                hr.body = reqs.substr(header_end + 4);
+            }
+            resp = eng->Cfg().persist_dir.empty() ? eng->Handle(hr) : eng->HandleAndPersist(hr);
         }
-        auto blank = reqs.find("\r\n\r\n");
-        const std::string header_block = blank == std::string::npos ? reqs : reqs.substr(0, blank);
-        const std::string header_l = Lower(header_block);
-        auto authp = header_l.find("authorization:");
-        if (authp != std::string::npos) {
-            auto eol = header_block.find("\r\n", authp);
-            hr.headers["authorization"] = header_block.substr(authp + 14, eol - authp - 14);
-        }
-        auto dpopp = header_l.find("dpop:");
-        if (dpopp != std::string::npos) {
-            auto eol = header_block.find("\r\n", dpopp);
-            hr.headers["dpop"] = header_block.substr(dpopp + 5, eol - dpopp - 5);
-        }
-        if (blank != std::string::npos) {
-            hr.body = reqs.substr(blank + 4, content_len ? content_len : std::string::npos);
-        }
-        auto resp = eng->Cfg().persist_dir.empty() ? eng->Handle(hr) : eng->HandleAndPersist(hr);
         std::ostringstream os;
         os << "HTTP/1.1 " << resp.status << " X\r\nContent-Type: " << resp.content_type
            << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n";
