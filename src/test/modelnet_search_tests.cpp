@@ -1351,6 +1351,20 @@ BOOST_AUTO_TEST_CASE(alias_resolves_own_records_first_and_refuses_a_clash)
     BOOST_CHECK(idx.FindByAlias("two-keys", 2, &ambiguous) == nullptr);
     BOOST_CHECK(ambiguous);
 
+    // The same alias on two own models: neither, instead of the lower model id.
+    put(0x34, "moved", own_pk, own_sk, true);
+    put(0x35, "moved", own_pk, own_sk, true);
+    put(0x36, "moved", a_pk, a_sk, false);
+    ambiguous = false;
+    BOOST_CHECK(idx.FindByAlias("moved", 2, &ambiguous) == nullptr);
+    BOOST_CHECK(ambiguous);
+    // The exact spelling still wins over one that differs in case.
+    put(0x37, "Moved", own_pk, own_sk, true);
+    hit = idx.FindByAlias("Moved", 2, &ambiguous);
+    BOOST_REQUIRE(hit != nullptr);
+    BOOST_CHECK_EQUAL(hit->model_id.data[0], 0x37);
+    BOOST_CHECK(!ambiguous);
+
     const auto solo = put(0x40, "solo", b_pk, b_sk, false);
     BOOST_REQUIRE(idx.FindByAlias("solo", 2) != nullptr);
     idx.Hide(solo.model_id, true);
