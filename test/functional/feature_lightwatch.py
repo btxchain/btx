@@ -24,6 +24,37 @@ class LightWatchTest(BitcoinTestFramework):
             "-regtestmatmulrequireproductpayload=0",
         ]]
 
+    def watch_addresses(self, node, filters_ready):
+        """A P2MR wallet has no public descriptor, so its owner watches addr(...)."""
+        watchdir = Path(self.options.tmpdir) / "lightwatch-addr"
+
+        def watch(*args):
+            return subprocess.run([
+                node.cli.binary, f"-datadir={node.datadir_path}",
+                f"-conf={node.cli.bitcoinconf}", f"-lightwatchdir={watchdir}",
+                "lightwatch", *map(str, args),
+            ], capture_output=True, text=True, timeout=30)
+
+        addresses = [node.decodescript("5220" + byte * 32)["address"] for byte in ("11", "22")]
+        for address in addresses:
+            self.generatetoaddress(node, 1, address)
+        filters_ready()
+
+        result = watch("init", f"addr({addresses[0]})", 0)
+        assert_equal(result.returncode, 0)
+        # An address of another chain is refused with a message.
+        refused = watch("add", "addr(bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4)")
+        assert_equal(refused.returncode, 1)
+        assert "error: Address is not valid" in refused.stderr, refused.stderr
+        # The saved state is read again, the address included.
+        assert_equal(watch("add", f"addr({addresses[1]})").returncode, 0)
+        assert_equal(watch("sync").returncode, 0)
+        balance = json.loads(watch("balance").stdout)
+        assert balance["ready"]
+        assert_equal(balance["immature"], 40)
+        descriptors = json.loads(watch("status").stdout)["descriptors"]
+        assert_equal([d.split("#")[0] for d in descriptors], [f"addr({a})" for a in addresses])
+
     def run_test(self):
         node = self.nodes[0]
         watchdir = Path(self.options.tmpdir) / "lightwatch"
@@ -85,6 +116,7 @@ class LightWatchTest(BitcoinTestFramework):
         watch("balance", ready=False)
         assert watch("sync")["ready"]
         assert_equal(watch("balance")["immature"], 60)
+        self.watch_addresses(node, filters_ready)
         self.stop_node(0)
         result = subprocess.run([
             node.cli.binary, f"-datadir={node.datadir_path}",
