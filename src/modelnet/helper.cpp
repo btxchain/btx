@@ -7687,7 +7687,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (q.exists("scope")) ParseSearchScope(q["scope"].get_str(), scope);
             result.pushKV("global_complete", false);
             if (scope != SearchScope::LOCAL) {
-                EnsureSearchBound();
+                EnsureEconomy(cat); // read the saved index peers
                 std::vector<std::string> index_peers;
                 std::vector<std::string> fanout;
                 auto add_ep = [&](const std::string& ep) {
@@ -9531,7 +9531,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         return true;
     }
     if (method == "getsearchpeers") {
-        EnsureSearchBound();
+        EnsureEconomy(cat); // read the saved index peers
         std::lock_guard<std::mutex> lock(g_search_mu);
         UniValue arr(UniValue::VARR);
         for (const auto& p : g_search_idx.IndexPeers()) {
@@ -9546,28 +9546,34 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         return true;
     }
     if (method == "addmodelindex" || method == "removemodelindex") {
-        EnsureSearchBound();
+        EnsureEconomy(cat); // read search-index.json before it is saved
+        if (!SearchIndexWritable(err_code, err)) return false;
+        const std::string endpoint = Arg(0).get_str();
         std::lock_guard<std::mutex> lock(g_search_mu);
-        // Every search copies the list and queries at most SEARCH_FANOUT_MAX
-        // endpoints from it: the list and each endpoint are bounded.
-        constexpr size_t INDEX_PEERS_MAX{32};
-        constexpr size_t INDEX_ENDPOINT_MAX{256};
+        const std::vector<std::string> peers = g_search_idx.IndexPeers();
+        const bool known{std::find(peers.begin(), peers.end(), endpoint) != peers.end()};
         if (method == "addmodelindex") {
-            const std::string endpoint = Arg(0).get_str();
             if (endpoint.size() > INDEX_ENDPOINT_MAX) {
                 err_code = "INVALID_PARAMETER";
                 err = "index endpoint too long";
                 return false;
             }
-            const std::vector<std::string> peers = g_search_idx.IndexPeers();
-            if (std::find(peers.begin(), peers.end(), endpoint) == peers.end() && peers.size() >= INDEX_PEERS_MAX) {
+            if (!known && peers.size() >= INDEX_PEERS_MAX) {
                 err_code = "REJECTED";
                 err = "too many index peers; remove one with removemodelindex";
                 return false;
             }
             g_search_idx.AddIndexPeer(endpoint);
         } else {
-            g_search_idx.RemoveIndexPeer(Arg(0).get_str());
+            g_search_idx.RemoveIndexPeer(endpoint);
+        }
+        std::string save_err;
+        if (g_search_idx.IndexPeers() != peers && !g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err)) {
+            if (known) g_search_idx.AddIndexPeer(endpoint);
+            else g_search_idx.RemoveIndexPeer(endpoint);
+            err_code = "INTERNAL";
+            err = save_err;
+            return false;
         }
         result.pushKV("schema_version", 2);
         result.pushKV("index_peers", static_cast<int>(g_search_idx.IndexPeers().size()));

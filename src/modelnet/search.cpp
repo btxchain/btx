@@ -1481,6 +1481,10 @@ bool SearchIndex::Save(const fs::path& path, std::string& err) const
     for (const auto& id : m_muted_publishers) muted.push_back(id);
     snap.pushKV("hidden", hidden);
     snap.pushKV("muted_publishers", muted);
+    // The index servers added with addmodelindex, as addmodelnode keeps its peers.
+    UniValue index_peers(UniValue::VARR);
+    for (const auto& endpoint : m_index_peers) index_peers.push_back(endpoint);
+    snap.pushKV("index_peers", index_peers);
     snap.pushKV("sequence", static_cast<int64_t>(m_seq));
     snap.pushKV("records", arr);
     UniValue floors(UniValue::VARR);
@@ -1601,6 +1605,14 @@ bool SearchIndex::Load(const fs::path& path, int64_t now_ms, std::string& err)
         };
         if (!load_ids("hidden", m_hidden)) return keep_unreadable("hidden type");
         if (!load_ids("muted_publishers", m_muted_publishers)) return keep_unreadable("muted_publishers type");
+        if (o.exists("index_peers")) {
+            if (!o["index_peers"].isArray()) return keep_unreadable("index_peers type");
+            for (const auto& v : o["index_peers"].getValues()) {
+                if (v.isStr() && m_index_peers.size() < INDEX_PEERS_MAX && v.get_str().size() <= INDEX_ENDPOINT_MAX) {
+                    AddIndexPeer(v.get_str());
+                }
+            }
+        }
         if (o.exists("sequence")) {
             if (!o["sequence"].isNum()) {
                 LogSkippedJson("sequence type");
@@ -1629,6 +1641,7 @@ void SearchIndex::Clear()
     m_by_model.clear();
     m_hidden.clear();
     m_muted_publishers.clear();
+    m_index_peers.clear();
     m_pub_window.clear();
     m_pub_charge.clear();
     m_seq_floor.clear();

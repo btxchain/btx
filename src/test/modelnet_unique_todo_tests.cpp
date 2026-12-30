@@ -20,11 +20,13 @@
 #include <modelnet/package_pjson.h>
 #include <modelnet/piece_picker.h>
 #include <modelnet/piece_ranges.h>
+#include <modelnet/search.h>
 #include <modelnet/subscription_mandate.h>
 #include <modelnet/transfer_session.h>
 #include <span.h>
 #include <test/util/setup_common.h>
 #include <test/util/sdk_process.h>
+#include <tinyformat.h>
 #include <univalue.h>
 #include <util/fs.h>
 
@@ -280,6 +282,24 @@ BOOST_AUTO_TEST_CASE(model_index_peers_are_bounded)
     BOOST_CHECK_MESSAGE(call("addmodelindex", added.back()), err);
     for (const auto& endpoint : added) BOOST_REQUIRE_MESSAGE(call("removemodelindex", endpoint), err);
     BOOST_CHECK_EQUAL(result["index_peers"].getInt<int>(), before);
+
+    // A list in a saved index is held to the same bounds.
+    const fs::path file = m_path_root / "saved-index-peers.json";
+    UniValue saved(UniValue::VARR);
+    saved.push_back(std::string(257, 'h'));
+    saved.push_back(7);
+    for (int i = 0; i < 40; ++i) saved.push_back(strprintf("127.0.0.1:%d", 30000 + i));
+    UniValue snap(UniValue::VOBJ);
+    snap.pushKV("index_peers", saved);
+    std::ofstream{file} << snap.write();
+    modelnet::SearchIndex index;
+    BOOST_REQUIRE_MESSAGE(index.Load(file, 1, err), err);
+    BOOST_REQUIRE_EQUAL(index.IndexPeers().size(), 32U);
+    BOOST_CHECK_EQUAL(index.IndexPeers().front(), "127.0.0.1:30000");
+    BOOST_REQUIRE_MESSAGE(index.Save(file, err), err);
+    modelnet::SearchIndex again;
+    BOOST_REQUIRE_MESSAGE(again.Load(file, 1, err), err);
+    BOOST_CHECK(again.IndexPeers() == index.IndexPeers());
 }
 
 BOOST_AUTO_TEST_CASE(unique_todo_build_gui)
