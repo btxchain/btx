@@ -15,6 +15,8 @@ namespace modelnet {
 // Defined in hcp_engine.cpp next to RunHcpDaemon. Declared here because
 // modelnet/hcp.h is outside this change's write scope.
 bool CanonicalizeHcpBindHost(std::string& host);
+bool ParseHcpHttpFraming(const std::string& header_block, bool& is_chunked, bool& has_cl, size_t& content_len, std::string& err);
+bool TryConsumeChunkedBody(std::string& pending, size_t max_body_bytes, std::string& body_out, bool& done, std::string& err);
 } // namespace modelnet
 
 BOOST_FIXTURE_TEST_SUITE(modelnet_hcp_gap_tests, BasicTestingSetup)
@@ -232,6 +234,42 @@ BOOST_AUTO_TEST_CASE(hcp_gap_bind_host_is_loopback_only)
         BOOST_CHECK_MESSAGE(!modelnet::CanonicalizeHcpBindHost(host), std::string("host must be refused: '") + bad + "'");
         BOOST_CHECK_EQUAL(host, std::string(bad));
     }
+}
+
+BOOST_AUTO_TEST_CASE(hcp_gap_http_framing_and_chunked_decode)
+{
+    bool is_chunked{false};
+    bool has_cl{false};
+    size_t content_len{0};
+    std::string err;
+
+    BOOST_REQUIRE(modelnet::ParseHcpHttpFraming("POST /handoffs HTTP/1.1\r\nTransfer-Encoding: chunked", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(is_chunked);
+    BOOST_CHECK(!has_cl);
+
+    // X-Content-Length must not spoof Content-Length.
+    BOOST_REQUIRE(modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nX-Content-Length: 99\r\nContent-Length: 5", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(!is_chunked);
+    BOOST_CHECK(has_cl);
+    BOOST_CHECK_EQUAL(content_len, 5u);
+
+    BOOST_CHECK(!modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nContent-Length: -5", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(!modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nContent-Length: 10xyz", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(!modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(!modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked", is_chunked, has_cl, content_len, err));
+    BOOST_CHECK(!modelnet::ParseHcpHttpFraming("POST /x HTTP/1.1\r\nTransfer-Encoding: gzip", is_chunked, has_cl, content_len, err));
+
+    std::string pending = "5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n";
+    std::string body;
+    bool done{false};
+    BOOST_REQUIRE(modelnet::TryConsumeChunkedBody(pending, 64, body, done, err));
+    BOOST_CHECK(done);
+    BOOST_CHECK_EQUAL(body, "hello world");
+    BOOST_CHECK(pending.empty());
+
+    std::string too_big = "5\r\nhello\r\n0\r\n\r\n";
+    body.clear();
+    BOOST_CHECK(!modelnet::TryConsumeChunkedBody(too_big, 4, body, done, err));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
