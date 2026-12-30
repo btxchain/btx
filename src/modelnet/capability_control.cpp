@@ -7,6 +7,7 @@
 #include <modelnet/package_core.h>
 #include <modelnet/transfer_session.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/sock.h>
 #include <util/strencodings.h>
 #include <util/time.h>
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <poll.h>
@@ -651,6 +653,17 @@ int RunCapabilityDaemon(const fs::path& modeldir, fs::path socket, std::atomic<b
     std::atomic<bool> local_stop{false};
     if (!stop) stop = &local_stop;
     fs::create_directories(modeldir);
+    // A second daemon here would take the socket away from the first, and the
+    // first would remove the socket of the second when it stops.
+    if (util::LockDirectory(modeldir, "capabilityd.lock", /*probe_only=*/false) != util::LockResult::Success) {
+        std::cerr << "btx-capabilityd: cannot lock " << fs::PathToString(modeldir)
+                  << "; another btx-capabilityd is probably using it\n";
+        return 2;
+    }
+    struct Unlock {
+        const fs::path& dir;
+        ~Unlock() { UnlockDirectory(dir, "capabilityd.lock"); }
+    } unlock{modeldir};
     if (socket.empty()) socket = modeldir / "capabilityd.sock";
     std::string err;
     std::string p = fs::PathToString(socket);

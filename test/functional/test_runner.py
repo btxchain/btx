@@ -849,6 +849,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_btx_model.py',
     'feature_modelnet_unique_todos.py',
     'feature_modelnet_helper_after_kill.py',
+    'feature_modeldir_lock.py',
     'feature_modelnet_watch_card_retrieve.py',
     'feature_modelnet_release_search_sync.py',
     'feature_modelnet_allowlist.py',

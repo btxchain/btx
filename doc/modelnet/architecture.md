@@ -29,7 +29,7 @@ insert artifact endpoints into AddrMan.
 
 | Flag | Meaning |
 |---|---|
-| `-modeldir=` | Catalog and piece store. Never wallet or chainstate. |
+| `-modeldir=` | Catalog and piece store. Never wallet or chainstate. One `btx-modeld` at a time: a second one on the same directory does not start. |
 | `-modelstorage=` / `-modelcache=` | Payload quota. Packaged default **auto** (bounded 10% of the model-store filesystem, 32 GiB–512 GiB, never below the free-space reserve). `0` is explicit no-payload. Explicit sizes (`80GiB`) are FIXED. |
 | `-modelseed=` | `auto` (default): demand-seed after intentional import/retrieve. `manual` / `off` disable auto-advertise. |
 | `-modelpreserverare` | Opt-in fetch of qualified under-replicated models into spare quota. |

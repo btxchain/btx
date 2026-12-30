@@ -71,6 +71,7 @@
 #include <netaddress.h>
 #include <netbase.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
 #include <util/time.h>
@@ -14392,6 +14393,18 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     (void)clear_seed_pace;
     g_seed_pace_stop = stop;
     fs::create_directories(cfg.modeldir);
+    // Two helpers here would each keep their own copy of the catalog, the
+    // search index and the job list, and the last one to save would drop what
+    // the other one added. It happens when two btxd share one -modeldir.
+    if (util::LockDirectory(cfg.modeldir, "modeld.lock", /*probe_only=*/false) != util::LockResult::Success) {
+        std::cerr << "btx-modeld: cannot lock " << fs::PathToString(cfg.modeldir)
+                  << "; another btx-modeld is probably using it\n";
+        return 2;
+    }
+    struct UnlockModelDir {
+        const fs::path dir;
+        ~UnlockModelDir() { UnlockDirectory(dir, "modeld.lock"); }
+    } unlock_modeldir{cfg.modeldir};
     if (cfg.rpc_socket.empty()) cfg.rpc_socket = cfg.modeldir / "modeld.sock";
     if (cfg.tls_cert.empty()) cfg.tls_cert = cfg.modeldir / "tls" / "cert.pem";
     if (cfg.tls_key.empty()) cfg.tls_key = cfg.modeldir / "tls" / "key.pem";
