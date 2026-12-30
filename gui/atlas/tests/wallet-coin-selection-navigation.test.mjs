@@ -6,7 +6,7 @@ import {walletView} from '../web/views/wallet.js';
 const alphaCoin = {txid: 'a'.repeat(64), vout: 1};
 const betaCoin = {txid: 'b'.repeat(64), vout: 2};
 
-async function mount({delayAlpha = false} = {}) {
+async function mount({delayAlpha = false, coinCount = 1} = {}) {
   installDom();
   const create = document.createElement;
   document.createElement = tag => {
@@ -21,14 +21,19 @@ async function mount({delayAlpha = false} = {}) {
   app.bridge.epoch = 1;
   app.bridge.execute = () => assert.fail('wallet coin selection must not execute an operation');
   let releaseAlpha;
-  app.bridge.read = async (method, _params, wallet) => {
+  app.bridge.read = async (method, params, wallet) => {
     if (method === 'listwallets') return {result: ['alpha', 'beta'], epoch: app.bridge.epoch};
     if (method === 'listunspent') {
       assert.ok(wallet === 'alpha' || wallet === 'beta');
       if (wallet === 'alpha' && delayAlpha) {
         await new Promise(resolve => { releaseAlpha = resolve; });
       }
-      return {result: [{...(wallet === 'alpha' ? alphaCoin : betaCoin), amount: '2', confirmations: 1}]};
+      // The node returns at most maximumCount coins; one coin takes about 900 bytes, and a reply
+      // over 4 MiB is refused by the desktop bridge.
+      const count = Math.min(coinCount, params[4]?.maximumCount ?? coinCount);
+      if (count * 900 > 4 * 1024 * 1024) throw new Error('RPC response exceeded the byte budget');
+      const coin = wallet === 'alpha' ? alphaCoin : betaCoin;
+      return {result: Array.from({length: count}, (_, i) => ({...coin, vout: coin.vout + i, amount: '2', confirmations: 1}))};
     }
     assert.fail(`Unexpected read ${method}`);
   };
@@ -113,4 +118,15 @@ test('a late coin list cannot add the previous wallet’s controls to the new wa
   assert.equal(draft.wallet, 'beta');
   assert.deepEqual(draft.inputs, [betaCoin]);
   assert.equal(selections.length, 1);
+});
+
+test('a wallet with more coins than one reply holds still lists coins and says that some are missing', async () => {
+  const ui = await mount({coinCount: 6000});
+  await ui.select('alpha');
+  assert.ok(ui.root.textContent.includes('This wallet has more than 4000 coins.'));
+  await ui.click('Select all');
+  assert.ok(ui.root.textContent.includes('4000 selected'));
+  const small = await mount({coinCount: 4000});
+  await small.select('alpha');
+  assert.ok(!small.root.textContent.includes('This wallet has more than'));
 });
