@@ -58,3 +58,14 @@ test('a standard wallet retains the trusted, pending and immature amounts, and p
   const masked = await overview(observed.standard, true);
   assert.deepEqual(masked.map(row => row[1]), ['••••', '••••', '••••']);
 });
+
+test('coins on reused addresses are shown next to the trusted balance that leaves them out', async () => {
+  const {info} = observed.standard;
+  const mine = {trusted: '14.99992166', untrusted_pending: '0.00000000', immature: '2000.00000000', used: '240.00000000'};
+  const metrics = await overview({info, balances: {mine}});
+  assert.equal(metrics.length, 4);
+  assert.deepEqual(metrics[0].slice(0, 2), ['Trusted balance', '14.99992166 BTX']);
+  assert.deepEqual(metrics[3].slice(0, 2), ['On reused addresses', '240.00000000 BTX']);
+  assert.equal((await overview({info, balances: {mine}}, true))[3][1], '••••');
+  assert.equal((await overview({info, balances: {mine: {...mine, used: '0.00000000'}}})).length, 3);
+});
