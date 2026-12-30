@@ -181,8 +181,8 @@ std::string LabelFromValue(const UniValue& value)
 void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, UniValue& entry)
 {
     UniValue parent_descs(UniValue::VARR);
-    for (const auto& desc: wallet.GetWalletDescriptors(script_pubkey)) {
-        parent_descs.push_back(desc.descriptor->ToString());
+    for (const auto& desc: wallet.GetParentDescriptors(script_pubkey)) {
+        parent_descs.push_back(desc->ToString());
     }
     entry.pushKV("parent_descs", std::move(parent_descs));
 }

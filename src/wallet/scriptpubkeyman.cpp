@@ -3482,6 +3482,11 @@ WalletDescriptor DescriptorScriptPubKeyMan::GetWalletDescriptor() const
     return m_wallet_descriptor;
 }
 
+std::shared_ptr<const Descriptor> DescriptorScriptPubKeyMan::GetDescriptor() const
+{
+    return m_wallet_descriptor.descriptor;
+}
+
 std::unordered_set<CScript, SaltedSipHasher> DescriptorScriptPubKeyMan::GetScriptPubKeys() const
 {
     return GetScriptPubKeys(0);
