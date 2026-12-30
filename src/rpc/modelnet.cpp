@@ -517,7 +517,8 @@ static RPCHelpMan publishmodelsearchrecord()
 }
 static RPCHelpMan updatemodelsearchrecord()
 {
-    return ProxyOrLocal("updatemodelsearchrecord", "Publish next sequence of ModelSearchRecord. Does not mutate in place.\n",
+    return ProxyOrLocal("updatemodelsearchrecord", "Publish next sequence of ModelSearchRecord. Does not mutate in place.\n"
+                        "Fields of this node's own record that are not in the patch keep their value.\n",
                         {{"id", RPCArg::Type::STR, RPCArg::Optional::NO, "model_id or btx://"},
                          {"patch", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "metadata patch object", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
 }

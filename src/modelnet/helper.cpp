@@ -8935,18 +8935,33 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
     if (method == "publishmodelsearchrecord" || method == "updatemodelsearchrecord") {
         EnsureSearchBound();
         EnsureEconomy(cat);
+        const Digest48 id = IdFromUser(Arg(0).isStr() ? Arg(0).get_str() : "", err);
+        if (id.IsNull()) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
+        UniValue fields{Arg(1)};
+        if (method == "updatemodelsearchrecord") {
+            // The argument is a patch: start from this node's live record, so
+            // that the fields it does not name keep their value.
+            std::lock_guard<std::mutex> lock(g_search_mu);
+            const auto* prev = g_search_idx.Get(id);
+            if (prev && prev->signed_ok && prev->local_catalog && !prev->tombstone) {
+                fields = SearchRecordToJson(*prev);
+                fields.pushKV("publisher_identity", ""); // set to the signer below
+                if (Arg(1).isObject()) {
+                    for (const auto& key : Arg(1).getKeys()) fields.pushKV(key, Arg(1)[key]);
+                }
+            }
+        }
         ModelSearchRecord rec;
-        if (Arg(1).isObject()) {
-            if (!SearchRecordFromJson(Arg(1), rec, err)) {
+        if (fields.isObject()) {
+            if (!SearchRecordFromJson(fields, rec, err)) {
                 err_code = "INVALID_PARAMETER";
                 return false;
             }
         }
-        rec.model_id = IdFromUser(Arg(0).isStr() ? Arg(0).get_str() : "", err);
-        if (rec.model_id.IsNull()) {
-            err_code = "INVALID_PARAMETER";
-            return false;
-        }
+        rec.model_id = id;
         {
             std::string admission_code;
             if (!LivePathAllowed(rec.model_id.Hex(), false, admission_code)) {
