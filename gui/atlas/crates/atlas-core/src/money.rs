@@ -464,7 +464,7 @@ impl Money {
         let psbt = signed
             .get("psbt")
             .and_then(Value::as_str)
-            .filter(|x| x.len() <= 1_048_576)
+            .filter(|x| x.len() <= 2_000_000)
             .ok_or_else(|| Error::new("PSBT", "Signed PSBT missing"))?;
         let decoded = rpc.call("decodepsbt", &json!([psbt]), None, 20)?;
         if transaction_skeleton(&decoded["tx"])? != p.skeleton {

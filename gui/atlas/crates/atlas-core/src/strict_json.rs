@@ -3,7 +3,9 @@
 use crate::{Error, Result};
 use serde_json::Value;
 use std::collections::HashSet;
-pub const MAX_REQUEST: usize = 262_144;
+/// A signed PSBT or raw transaction goes back to the node as one argument, and each post-quantum
+/// signature adds about 5 kB of base64 to it.
+pub const MAX_REQUEST: usize = 2 * 1024 * 1024;
 pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 struct Scan<'a> {
     b: &'a [u8],
