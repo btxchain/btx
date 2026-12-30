@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
+#include <chainparams.h>
 #include <clientversion.h>
 #include <modelnet/auto_storage.h>
 #include <modelnet/helper.h>
@@ -10,6 +11,7 @@
 #include <modelnet/profile.h>
 #include <modelnet/resource_uri.h>
 #include <modelnet/transport_pq.h>
+#include <util/chaintype.h>
 #include <util/translation.h>
 
 #include <openssl/crypto.h>
@@ -244,6 +246,10 @@ int main(int argc, char* argv[])
     }
     if (cfg.modeldir.empty()) cfg.modeldir = "modelnet-data";
     if (cfg.host && cfg.bind.empty()) cfg.bind = "127.0.0.1:29447";
+
+    // Funding and HTLC requests may name an address. It is decoded with the
+    // parameters of the chain btxd runs on, which must be selected first.
+    SelectParams(ChainTypeFromString(cfg.pwc_chain).value_or(ChainType::MAIN));
 
     std::signal(SIGINT, OnSignal);
     std::signal(SIGTERM, OnSignal);

@@ -8,6 +8,7 @@
 #include <core_io.h>
 #include <crypto/sha256.h>
 #include <key_io.h>
+#include <modelnet/canonical_codec.h>
 #include <modelnet/crypto.h>
 #include <modelnet/release.h>
 #include <modelnet/transfer.h>
@@ -38,6 +39,19 @@ const UniValue* FindField(const UniValue& o, std::initializer_list<const char*> 
         if (o.exists(name) && !o[name].isNull()) return &o[name];
     }
     return nullptr;
+}
+
+/** A canonical decimal string or a legacy integer, as the RPC help says. */
+bool ReadAtoms(const UniValue& v, const char* name, int64_t& atoms, std::string& err)
+{
+    if (v.isNum()) {
+        atoms = v.getInt<int64_t>();
+        return true;
+    }
+    std::string why;
+    if (v.isStr() && CanonicalAtoms(v.get_str(), atoms, why)) return true;
+    err = strprintf("%s must be a canonical decimal string or an integer", name);
+    return false;
 }
 
 bool ContainsForbiddenHtlcToken(const std::string& s)
@@ -841,12 +855,10 @@ bool BuildClaimOrRefund(const std::string& method, const UniValue& params, UniVa
     }
     int64_t amount = 0;
     if (const UniValue* v = FindField(options, {"amount_atoms", "amount"})) {
-        if (!v->isNum()) {
+        if (!ReadAtoms(*v, "amount_atoms", amount, err)) {
             err_code = "INVALID_PARAMETER";
-            err = "amount_atoms must be an integer";
             return false;
         }
-        amount = v->getInt<int64_t>();
     }
     if (amount <= 0) {
         err_code = "INVALID_PARAMETER";
@@ -855,7 +867,10 @@ bool BuildClaimOrRefund(const std::string& method, const UniValue& params, UniVa
     }
     int64_t fee = 0;
     if (const UniValue* v = FindField(options, {"fee", "fee_atoms"})) {
-        if (v->isNum()) fee = v->getInt<int64_t>();
+        if (!ReadAtoms(*v, "fee_atoms", fee, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
     }
     if (fee < 0 || fee >= amount) {
         err_code = "INVALID_PARAMETER";
