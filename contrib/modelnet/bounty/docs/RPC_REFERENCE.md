@@ -302,6 +302,7 @@ Role: **RECOVERY_SIGNER** · Process boundary: **WALLET** · Effect: **LOCAL_REA
 
 Result: `RecoveryManifest`.
 No seed/private keys. Lists the lots the helper has observed (`lot_id`, `outpoint`, `amount_atoms`); it holds no scripts, control data or keys. Keep the funding plan (the `preparebountyfunding` result with descriptor, keys and heights) to rebuild a refund.
+Each lot carries its `confirmations`, `height`, and `spent`.
 
 ## `commitbountysubmission`
 Role: **CREATOR** · Process boundary: **MODEL_SIGNER** · Effect: **PUBLICATION**
@@ -706,3 +707,4 @@ Role: **RECOVERY_SIGNER** · Process boundary: **WALLET** · Effect: **LOCAL_WRI
 
 Result: `RecoveryImportResult`.
 Revalidates network, scripts and outpoint lineage; no automatic broadcast.
+A lot keeps its `confirmations`, `height`, and `spent`. A lot this node observed as spent stays spent, and an older manifest does not lower its `confirmations`.

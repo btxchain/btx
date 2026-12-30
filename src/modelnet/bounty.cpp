@@ -1021,6 +1021,9 @@ UniValue BountyChainIndex::ExportRecovery(const std::string& bounty_id, const st
         o.pushKV("lot_id", kv.second.lot_id);
         o.pushKV("outpoint", kv.second.outpoint);
         o.pushKV("amount_atoms", std::to_string(kv.second.amount_atoms));
+        o.pushKV("confirmations", kv.second.confirmations);
+        o.pushKV("height", static_cast<int64_t>(kv.second.height));
+        o.pushKV("spent", kv.second.spent);
         o.pushKV("wallet_seed", false);
         o.pushKV("private_keys", false);
         lots.push_back(o);
@@ -1141,6 +1144,40 @@ bool BountyChainIndex::ImportManifest(const UniValue& manifest, std::string& err
         if (!ChainFactFieldsOk(f, err)) return false;
         if (lot.exists("amount_atoms")) {
             if (!CanonicalAtomsField(lot["amount_atoms"], f.amount_atoms, err)) return false;
+        }
+        if (lot.exists("confirmations")) {
+            const auto confirmations{lot["confirmations"].isNum() ? ToIntegral<int>(lot["confirmations"].getValStr()) : std::nullopt};
+            if (!confirmations) {
+                err = "confirmations";
+                return false;
+            }
+            f.confirmations = *confirmations;
+        }
+        if (lot.exists("height")) {
+            const auto height{lot["height"].isNum() ? ToIntegral<uint32_t>(lot["height"].getValStr()) : std::nullopt};
+            if (!height) {
+                err = "height";
+                return false;
+            }
+            f.height = *height;
+        }
+        if (lot.exists("spent")) {
+            if (!lot["spent"].isBool()) {
+                err = "spent";
+                return false;
+            }
+            f.spent = lot["spent"].get_bool();
+        }
+        // The manifest can be older than what was observed here, or come from a
+        // version that does not say whether a lot is spent. A lot known as spent
+        // then stays spent, so that an import does not make it count as funding
+        // again. observebountychain sets it back after a reorg.
+        if (const BountyChainFact* known = Get(f.outpoint); known && known->bounty_id == f.bounty_id) {
+            if (f.confirmations <= known->confirmations) {
+                f.confirmations = known->confirmations;
+                f.height = known->height;
+            }
+            f.spent = f.spent || known->spent;
         }
         facts.push_back(f);
         lots.emplace_back(f.outpoint, f.amount_atoms);
