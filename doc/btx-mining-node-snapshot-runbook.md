@@ -161,7 +161,6 @@ addnode=node.btx.tools:19335
 # Miner fast-start posture.
 prune=4096
 blockfilterindex=1
-coinstatsindex=1
 retainshieldedcommitmentindex=1
 miningminoutboundpeers=2
 miningminsyncedoutboundpeers=1
