@@ -11,6 +11,18 @@ export BTX_MINING_HOST_OS_FOR_TEST=Linux
 export BTX_MINING_HOST_ARCH_FOR_TEST=x86_64
 export BTX_MINING_USE_DEFAULT_BOOTSTRAP_PEERS=0
 
+# Stands in for a running supervisor. The scripts recognize one by its name.
+FAKE_LOOP="${TMPDIR}/fake-loop/live-mining-loop.sh"
+mkdir -p "${TMPDIR}/fake-loop"
+cat > "${FAKE_LOOP}" <<'EOF'
+#!/usr/bin/env bash
+trap 'exit 0' TERM INT
+while true; do
+  sleep 1
+done
+EOF
+chmod +x "${FAKE_LOOP}"
+
 test_launcher_provisioning() {
   local fresh="${TMPDIR}/results-launcher-fresh"
   local repeat="${TMPDIR}/results-launcher-repeat"
@@ -50,13 +62,18 @@ STUB
   grep -Fxq '["fixture-block"]' "${fresh}/live-mining-loop.log"
   printf 'fresh launch: provisioned once, supervisor used the provisioned address\n'
 
-  printf '%s\n' "$$" > "${repeat}/live-mining-loop.pid"
+  "${FAKE_LOOP}" >/dev/null 2>&1 &
+  local running_pid=$!
+  # The script runs once its interpreter has replaced the forked shell.
+  sleep 1
+  printf '%s\n' "${running_pid}" > "${repeat}/live-mining-loop.pid"
   printf 'fixture-existing-address\n' > "${repeat}/miner-mining-address.txt"
   CALL_LOG="${TMPDIR}/launcher-repeat.rpc" \
     /bin/bash "${SCRIPT_DIR}/start-live-mining.sh" \
       --cli="${fake_cli}" --results-dir="${repeat}" > "${TMPDIR}/launcher-repeat.out"
   grep -q "Live mining loop already running with PID" "${TMPDIR}/launcher-repeat.out"
-  [[ "$(cat "${repeat}/live-mining-loop.pid")" == "$$" ]]
+  [[ "$(cat "${repeat}/live-mining-loop.pid")" == "${running_pid}" ]]
+  kill "${running_pid}"
   local repeat_rpc_count=0
   if [[ -s "${TMPDIR}/launcher-repeat.rpc" ]]; then
     repeat_rpc_count="$(grep -c . "${TMPDIR}/launcher-repeat.rpc")"
@@ -1292,13 +1309,9 @@ grep -q "gpu_inputs=1 apple_silicon_defaults=1" "${RESULTS_DIR}/live-mining-heal
 RESULTS_DIR="${TMPDIR}/results-stop"
 mkdir -p "${RESULTS_DIR}"
 
-(
-  trap 'exit 0' TERM INT
-  while true; do
-    sleep 1
-  done
-) &
+"${FAKE_LOOP}" >/dev/null 2>&1 &
 managed_pid=$!
+sleep 1
 printf '%s\n' "${managed_pid}" > "${RESULTS_DIR}/live-mining-loop.pid"
 
 cat > "${TMPDIR}/pattern-sleeper" <<'EOF'
