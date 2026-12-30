@@ -230,6 +230,20 @@ static fs::path GetPidFile(const ArgsManager& args)
     return AbsPathForConfigVal(args, args.GetPathArg("-pid", BITCOIN_PID_FILENAME));
 }
 
+/** Model store directory. A relative -modeldir is taken from the network data
+ * directory, like other path options. It used to depend on the folder btxd was
+ * started in, so a store that already exists there is still used. */
+static fs::path ModelDirPath(const ArgsManager& args)
+{
+    const fs::path given{fs::PathFromString(args.GetArg("-modeldir", ""))};
+    if (given.empty()) return args.GetDataDirNet() / "modelnet";
+    if (given.is_absolute()) return given;
+    const fs::path in_start_dir{fs::absolute(given)};
+    std::error_code ec;
+    if (std::filesystem::exists(in_start_dir / "catalog.json", ec)) return in_start_dir;
+    return AbsPathForConfigVal(args, given);
+}
+
 [[nodiscard]] static bool CreatePidFile(const ArgsManager& args)
 {
     if (args.IsArgNegated("-pid")) return true;
@@ -668,7 +682,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-modelrpcsocket=<path>", "Unix socket for btx-modeld JSON-RPC (default: <datadir>/modelnet/modeld.sock). If set explicitly, btxd connects and does not spawn or kill that helper. Otherwise btxd owns a child btx-modeld.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modeld=<path>", "Path to packaged btx-modeld. Alias of -modelhelper. Default: next to the running btxd / libexec/btx-modeld. A missing explicit path does not spawn a substitute.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelhelper=<path>", "Path to packaged btx-modeld. Default: next to the running btxd / libexec/btx-modeld.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-modeldir=<dir>", "Isolated model store (default: <datadir>/modelnet). Never wallet/chainstate.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-modeldir=<dir>", "Isolated model store (default: <datadir>/modelnet). Never wallet/chainstate. Relative paths will be prefixed by a net-specific datadir location.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelcryptomanifest=<file>", "Explicit enrolled CryptoCore manifest for ModelNet. Empty uses the in-process public provider for new release artifacts and keeps public PQ1 transport.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelbind=<ip:port>", "PQ1 peer listen address passed to the owned helper (default: 0.0.0.0:29447, or off with -listen=0). Empty/0/off = unix RPC only. This is not an unauthenticated model upload or inference API. The helper maps it with PCP/NAT-PMP only when -natpmp is on. Does not advertise NODE_MODEL_HOST.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-modelstorage=<size>", "Model payload budget: auto (packaged default), 0, or 80GiB. AUTO sizes against the model-store filesystem.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -3267,9 +3281,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 #endif
         }
         gov.SetPolicy(pol);
-        const std::string modeldir_arg_early = args.GetArg("-modeldir", "");
-        const fs::path permit_dir = modeldir_arg_early.empty() ? (args.GetDataDirNet() / "modelnet")
-                                                               : fs::PathFromString(modeldir_arg_early);
+        const fs::path permit_dir = ModelDirPath(args);
         fs::create_directories(permit_dir);
         const fs::path permit = permit_dir / "governor-permit.json";
         // Take the first sample now. Work that asks for a permit during the
@@ -4492,8 +4504,14 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         hcfg.crypto_manifest = args.GetArg("-modelcryptomanifest", "");
         hcfg.required = args.GetBoolArg("-modelnetrequired", false);
         hcfg.external_socket = args.IsArgSet("-modelrpcsocket");
+        hcfg.modeldir = ModelDirPath(args);
         const std::string modeldir_arg = args.GetArg("-modeldir", "");
-        hcfg.modeldir = modeldir_arg.empty() ? (args.GetDataDirNet() / "modelnet") : fs::PathFromString(modeldir_arg);
+        if (!modeldir_arg.empty() && !fs::PathFromString(modeldir_arg).is_absolute()) {
+            LogInfo("Model store for relative -modeldir: %s\n", fs::quoted(fs::PathToString(hcfg.modeldir)));
+            if (hcfg.modeldir != AbsPathForConfigVal(args, fs::PathFromString(modeldir_arg))) {
+                InitWarning(strprintf(_("Using the model store %s from the folder btxd was started in. From another folder it would not be found: set -modeldir to this full path."), fs::quoted(fs::PathToString(hcfg.modeldir))));
+            }
+        }
         if (hcfg.external_socket) {
             hcfg.rpc_socket = fs::PathFromString(args.GetArg("-modelrpcsocket", ""));
         } else {
