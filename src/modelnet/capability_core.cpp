@@ -4,6 +4,7 @@
 
 #include <modelnet/capability.h>
 
+#include <modelnet/json_number.h>
 #include <modelnet/package_core.h>
 #include <modelnet/package_documents.h>
 #include <modelnet/package_pjson.h>
@@ -274,15 +275,13 @@ bool ParseGrant(const UniValue& o, LocalCapabilityGrant& out, std::string& err_c
     out.json = o;
     out.grant_id = o.exists("grant_id") && o["grant_id"].isStr() ? o["grant_id"].get_str() : GenerationHex(NewGeneration());
     out.caller = o.exists("caller") && o["caller"].isStr() ? o["caller"].get_str() : "local";
-    if (o.exists("expires_at_ms")) {
-        if (o["expires_at_ms"].isNum()) out.expires_at_ms = o["expires_at_ms"].getInt<int64_t>();
-        else if (o["expires_at_ms"].isStr()) out.expires_at_ms = std::strtoll(o["expires_at_ms"].get_str().c_str(), nullptr, 10);
+    // An expiry or a memory bound that cannot be read must not become "none".
+    if (!ReadWholeNumber(o, "expires_at_ms", out.expires_at_ms, err) ||
+        !ReadWholeNumber(o, "host_bytes", out.host_bytes, err)) {
+        err_code = "INVALID_PARAMETER";
+        return false;
     }
     out.revoked = o.exists("revoked") && o["revoked"].isTrue();
-    if (o.exists("host_bytes")) {
-        if (o["host_bytes"].isNum()) out.host_bytes = o["host_bytes"].getInt<uint64_t>();
-        else if (o["host_bytes"].isStr()) out.host_bytes = std::strtoull(o["host_bytes"].get_str().c_str(), nullptr, 10);
-    }
     if (o.exists("device_bytes") && o["device_bytes"].isNum()) {
         out.device_bytes = o["device_bytes"].getInt<uint64_t>();
     }
