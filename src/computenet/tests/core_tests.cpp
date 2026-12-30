@@ -10,6 +10,8 @@
 #include <string>
 #include <thread>
 #ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -139,6 +141,36 @@ void RefusedChangesKeepTheRecords(){
     f.Apply(cancel);kept.push_back(f.Rid(cancel));unchanged();
     f.ledger.reset();f.ledger=std::make_unique<Ledger>(f.crypto,f.config);unchanged();
 }
+#ifndef _WIN32
+// Stops the next journal write part way, as a full disk would.
+struct CutWrite {
+    rlimit before{};
+    void (*handler)(int);
+    CutWrite(const std::string& journal,std::uint64_t kept):handler(std::signal(SIGXFSZ,SIG_IGN)){
+        Check(getrlimit(RLIMIT_FSIZE,&before)==0,"read the file size limit");auto cut=before;cut.rlim_cur=std::filesystem::file_size(journal)+kept;
+        Check(setrlimit(RLIMIT_FSIZE,&cut)==0,"lower the file size limit");
+    }
+    ~CutWrite(){setrlimit(RLIMIT_FSIZE,&before);std::signal(SIGXFSZ,handler);}
+};
+void CutWriteLeavesTheLeaseAlone(){
+    const auto refused=[](Fixture& f,const std::function<void()>& change){
+        const auto& path=f.config.journal_path;const auto size=std::filesystem::file_size(path);const auto records=f.ledger->Health().records;const auto before=*f.ledger->GetLease(f.lid);
+        const auto unchanged=[&]{
+            const auto lease=*f.ledger->GetLease(f.lid);
+            Check(lease.state==before.state&&lease.pause_note_id==before.pause_note_id&&lease.pause_started_ms==before.pause_started_ms&&lease.last_receipt_id==before.last_receipt_id&&lease.ended_by==before.ended_by,"a change that did not reach the journal leaves the lease alone");
+            Check(f.ledger->Health().records==records,"a change that did not reach the journal adds no record");
+        };
+        {CutWrite cut(path,64);Refuses(ErrorCode::PersistenceFailure,change);}
+        Check(std::filesystem::file_size(path)==size+64,"the write stopped part way");unchanged();
+        Check(f.ledger->Health().recovery_required,"a cut write fences the ledger");Refuses(ErrorCode::RecoveryRequired,change);unchanged();
+        f.ledger.reset();Refuses(ErrorCode::RecoveryRequired,[&]{Ledger torn(f.crypto,f.config);});
+        std::filesystem::resize_file(path,size);f.ledger=std::make_unique<Ledger>(f.crypto,f.config);unchanged();
+    };
+    {Fixture f;f.Running();f.Meter(1000);const auto pause=f.SignControl(NoteKind::Pause,f.buyer,f.pid,f.Rid(f.usage));refused(f,[&]{f.ApplyControl(pause);});}
+    {Fixture f;f.Running();f.Meter(1000);const auto pause=f.ApplyControl(f.SignControl(NoteKind::Pause,f.buyer,f.pid,f.Rid(f.usage))).record_id;const auto resume=f.SignControl(NoteKind::Resume,f.buyer,f.pid,f.Rid(f.usage),pause);refused(f,[&]{f.ApplyControl(resume);});}
+    {Fixture f;f.Running();f.Meter(1000);const auto cancel=f.E(Kind::Cancel,{{"attempt_id",Hex(f.attempt)},{"lease_id",Hex(f.lid)},{"reason","REQUESTED"}},f.buyer,f.pid);refused(f,[&]{f.Apply(cancel);});}
+}
+#endif
 void ReservationNeedsJournalRoom(){
     Fixture f;const auto reopen=[&](std::uint64_t bytes){f.ledger.reset();f.config.max_journal_bytes=bytes;f.ledger=std::make_unique<Ledger>(f.crypto,f.config);};
     reopen(LEASE_START_ENTRIES*JOURNAL_ENTRY_BYTES);
@@ -385,6 +417,9 @@ void OlderFaultAfterStopStillReplays(){
 } // namespace
 int main(){
     const std::vector<std::pair<const char*,std::function<void()>>> tests{
+#ifndef _WIN32
+        {"cut_write_leaves_the_lease_alone",CutWriteLeavesTheLeaseAlone},
+#endif
         {"canonical_codec_and_real_cryptocore",CodecAndCrypto},{"refused_changes_keep_the_records",RefusedChangesKeepTheRecords},{"reservation_needs_journal_room",ReservationNeedsJournalRoom},{"signature_domain_and_sender_binding",SignatureContext},{"cumulative_rounding_vectors",GoldenCharge},{"default_zero_spend_owner_authority",DefaultsAndAuthority},{"immutable_quote_policy_revision",ImmutableQuoteAndPolicy},{"reservation_idempotency",ReservationIdempotency},{"concurrent_capacity_reservation",ConcurrentCapacity},{"usage_acceptance_obligation_separation",UsageChainAndAccounting},{"meter_bound_epoch_overlap",MeterBoundsAndEpoch},{"cancel_attestation_physical_observation",CancellationAndPhysicalStop},{"provider_fault_no_charge",FaultDoesNotBill},{"mandate_revocation_drain",RevocationAndDrain},{"replay_clock_expiry",ReplayAndClock},{"durable_restart_fence",PersistenceAndRecovery},{"corrupt_journal_fail_closed",CorruptJournal},{"torn_journal_exclusive_lock",TornJournalAndLock},{"journal_genesis_symlink_protection",GenesisAndPath},{"bounded_catalog_pagination",BoundedPagination},{"quota_failure_atomicity",JournalQuotaAtomicity},{"held_cancel_without_worker",HeldCancellation},{"unstarted_expiry_durable_idempotent",ExpiryDurableAndIdempotent},{"running_not_released_by_clock",RunningNeverReleasedByClock},{"quote_request_exact_response_restart",QuoteRequestBindingAndReplay},{"quote_request_budget_recipient",QuoteRequestRejectsBudgetAndRecipient},{"public_result_bytes_digest_binding",PublicResultBytesBinding},{"ready_deadline_no_false_never_created",ReadyDeadlineAndNoStartObservation},{"no_execution_observation_durable",NoExecutionObservationDurable},{"revocation_immediate_billing_cutoff",RevocationImmediateBillingCutoff},{"revoked_unstarted_tombstone_safe_release",RevokedUnstartedTombstone},{"pause_does_not_bill_the_gap",PauseDoesNotBillTheGap},{"resume_continues_the_same_hold",ResumeContinuesTheSameHold},{"checkpoint_retains_accepted_liability",CheckpointRetainsAcceptedLiability},{"payout_request_does_not_invent_a_transaction",PayoutRequestDoesNotInventTransaction},{"commercial_terms_stay_off_the_meter",CommercialTermsStayOffTheMeter},{"epoch_rolls_unstarted_interruption",EpochRollsUnstartedInterruption},{"advisory_quota_and_owner_safety_headroom",AdvisoryQuotaAndOwnerSafetyHeadroom},{"backdated_usage_cannot_bypass_mandate_expiry",BackdatedUsageCannotBypassMandateExpiry},{"resume_reap_epoch_and_note_quota_invariants",ResumeReapEpochAndNoteQuotaInvariants},{"older_fault_after_stop_still_replays",OlderFaultAfterStopStillReplays}};
     unsigned failed=0;for(const auto& [name,fn]:tests){try{fn();std::cout<<"PASS "<<name<<'\n';}catch(const std::exception& e){++failed;std::cout<<"FAIL "<<name<<": "<<e.what()<<'\n';}}
     std::cout<<"{\"suite\":\"computenet_core_native\",\"cryptocore_mode\":\"public_test\",\"tests\":"<<tests.size()<<",\"passed\":"<<tests.size()-failed<<",\"failed\":"<<failed<<",\"synthetic_meter_vectors\":true,\"physical_worker_qualified_by_this_suite\":false}\n";return failed?1:0;
