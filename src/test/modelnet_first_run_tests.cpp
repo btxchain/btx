@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1575,6 +1576,96 @@ BOOST_AUTO_TEST_CASE(remaining_identity_policy_circle_release_ops)
                 BOOST_CHECK_EQUAL(listed_rel["automatic_spend_atoms"].getInt<int>(), 0);
             }
         }
+    }
+}
+
+// The search cut its matches to one page before it knew who provides a model or
+// what the local copy is: from the 51st known model on, the only one with a
+// provider was left out of gettrendingmodels, and out of a search for it.
+BOOST_AUTO_TEST_CASE(search_page_is_cut_after_providers_and_local_state_are_known)
+{
+    using namespace modelnet;
+    const fs::path root = m_path_root / "rank-before-cut";
+    fs::create_directories(root / "m");
+    {
+        const auto st = MinimalSafeTensors();
+        std::ofstream out(root / "m" / "ranked.safetensors", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    ModelCatalog cat{root, 8 << 20};
+    UniValue hp(UniValue::VARR);
+    hp.push_back(fs::PathToString(root / "m"));
+    const std::string hosted = Dispatch(cat, Rpc("hostmodel", hp))["model_id"].get_str();
+
+    // 120 models nobody provides, all before the hosted one in model id order.
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+    UniValue recs(UniValue::VARR);
+    for (int i = 0; i < 120; ++i) {
+        // One key may add 64 records.
+        if (i % 60 == 0) BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+        ModelSearchRecord r;
+        r.model_id.data[2] = static_cast<unsigned char>(i + 1);
+        r.artifact_id.data[0] = 1;
+        r.canonical_name = r.display_name = "unprovided" + std::to_string(i);
+        r.expires_at = now_ms + 3'600'000;
+        r.pubkey = pk;
+        BOOST_REQUIRE_MESSAGE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err), err);
+        recs.push_back(SearchRecordToJson(r));
+    }
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("records", recs);
+    const auto call = [&](const char* method, const UniValue& arg) {
+        UniValue params(UniValue::VARR);
+        params.push_back(arg);
+        return Dispatch(cat, Rpc(method, params));
+    };
+    BOOST_REQUIRE_EQUAL(call("importmodelindex", body)["imported"].getInt<int>(), 120);
+
+    const auto lists_hosted = [&](const char* method, const std::string& query) {
+        UniValue q;
+        BOOST_REQUIRE(q.read(query));
+        const UniValue reply = call(method, q);
+        for (const auto& card : reply["results"].getValues()) {
+            if (card["model_id"].get_str() == hosted) return true;
+        }
+        return false;
+    };
+    BOOST_CHECK(lists_hosted("gettrendingmodels", "{}"));
+    BOOST_CHECK(lists_hosted("browsemodels", "{}"));
+    BOOST_CHECK(lists_hosted("getmodeldirectory", R"({"sort":"PROVIDERS"})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","sort":"PROVIDERS"})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","filters":{"seeded":true}})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","filters":{"min_provider_count":1}})"));
+
+    // Publishers are counted over all their models: 60 records for each of the two keys.
+    UniValue all(UniValue::VOBJ);
+    all.pushKV("limit", 100);
+    int publishers{0};
+    for (int i = 0; i < 2; ++i) {
+        const std::string id = recs[i * 60]["publisher_identity"].get_str();
+        const UniValue reply = call("searchpublishers", all);
+        for (const auto& p : reply["publishers"].getValues()) {
+            if (p["id"].get_str() != id) continue;
+            BOOST_CHECK_EQUAL(p["model_count_observed"].getInt<int>(), 60);
+            ++publishers;
+        }
+    }
+    BOOST_CHECK_EQUAL(publishers, 2);
+
+    // Pages stay disjoint and keep their size.
+    std::set<std::string> seen;
+    for (const int offset : {0, 40, 80}) {
+        UniValue q(UniValue::VOBJ);
+        q.pushKV("scope", "LOCAL");
+        q.pushKV("sort", "PROVIDERS");
+        q.pushKV("limit", 40);
+        q.pushKV("offset", offset);
+        const UniValue reply = call("searchmodels", q);
+        BOOST_CHECK_EQUAL(reply["results"].size(), 40U);
+        for (const auto& card : reply["results"].getValues()) BOOST_CHECK(seen.insert(card["model_id"].get_str()).second);
     }
 }
 

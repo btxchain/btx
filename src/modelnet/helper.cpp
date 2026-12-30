@@ -3121,6 +3121,67 @@ std::vector<ModelEconomyEntry> EconomyHits(std::vector<SearchHit> hits, const Se
     return out;
 }
 
+//! SearchIndex::Search filters, orders and cuts by what a search record holds. Provider counts,
+//! the local copy and the release campaign are known to this helper only; a query that filters or
+//! orders by those needs every match before it is cut to one page.
+bool NeedsHelperState(const SearchQuery& q)
+{
+    const SearchFilters& f = q.filters;
+    if (f.min_provider_count > 0 || f.min_ciphertext_provider_count > 0 || f.locally_available || f.pinned || f.seeded ||
+        f.public_only || f.funding_only || f.released_only || f.unreleased_only || !f.lifecycle_state.empty() ||
+        f.fundable_only || f.refund_available || f.ciphertext_available || !f.modalities.empty() ||
+        f.min_funded_percent >= 0 || f.max_funded_percent >= 0 || f.max_remaining_atoms >= 0 ||
+        f.release_created_after >= 0 || f.release_created_before >= 0 || f.unlocked_after >= 0) {
+        return true;
+    }
+    switch (q.sort) {
+    case SearchSort::RELEVANCE:
+    case SearchSort::NEWEST:
+    case SearchSort::OLDEST:
+    case SearchSort::SIZE_ASC:
+    case SearchSort::SIZE_DESC:
+    case SearchSort::PUBLISHER:
+    case SearchSort::NAME:
+        return false;
+    case SearchSort::AVAILABILITY:
+    case SearchSort::PROVIDERS:
+    case SearchSort::RARITY:
+    case SearchSort::NEWEST_RELEASES:
+    case SearchSort::RECENTLY_UNLOCKED:
+    case SearchSort::NEARLY_FUNDED:
+    case SearchSort::MOST_FUNDED:
+    case SearchSort::MOST_FUNDING_NEEDED:
+    case SearchSort::RAREST_AVAILABLE:
+    case SearchSort::TRENDING:
+        return true;
+    }
+    return true;
+}
+
+//! g_search_mu must be held. Every match when the query needs helper state, else its page.
+std::vector<SearchHit> SearchForPage(const SearchQuery& q)
+{
+    if (!NeedsHelperState(q)) return g_search_idx.Search(q, ConnNowMs());
+    SearchQuery all = q;
+    all.offset = 0;
+    all.limit = std::numeric_limits<int>::max();
+    return g_search_idx.Search(all, ConnNowMs());
+}
+
+//! g_search_mu must be held. Cuts the matches of SearchForPage to the page of the query.
+void CutToPage(ModelCatalog& cat, std::vector<SearchHit>& hits, const SearchQuery& q, bool include_wallet_observation)
+{
+    if (!NeedsHelperState(q)) return;
+    for (auto& h : hits) {
+        h.health = ComputeSwarmHealth(0, 0, CurrentProviderObservations(cat, h.rec.model_id));
+    }
+    auto entries = EconomyHits(std::move(hits), q, &cat, include_wallet_observation);
+    hits.clear();
+    const size_t begin = std::min(entries.size(), static_cast<size_t>(std::max(q.offset, 0)));
+    const size_t end = std::min(entries.size(), begin + static_cast<size_t>(std::max(q.limit, 0)));
+    for (size_t i = begin; i < end; ++i) hits.push_back(std::move(entries[i].hit));
+}
+
 void IngestCatalogIntoSearch(ModelCatalog& cat)
 {
     UniValue listed;
@@ -8751,7 +8812,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (g_search_idx.Put(rec, ConnNowMs(), ierr, item.first)) AfterIndexPut(rec, ConnNowMs());
         }
         MergeRemoteSearchHits(job, std::move(remote_hits));
-        job.hits = g_search_idx.Search(q, ConnNowMs());
+        job.hits = SearchForPage(q);
         // Keep the search lock through the cache snapshot and observation merge:
         // a concurrent search must not restore an older provider snapshot.
         int routing_known = 0;
@@ -8806,6 +8867,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 if (!dup) obs.push_back(o);
             }
         }
+        CutToPage(cat, job.hits, q, include_wallet_observation);
         result.pushKV("schema_version", ECONOMY_SCHEMA_VERSION);
         result.pushKV("query_id", job.query_id);
         result.pushKV("text", q.text);
@@ -9048,7 +9110,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
             q.scope = SearchScope::ALL;
-            auto hits = g_search_idx.Search(q, ConnNowMs());
+            auto hits = SearchForPage(q);
+            CutToPage(cat, hits, q, include_wallet_observation);
             for (auto& h : hits) {
                 h.health = ObservedHealth(cat, h.rec.model_id, CurrentProviderObservations(cat, h.rec.model_id));
             }
@@ -9186,14 +9249,21 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
         } else if (method == "searchpublishers" && Arg(0).isStr()) q.text = Arg(0).get_str();
-        const auto hits = g_search_idx.Search(q, ConnNowMs());
+        // limit and offset page the publishers; each count covers all of its models.
+        SearchQuery every_model = q;
+        every_model.offset = 0;
+        every_model.limit = std::numeric_limits<int>::max();
+        const auto hits = g_search_idx.Search(every_model, ConnNowMs());
         std::map<std::string, int> pubs;
         for (const auto& h : hits) {
             const std::string pid = h.rec.publisher_identity.Hex();
             if (pid.empty() || pid == std::string(96, '0')) continue;
             pubs[pid] += 1;
         }
+        int skip = q.offset;
         for (const auto& kv : pubs) {
+            if (skip-- > 0) continue;
+            if (static_cast<int>(arr.size()) >= q.limit) break;
             UniValue o(UniValue::VOBJ);
             o.pushKV("id", kv.first);
             o.pushKV("model_count_observed", kv.second);
@@ -9353,7 +9423,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         if (method == "getsimilarmodels" && Arg(0).isObject()) {
             if (Arg(0).exists("family")) q.filters.family = Arg(0)["family"].get_str();
         }
-        auto hits = g_search_idx.Search(q, ConnNowMs());
+        auto hits = SearchForPage(q);
+        CutToPage(cat, hits, q, include_wallet_observation);
         for (auto& h : hits) {
             h.health = ObservedHealth(cat, h.rec.model_id, CurrentProviderObservations(cat, h.rec.model_id));
         }
