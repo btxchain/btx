@@ -726,7 +726,7 @@ static RPCHelpMan removemodelindex()
 static RPCHelpMan exportmodelindex()
 {
     return ProxyOrLocal("exportmodelindex", "Export public signed search records. No secrets.\n",
-                        {{"query", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "since/limit", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
+                        {{"query", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "cursor/limit/updated_after", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
 }
 static RPCHelpMan importmodelindex()
 {

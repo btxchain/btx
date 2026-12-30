@@ -1294,13 +1294,11 @@ const ModelSearchRecord* SearchIndex::FindByAlias(const std::string& alias, int6
 std::vector<ModelSearchRecord> SearchIndex::List(int64_t updated_after, const std::string& cursor, int limit) const
 {
     std::vector<ModelSearchRecord> out;
-    bool skip = !cursor.empty();
-    for (const auto& kv : m_by_model) {
+    // The record the cursor names may have expired since the last page; the
+    // walk continues behind its place.
+    for (auto it = m_by_model.upper_bound(cursor); it != m_by_model.end(); ++it) {
+        const auto& kv = *it;
         if (kv.second.updated_at < updated_after) continue;
-        if (skip) {
-            if (kv.first == cursor) skip = false;
-            continue;
-        }
         out.push_back(kv.second);
         if (static_cast<int>(out.size()) >= limit) break;
     }

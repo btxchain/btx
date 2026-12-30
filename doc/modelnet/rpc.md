@@ -597,9 +597,10 @@ bumps `metadata_sequence`.
 
 ### listmodelsearchrecords
 
-**Request:** optional `{ "limit" (max 100), "updated_after" }`.
+**Request:** optional `{ "limit" (max 100), "updated_after", "cursor" }`.
 
-**Response:** `schema_version`, `sequence`, `records[]`, `updated_after`, `next_cursor`.
+**Response:** `schema_version`, `sequence`, `records[]`, `updated_after`, `next_cursor`. Pass a non-empty
+`next_cursor` back as `cursor` for the next page; it is empty on the last one.
 
 ---
 
@@ -756,7 +757,7 @@ See [indexers.md](indexers.md).
 
 ### exportmodelindex
 
-Same as `listmodelsearchrecords` (optional limit object).
+Same as `listmodelsearchrecords` (same optional object).
 
 ---
 
