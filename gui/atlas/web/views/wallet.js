@@ -9,6 +9,7 @@ import {atomsPerVbyteFromKvb,feeDecimal,txSummary} from '../core/network.js';
 import {txExplorerTemplate} from '../core/qt-surface.js';
 import {createWalletDraft,coinSelectionSummary,receivingAddressArgs,historyWalk,historyActions,nextHistorySkip,coinTree,psbtWithinLimit,addressFacts,walletFacts} from '../core/wallet-qt.js';
 const walletLabel=name=>name===''?'Unnamed wallet (empty name)':JSON.stringify(name);
+const COIN_LIST_CAP=4000;
 export function walletView(app,{tab}={}){
  const root=el('div',{class:'page wallet-page'},heading('Wallet','Self-custody remains in btxd. Signing and broadcasting have independent native reviews.'));
  const wallet=el('select',{'aria-label':'Select wallet'}),summary=el('div',{class:'metrics'}),content=el('div'),selected=app.state.state.wallet??null;
@@ -155,9 +156,10 @@ export function walletView(app,{tab}={}){
  async function coinsTab(pane,target){
   if(app.preferences.coinControl===false){pane.append(note('Coin control is off in Settings.'));return;}
   const epoch=app.bridge.epoch;
-  const listed=await read('listunspent',[0,9999999,[],true]);
+  // One coin takes about 900 bytes of the reply; the whole list of a large wallet is over the response budget.
+  const listed=await read('listunspent',[0,9999999,[],true,{maximumCount:COIN_LIST_CAP+1}]);
   if(pane.parentNode!==content||app.bridge.epoch!==epoch)return;
-  const coins=Array.isArray(listed)?listed:[];
+  const coins=Array.isArray(listed)?listed.slice(0,COIN_LIST_CAP):[];
   const chosen=new Set();const total=el('strong',{},'0 selected'),exact=el('p');
   const pickedCoins=()=>coins.filter((_,i)=>chosen.has(i));
   const selectionSummary=()=>coinSelectionSummary(pickedCoins().map(c=>({amount:String(c.amount)})));
@@ -169,6 +171,7 @@ export function walletView(app,{tab}={}){
   const indexed=coins.map((c,i)=>({...c,index:i}));
   const tree=coinTree(indexed);
   pane.append(note('Coin selection is a local draft. Locking coins or signing still requires native review.'),total,exact,note('Fee, bytes, and change are known only after the unsigned transaction is prepared.'));
+  if(Array.isArray(listed)&&listed.length>COIN_LIST_CAP)pane.append(note(`This wallet has more than ${COIN_LIST_CAP} coins. Only ${COIN_LIST_CAP} of them are listed here.`,'warning'));
   if(!indexed.length)pane.append(table([],columns,{empty:'No observed records.'}));
   for(const group of tree){
    pane.append(el('h3',{},group.label?group.label:'—'));
