@@ -139,6 +139,7 @@ BASE_SCRIPTS = [
     # vv Tests less than 60s vv
     'rpc_psbt.py --descriptors',
     'wallet_fundedpsbt_p2mr_leaf.py --descriptors',
+    'wallet_load_maxscriptsize.py --descriptors',
     # BTX disables creation of new legacy wallets. Generic current-wallet tests
     # therefore run only against the supported descriptor/P2MR wallet; the
     # createwallet rejection contract is covered by

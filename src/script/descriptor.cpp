@@ -9,6 +9,7 @@
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <key_io.h>
+#include <policy/policy.h>
 #include <policy/settings.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -3260,12 +3261,14 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 error = "mr(): failed to build leaf script";
                 return false;
             }
+            // A lower -maxscriptsize restricts relay. It must not make the
+            // descriptors of an existing wallet unreadable.
             const size_t max_leaf_size = (leaf.type == MRLeafType::MULTISIG_PQ ||
                                           leaf.type == MRLeafType::CLTV_MULTISIG_PQ ||
                                           leaf.type == MRLeafType::CSV_MULTISIG_PQ ||
                                           leaf.type == MRLeafType::CTV_MULTISIG_PQ)
                 ? static_cast<size_t>(MAX_P2MR_SCRIPT_SIZE)
-                : static_cast<size_t>(g_script_size_policy_limit);
+                : static_cast<size_t>(std::max(DEFAULT_SCRIPT_SIZE_POLICY_LIMIT, g_script_size_policy_limit));
             if (leaf_script.size() > max_leaf_size) {
                 error = strprintf("mr(): leaf script size %u exceeds policy limit %u", leaf_script.size(), max_leaf_size);
                 return false;
