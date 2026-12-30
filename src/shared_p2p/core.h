@@ -47,11 +47,14 @@ struct Session {
 };
 struct Bucket {
     std::uint64_t tokens{0}, capacity{0}, rate{0}; std::int64_t updated{0};
-    bool Charge(std::uint64_t bytes,std::int64_t now) {
+    void Refill(std::int64_t now) {
         if(now>updated) {
             const auto elapsed=static_cast<std::uint64_t>(std::min<std::int64_t>(now-updated,60000));
             tokens=std::min(capacity,tokens+elapsed*rate/1000);updated=now;
         }
+    }
+    bool Charge(std::uint64_t bytes,std::int64_t now) {
+        Refill(now);
         if(bytes>tokens)return false;tokens-=bytes;return true;
     }
 };
@@ -220,6 +223,16 @@ public:
         i->second.touched_ms=std::max(i->second.touched_ms,now);
         if(outbound){m.egress_bytes+=bytes;i->second.egress+=bytes;}else{m.ingress_bytes+=bytes;i->second.ingress+=bytes;}
         return true;
+    }
+    void SetComputePeerLeaseCount(const std::string& id,std::size_t active_leases,std::int64_t now=NowMs()) {
+        std::lock_guard<std::mutex> l(mutex_);
+        auto i=sessions_.find(id);
+        if(!running_||!compute_enabled_||compute_storage_failed_||i==sessions_.end()||i->second.service!=Service::ComputeNet)return;
+        auto b=compute_peer_buckets_.find(id);
+        if(b==compute_peer_buckets_.end())return;
+        b->second.Refill(now);
+        const std::uint64_t scale=std::clamp<std::size_t>(active_leases,1,4);
+        b->second.rate=16384ULL*scale;
     }
     void Close(Service service,const std::string& id) {
         std::lock_guard<std::mutex> l(mutex_);auto i=sessions_.find(id);if(i!=sessions_.end()&&i->second.service==service){compute_peer_buckets_.erase(id);sessions_.erase(i);}

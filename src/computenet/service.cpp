@@ -478,6 +478,29 @@ Envelope Service::MakeChannelHello(const Id& recipient, const Id& challenge, con
     m_crypto->Verify(record, m_config.ledger.genesis, EpochMs()); return record;
 }
 RecordPage Service::Offers(std::size_t limit, const std::string& cursor) const { std::lock_guard lock(m_mutex); return OffersLocked(limit, cursor); }
+std::size_t Service::ActiveLeaseCount(const Id& peer) const {
+    std::size_t count = m_mailbox.ActiveLeases(peer, EpochMs());
+    for (const auto& lease : m_ledger.GetLeases()) {
+        if (lease.requester != peer) continue;
+        switch (lease.state) {
+        case LeaseState::Held:
+        case LeaseState::Acknowledged:
+        case LeaseState::JobAdmitted:
+        case LeaseState::Ready:
+        case LeaseState::Running:
+        case LeaseState::Paused:
+        case LeaseState::Draining:
+            ++count;
+            break;
+        case LeaseState::Interrupted:
+        case LeaseState::StopAttested:
+        case LeaseState::Closed:
+        case LeaseState::Expired:
+            break;
+        }
+    }
+    return count;
+}
 RecordPage Service::OffersLocked(std::size_t limit, const std::string& cursor) const {
     Require(limit > 0 && limit <= 64, ErrorCode::InvalidArgument, "offer page limit outside 1..64");
     const auto now = EpochMs(); std::map<Id, Envelope> sorted;

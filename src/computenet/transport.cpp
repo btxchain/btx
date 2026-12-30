@@ -36,7 +36,7 @@ void Transport::PeerReady(std::int64_t peer, const std::string& netgroup) {
     const auto random = m_service->Crypto()->Provider()->random(32);
     std::copy_n(random.data(), 32, state.local_challenge.begin());
     WireFrame hello{"cnhello", Text("1:" + Hex(m_service->Genesis()) + ":" + Hex(m_service->Identity()) + ":" + Hex(state.local_challenge))};
-    state.outbound_bytes = hello.payload.size(); state.outbound.push_back(std::move(hello));
+    state.outbound_bytes = hello.payload.size(); state.outbound_control.push_back(std::move(hello));
     m_peers.emplace(peer, std::move(state));
 }
 bool Transport::ChargeLocked(Peer& peer, std::size_t bytes, bool outgoing) {
@@ -74,12 +74,17 @@ std::vector<WireFrame> Transport::Drain(std::int64_t peer, std::size_t maximum) 
     std::lock_guard lock(m_mutex); std::vector<WireFrame> output; auto found = m_peers.find(peer);
     if (found == m_peers.end() || m_stop) return output;
     auto& state = found->second;
-    while (!state.outbound.empty() && output.size() < std::min<std::size_t>(maximum, 2)) {
+    while ((!state.outbound_control.empty() || !state.outbound_usage.empty()) &&
+           output.size() < std::min<std::size_t>(maximum, 2)) {
         if (state.inbound_waiting && state.outbound_last) break;
-        auto& frame = state.outbound.front();
+        const bool from_control = !state.outbound_control.empty();
+        auto& queue = from_control ? state.outbound_control : state.outbound_usage;
+        auto& frame = queue.front();
         if (!ChargeLocked(state, frame.payload.size(), true)) { state.outbound_waiting = true; break; }
         state.outbound_waiting = false; state.outbound_last = true;
-        state.outbound_bytes -= frame.payload.size(); output.push_back(std::move(frame)); state.outbound.pop_front();
+        state.outbound_bytes -= frame.payload.size();
+        if (!from_control) state.outbound_usage_bytes -= frame.payload.size();
+        output.push_back(std::move(frame)); queue.pop_front();
     }
     return output;
 }
@@ -90,39 +95,74 @@ bool Transport::AdmitInboundLocked(Peer& peer) {
     if (!ChargeLocked(peer, next.frame.payload.size(), false)) { peer.inbound_waiting = true; return false; }
     peer.inbound_waiting = false; peer.outbound_last = false; return true;
 }
-void Transport::Outbound(std::int64_t peer, WireFrame frame) {
+void Transport::Outbound(std::int64_t peer, WireFrame frame, bool high_priority) {
     std::lock_guard lock(m_mutex); auto found = m_peers.find(peer); if (found == m_peers.end() || m_stop) return;
-    if (frame.payload.size() > MAX_WIRE_BYTES || found->second.outbound.size() >= 16 || found->second.outbound_bytes + frame.payload.size() > 256 * 1024) { ++m_rejected; return; }
-    found->second.outbound_bytes += frame.payload.size(); found->second.outbound.push_back(std::move(frame));
+    auto& state = found->second;
+    const std::size_t total_frames = state.outbound_control.size() + state.outbound_usage.size();
+    if (frame.payload.size() > MAX_WIRE_BYTES || total_frames >= 16 ||
+        state.outbound_bytes + frame.payload.size() > 256 * 1024 ||
+        (!high_priority && (state.outbound_usage.size() >= 12 ||
+                            state.outbound_usage_bytes + frame.payload.size() > 192 * 1024))) {
+        ++m_rejected; return;
+    }
+    state.outbound_bytes += frame.payload.size();
+    if (high_priority) {
+        state.outbound_control.push_back(std::move(frame));
+    } else {
+        state.outbound_usage_bytes += frame.payload.size();
+        state.outbound_usage.push_back(std::move(frame));
+    }
 }
 void Transport::QueueRecord(const Envelope& envelope) {
     std::lock_guard lock(m_mutex); if (m_stop) return;
-    if (m_pending.size() >= 128) { ++m_rejected; return; }
-    m_pending.push_back({envelope, std::nullopt}); m_wake.notify_one();
+    const bool high_priority = envelope.kind != Kind::Usage;
+    if (m_pending_control.size() + m_pending_usage.size() >= 128 ||
+        (!high_priority && m_pending_usage.size() >= 96)) { ++m_rejected; return; }
+    (high_priority ? m_pending_control : m_pending_usage).push_back({envelope, std::nullopt});
+    m_wake.notify_one();
 }
 bool Transport::QueueToPeer(std::int64_t peer, const Envelope& envelope) {
     std::lock_guard lock(m_mutex);
     const auto found = m_peers.find(peer);
-    if (m_stop || !m_private || !PrivateTransport::Supported() || m_pending.size() >= 128 ||
+    const bool high_priority = envelope.kind != Kind::Usage;
+    if (m_stop || !m_private || !PrivateTransport::Supported() ||
+        m_pending_control.size() + m_pending_usage.size() >= 128 ||
+        (!high_priority && m_pending_usage.size() >= 96) ||
         found == m_peers.end() || !found->second.hello || IsZero(envelope.recipient) ||
         envelope.sender != m_service->Identity()) return false;
     // Explicit peer selection bootstraps the route. Only the enrolled recipient
     // can decrypt; this does not authenticate a public relay as that identity.
-    m_pending.push_back({envelope, peer}); m_wake.notify_one(); return true;
+    (high_priority ? m_pending_control : m_pending_usage).push_back({envelope, peer});
+    m_wake.notify_one(); return true;
 }
-void Transport::SendRecord(const Pending& pending) {
+std::optional<std::int64_t> Transport::SendRecord(const Pending& pending) {
     const auto& envelope = pending.envelope;
     if (IsZero(envelope.recipient)) {
-        if (envelope.kind != Kind::Offer && envelope.kind != Kind::Capability) return;
+        if (envelope.kind != Kind::Offer && envelope.kind != Kind::Capability) return std::nullopt;
         std::vector<std::int64_t> peers;
         { std::lock_guard lock(m_mutex); for (const auto& [id, state] : m_peers) if (state.hello) peers.push_back(id); }
-        const auto bytes = EncodeEnvelope(envelope); for (auto peer : peers) Outbound(peer, {"cnoffer", bytes});
+        const auto bytes = EncodeEnvelope(envelope); for (auto peer : peers) Outbound(peer, {"cnoffer", bytes}, true);
+        return std::nullopt;
     } else {
-        if (!m_private) return; // Exact signed record remains available in durable ledger for later recovery.
+        if (!m_private) return std::nullopt; // Exact signed record remains available in durable ledger for later recovery.
         auto peer = pending.peer;
         if (!peer) { std::lock_guard lock(m_mutex); auto found = m_routes.find(envelope.recipient); if (found != m_routes.end()) peer = found->second; }
-        if (peer) Outbound(*peer, {"cnprivate", m_private->Seal(envelope, EpochMs())});
+        if (peer) Outbound(*peer, {"cnprivate", m_private->Seal(envelope, EpochMs())}, envelope.kind != Kind::Usage);
+        return peer;
     }
+}
+void Transport::SyncPeerBudget(std::int64_t peer) noexcept {
+    try {
+        std::string session; Id identity{};
+        {
+            std::lock_guard lock(m_mutex);
+            auto found = m_peers.find(peer);
+            if (found == m_peers.end() || found->second.session.empty()) return;
+            session = found->second.session;
+            identity = found->second.authenticated_identity;
+        }
+        m_core.SetComputePeerLeaseCount(session, m_service->ActiveLeaseCount(identity));
+    } catch (...) {}
 }
 void Transport::Process(std::int64_t peer, const WireFrame& frame) {
     if (frame.command == "cnhello") {
@@ -202,9 +242,16 @@ void Transport::Pump() noexcept {
         std::optional<std::pair<std::int64_t, WireFrame>> received; std::optional<Pending> pending;
         {
             std::unique_lock lock(m_mutex);
-            m_wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_stop || (m_total_inbound && !m_inbound_blocked) || !m_pending.empty(); });
+            m_wake.wait_for(lock, std::chrono::milliseconds(100), [this] {
+                return m_stop || (m_total_inbound && !m_inbound_blocked) ||
+                       !m_pending_control.empty() || !m_pending_usage.empty();
+            });
             if (m_stop) return;
-            if (!m_pending.empty()) { pending = std::move(m_pending.front()); m_pending.pop_front(); }
+            if (!m_pending_control.empty()) {
+                pending = std::move(m_pending_control.front()); m_pending_control.pop_front();
+            } else if (!m_pending_usage.empty()) {
+                pending = std::move(m_pending_usage.front()); m_pending_usage.pop_front();
+            }
             auto found = m_peers.upper_bound(m_last_peer);
             for (std::size_t n = 0; n < m_peers.size(); ++n) {
                 if (found == m_peers.end()) found = m_peers.begin();
@@ -218,10 +265,17 @@ void Transport::Pump() noexcept {
             // Every queued frame waits for budget: retry after the wait, not at once.
             m_inbound_blocked = m_total_inbound && !received;
         }
-        try { if (received) Process(received->first, received->second); }
-        catch (...) { std::lock_guard lock(m_mutex); ++m_rejected; }
-        try { if (pending) SendRecord(*pending); }
-        catch (...) { std::lock_guard lock(m_mutex); ++m_rejected; }
+        try {
+            if (received) {
+                Process(received->first, received->second);
+                SyncPeerBudget(received->first);
+            }
+        } catch (...) { std::lock_guard lock(m_mutex); ++m_rejected; }
+        try {
+            if (pending) {
+                if (const auto sent_peer = SendRecord(*pending)) SyncPeerBudget(*sent_peer);
+            }
+        } catch (...) { std::lock_guard lock(m_mutex); ++m_rejected; }
     }
 }
 UniValue Transport::Status() const {
@@ -234,6 +288,6 @@ void Transport::Stop() noexcept {
     { std::lock_guard lock(m_mutex); m_stop = true; m_wake.notify_all(); }
     if (m_thread.joinable()) m_thread.join();
     std::lock_guard lock(m_mutex); for (const auto& [id, peer] : m_peers) m_core.Close(btx::p2p::Service::ComputeNet, peer.session);
-    m_peers.clear(); m_pending.clear(); m_core.DisableComputeNet();
+    m_peers.clear(); m_pending_control.clear(); m_pending_usage.clear(); m_core.DisableComputeNet();
 }
 } // namespace computenet

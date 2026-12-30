@@ -94,6 +94,40 @@ void CoreChecks(const std::string& directory, const cn::Id& genesis)
         Check(idle.Status(p2p::Service::ComputeNet).sessions == 0,
               "native connection close removes retained ComputeNet sessions");
     }
+    {
+        // Active-lease scaling lifts the per-peer refill rate from 16 KiB/s
+        // up to 4 * 16 KiB/s without changing the 64 KiB burst or granting
+        // retroactive tokens from idle past time.
+        p2p::Core scaled; scaled.Start(cn::Hex(genesis));
+        Check(scaled.EnableComputeNet(), "lease-scaled budget setup");
+        const auto t0 = p2p::NowMs();
+        const auto sid = scaled.Admit(p2p::Service::ComputeNet, "two-lease-peer", "a",
+                                      "CRYPTOCORE_PRIVATE/MLDSA87/MLKEM1024", t0);
+        Check(!sid.empty(), "lease-scaled peer admitted");
+        Check(scaled.Charge(p2p::Service::ComputeNet, sid, 65536, true, t0), "initial 64 KiB burst consumed");
+        Check(!scaled.Charge(p2p::Service::ComputeNet, sid, 29000, true, t0 + 1000),
+              "single-lease peer stays capped at 16 KiB/s");
+        // Refill at old rate (16 KiB/s) before raising to 2 leases: no retroactive windfall.
+        scaled.SetComputePeerLeaseCount(sid, 2, t0 + 1000);
+        Check(!scaled.Charge(p2p::Service::ComputeNet, sid, 29000, true, t0 + 1000),
+              "raising lease count does not retroactively mint tokens");
+        // After 1s at 2 leases (32 KiB/s), 29 KB (two concurrent usage streams) fits.
+        Check(scaled.Charge(p2p::Service::ComputeNet, sid, 29000, true, t0 + 2000),
+              "two active leases sustain 29 KB/s without starving");
+        // Clamped at 4 leases (64 KiB/s max); 65536 B burst ceiling unchanged.
+        scaled.SetComputePeerLeaseCount(sid, 100, t0 + 2000);
+        Check(scaled.Charge(p2p::Service::ComputeNet, sid, 65536, true, t0 + 3000),
+              "clamped 4-lease peer refills full 64 KiB burst in 1s");
+        Check(!scaled.Charge(p2p::Service::ComputeNet, sid, 1, true, t0 + 3000),
+              "burst capacity remains strictly capped at 64 KiB");
+        // Dropping back to 1 lease restores 16 KiB/s.
+        scaled.SetComputePeerLeaseCount(sid, 1, t0 + 3000);
+        Check(!scaled.Charge(p2p::Service::ComputeNet, sid, 20000, true, t0 + 4000),
+              "dropping back to 1 lease restores 16 KiB/s cap");
+        Check(scaled.Charge(p2p::Service::ComputeNet, sid, 16384, true, t0 + 4000),
+              "1-lease refill remains 16 KiB/s");
+        scaled.Close(p2p::Service::ComputeNet, sid);
+    }
     // Fixtures below test storage namespaces; signature checks use real keys later.
     Check(core.PublishVerified(p2p::Service::SwapNet, {"legacy", "legacy-signed-bytes", 1, 150}, 100), "legacy SwapNet catalog saved");
     Check(core.PublishVerified(p2p::Service::ModelNet, {"model", "model-signed-bytes", 1, 150}, 100), "legacy ModelNet catalog saved");
@@ -230,6 +264,51 @@ int main()
         }, "exact private quote response was not emitted");
         Check(intended && !misdirected, "public offer relay cannot replace authenticated private route");
         {
+            // Control frames (READY) must jump ahead of queued USAGE receipts
+            // and never be dropped when USAGE fills its reserved cap.
+            const auto base_ms = cn::EpochMs();
+            const auto l_id = Id(0x71), a_id = Id(0x72), j_id = Id(0x73), ep_id = Id(0x74);
+            cn::Id prev_usage{};
+            for (std::uint64_t seq = 1; seq <= 14; ++seq) {
+                auto u = Record(crypto, *local_key, cn::Kind::Usage, genesis, remote_id, {
+                    {"attempt_id", cn::Hex(a_id)}, {"cumulative_active_ms", std::to_string(seq * 1000)},
+                    {"cumulative_charge_atoms", "0"}, {"evidence_digest", cn::Hex(Id(static_cast<unsigned char>(seq)))},
+                    {"job_id", cn::Hex(j_id)}, {"lease_id", cn::Hex(l_id)}, {"meter_epoch", cn::Hex(ep_id)},
+                    {"prev_receipt_id", cn::Hex(prev_usage)}, {"profile_id", "btx-cpu-matmul-v1"},
+                    {"quote_id", cn::Hex(crypto->RecordId(quote))}, {"receipt_sequence", std::to_string(seq)},
+                    {"window_end_ns", std::to_string(seq * 1'000'000'000ULL)},
+                    {"window_start_ns", std::to_string((seq - 1) * 1'000'000'000ULL)}}, base_ms, 50 + seq);
+                prev_usage = crypto->RecordId(u);
+                transport.QueueRecord(u);
+            }
+            const auto ready = Record(crypto, *local_key, cn::Kind::Ready, genesis, remote_id, {
+                {"artifact_digest", cn::Hex(Id(1))}, {"attempt_id", cn::Hex(a_id)}, {"job_id", cn::Hex(j_id)},
+                {"lease_id", cn::Hex(l_id)}, {"meter_epoch", cn::Hex(ep_id)}, {"policy_digest", cn::Hex(Id(3))},
+                {"profile_id", "btx-cpu-matmul-v1"}, {"quote_id", cn::Hex(crypto->RecordId(quote))},
+                {"sandbox_profile", "test-fixture"}}, base_ms, 70);
+            const auto ready_id = crypto->RecordId(ready);
+            // Let the pump move queued usage frames before queuing READY, then
+            // verify READY still drains ahead of waiting usage frames.
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            transport.QueueRecord(ready);
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            std::optional<cn::Kind> first_kind;
+            cn::Id first_id{};
+            WaitFor([&] {
+                for (const auto& frame : transport.Drain(1, 1)) {
+                    if (frame.command != "cnprivate") continue;
+                    remote.Receive(frame.payload, cn::EpochMs(), [&](const cn::Envelope& ev, std::uint64_t) {
+                        first_kind = ev.kind;
+                        first_id = crypto->RecordId(ev);
+                        return cn::ApplyResult{first_id, {}, false};
+                    });
+                }
+                return first_kind.has_value();
+            }, "READY control frame did not drain ahead of queued USAGE receipts");
+            Check(*first_kind == cn::Kind::Ready && first_id == ready_id,
+                  "READY control frame must drain before queued USAGE receipts");
+        }
+        {
             // Incoming provider records must answer this identity's own outbox:
             // a quote its QuoteRequest, a lease record its Reservation.
             const cn::Caller owner{true, {}};
@@ -269,6 +348,7 @@ int main()
             const auto answer = remote_quote(crypto->RecordId(request), 101);
             service->ImportPrivate(answer);
             Check(inbox_has(answer), "a quote answering the local request is stored");
+            Check(service->ActiveLeaseCount(remote_id) == 0, "no active leases before local reservation");
             const auto reservation = Record(crypto, *local_key, cn::Kind::Reservation, genesis, remote_id, {{"attempt_id", cn::Hex(attempt_id)},
                 {"idempotency_key", cn::Hex(lease_id)}, {"lease_id", cn::Hex(lease_id)}, {"mandate_id", cn::Hex(Id(5))},
                 {"quote_id", cn::Hex(crypto->RecordId(answer))}}, cn::EpochMs(), 101);
@@ -276,6 +356,19 @@ int main()
             const auto ack = remote_ack(lease_id, 101);
             service->ImportPrivate(ack);
             Check(inbox_has(ack), "a lease record for the local reservation is stored");
+            Check(service->ActiveLeaseCount(remote_id) == 1, "active lease count increments on local reservation");
+            const auto lease_id2 = Id(0x64);
+            const auto reservation2 = Record(crypto, *local_key, cn::Kind::Reservation, genesis, remote_id, {{"attempt_id", cn::Hex(attempt_id)},
+                {"idempotency_key", cn::Hex(lease_id2)}, {"lease_id", cn::Hex(lease_id2)}, {"mandate_id", cn::Hex(Id(6))},
+                {"quote_id", cn::Hex(crypto->RecordId(answer))}}, cn::EpochMs(), 102);
+            send(reservation2);
+            Check(service->ActiveLeaseCount(remote_id) == 2, "second concurrent local reservation lifts active lease count to 2");
+            const auto stop1 = Record(crypto, *remote_key, cn::Kind::Stop, genesis, local_id, {
+                {"attempt_id", cn::Hex(attempt_id)}, {"final_active_ms", "0"}, {"job_id", cn::Hex(Id(0x65))},
+                {"last_receipt_id", cn::Hex(cn::Id{})}, {"lease_id", cn::Hex(lease_id)},
+                {"process_terminated", "true"}, {"reason", "DONE"}, {"sandbox_disposed", "true"}}, cn::EpochMs(), 103);
+            service->ImportPrivate(stop1);
+            Check(service->ActiveLeaseCount(remote_id) == 1, "incoming Stop decrements active lease count");
             Check(refused(remote_ack(Id(0x63), 102)), "a lease record for another lease is not stored");
         }
         {
