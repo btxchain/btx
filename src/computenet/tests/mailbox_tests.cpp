@@ -6,8 +6,24 @@
 #include <functional>
 #include <iostream>
 #ifndef _WIN32
+#include <csignal>
+#include <cstdlib>
+#include <limits>
+#include <new>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+// Allocations that still succeed before one fails. Only armed by FailAllocation.
+static constexpr std::size_t NO_FAILURE{std::numeric_limits<std::size_t>::max()};
+static thread_local std::size_t g_allocations_left{NO_FAILURE};
+void* operator new(std::size_t size)
+{
+    if (g_allocations_left != NO_FAILURE && g_allocations_left-- == 0) { g_allocations_left = NO_FAILURE; throw std::bad_alloc(); }
+    if (void* memory = std::malloc(size ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 #endif
 using namespace computenet;
 namespace cc = btx::cryptocore;
@@ -226,6 +242,68 @@ void CorruptionAndTornTail()
     std::ofstream append(torn.path, std::ios::binary | std::ios::app); append.put(0); append.close();
     Refuses(ErrorCode::RecoveryRequired, [&] { torn.Open(); });
 }
+#ifndef _WIN32
+// Stops the next journal write part way, as a full disk would.
+struct CutWrite {
+    rlimit before{};
+    void (*handler)(int);
+    CutWrite(const std::string& journal, std::uint64_t kept) : handler(std::signal(SIGXFSZ, SIG_IGN))
+    {
+        Check(getrlimit(RLIMIT_FSIZE, &before) == 0, "read the file size limit");
+        auto cut = before; cut.rlim_cur = std::filesystem::file_size(journal) + kept;
+        Check(setrlimit(RLIMIT_FSIZE, &cut) == 0, "lower the file size limit");
+    }
+    ~CutWrite() { setrlimit(RLIMIT_FSIZE, &before); std::signal(SIGXFSZ, handler); }
+};
+struct FailAllocation {
+    explicit FailAllocation(std::size_t after) { g_allocations_left = after; }
+    ~FailAllocation() { g_allocations_left = NO_FAILURE; }
+    bool Failed() const { return g_allocations_left == NO_FAILURE; }
+};
+void CutWriteAddsNoRecord()
+{
+    for (const bool outgoing : {true, false}) {
+        Fixture f; const auto make = [&](std::uint64_t sequence) { return outgoing ? f.Outgoing(sequence) : f.Incoming(sequence); };
+        const auto kept = make(1), refused = make(2); f.mailbox->Store(kept, outgoing, f.now);
+        const auto size = std::filesystem::file_size(f.path);
+        const auto unchanged = [&] {
+            Check(f.mailbox->Get(f.Rid(kept)) && !f.mailbox->Get(f.Rid(refused)) && f.mailbox->List(outgoing).records.size() == 1,
+                  "a record that did not reach the journal is not listed");
+        };
+        { CutWrite cut(f.path, 64); Refuses(ErrorCode::PersistenceFailure, [&] { f.mailbox->Store(refused, outgoing, f.now); }); }
+        Check(std::filesystem::file_size(f.path) == size + 64, "the write stopped part way"); unchanged();
+        Refuses(ErrorCode::RecoveryRequired, [&] { f.mailbox->Store(refused, outgoing, f.now); }); unchanged();
+        f.mailbox.reset(); Refuses(ErrorCode::RecoveryRequired, [&] { f.Open(); });
+        std::filesystem::resize_file(f.path, size); f.Open(); unchanged();
+        Check(!f.mailbox->Store(refused, outgoing, f.now).duplicate, "the refused record can be stored after recovery");
+    }
+}
+void FailedAllocationKeepsJournalAndMemoryTogether()
+{
+    Fixture f; std::uint64_t sequence{1}; std::size_t refused{0}, fenced{0};
+    auto record = f.Outgoing(sequence);
+    for (std::size_t after{0};; ++after) {
+        const auto size = std::filesystem::file_size(f.path); bool failed{false};
+        {
+            FailAllocation failure(after);
+            try { f.mailbox->Store(record, true, f.now); } catch (const std::bad_alloc&) { failed = true; }
+            Check(failed == failure.Failed(), "a failed allocation is reported");
+        }
+        if (!failed) break;
+        if (std::filesystem::file_size(f.path) == size) {
+            ++refused; Check(!f.mailbox->Get(f.Rid(record)), "a record that is not in the journal is not listed"); continue;
+        }
+        // The record is in the journal, but not completely in memory.
+        ++fenced; Refuses(ErrorCode::RecoveryRequired, [&] { f.mailbox->NextSequence(); });
+        Refuses(ErrorCode::RecoveryRequired, [&] { f.mailbox->Store(record, true, f.now); });
+        f.mailbox.reset(); f.Open();
+        Check(f.mailbox->Store(record, true, f.now).duplicate && f.mailbox->NextSequence() == sequence + 1, "a reopen reads the record from the journal");
+        record = f.Outgoing(++sequence);
+    }
+    Check(refused > 0 && fenced > 0, "allocations failed before and after the journal write");
+    Check(f.mailbox->List(true).records.size() == fenced + 1, "every record in the journal is listed once");
+}
+#endif
 void LockAndFilesystemSafety()
 {
     Fixture f;
@@ -510,6 +588,10 @@ int main()
         {"durable_mailbox_sequence_network_identity", RestartAndAnchors},
         {"bounded_pages_and_clock_rollback", BoundedPagesAndClock},
         {"corruption_and_torn_tail_preserved", CorruptionAndTornTail},
+#ifndef _WIN32
+        {"cut_write_adds_no_record", CutWriteAddsNoRecord},
+        {"failed_allocation_keeps_journal_and_memory_together", FailedAllocationKeepsJournalAndMemoryTogether},
+#endif
         {"exclusive_lock_symlink_permissions", LockAndFilesystemSafety},
         {"ephemeral_challenge_proof_never_stored", EphemeralChannelProof},
         {"missing_intermediate_usage_receipt", MissingIntermediateUsage},
