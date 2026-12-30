@@ -1777,6 +1777,11 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
     auto ret = mapWallet.emplace(std::piecewise_construct, std::forward_as_tuple(hash), std::forward_as_tuple(tx, state));
     CWalletTx& wtx = (*ret.first).second;
     bool fInsertedNew = ret.second;
+    if (std::holds_alternative<TxStateConfirmed>(state)) {
+        wtx.m_maybe_confirmed_before = true;
+    } else if (fInsertedNew) {
+        wtx.m_maybe_confirmed_before = false;
+    }
     bool fUpdated = update_wtx && update_wtx(wtx, fInsertedNew);
     if (fInsertedNew) {
         wtx.nTimeReceived = GetTime();

@@ -236,6 +236,12 @@ public:
     mutable bool m_is_cache_empty{true};
     mutable bool fChangeCached;
     mutable CAmount nChangeCached;
+    /**
+     * False only if this process added the transaction to the wallet and has
+     * never seen it in a block. The wallet file does not record earlier
+     * confirmations, so a transaction loaded from it stays true.
+     */
+    bool m_maybe_confirmed_before{true};
 
     CWalletTx(CTransactionRef tx, const TxState& state) : tx(std::move(tx)), m_state(state)
     {
