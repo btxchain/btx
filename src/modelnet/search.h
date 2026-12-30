@@ -34,6 +34,10 @@ constexpr size_t SEARCH_PAGE_MAX = 100;
 constexpr int SEARCH_TTL_DEFAULT = 2;
 constexpr int SEARCH_TTL_MAX = 4;
 constexpr int SEARCH_FANOUT_MAX = 8;
+//! Every search copies the list of index peers and queries at most
+//! SEARCH_FANOUT_MAX endpoints from it: the list and each endpoint are bounded.
+constexpr size_t INDEX_PEERS_MAX{32};
+constexpr size_t INDEX_ENDPOINT_MAX{256};
 constexpr int SEARCH_PEER_TIMEOUT_MS = 1500;
 constexpr int SEARCH_TERMS_MAX = 16;
 constexpr size_t SEARCH_QUERY_BYTES_MAX = 4096;
