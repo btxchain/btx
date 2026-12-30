@@ -8417,7 +8417,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         Digest48 artifact;
         if (!cat.RemoveModel(id, artifact, err)) {
-            err_code = err == "unknown model" ? "NOT_FOUND" : "IN_USE";
+            // A transfer or a loaded model is IN_USE. A catalog or a piece that
+            // cannot be written is IO.
+            err_code = err == "unknown model" ? "NOT_FOUND" : err.starts_with("model is in use") ? "IN_USE" : "IO";
             return false;
         }
         std::error_code ec;

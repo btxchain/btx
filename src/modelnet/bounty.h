@@ -89,6 +89,8 @@ struct BountyChainFact {
     bool spent{false};
     std::string lot_id;
     std::string bounty_id;
+
+    bool operator==(const BountyChainFact&) const = default;
 };
 
 class BountyChainIndex {
@@ -130,6 +132,8 @@ public:
     bool ImportManifest(const UniValue& manifest, std::string& err);
     //! The facts and the height, for the bounty store file (the undo stack stays in memory).
     UniValue SaveState() const;
+    //! True if SaveState() of both gives the same facts and height.
+    bool SameState(const BountyChainIndex& other) const { return m_height == other.m_height && m_facts == other.m_facts; }
     //! Restore SaveState() output.
     bool LoadState(const UniValue& state, std::string& err);
     //! Drop all facts, the undo stack and the height.

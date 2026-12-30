@@ -763,6 +763,54 @@ BOOST_AUTO_TEST_CASE(import_staging_stays_while_the_catalog_is_unreadable)
     BOOST_CHECK_EQUAL(readable.UsedBytes(), 0U);
 }
 
+// catalog.json is kept when a later entry cannot be loaded, so the entries before
+// it stay listed. Removing or evicting one of them deleted its pieces first and
+// was refused afterwards: the kept file named a model whose bytes were gone.
+BOOST_AUTO_TEST_CASE(model_stays_when_the_catalog_cannot_be_saved)
+{
+    SafetyReset reset;
+    const fs::path dir = m_path_root / "safety-remove-unreadable";
+    fs::create_directories(dir);
+    std::string err, code;
+    const std::string id(96, 'a'), zero(96, '0');
+    modelnet::Digest48 model;
+    BOOST_REQUIRE(modelnet::Digest48::FromHex(id, model, err));
+    const std::string text{R"({"models":[{"model_id":")" + id + R"(","artifact_id":")" + id +
+                           R"(","label":"m","seeded":false,"pinned":false,"source_path":"","format_profile":1,"execution_profile":1,)" +
+                           R"("config_sha384":")" + zero + R"(","tokenizer_sha384":")" + zero + R"(","files":[]},{"model_id":"zz"}]})"};
+    std::ofstream(dir / "catalog.json", std::ios::binary) << text;
+    modelnet::ModelCatalog cat{dir, 1 << 20};
+    const std::vector<unsigned char> piece(1000, 0x5a);
+    BOOST_REQUIRE_MESSAGE(cat.Store().PutVerifiedPiece(model, 0, 0, piece, modelnet::ChunkLeaf(0, piece), err), err);
+    modelnet::CatalogEntry entry;
+    BOOST_REQUIRE(cat.Find(model, entry));
+    const std::string kept{"catalog.json cannot be read; it is kept and not replaced"};
+
+    UniValue request(UniValue::VOBJ), params(UniValue::VARR), result;
+    params.push_back(id);
+    request.pushKV("method", "removemodel");
+    request.pushKV("params", params);
+    err.clear();
+    BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, request, result, code, err));
+    BOOST_CHECK_EQUAL(code, "IO");
+    BOOST_CHECK_EQUAL(err, kept);
+    BOOST_CHECK_EQUAL(cat.UsedBytes(), piece.size());
+    BOOST_CHECK(cat.Find(model, entry));
+
+    // A quota with room for one of the two: the download is refused instead.
+    auto policy = cat.Policy();
+    policy.storage_quota_bytes = 1500;
+    cat.SetPolicy(policy);
+    err.clear();
+    BOOST_CHECK(cat.EnforceQuota(100, err));
+    BOOST_CHECK(!cat.EnforceQuota(1000, err));
+    BOOST_CHECK_EQUAL(err, kept);
+    BOOST_CHECK_EQUAL(cat.UsedBytes(), piece.size());
+    BOOST_CHECK(cat.Find(model, entry));
+    std::ifstream in(dir / "catalog.json", std::ios::binary);
+    BOOST_CHECK_EQUAL((std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}), text);
+}
+
 BOOST_AUTO_TEST_CASE(import_staging_of_a_running_import_stays)
 {
     // The sweep leaves the staging of an import that is still running, in

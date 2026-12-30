@@ -671,6 +671,8 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, boo
         err = "automatic download does not evict: the model needs more than the free quota";
         return false;
     }
+    // As in RemoveModel: an eviction that cannot be saved must not start.
+    if (!WritableLocked(err)) return false;
     const int64_t now = GetTime();
     std::vector<EvictItem> items;
     items.reserve(m_models.size());
@@ -787,6 +789,9 @@ bool ModelCatalog::RemoveModel(const Digest48& model_id, Digest48& artifact_out,
         err = "model is in use; cancel its download, unload it, or wait for the transfer to finish";
         return false;
     }
+    // The entry stays in a catalog.json that is not replaced, so do not delete
+    // the pieces it names.
+    if (!WritableLocked(err)) return false;
     const auto sharing = std::count_if(m_models.begin(), m_models.end(), [&](const CatalogEntry& m) {
         return m.artifact_id == artifact;
     });
@@ -801,12 +806,16 @@ bool ModelCatalog::RemoveModel(const Digest48& model_id, Digest48& artifact_out,
     return PersistLocked(err);
 }
 
+bool ModelCatalog::WritableLocked(std::string& err) const
+{
+    if (!m_unreadable) return true;
+    err = "catalog.json cannot be read; it is kept and not replaced";
+    return false;
+}
+
 bool ModelCatalog::PersistLocked(std::string& err)
 {
-    if (m_unreadable) {
-        err = "catalog.json cannot be read; it is kept and not replaced";
-        return false;
-    }
+    if (!WritableLocked(err)) return false;
     UniValue arr(UniValue::VARR);
     for (const auto& m : m_models) {
         UniValue o(UniValue::VOBJ);
