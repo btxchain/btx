@@ -66,6 +66,11 @@ public:
 /** True for pickle / .pt / executable-like relative paths. Never execute those files. */
 bool ImportRelPathUnsafe(const std::string& rel);
 
+/** Compare a verified core with what the plan pins: expected_btx_manifest and
+ *  the sha384 of each file. A file the core does not hold is not checked here.
+ *  False with err ID_MISMATCH or HASH_MISMATCH. */
+bool CoreMatchesImportPlan(const ImportPlan& plan, const Digest48& model_id, const ModelCore& core, std::string& err);
+
 std::unique_ptr<ByteSource> MakePlanByteSource(const ImportPlan& plan, std::string& err);
 
 } // namespace modelnet

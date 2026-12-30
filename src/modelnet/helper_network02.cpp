@@ -500,11 +500,30 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
     result.pushKV("authorship", "not implied by source integrity");
 
     if (plan.kind == ImportSourceKind::LOCAL && !plan.locator.empty() && fs::exists(fs::PathFromString(plan.locator))) {
+        const fs::path srcp = fs::PathFromString(plan.locator);
+        // A file the plan pins by checksum has to be there.
+        for (const auto& spec : plan.files) {
+            if (spec.sha384_hex.empty()) continue;
+            auto present = [&srcp](const std::string& rel) {
+                if (rel.empty()) return false;
+                if (fs::is_directory(srcp)) return fs::exists(srcp / fs::PathFromString(rel));
+                return fs::PathToString(srcp.filename()) == rel;
+            };
+            if (!present(spec.source_path) && !present(spec.destination_path)) {
+                err = "file with a sha384 is not in the source: " + spec.source_path;
+                err_code = "INVALID_PARAMETER";
+                return false;
+            }
+        }
         CatalogEntry imported;
+        // The plan's model id and checksums are compared before the model is
+        // stored, so a model that does not match is neither listed nor seeded.
         // Same catalog.json rename as hostmodel: a held-back release is not
         // demand-seeded and then unseeded.
         if (!cat.ImportPath(plan.locator, /*pin=*/false, imported, err, [&cat](const CatalogEntry& entry) {
                 return ImportMayDemandSeed(cat, entry);
+            }, [&plan](const CatalogEntry& entry, std::string& why) {
+                return CoreMatchesImportPlan(plan, entry.model_id, entry.core, why);
             })) {
             err_code = "INVALID_PARAMETER";
             return false;
@@ -529,7 +548,6 @@ bool ExecuteImport(ModelCatalog& cat, const UniValue& o, UniValue& result, std::
             err_code = "INVALID_PARAMETER";
             return false;
         }
-        const fs::path srcp = fs::PathFromString(plan.locator);
         for (const auto& cf : vm.core.files) {
             const fs::path dest = coord->StagingDir() / fs::PathFromString(cf.path);
             fs::create_directories(dest.parent_path());

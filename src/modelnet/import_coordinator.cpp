@@ -114,6 +114,32 @@ bool ImportRelPathUnsafe(const std::string& rel)
            lower.ends_with(".sig");
 }
 
+bool CoreMatchesImportPlan(const ImportPlan& plan, const Digest48& model_id, const ModelCore& core, std::string& err)
+{
+    if (!plan.expected_btx_manifest.empty() && plan.expected_btx_manifest != model_id.Hex()) {
+        err = "ID_MISMATCH";
+        return false;
+    }
+    auto find = [&core](const std::string& path) -> const CoreFile* {
+        for (const auto& cf : core.files) {
+            if (cf.path == path) return &cf;
+        }
+        return nullptr;
+    };
+    for (const auto& spec : plan.files) {
+        if (spec.sha384_hex.empty()) continue;
+        // A LOCAL source is imported under its own file names, so a file the
+        // plan renames is found by its source_path.
+        const CoreFile* cf = find(spec.destination_path.empty() ? spec.source_path : spec.destination_path);
+        if (!cf) cf = find(spec.source_path);
+        if (cf && cf->sha384.Hex() != spec.sha384_hex) {
+            err = "HASH_MISMATCH";
+            return false;
+        }
+    }
+    return true;
+}
+
 ImportCoordinator::ImportCoordinator(ImportPlan plan, fs::path stage_root)
     : m_plan(std::move(plan)), m_stage_root(std::move(stage_root)), m_staging_uuid(GenerateStagingUuid())
 {
@@ -321,20 +347,7 @@ bool ImportCoordinator::AcceptVerifiedManifest(const VerifiedManifest& vm, std::
         err = "verified manifest ids";
         return false;
     }
-    if (!m_plan.expected_btx_manifest.empty() && m_plan.expected_btx_manifest != vm.model_id.Hex()) {
-        err = "ID_MISMATCH";
-        return false;
-    }
-    for (const auto& spec : m_plan.files) {
-        if (spec.sha384_hex.empty()) continue;
-        const std::string dest = spec.destination_path.empty() ? spec.source_path : spec.destination_path;
-        for (const auto& cf : vm.core.files) {
-            if (cf.path == dest && cf.sha384.Hex() != spec.sha384_hex) {
-                err = "HASH_MISMATCH";
-                return false;
-            }
-        }
-    }
+    if (!CoreMatchesImportPlan(m_plan, vm.model_id, vm.core, err)) return false;
     if (!BindVerifiedManifestToStaged(vm, StagingDir(), err)) {
         return false;
     }

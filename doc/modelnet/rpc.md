@@ -857,7 +857,7 @@ Watches: [watches.md](watches.md). Profiles/mirror: [mirroring.md](mirroring.md)
 | `listmodelwatches` / `getmodelwatch` / `unwatchmodel` | Not `getmodelwatchstatus` (folder) | same |
 | `getmodelevents` / `getmodeleventsequence` / `waitformodelevent` | Local journal; `--wait` must not hang on unknown RPC | same |
 | `getmodelmirror` / `setmodelmirror` | Declarative keep/follow; no auto-spend | same |
-| `executemodelimport` / `getmodelimport` | ImportPlan staging until VerifiedManifest. HF/torrent integrity ≠ authorship. **No live HF HTTP** | same |
+| `executemodelimport` / `getmodelimport` | ImportPlan staging until VerifiedManifest. A LOCAL import is compared with `expected_btx_manifest` and each file's `sha384` before the model is stored; a mismatch or a missing pinned file is refused. HF/torrent integrity ≠ authorship. **No live HF HTTP** | same |
 | `createbtxpackage` / `inspectbtxpackage` / `exportbtxbundle` | Core v2 unsigned REGTEST/TESTNET `.btx` (BTX-PJSON1). `exportmodellink` stays the JSON magnet analog. MAINNET unsigned create is rejected. | same |
 | `verifybtxpackage` | Fail-closed: UNSIGNED_PACKAGE / SIGNATURE_FAIL, and the payload error (NONCANONICAL_PAYLOAD, for example) when the payload does not validate. Inspect remains available without a signature. | same |
 | `getbtxpackagedocument` | Inert escaped virtual document (`document` / `document_path`). Never writes project or home `AGENTS.md`. | same |
