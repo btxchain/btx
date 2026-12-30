@@ -106,6 +106,33 @@ BOOST_AUTO_TEST_CASE(looks_like_pickle_still_rejects)
                 modelnet::QualResult::REJECTED_UNSAFE_FORMAT);
 }
 
+// A SafeTensors file starts with its header length. For the lengths below the
+// first two bytes are 0x80 and 0 to 5, like the start of a pickle.
+BOOST_AUTO_TEST_CASE(safetensors_header_length_is_not_a_pickle)
+{
+    const fs::path dir = m_args.GetDataDirBase() / "header-length";
+    for (const uint64_t header : {128, 384, 640, 896, 1152, 1408, 65664}) {
+        std::vector<unsigned char> st(8 + header, ' ');
+        WriteLE64(st.data(), header);
+        st[8] = '{';
+        st[9] = '}';
+        BOOST_CHECK_MESSAGE(!modelnet::LooksLikePickle(st), header);
+        modelnet::QualReport report;
+        BOOST_CHECK_MESSAGE(modelnet::QualifyBytes("model.safetensors", st, report) ==
+                            modelnet::QualResult::STRUCTURE_VERIFIED, header << ": " << report.detail);
+        const fs::path path = WriteBytes(dir, "model.safetensors", st);
+        BOOST_CHECK_MESSAGE(modelnet::QualifyFile(fs::PathToString(path), report) ==
+                            modelnet::QualResult::STRUCTURE_VERIFIED, header << ": " << report.detail);
+
+        // Without the JSON object, or with a length out of bounds, it stays a pickle.
+        st[8] = 'q';
+        BOOST_CHECK(modelnet::LooksLikePickle(st));
+        st[8] = '{';
+        st[3] = 1;
+        BOOST_CHECK(modelnet::LooksLikePickle(st));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qualify_file_is_structure_or_profile_only)
 {
     BOOST_CHECK(!modelnet::ModelCudaQualifyKernelCompiled());

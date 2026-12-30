@@ -42,11 +42,26 @@ const char* QualResultName(QualResult r)
     return "UNKNOWN";
 }
 
+namespace {
+
+constexpr uint64_t MAX_ST_HEADER = 8ULL << 20;
+
+bool StartsLikeSafeTensors(Span<const unsigned char> bytes)
+{
+    return bytes.size() >= 9 && ReadLE64(bytes.data()) <= MAX_ST_HEADER && bytes[8] == '{';
+}
+
+} // namespace
+
 bool LooksLikePickle(Span<const unsigned char> bytes)
 {
     if (bytes.size() < 2) return false;
     // Protocol 2/3/4 pickle opcodes start with 0x80 then a version byte.
-    return bytes[0] == 0x80 && bytes[1] <= 5;
+    if (bytes[0] != 0x80 || bytes[1] > 5) return false;
+    // A SafeTensors file starts with its header length, and lengths such as
+    // 128 or 384 are the same two bytes. The other six bytes of a length in
+    // bounds and the '{' of the JSON header tell the two apart.
+    return !StartsLikeSafeTensors(bytes);
 }
 
 bool LooksLikeExecutable(const std::string& filename_hint, Span<const unsigned char> bytes)
@@ -77,7 +92,6 @@ bool LooksLikeExecutable(const std::string& filename_hint, Span<const unsigned c
 
 namespace {
 
-constexpr uint64_t MAX_ST_HEADER = 8ULL << 20;
 constexpr uint64_t MAX_TENSORS = 200000;
 bool KeyEndsWith(const std::string& key, const char* suffix)
 {
