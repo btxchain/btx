@@ -1628,10 +1628,16 @@ public:
         m_matmul_rc_speculative_pending.store(0, std::memory_order_relaxed);
         m_matmul_rc_pending_verifications.store(0, std::memory_order_relaxed);
         m_followed_tip_child_replay_at.store(0, std::memory_order_relaxed);
+        m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
         g_configured_claimed_tip_child.SetNull();
         m_matmul_block_lifecycle.ClearForTest();
         {
             LOCK(cs_main);
+            if (const CBlockIndex* const tip{m_chainman.ActiveTip()}) {
+                m_matmul_last_tip_hash = tip->GetBlockHash();
+            } else {
+                m_matmul_last_tip_hash.SetNull();
+            }
             m_header_only_competing.clear();
             m_header_only_followed_skip.clear();
             m_structural_download_skip.clear();
@@ -1851,7 +1857,14 @@ private:
         bool rc_recompute = false,
         bool header_batch = false,
         std::chrono::steady_clock::duration* retry_delay = nullptr,
-        bool authenticated_chain_progress = false);
+        bool authenticated_chain_progress = false,
+        int32_t unfollowed_catchup_behind = 0);
+    /** Return the extending claimed-header backlog behind tip when sequential
+     *  ExactReplay progress has already been verified above
+     *  nMatMulPhase1HeaderNotMostWorkHeight (0 otherwise). */
+    [[nodiscard]] int32_t VerifiedUnfollowedCatchupBehindLocked(
+        const CBlockIndex* tip, const CBlockIndex* child) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void ResetMatMulVerifiedTipStreakIfTipChild(const CBlock& block, const uint256& hash);
     /** Charge only the retained source's RC budget for a bounded handoff.
      *  The inherited paid attempt already owns the one global debit. */
     bool ConsumeMatMulRCPeerBudgetForHandoff(
@@ -2124,6 +2137,11 @@ private:
     std::atomic<int> m_best_height{-1};
     /** The time of the best chain tip block */
     std::atomic<std::chrono::seconds> m_best_block_time{0s};
+    /** Consecutive +1 ExactReplay-verified ActiveTip advances (reset on reorg,
+     *  invalidation, or failed tip-child ExactReplay). Gates the bounded RC
+     *  catch-up budget lift above nMatMulPhase1HeaderNotMostWorkHeight. */
+    std::atomic<uint32_t> m_matmul_verified_tip_streak{0};
+    uint256 m_matmul_last_tip_hash GUARDED_BY(cs_main){};
 
     /** Next time to check for stale tip */
     std::chrono::seconds m_stale_tip_check_time GUARDED_BY(cs_main){0s};
@@ -3668,10 +3686,28 @@ static uint256 MatMulRootFirstLowestMissing(const ChainstateManager& chainman)
     return root_first.lowest_missing->GetBlockHash();
 }
 
-/** Keep pin_progress only for the followed tip-child or the root-first
- *  lowest missing body. hashPrevBlock == tip at queue time is not enough:
- *  that pin is what a no-verdict replay used to hold until the 45-minute
- *  age prune. */
+/** Single claimed direct tip-child while m_best_header does not lead above
+ *  ActiveTip (e.g. above nMatMulPhase1HeaderNotMostWorkHeight). Bounded to the
+ *  one hash recorded by ClaimConfiguredUnattestedTipChildBody and cleared on
+ *  ActiveTipChange before ClearStaleMatMulProgressPins runs. */
+static bool IsClaimedUnfollowedTipChild(
+    const ChainstateManager& chainman,
+    const CBlockIndex* tip,
+    const CBlockIndex* idx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (tip == nullptr || idx == nullptr) return false;
+    if (idx->pprev != tip || (idx->nStatus & BLOCK_FAILED_MASK) != 0) return false;
+    const CBlockIndex* const best{chainman.m_best_header};
+    if (best != nullptr && best->nHeight > tip->nHeight) return false;
+    return !g_configured_claimed_tip_child.IsNull() &&
+           g_configured_claimed_tip_child == idx->GetBlockHash();
+}
+
+/** Keep pin_progress only for the followed tip-child, the single claimed
+ *  unfollowed tip-child when no header leads, or the root-first lowest missing
+ *  body. hashPrevBlock == tip at queue time is not enough: that pin is what a
+ *  no-verdict replay used to hold until the 45-minute age prune. */
 static bool MatMulRetainedBodyStillPinsProgress(
     const ChainstateManager& chainman, const uint256& hash,
     const uint256& root_first_hole) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
@@ -3680,7 +3716,8 @@ static bool MatMulRetainedBodyStillPinsProgress(
     const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
     const CBlockIndex* const idx{chainman.m_blockman.LookupBlockIndex(hash)};
     if (tip != nullptr && idx != nullptr &&
-        chainman.IndexIsFollowedTipChild(tip, idx)) {
+        (chainman.IndexIsFollowedTipChild(tip, idx) ||
+         IsClaimedUnfollowedTipChild(chainman, tip, idx))) {
         return true;
     }
     return !root_first_hole.IsNull() && hash == root_first_hole;
@@ -3811,7 +3848,8 @@ bool PeerManagerImpl::StoreMatMulDeferredBody(const uint256& hash,
         const CBlockIndex* const idx{
             m_chainman.m_blockman.LookupBlockIndex(hash)};
         if (tip != nullptr && idx != nullptr) {
-            pin_progress = m_chainman.IndexIsFollowedTipChild(tip, idx);
+            pin_progress = m_chainman.IndexIsFollowedTipChild(tip, idx) ||
+                           IsClaimedUnfollowedTipChild(m_chainman, tip, idx);
             if (!pin_progress && m_chainman.m_best_header != nullptr) {
                 const LastCommonRootFirstResult root_first{
                     ClampLastCommonToRootFirst(
@@ -4298,12 +4336,24 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
     }
     std::optional<ChainstateManager::MatMulEncDrClassifyResult> encdr;
     bool progress_lane{false};
+    int32_t unfollowed_catchup_behind{0};
     {
         LOCK(cs_main);
         encdr = m_chainman.ClassifyMatMulEncDrRecompute(*candidate.block);
         const CBlockIndex* tip{m_chainman.ActiveTip()};
         progress_lane = tip != nullptr &&
                         candidate.block->hashPrevBlock == tip->GetBlockHash();
+        if (progress_lane) {
+            const CBlockIndex* const bidx{
+                m_chainman.m_blockman.LookupBlockIndex(hash)};
+            if (bidx != nullptr &&
+                (bidx->nStatus & BLOCK_FAILED_MASK) == 0 &&
+                (g_configured_claimed_tip_child.IsNull() ||
+                 g_configured_claimed_tip_child == hash)) {
+                unfollowed_catchup_behind =
+                    VerifiedUnfollowedCatchupBehindLocked(tip, bidx);
+            }
+        }
     }
     if (!encdr) {
         // For example the ExactReplay verdict is already known (a header-first
@@ -4350,7 +4400,8 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
             candidate.source_address, candidate.source_netgroup, params, work,
             charged_at, candidate.is_ibd, height, global_exhausted,
             /*rc_recompute=*/rc, /*header_batch=*/false, &retry_delay,
-            /*authenticated_chain_progress=*/progress_lane && rc)) {
+            /*authenticated_chain_progress=*/progress_lane && rc,
+            /*unfollowed_catchup_behind=*/rc ? unfollowed_catchup_behind : 0)) {
         held.reset();
         RefreshMatMulDeferredBodyRetry(
             hash, "disconnected source verification budget unavailable");
@@ -4418,6 +4469,8 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
                     }
                     RelayLocalExactReplayAttestation(std::move(produced));
                     RelayLocalExactReplayPqAttestation(std::move(produced_pq));
+                } else {
+                    ResetMatMulVerifiedTipStreakIfTipChild(*block, hash);
                 }
                 PinMatMulEncDrVerdict(hash, encdr_ok);
                 // Worker thread: the pending slot and budgets were taken
@@ -9077,6 +9130,43 @@ void PeerManagerImpl::MaybeExpireMatMulSourceBudgets(std::chrono::steady_clock::
     }
 }
 
+int32_t PeerManagerImpl::VerifiedUnfollowedCatchupBehindLocked(
+    const CBlockIndex* tip, const CBlockIndex* child) const
+{
+    AssertLockHeld(cs_main);
+    if (tip == nullptr || child == nullptr || child->pprev != tip) return 0;
+    const CBlockIndex* const best{m_chainman.m_best_header};
+    if (best != nullptr && best->nHeight > tip->nHeight) return 0;
+    const CBlockIndex* const claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr ||
+        claimed->nHeight < tip->nHeight + MATMUL_RC_CATCHUP_DEPTH_THRESHOLD ||
+        claimed->GetAncestor(child->nHeight) != child) {
+        return 0;
+    }
+    const uint32_t streak{
+        m_matmul_verified_tip_streak.load(std::memory_order_relaxed)};
+    if (streak == 0) return 0;
+    const int64_t stale_age{
+        static_cast<int64_t>(MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) *
+        m_chainparams.GetConsensus().nPowTargetSpacing};
+    const bool tip_stale{
+        m_chainman.IsInitialBlockDownload() ||
+        tip->GetBlockTime() + stale_age <= GetTime()};
+    if (streak < 2 && !tip_stale) return 0;
+    return claimed->nHeight - tip->nHeight;
+}
+
+void PeerManagerImpl::ResetMatMulVerifiedTipStreakIfTipChild(
+    const CBlock& block, const uint256& hash)
+{
+    LOCK(cs_main);
+    const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
+    if (hash == g_configured_claimed_tip_child ||
+        (tip != nullptr && block.hashPrevBlock == tip->GetBlockHash())) {
+        m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
+    }
+}
+
 bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
     const CNetAddr& address,
     uint64_t keyed_netgroup,
@@ -9089,7 +9179,8 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
     bool rc_recompute,
     bool header_batch,
     std::chrono::steady_clock::duration* retry_delay,
-    bool authenticated_chain_progress)
+    bool authenticated_chain_progress,
+    int32_t unfollowed_catchup_behind)
 {
     global_exhausted = false;
     if (retry_delay != nullptr) {
@@ -9113,7 +9204,9 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
             std::max(0, m_best_height.load(std::memory_order_relaxed))};
         const int best_followed_height{
             m_chainman.BestFollowedHeaderHeight()};
-        const int behind{std::max(0, best_followed_height - active_height)};
+        const int behind{std::max(
+            {0, best_followed_height - active_height,
+             static_cast<int>(unfollowed_catchup_behind)})};
         progress_scale = 1;
         // adv5/E-4: best_followed_height is a HEADER height, inflatable by cheap
         // forged extending headers. Only lift the catch-up ExactReplay budget
@@ -9216,8 +9309,10 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
                 // reorg, so the expensive-verify budget cannot remain stale.
                 const int best_followed_height{
                     m_chainman.BestFollowedHeaderHeight()};
-                if (best_followed_height - active_height >=
-                    MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+                const int behind{std::max(
+                    {0, best_followed_height - active_height,
+                     static_cast<int>(unfollowed_catchup_behind)})};
+                if (behind >= MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
                     // Scale with the size of the backlog we are actually
                     // following, not a flat factor: a node 200 blocks behind
                     // needs proportionally more verification headroom than one
@@ -9229,7 +9324,6 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
                     // scheduler's current waiter capacity so a catch-up lift
                     // cannot overfill the fixed RC queue and turn into
                     // retryable local scheduler failures.
-                    const int behind{best_followed_height - active_height};
                     const uint32_t raw_scale{std::clamp<uint32_t>(
                         static_cast<uint32_t>(behind /
                                               MATMUL_RC_CATCHUP_DEPTH_THRESHOLD),
@@ -9734,6 +9828,12 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
                               CappedAuthorityAttestedFrontier(m_chainman)));
             }
         }
+        {
+            LOCK(cs_main);
+            if (const CBlockIndex* const tip{m_chainman.ActiveTip()}) {
+                m_matmul_last_tip_hash = tip->GetBlockHash();
+            }
+        }
     }
 }
 
@@ -9957,6 +10057,25 @@ void PeerManagerImpl::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
     // Both paths update the same chain-dependent caches below. Take the
     // recursive lock here instead of requiring an undocumented caller lock.
     LOCK(::cs_main);
+    const uint256 new_tip_hash{new_tip.GetBlockHash()};
+    if (new_tip_hash != m_matmul_last_tip_hash) {
+        const bool direct_child{
+            !m_matmul_last_tip_hash.IsNull() &&
+            new_tip.pprev != nullptr &&
+            new_tip.pprev->GetBlockHash() == m_matmul_last_tip_hash};
+        m_matmul_last_tip_hash = new_tip_hash;
+        if (direct_child &&
+            (new_tip.nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0) {
+            const uint32_t cur{
+                m_matmul_verified_tip_streak.load(std::memory_order_relaxed)};
+            if (cur < 1024U) {
+                m_matmul_verified_tip_streak.store(
+                    cur + 1U, std::memory_order_relaxed);
+            }
+        } else {
+            m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
+        }
+    }
     ReleaseHeaderOnlySkipOnTipMove(m_header_only_competing, m_chainman, new_tip);
     m_header_only_followed_skip.clear();
     g_configured_claimed_tip_child.SetNull();
@@ -15870,6 +15989,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
             MATMUL_BUDGET_DEFER_COOLDOWN}};
         bool progress_lane{false};
         bool unfollowed_tip_child{false};
+        int32_t unfollowed_catchup_behind{0};
         if (matmul_admission.rc_profile) {
             LOCK(cs_main);
             progress_lane = IsAuthenticatedChainProgressCandidate(
@@ -15899,10 +16019,12 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
             // so while a consensus node catches up its best header sits at
             // the tip and no child of the tip is the followed tip-child
             // above. Such a child is what extends the chain (a consensus node
-            // claims one per tip for ExactReplay). It keeps its budget lane;
-            // only its retry deadline changes (see the early release below).
-            // When m_best_header does lead, a competing child of the followed
-            // one keeps the 60s retry.
+            // claims one per tip for ExactReplay). When sequential ExactReplay
+            // progress has already been verified against an extending claimed
+            // header backlog (>= 8), restore the same bounded progress-lane
+            // and global catch-up lift used below the Phase-1 gate (issue
+            // #1150); otherwise it keeps the default 1/min budget and only
+            // its retry deadline uses the window refill.
             if (!progress_lane) {
                 const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
                 const CBlockIndex* const best{m_chainman.m_best_header};
@@ -15914,6 +16036,16 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                     unfollowed_tip_child =
                         bidx != nullptr &&
                         (bidx->nStatus & BLOCK_FAILED_MASK) == 0;
+                    if (unfollowed_tip_child &&
+                        (g_configured_claimed_tip_child.IsNull() ||
+                         g_configured_claimed_tip_child == hash)) {
+                        unfollowed_catchup_behind =
+                            VerifiedUnfollowedCatchupBehindLocked(tip, bidx);
+                        if (unfollowed_catchup_behind >=
+                            MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+                            progress_lane = true;
+                        }
+                    }
                 }
             }
         }
@@ -15923,7 +16055,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                 charged_at, matmul_admission.is_ibd,
                 matmul_admission.reference_height, global_exhausted,
                 matmul_admission.rc_profile, /*header_batch=*/false,
-                &retry_delay, progress_lane)) {
+                &retry_delay, progress_lane, unfollowed_catchup_behind)) {
             if (matmul_admission.rc_profile) {
                 body_budget_debit = {
                     .verification_count = matmul_admission.work_units,
@@ -16577,6 +16709,8 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                             // if ProcessBlockSync later skips site A.
                             RelayLocalExactReplayAttestation(std::move(produced));
                             RelayLocalExactReplayPqAttestation(std::move(produced_pq));
+                        } else {
+                            ResetMatMulVerifiedTipStreakIfTipChild(*block, hash);
                         }
                         PinMatMulEncDrVerdict(hash, encdr_ok);
                         ProcessBlockSync(nodeid, /*node=*/nullptr, block,
