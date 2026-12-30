@@ -6,6 +6,8 @@
 namespace modelnet::security {
 KeyPair LoadLocalIdentity(Database& db, const Policy& policy, std::string_view role, int64_t now);
 Json ReadLocalConfig(Database& db);
+/** Throws unless the broker accepts this local.json. */
+void CheckLocalConfig(const Json& config);
 std::string PlanId(const Json& plan);
 /** Runs an owner-pinned native test over the actual verified composition bytes.
  * Local plans, executable paths and expected outcomes are not peer inputs. */

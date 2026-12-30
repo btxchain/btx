@@ -1,5 +1,6 @@
 // Copyright (c) 2026 The BTX developers. MIT license.
 #include <modelnet/security_v2/broker.h>
+#include <modelnet/security_v2/evaluation.h>
 #include <modelnet/security_v2/mesh.h>
 #include <algorithm>
 #include <array>
@@ -279,14 +280,7 @@ namespace modelnet::security {
     }
     Json Broker::LocalConfig() {
         auto c=Parse(ReadFile(m_db.Root()/"local.json",MAX_RECORD,true));
-        Fields(c, {
-            "schema","workspaces","packages","host"
-        }, {
-            "evaluation_plans","runtimes","identity","peer_identity","execution_policy","continuous_security","remote_work"
-        });
-        Require(Text(c,"schema")=="BTX/SecurityLocal/v1"&&c["workspaces"].isObject()&&c["packages"].isObject(),
-        "SEC_LOCAL_CONFIG");
-        Text(c,"host",128);
+        CheckLocalConfig(c);
         return c;
     }
     Json Broker::Authorize(const Policy& p,const std::string& id,const Json& context,const Json& request,int64_t now) {
