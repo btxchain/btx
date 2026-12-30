@@ -47,5 +47,10 @@ checkbox). It does not silently turn a wallet into a miner.
 
 Precedence: CLI > conf > GUI > mode defaults > platform.
 
+A mode set with `setresourcegovernormode` is saved as `resourcegovernor` in
+`settings.json` and used after a restart. As every option in that file, it
+replaces the value in `btx.conf` (see [btx-conf.md](../btx-conf.md)), and
+`-resourcegovernor` on the command line replaces it.
+
 See `policy.md`, `gpu.md`, `network.md`, `power.md`, `platforms.md`,
 `reference-audit.md`.

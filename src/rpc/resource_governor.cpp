@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
+#include <interfaces/chain.h>
+#include <node/context.h>
 #include <node/resource_governor.h>
 #include <rpc/protocol.h>
 #include <rpc/server.h>
@@ -11,6 +13,7 @@
 #include <util/time.h>
 
 #include <string>
+#include <utility>
 
 using node::GlobalResourceGovernor;
 using node::GovernorMode;
@@ -44,10 +47,12 @@ static RPCHelpMan setresourcegovernormode()
 {
     return RPCHelpMan{
         "setresourcegovernormode",
-        "Persist local resource mode only. No blockchain transaction.\n",
+        "Persist local resource mode only. No blockchain transaction.\n"
+        "The mode is saved in settings.json and used after a restart, unless -resourcegovernor is given on the command line.\n",
         {{"mode", RPCArg::Type::STR, RPCArg::Optional::NO, "AUTO|PERFORMANCE|BALANCED|ECO|MANUAL|OFF"}},
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR, "mode", "effective mode"},
+            {RPCResult::Type::BOOL, "persisted", "false when settings.json is disabled (-nosettings) or cannot be written; the mode then lasts until the node stops"},
         }},
         RPCExamples{HelpExampleCli("setresourcegovernormode", "AUTO")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
@@ -57,8 +62,12 @@ static RPCHelpMan setresourcegovernormode()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "unknown resource governor mode");
             }
             GlobalResourceGovernor().SetMode(m);
+            const node::NodeContext& node{EnsureAnyNodeContext(request.context)};
+            common::SettingsValue saved{node::GovernorModeName(m)};
+            const bool persisted{node.chain && node.chain->overwriteRwSetting("resourcegovernor", std::move(saved))};
             UniValue o(UniValue::VOBJ);
             o.pushKV("mode", node::GovernorModeName(m));
+            o.pushKV("persisted", persisted);
             return o;
         },
     };
