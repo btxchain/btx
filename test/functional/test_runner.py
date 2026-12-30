@@ -846,6 +846,7 @@ BTX_BASE_SCRIPTS = [
     'feature_modelnet_0348_ops.py',
     'feature_modelnet_campaigns_unreadable.py',
     'feature_modeld_seed_alias.py',
+    'feature_modelnet_index_after_restart.py',
     'feature_modelnet_import_close.py',
     'feature_modelnet_link_sync.py',
     'feature_modelnet_generation_write.py',
