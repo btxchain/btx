@@ -8,6 +8,7 @@
 #include <node/types.h>
 #include <policy/fees.h>
 #include <policy/policy.h>
+#include <psbt.h>
 #include <script/interpreter.h>
 #include <script/sign.h>
 #include <util/moneystr.h>
@@ -156,6 +157,113 @@ static CFeeRate EstimateFeeRate(const CWallet& wallet, const CWalletTx& wtx, con
 
 namespace feebumper {
 
+struct WitnessPQInfo {
+    bool is_slh{false};
+    bool is_ml{false};
+    std::vector<unsigned char> leaf_script;
+    std::vector<unsigned char> control_block;
+};
+
+static std::optional<WitnessPQInfo> InspectMineP2MRWitness(const CWallet& wallet,
+                                                           const CTxIn& txin,
+                                                           const std::map<COutPoint, Coin>& coins) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    const auto it = coins.find(txin.prevout);
+    if (it == coins.end()) return std::nullopt;
+    const Coin& coin = it->second;
+    if (coin.IsSpent() || !wallet.IsMine(coin.out)) return std::nullopt;
+    int witness_version{0};
+    std::vector<unsigned char> program;
+    if (!coin.out.scriptPubKey.IsWitnessProgram(witness_version, program) || witness_version != 2 || program.size() != 32) {
+        return std::nullopt;
+    }
+    const auto& stack = txin.scriptWitness.stack;
+    if (stack.size() < 3) return std::nullopt;
+    const auto& control = stack.back();
+    if (control.empty() || control[0] != P2MR_LEAF_VERSION) return std::nullopt;
+
+    WitnessPQInfo info;
+    for (size_t i = 0; i + 2 < stack.size(); ++i) {
+        const size_t sz = stack[i].size();
+        if (sz == SLHDSA128S_SIGNATURE_SIZE || sz == SLHDSA128S_SIGNATURE_SIZE + 1) info.is_slh = true;
+        else if (sz == MLDSA44_SIGNATURE_SIZE || sz == MLDSA44_SIGNATURE_SIZE + 1) info.is_ml = true;
+    }
+    info.leaf_script = stack[stack.size() - 2];
+    info.control_block = control;
+    return info;
+}
+
+static std::map<COutPoint, Coin> FindBumpInputCoins(const CWallet& wallet, const CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    std::map<COutPoint, Coin> coins;
+    for (const CTxIn& txin : wtx.tx->vin) {
+        coins[txin.prevout];
+    }
+    wallet.chain().findCoins(coins);
+    return coins;
+}
+
+static std::optional<PQAlgorithm> InferBumpPQSigningAlgo(const CWallet& wallet, const CWalletTx& wtx,
+                                                         const std::map<COutPoint, Coin>& coins,
+                                                         std::optional<PQAlgorithm> override_algo) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    if (!override_algo.has_value()) {
+        // Preserve the original SLH-DSA signing leaf when the caller did not
+        // override preferred_pq_algo so replacement sizing, signing, and fee checks match.
+        bool saw_slh{false};
+        bool saw_ml{false};
+        for (const CTxIn& txin : wtx.tx->vin) {
+            const auto info = InspectMineP2MRWitness(wallet, txin, coins);
+            if (!info) continue;
+            saw_slh |= info->is_slh;
+            saw_ml |= info->is_ml;
+        }
+        if (saw_slh && !saw_ml) {
+            override_algo = PQAlgorithm::SLH_DSA_128S;
+        }
+    }
+    return wallet.PQSigningAlgoForNextBlock(override_algo);
+}
+
+std::optional<PQAlgorithm> PreferredPQSigningAlgoForBump(const CWallet& wallet, const uint256& txid, std::optional<PQAlgorithm> override_algo)
+{
+    LOCK(wallet.cs_wallet);
+    auto it = wallet.mapWallet.find(txid);
+    if (it == wallet.mapWallet.end()) return wallet.PQSigningAlgoForNextBlock(override_algo);
+    const CWalletTx& wtx = it->second;
+    const std::map<COutPoint, Coin> coins = FindBumpInputCoins(wallet, wtx);
+    return InferBumpPQSigningAlgo(wallet, wtx, coins, override_algo);
+}
+
+void PopulateBumpPSBTLeafSelections(const CWallet& wallet, const uint256& txid, PartiallySignedTransaction& psbtx, std::optional<PQAlgorithm> preferred_pq_algo)
+{
+    if (preferred_pq_algo != PQAlgorithm::SLH_DSA_128S || !psbtx.tx) return;
+    LOCK(wallet.cs_wallet);
+    const auto it = wallet.mapWallet.find(txid);
+    if (it == wallet.mapWallet.end()) return;
+    const CWalletTx& wtx = it->second;
+    const std::map<COutPoint, Coin> coins = FindBumpInputCoins(wallet, wtx);
+
+    std::map<COutPoint, WitnessPQInfo> by_prevout;
+    for (const CTxIn& txin : wtx.tx->vin) {
+        if (auto info = InspectMineP2MRWitness(wallet, txin, coins)) {
+            by_prevout.emplace(txin.prevout, std::move(*info));
+        }
+    }
+    for (size_t i = 0; i < psbtx.inputs.size() && i < psbtx.tx->vin.size(); ++i) {
+        PSBTInput& psbt_in = psbtx.inputs[i];
+        if (!psbt_in.m_p2mr_leaf_script.empty() || !psbt_in.m_p2mr_control_block.empty()) continue;
+        const auto prev_it = by_prevout.find(psbtx.tx->vin[i].prevout);
+        if (prev_it == by_prevout.end()) continue;
+        const WitnessPQInfo& info = prev_it->second;
+        if (info.is_slh && !info.is_ml && !info.leaf_script.empty() && !info.control_block.empty()) {
+            psbt_in.m_p2mr_leaf_script = info.leaf_script;
+            psbt_in.m_p2mr_control_block = info.control_block;
+            psbt_in.m_p2mr_leaf_version = P2MR_LEAF_VERSION;
+        }
+    }
+}
+
 bool TransactionCanBeBumped(const CWallet& wallet, const uint256& txid)
 {
     LOCK(wallet.cs_wallet);
@@ -178,9 +286,6 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
 
     // We are going to modify coin control later, copy to reuse
     CCoinControl new_coin_control(coin_control);
-    // Size the replacement, also in the fee rate check below, for the leaf it
-    // is signed with: SLH-DSA inside the ML-DSA disable window.
-    new_coin_control.m_preferred_pq_signing_algo = wallet.PQSigningAlgoForNextBlock(new_coin_control.m_preferred_pq_signing_algo);
 
     LOCK(wallet.cs_wallet);
     errors.clear();
@@ -206,6 +311,8 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
         coins[txin.prevout]; // Create empty map entry keyed by prevout.
     }
     wallet.chain().findCoins(coins);
+    new_coin_control.m_preferred_pq_signing_algo = InferBumpPQSigningAlgo(wallet, wtx, coins, new_coin_control.m_preferred_pq_signing_algo);
+
     for (const CTxIn& txin : wtx.tx->vin) {
         const Coin& coin = coins.at(txin.prevout);
         if (coin.out.IsNull()) {
@@ -350,6 +457,17 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
     }
 
     const auto& txr = *res;
+    const TxSize created_size = CalculateMaximumSignedTxSize(*txr.tx, &wallet, &new_coin_control);
+    const int64_t created_vsize = created_size.vsize > 0 ? created_size.vsize : GetVirtualTransactionSize(*txr.tx);
+    const CAmount min_total_fee = old_fee + wallet.chain().relayIncrementalFee().GetFee(created_vsize);
+    if (txr.fee < min_total_fee) {
+        errors.emplace_back(strprintf(
+            _("Insufficient total fee %s, must be at least %s (oldFee %s + incrementalFee %s)"),
+            FormatMoney(txr.fee), FormatMoney(min_total_fee),
+            FormatMoney(old_fee), FormatMoney(min_total_fee - old_fee)));
+        return Result::INVALID_PARAMETER;
+    }
+
     // Write back new fee if successful
     new_fee = txr.fee;
 
@@ -359,7 +477,7 @@ Result CreateRateBumpTransaction(CWallet& wallet, const uint256& txid, const CCo
     return Result::OK;
 }
 
-bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx) {
+bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx, std::optional<PQAlgorithm> preferred_pq_signing_algo) {
     LOCK(wallet.cs_wallet);
 
     if (wallet.IsWalletFlagSet(WALLET_FLAG_EXTERNAL_SIGNER)) {
@@ -369,13 +487,13 @@ bool SignTransaction(CWallet& wallet, CMutableTransaction& mtx) {
         // First fill transaction with our data without signing,
         // so external signers are not asked to sign more than once.
         bool complete;
-        wallet.FillPSBT(psbtx, complete, SIGHASH_ALL, false /* sign */, true /* bip32derivs */);
-        auto err{wallet.FillPSBT(psbtx, complete, SIGHASH_ALL, true /* sign */, false  /* bip32derivs */)};
+        wallet.FillPSBT(psbtx, complete, SIGHASH_ALL, false /* sign */, true /* bip32derivs */, nullptr, true, true, nullptr, nullptr, {}, false, preferred_pq_signing_algo);
+        auto err{wallet.FillPSBT(psbtx, complete, SIGHASH_ALL, true /* sign */, false /* bip32derivs */, nullptr, true, true, nullptr, nullptr, {}, false, preferred_pq_signing_algo)};
         if (err) return false;
         complete = FinalizeAndExtractPSBT(psbtx, mtx, wallet.SlhdsaFips205ForNextBlock());
         return complete;
     } else {
-        return wallet.SignTransaction(mtx);
+        return wallet.SignTransaction(mtx, preferred_pq_signing_algo);
     }
 }
 
