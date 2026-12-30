@@ -1161,14 +1161,13 @@ void BountyStore::Bind(const fs::path& dir, const NetworkId& network)
 
 bool BountyStore::Load(std::string& err)
 {
-    // The chain facts are read once per directory. The helper binds the store
-    // before every bounty RPC; reading them again would replace the facts in
-    // memory, which every change already saved, and drop the undo stack that
-    // reorgbountychain uses.
+    // The helper binds the store before every bounty RPC. Every change saves the
+    // chain facts, so the file and the memory hold the same ones and the undo
+    // stack that reorgbountychain uses stays. Facts that differ mean that the
+    // file was replaced: read them, or the next change saves over them.
     const bool load_chain{m_chain_dir != m_dir};
     m_chain_dir = m_dir;
     auto clear_maps = [&] {
-        m_chain.Clear();
         m_epoch = 0;
         m_seq = 0;
         m_drafts.clear();
@@ -1189,7 +1188,10 @@ bool BountyStore::Load(std::string& err)
         m_challenges.clear();
     };
     // Facts of another directory must not be saved into this one.
-    if (load_chain) clear_maps();
+    if (load_chain) {
+        m_chain.Clear();
+        clear_maps();
+    }
     // A missing file is an empty store. One that is there but cannot be read
     // or is not an object may hold bounties, mandates and spent budgets: keep
     // it, and refuse to save over it (PersistLocked) until it is repaired. A
@@ -1207,9 +1209,9 @@ bool BountyStore::Load(std::string& err)
         m_reload_file = true;
         return true;
     }
-    // A file that appears later was put back: read all of it, the chain facts
-    // too, before a change saves over it. PersistLocked() ends this when the
-    // store writes the file itself.
+    // A file that appears later was put back: read all of it before a change
+    // saves over it. PersistLocked() ends this when the store writes the file
+    // itself.
     if (!present) {
         m_reload_file = true;
         return true;
@@ -1225,6 +1227,7 @@ bool BountyStore::Load(std::string& err)
     using EnvelopeLists = std::map<std::string, std::vector<SignedEnvelope>>;
     Envelopes terms, pledges, eval_reports, challenges;
     EnvelopeLists noms, appointments;
+    BountyChainIndex chain;
     try {
         if (o.exists("epoch")) epoch = o["epoch"].getInt<int64_t>();
         if (o.exists("seq")) seq = o["seq"].getInt<int64_t>();
@@ -1257,6 +1260,7 @@ bool BountyStore::Load(std::string& err)
         parse_envelope_lists("appointments", appointments);
         parse_envelopes("eval_reports", eval_reports);
         parse_envelopes("challenges", challenges);
+        if (o.exists("chain") && !chain.LoadState(o["chain"], err)) malformed = true;
     } catch (const std::exception& e) {
         err = e.what();
         malformed = true;
@@ -1303,9 +1307,9 @@ bool BountyStore::Load(std::string& err)
     merge(appointments, m_appointments);
     merge(eval_reports, m_eval_reports);
     merge(challenges, m_challenges);
-    // A store written before the chain facts were saved has no "chain" entry;
-    // an unreadable one leaves the facts empty, as before.
-    if ((load_chain || reload) && o.exists("chain")) {
+    // A store written before the chain facts were saved has no "chain" entry.
+    // Such a file says nothing about the facts in memory, so they stay.
+    if (o.exists("chain") && !chain.SameState(m_chain)) {
         std::string chain_err;
         (void)m_chain.LoadState(o["chain"], chain_err);
     }

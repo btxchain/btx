@@ -1136,6 +1136,123 @@ BOOST_AUTO_TEST_CASE(restored_bounty_store_keeps_its_chain_facts)
     }
 }
 
+// The helper keeps running while an operator replaces the file. The facts of the
+// new file count, a file without facts does not clear those in memory, and one
+// whose facts do not parse is kept. In no case may the next change save fewer.
+BOOST_AUTO_TEST_CASE(replaced_bounty_store_keeps_its_chain_facts)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "bounty-replaced";
+    fs::create_directories(dir);
+    const fs::path file = dir / "bounty-store.json";
+    UniValue result;
+    std::string code, err;
+    const auto one = [](const UniValue& obj) {
+        UniValue params(UniValue::VARR);
+        params.push_back(obj);
+        return params;
+    };
+    const auto try_call = [&](BountyStore& store, const std::string& method, const UniValue& params) {
+        store.Bind(dir, ZeroNet());
+        result = UniValue(UniValue::VOBJ);
+        code.clear();
+        err.clear();
+        return store.Dispatch(method, params, result, code, err);
+    };
+    const auto draft = [&](BountyStore& store) { return try_call(store, "createbountydraft", one(DefaultTerms(ZeroNet()))); };
+    const auto observe = [&](BountyStore& store, char c) {
+        UniValue fact(UniValue::VOBJ);
+        fact.pushKV("outpoint", std::string(64, c) + ":0");
+        fact.pushKV("bounty_id", "b");
+        fact.pushKV("lot_id", std::string{c});
+        fact.pushKV("amount_atoms", "100000");
+        fact.pushKV("confirmations", 6);
+        fact.pushKV("height", 120);
+        BOOST_REQUIRE_MESSAGE(try_call(store, "observebountychain", one(fact)), err);
+    };
+    const auto facts = [&](BountyStore& store) {
+        UniValue id(UniValue::VARR);
+        id.push_back("b");
+        BOOST_REQUIRE_MESSAGE(try_call(store, "getbountyfunding", id), err);
+        return result["facts"].isArray() ? result["facts"].size() : 0;
+    };
+    const auto read = [&] {
+        std::ifstream in{file, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    const auto write = [&](const std::string& text) {
+        std::ofstream out{file, std::ios::trunc | std::ios::binary};
+        out << text;
+    };
+    {
+        BountyStore store;
+        observe(store, 'a');
+        observe(store, 'c');
+        BOOST_REQUIRE_EQUAL(facts(store), 2U);
+    }
+    const std::string good{read()};
+    UniValue parsed;
+    BOOST_REQUIRE(parsed.read(good));
+    UniValue without(UniValue::VOBJ);
+    for (const std::string& key : parsed.getKeys()) {
+        if (key != "chain") without.pushKV(key, parsed[key]);
+    }
+    const std::string amount{"\"amount_atoms\":\"100000\""};
+    std::string wrong{parsed.write()};
+    BOOST_REQUIRE(wrong.find(amount) != std::string::npos);
+    wrong.replace(wrong.find(amount), amount.size(), "\"amount_atoms\":100000");
+
+    for (const bool seen_missing : {false, true}) {
+        const auto replace = [&](BountyStore& store, const std::string& text) {
+            fs::remove(file);
+            if (seen_missing) BOOST_REQUIRE(try_call(store, "listbountydrafts", UniValue(UniValue::VOBJ)));
+            write(text);
+        };
+        // A file from before the chain facts were saved.
+        {
+            write(good);
+            BountyStore store;
+            BOOST_REQUIRE_EQUAL(facts(store), 2U);
+            replace(store, without.write());
+            BOOST_CHECK_EQUAL(facts(store), 2U);
+            BOOST_REQUIRE_MESSAGE(draft(store), err);
+            BountyStore restarted;
+            BOOST_CHECK_EQUAL(facts(restarted), 2U);
+        }
+        // A fact that does not parse: the file is kept, the memory too.
+        {
+            write(good);
+            BountyStore store;
+            BOOST_REQUIRE_EQUAL(facts(store), 2U);
+            replace(store, wrong);
+            BOOST_CHECK_EQUAL(facts(store), 2U);
+            BOOST_CHECK(!draft(store));
+            BOOST_CHECK_EQUAL(read(), wrong);
+            BountyStore restarted;
+            BOOST_CHECK(!draft(restarted));
+            BOOST_CHECK_EQUAL(read(), wrong);
+        }
+        // The store saved a file of its own before the good one came back.
+        {
+            fs::remove(file);
+            BountyStore store;
+            BOOST_REQUIRE_MESSAGE(draft(store), err);
+            replace(store, good);
+            BOOST_CHECK_EQUAL(facts(store), 2U);
+            BOOST_REQUIRE_MESSAGE(draft(store), err);
+            BountyStore restarted;
+            BOOST_CHECK_EQUAL(facts(restarted), 2U);
+        }
+    }
+    // Without a replaced file the undo steps stay.
+    write(good);
+    BountyStore store;
+    observe(store, 'd');
+    BOOST_CHECK_EQUAL(facts(store), 3U);
+    BOOST_REQUIRE_MESSAGE(try_call(store, "reorgbountychain", UniValue(UniValue::VARR)), err);
+    BOOST_CHECK_EQUAL(facts(store), 2U);
+}
+
 // The same for a file that is JSON but holds a record that does not parse: its
 // other records must not be merged into the last good memory.
 BOOST_AUTO_TEST_CASE(malformed_bounty_record_keeps_last_good_memory)
