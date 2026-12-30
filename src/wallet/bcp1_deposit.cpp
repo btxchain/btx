@@ -438,7 +438,10 @@ DepositStatusResult GetDepositStatus(const CWallet& wallet, const uint256& txid,
                                         !confirmed && !BlockIsOnActiveChain(wallet, obs.last_confirmed_block);
     // Wallet records a disconnect height only on an actual blockDisconnected (or
     // a load-time reorg of the wallet's best block). Mempool eviction does not.
-    const bool inactive_after_disconnect = wtx->isInactive() && !wtx->isAbandoned() &&
+    // That height covers the whole wallet and is kept in its file, so it says
+    // nothing about a transaction that was never in a block.
+    const bool inactive_after_disconnect = wtx->m_maybe_confirmed_before &&
+                                           wtx->isInactive() && !wtx->isAbandoned() &&
                                            !in_mempool && !conflicted &&
                                            wallet.GetLastReorgDisconnectedHeight() >= 0;
     const bool coinbase_disconnected = wtx->IsCoinBase() && wtx->isAbandoned() && !confirmed;
@@ -838,7 +841,9 @@ std::vector<UniValue> DepositNotifyEventsForTx(const CWallet& wallet, const uint
         std::optional<DepositStatusResult> previous;
         if (!inserted_new && had_obs && obs.last_confirmations > 0) {
             previous = now;
-            previous->confirmations = obs.last_confirmations;
+            // Once its block is disconnected the deposit was last reported with 0
+            // confirmations, not with the depth it had in that block.
+            previous->confirmations = obs.saw_disconnect ? 0 : obs.last_confirmations;
             previous->status = obs.saw_disconnect ? DepositStatus::REORGED : DepositStatus::CONFIRMED;
         } else if (!inserted_new && now.status == DepositStatus::CONFIRMED) {
             // Known to the wallet but never seen confirmed: it was in the mempool. A
