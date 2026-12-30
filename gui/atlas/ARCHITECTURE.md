@@ -95,7 +95,7 @@ entities / 30,000 edges; excess is disclosed as sampling. Canvas fallback: 3,000
 points and a bounded edge subset. DPR at most 2. Event-driven frames only. Typed
 array worker transfer; old generations dropped; worker/event/GPU resources released.
 
-RPC: request at most 256 KiB, response at most 4 MiB; finite connect/read/write
+RPC: request at most 2 MiB, response at most 4 MiB; finite connect/read/write
 budgets. An interrupted RPC read is retried. Four concurrent read slots;
 serialized mutation path. Prepared operations at most sixteen, money plans at
 most eight. Generated surfaces at most 64 KiB, depth 12 and 256 nodes. Audit

@@ -145,3 +145,58 @@ fn native_review_keeps_timeout_hides_passphrase() {
     assert!(!s.contains("SECRET_PASSWORD"));
     assert!(s.contains("30"));
 }
+
+#[test]
+fn a_signed_transaction_with_many_inputs_fits_in_a_request() {
+    let d = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut received = Vec::new();
+        let mut buffer = [0u8; 65_536];
+        let (head, length) = loop {
+            let n = stream.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            received.extend_from_slice(&buffer[..n]);
+            if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header = String::from_utf8(received[..end].to_vec()).unwrap();
+                let length: usize = header
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                break (end + 4, length);
+            }
+        };
+        while received.len() < head + length {
+            let n = stream.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            received.extend_from_slice(&buffer[..n]);
+        }
+        let request: Value = serde_json::from_slice(&received[head..]).unwrap();
+        let reply = json!({
+            "result": request["params"][0].as_str().unwrap().len(),
+            "error": null,
+            "id": request["id"],
+        })
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+    });
+    let rpc = Rpc::new(&address, cookie(&d)).unwrap();
+    // 100 inputs with one ML-DSA signature each.
+    let psbt = "A".repeat(600_000);
+    let length = rpc.call("finalizepsbt", &json!([psbt]), None, 10);
+    assert_eq!(length.unwrap().to_string(), "600000");
+    server.join().unwrap();
+
+    let too_large = "A".repeat(2 * 1024 * 1024);
+    let refused = rpc.call("finalizepsbt", &json!([too_large]), None, 10);
+    assert_eq!(refused.unwrap_err().code, "REQUEST_SIZE");
+}
