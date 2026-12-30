@@ -123,6 +123,9 @@ cp share/examples/modelnet.conf.example ~/.btx/modelnet.conf
 
 `btxd` also accepts `modeldir`, `modelstorage`, `modelseed`,
 `modelpreserverare` and `modelbind`, and passes them to the helper it starts.
+A relative `modeldir` is taken from the network data directory. If the folder
+`btxd` is started in already holds a store at that path, that store is used and
+a warning names its full path.
 Helper-only flags (`modelcache`, `modeltransport=pq1`, `modeltlscert`,
 `modeltlskey`, …) belong on a separately run **`btx-modeld`** command line.
 See [share/examples/modelnet.conf.example](../share/examples/modelnet.conf.example)
