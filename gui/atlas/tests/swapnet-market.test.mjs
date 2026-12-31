@@ -67,3 +67,80 @@ test('requester-bound quotes distinguish a provider refusal from waiting for a r
   assert.equal(requests.length, 4);
   assert.deepEqual(app.prepared, []);
 });
+
+test('offerRows isolates malformed offers, invalid expiries, bad tiers, and negative net receive', () => {
+  const validTier = {
+    sell_atoms: '100',
+    buy_atoms: '250',
+    maker_fee_atoms: '10',
+    max_receive_network_fee_atoms: '5',
+    slots: 2,
+  };
+  const validBody = {
+    provider: 'maker-good',
+    offer_id: '1'.repeat(64),
+    sequence: 1,
+    expires_at: 500,
+    kind: 'firm',
+    sell_asset: 'btx',
+    buy_asset: 'btc',
+    withdrawn: false,
+    tiers: [
+      null,
+      {sell_atoms: 'bad', buy_atoms: '100', maker_fee_atoms: '0', max_receive_network_fee_atoms: '0', slots: 1},
+      {sell_atoms: '100', buy_atoms: '10', maker_fee_atoms: '8', max_receive_network_fee_atoms: '5', slots: 1},
+      validTier,
+    ],
+  };
+  const result = {
+    offers: [
+      null,
+      {},
+      {body: null},
+      {body: {...validBody, offer_id: '2'.repeat(64), expires_at: '500'}},
+      {body: {...validBody, offer_id: '3'.repeat(64), expires_at: 9_000_000_000_000}},
+      {body: {...validBody, offer_id: '4'.repeat(64), expires_at: -9_000_000_000_000}},
+      {body: {...validBody, offer_id: '5'.repeat(64), expires_at: Number.NaN}},
+      {body: {...validBody, offer_id: '6'.repeat(64), tiers: 'not-an-array'}},
+      {body: validBody},
+    ],
+  };
+  const rows = offerRows(result, 100);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].provider, 'maker-good');
+  assert.equal(rows[0].tier, 3);
+  assert.equal(rows[0].minimumReceiveAtoms, '235');
+  assert.equal(rows[0].expiresAt, 500);
+  assert.deepEqual(offerRows({offers: 'bad'}, 100), []);
+});
+
+test('SwapNet Markets renders valid offers even when catalog includes malformed offers or tiers', async () => {
+  installDom();
+  const app = fakeApp();
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  app.bridge.epoch = 1;
+  app.bridge.cancel = async () => {};
+  app.bridge.read = async (method) => {
+    if (method === 'listwallets') return [];
+    if (method === 'listswappublicoffers') {
+      return {
+        offers: [
+          null,
+          {body: {provider: 'bad-expiry', offer_id: 'a'.repeat(64), sequence: 1, expires_at: 9_000_000_000_000, kind: 'firm', sell_asset: 'btx', buy_asset: 'btc', withdrawn: false, tiers: [{sell_atoms: '10', buy_atoms: '20', maker_fee_atoms: '0', max_receive_network_fee_atoms: '0', slots: 1}]}},
+          {body: {provider: 'bad-tiers', offer_id: 'b'.repeat(64), sequence: 1, expires_at: future, kind: 'firm', sell_asset: 'btx', buy_asset: 'btc', withdrawn: false, tiers: null}},
+          {body: {provider: 'good-maker', offer_id: 'c'.repeat(64), sequence: 1, expires_at: future, kind: 'indicative', sell_asset: 'btx', buy_asset: 'btc', withdrawn: false, tiers: [{sell_atoms: 'not-atoms', buy_atoms: '20', maker_fee_atoms: '0', max_receive_network_fee_atoms: '0', slots: 1}, {sell_atoms: '50', buy_atoms: '90', maker_fee_atoms: '5', max_receive_network_fee_atoms: '5', slots: 1}]}},
+        ],
+      };
+    }
+    return {};
+  };
+  const root = swapnetWorkspace(app);
+  await settle();
+  await settle();
+  assert.ok(root.textContent.includes('Provider: good-maker'));
+  assert.ok(root.textContent.includes('Minimum receive under the advertised fee caps: 80 atoms.'));
+  assert.ok(!root.textContent.includes('Provider: bad-expiry'));
+  assert.ok(!root.textContent.includes('Provider: bad-tiers'));
+  assert.ok(!root.textContent.includes('Invalid time value'));
+});
+
