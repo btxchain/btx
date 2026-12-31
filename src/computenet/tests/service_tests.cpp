@@ -411,44 +411,47 @@ struct Suite {
     void VerifySupervisorFaultRecordsFaulted(){
         namespace bc=btx::commercial;
         const auto counts=[&]{const auto r=bc::Book::Instance().Get(btx::p2p::Service::ComputeNet,buyer_id);return std::array<std::uint32_t,3>{r.completed,r.faulted,r.cancelled};};
-        Check(counts()==std::array<std::uint32_t,3>{},"fresh buyer starts with zero counters");
-        const auto lid=StartJob("supervisor-fault",98,5000).lease;
-        const auto attempt=Named("supervisor-fault-attempt");
-        Envelope usage;bool got_usage=false;
-        const auto usage_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-        while(std::chrono::steady_clock::now()<usage_deadline&&!got_usage){
-            for(const auto& e:Receipts(lid))if(e.kind==Kind::Usage&&Number(e.fields,"cumulative_charge_atoms")>0){usage=e;got_usage=true;break;}
-            if(!got_usage)std::this_thread::sleep_for(std::chrono::milliseconds(15));
-        }
-        Check(got_usage,"running job emits positive usage receipt before supervisor fault");
-        auto acceptance=Sign(Kind::Acceptance,{{"accepted_active_ms",Field(usage.fields,"cumulative_active_ms")},{"accepted_charge_atoms",Field(usage.fields,"cumulative_charge_atoms")},{"attempt_id",Hex(attempt)},{"lease_id",Hex(lid)},{"receipt_id",Hex(crypto->RecordId(usage))}},buyer);
-        Import(acceptance);
-        allow_admission->store(false);
-        UniValue lease;
-        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-        do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<deadline);
-        Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool(),"supervisor fault closes lease with confirmed physical stop");
-        std::size_t faults=0;std::string code;
-        for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault){++faults;code=Field(e.fields,"fault_code");}
-        Check(faults==1&&code=="RESOURCE_GOVERNOR_REVOKED","supervisor fault signs one Kind::Fault with exact fault_code");
-        const auto live=counts();
-        Check(live==std::array<std::uint32_t,3>{0,1,0},("supervisor fault misclassified: completed "+std::to_string(live[0])+", faulted "+std::to_string(live[1])+", cancelled "+std::to_string(live[2])).c_str());
+        // As above: the live work runs in a child, so the parent rebuilds from an empty book.
         service->Stop();service.reset();
-        allow_admission->store(true);
+        Check(counts()==std::array<std::uint32_t,3>{},"fresh buyer starts with zero counters");
         int fds[2];Check(pipe(fds)==0,"supervisor fault restart pipe");
-        const auto child=fork();Check(child>=0,"supervisor fault restart child");
+        const auto child=fork();Check(child>=0,"supervisor fault live child");
         if(child==0){
-            std::array<std::uint32_t,3> rebuilt{};int exit_code=1;
+            std::array<std::uint32_t,3> live{};int exit_code=1;
             try{
                 service=std::make_unique<Service>(crypto,config);
-                rebuilt=counts();service->Stop();
-                exit_code=write(fds[1],rebuilt.data(),sizeof(rebuilt))==static_cast<ssize_t>(sizeof(rebuilt))?0:1;
-            }catch(const std::exception& e){std::cerr<<"FAIL supervisor fault restart child: "<<e.what()<<'\n';}
+                const auto lid=StartJob("supervisor-fault",98,5000).lease;
+                const auto attempt=Named("supervisor-fault-attempt");
+                Envelope usage;bool got_usage=false;
+                const auto usage_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                while(std::chrono::steady_clock::now()<usage_deadline&&!got_usage){
+                    for(const auto& e:Receipts(lid))if(e.kind==Kind::Usage&&Number(e.fields,"cumulative_charge_atoms")>0){usage=e;got_usage=true;break;}
+                    if(!got_usage)std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                }
+                Check(got_usage,"running job emits positive usage receipt before supervisor fault");
+                auto acceptance=Sign(Kind::Acceptance,{{"accepted_active_ms",Field(usage.fields,"cumulative_active_ms")},{"accepted_charge_atoms",Field(usage.fields,"cumulative_charge_atoms")},{"attempt_id",Hex(attempt)},{"lease_id",Hex(lid)},{"receipt_id",Hex(crypto->RecordId(usage))}},buyer);
+                Import(acceptance);
+                allow_admission->store(false);
+                UniValue lease;
+                const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+                do{lease=Call("getcomputenetlease",Object({{"lease_id",Hex(lid)}}));if(lease["state"].get_str()=="CLOSED")break;std::this_thread::sleep_for(std::chrono::milliseconds(15));}while(std::chrono::steady_clock::now()<deadline);
+                Check(lease["state"].get_str()=="CLOSED"&&lease["physical_stop_confirmed"].get_bool(),"supervisor fault closes lease with confirmed physical stop");
+                std::size_t faults=0;std::string code;
+                for(const auto& e:Receipts(lid))if(e.kind==Kind::Fault){++faults;code=Field(e.fields,"fault_code");}
+                Check(faults==1&&code=="RESOURCE_GOVERNOR_REVOKED","supervisor fault signs one Kind::Fault with exact fault_code");
+                live=counts();
+                Check(live==std::array<std::uint32_t,3>{0,1,0},("supervisor fault misclassified: completed "+std::to_string(live[0])+", faulted "+std::to_string(live[1])+", cancelled "+std::to_string(live[2])).c_str());
+                service->Stop();service.reset();
+                exit_code=write(fds[1],live.data(),sizeof(live))==static_cast<ssize_t>(sizeof(live))?0:1;
+            }catch(const std::exception& e){std::cerr<<"FAIL supervisor fault live child: "<<e.what()<<'\n';}
             _exit(exit_code);
         }
-        close(fds[1]);std::array<std::uint32_t,3> rebuilt{};
-        const auto got=read(fds[0],rebuilt.data(),sizeof(rebuilt));close(fds[0]);
-        int status=0;Check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&got==static_cast<ssize_t>(sizeof(rebuilt)),"supervisor fault restart child finished");
+        close(fds[1]);std::array<std::uint32_t,3> live{};
+        const auto got=read(fds[0],live.data(),sizeof(live));close(fds[0]);
+        int status=0;Check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&got==static_cast<ssize_t>(sizeof(live)),"supervisor fault live child finished");
+        Check(counts()==std::array<std::uint32_t,3>{},"parent book is empty before the rebuild");
+        service=std::make_unique<Service>(crypto,config);
+        const auto rebuilt=counts();service->Stop();
         Check(rebuilt==live,"supervisor fault outcome matches after restart rebuild");
     }
 };

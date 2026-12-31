@@ -694,6 +694,9 @@ BASE_SCRIPTS = [
 # P2MR-only chain. Use --extended (or BTX_RUN_UPSTREAM_BASE_SUITE=1) to run the
 # broad upstream-style matrix.
 BTX_BASE_SCRIPTS = [
+    'wallet_p2mr_bumpfee_slhdsa.py --descriptors',
+    'wallet_load_maxscriptsize.py --descriptors',
+    'interface_zmq_unavailable_address.py',
     'wallet_send_psbt_preview.py --descriptors',
     'wallet_encrypted_backup_recovery.py --descriptors',
     'feature_bcp1.py --descriptors',
