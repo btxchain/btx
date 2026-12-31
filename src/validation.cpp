@@ -15409,6 +15409,16 @@ bool ChainstateManager::IsMatMulRecomputeAssumeValidTrusted(const CBlockIndex* p
         Phase1OnlyMatMulHeaderMustNotLead(*m_best_header)) {
         return false;
     }
+    // At Profile-1 RC heights, IsBlockAuthenticated requires an explicit
+    // authority provenance bit (BLOCK_EXACT_REPLAY_VERIFIED or
+    // BLOCK_TRUSTED_REPLAY_ATTESTED). Skipping ExactReplay on a block that
+    // lacks both bits leaves an unauthenticated hole that freezes
+    // nAuthenticatedChainWork for every descendant.
+    if (GetConsensus().IsMatMulTrustedReplayAttestationActive(nHeight) &&
+        (pindex_self->nStatus & (BLOCK_EXACT_REPLAY_VERIFIED |
+                                 BLOCK_TRUSTED_REPLAY_ATTESTED)) == 0) {
+        return false;
+    }
     const auto av_it = m_blockman.m_block_index.find(AssumedValidBlock());
     if (av_it == m_blockman.m_block_index.end()) return false;
     if (av_it->second.GetAncestor(nHeight) != pindex_self) return false;
@@ -15493,6 +15503,189 @@ bool ChainstateManager::PersistMatMulTrustedReplayAttestation(
     // this persistent audit bit must never recreate that authority.
     RefreshAuthenticatedChainWork(*index);
     return true;
+}
+
+ChainstateManager::MatMulAuthPrefixHealStatus
+ChainstateManager::HealMatMulAuthenticatedPrefixStep()
+{
+    AssertLockNotHeld(::cs_main);
+    const Consensus::Params& params{GetConsensus()};
+    if (!params.fMatMulPOW || m_interrupt) {
+        return MatMulAuthPrefixHealStatus::IDLE;
+    }
+
+    CBlockHeader header;
+    uint256 hash;
+    int height{0};
+    {
+        LOCK(::cs_main);
+        if (m_active_chainstate == nullptr) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        const CChain& active_chain{ActiveChain()};
+        CBlockIndex* const tip{active_chain.Tip()};
+        if (tip == nullptr) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if (tip->nAuthenticatedChainWork == tip->nChainWork) {
+            if (m_auth_prefix_healed_since_flush > 0) {
+                (void)m_blockman.WriteBlockIndexDB();
+                m_auth_prefix_healed_since_flush = 0;
+            }
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if (std::chrono::steady_clock::now() < m_auth_prefix_heal_backoff_until) {
+            return MatMulAuthPrefixHealStatus::DEFERRED_BACKOFF;
+        }
+
+        // nAuthenticatedChainWork == nChainWork is a monotone prefix property
+        // on the active chain; binary search locates the lowest unauthenticated
+        // block in O(log H).
+        int lo{0};
+        int hi{tip->nHeight};
+        while (lo < hi) {
+            const int mid{lo + (hi - lo) / 2};
+            const CBlockIndex* const cand{active_chain[mid]};
+            if (cand != nullptr &&
+                cand->nAuthenticatedChainWork == cand->nChainWork) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        CBlockIndex* const hole{active_chain[lo]};
+        if (hole == nullptr || (hole->nStatus & BLOCK_FAILED_MASK) != 0 ||
+            (hole->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_TRANSACTIONS) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if (IsBlockAuthenticated(*hole, params)) {
+            RefreshAuthenticatedChainWork(*hole);
+            return MatMulAuthPrefixHealStatus::HEALED;
+        }
+        if (!params.IsMatMulTrustedReplayAttestationActive(hole->nHeight) ||
+            (hole->nStatus & (BLOCK_EXACT_REPLAY_VERIFIED |
+                              BLOCK_TRUSTED_REPLAY_ATTESTED)) != 0) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+
+        const auto mode{GetMatMulValidationMode()};
+        if (mode == kernel::MatMulValidationMode::TRUSTED) {
+            if (!node::matmul_trusted::MayPersistTrustedReplayAttestationBit(
+                    node::matmul_trusted::IsTrustedMirror(),
+                    IndexHasTrustedMatMulAuthority(hole))) {
+                return MatMulAuthPrefixHealStatus::IDLE;
+            }
+            constexpr size_t kTrustedBatchMax{2048};
+            size_t healed{0};
+            for (int h = lo; h <= tip->nHeight && healed < kTrustedBatchMax; ++h) {
+                CBlockIndex* const idx{active_chain[h]};
+                if (idx == nullptr || (idx->nStatus & BLOCK_FAILED_MASK) != 0 ||
+                    (idx->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_TRANSACTIONS) {
+                    break;
+                }
+                if (!params.IsMatMulTrustedReplayAttestationActive(idx->nHeight)) {
+                    continue;
+                }
+                if ((idx->nStatus & (BLOCK_EXACT_REPLAY_VERIFIED |
+                                     BLOCK_TRUSTED_REPLAY_ATTESTED)) != 0) {
+                    continue;
+                }
+                if (!node::matmul_trusted::MayPersistTrustedReplayAttestationBit(
+                        node::matmul_trusted::IsTrustedMirror(),
+                        IndexHasTrustedMatMulAuthority(idx))) {
+                    break;
+                }
+                idx->nStatus |= BLOCK_TRUSTED_REPLAY_ATTESTED;
+                m_blockman.m_dirty_blockindex.insert(idx);
+                ++healed;
+            }
+            if (healed == 0) {
+                return MatMulAuthPrefixHealStatus::IDLE;
+            }
+            RefreshAuthenticatedChainWork(*hole);
+            (void)m_blockman.WriteBlockIndexDB();
+            LogInfo("MatMul authenticated-prefix heal (trusted): restored %u block(s) "
+                    "from height=%d; tip authenticated=%s/%s\n",
+                    static_cast<unsigned>(healed), lo,
+                    tip->nAuthenticatedChainWork.GetHex(),
+                    tip->nChainWork.GetHex());
+            return MatMulAuthPrefixHealStatus::HEALED;
+        }
+
+        if (mode != kernel::MatMulValidationMode::CONSENSUS) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if constexpr (matmul::v4::rc::kRCStage3SuccinctAuthorityReady) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if (m_auth_prefix_heal_failed.contains(hole->GetBlockHash())) {
+            return MatMulAuthPrefixHealStatus::FAILED_CONSENSUS;
+        }
+        header = hole->GetBlockHeader();
+        hash = hole->GetBlockHash();
+        height = hole->nHeight;
+    }
+
+    // Profile-1 RC ExactReplay is a pure function of the header + consensus
+    // params; execute completely off cs_main so live validation/RPC never stall.
+    const matmul::v4::rc::ScopedExactReplayCancellation shutdown_cancel{
+        &m_interrupt.Flag()};
+    std::string detail;
+    bool unqualified_device_authority{false};
+    const auto outcome{CheckMatMulProofOfWork_RCOutcome(
+        header, params, height, /*carrier_missing=*/nullptr, &detail,
+        &unqualified_device_authority)};
+
+    LOCK(::cs_main);
+    if (outcome == MatMulRCValidationOutcome::VALID &&
+        !unqualified_device_authority) {
+        CBlockIndex* const idx{m_blockman.LookupBlockIndex(hash)};
+        if (idx == nullptr || m_active_chainstate == nullptr ||
+            !ActiveChain().Contains(idx) ||
+            (idx->nStatus & BLOCK_FAILED_MASK) != 0) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        if (!PersistMatMulExactReplayVerdict(hash)) {
+            return MatMulAuthPrefixHealStatus::IDLE;
+        }
+        ++m_auth_prefix_healed_since_flush;
+        const CBlockIndex* const tip{ActiveChain().Tip()};
+        const bool fully_healed{
+            tip != nullptr && tip->nAuthenticatedChainWork == tip->nChainWork};
+        if (fully_healed || m_auth_prefix_healed_since_flush >= 32) {
+            (void)m_blockman.WriteBlockIndexDB();
+            m_auth_prefix_healed_since_flush = 0;
+        }
+        if (fully_healed) {
+            LogInfo("MatMul authenticated-prefix heal complete at tip height=%d "
+                    "(authenticated_chainwork=%s)\n",
+                    tip->nHeight, tip->nAuthenticatedChainWork.GetHex());
+        } else if (m_auth_prefix_healed_since_flush == 1) {
+            LogInfo("MatMul authenticated-prefix heal progressing at height=%d "
+                    "hash=%s\n",
+                    height, hash.ToString());
+        }
+        return MatMulAuthPrefixHealStatus::HEALED;
+    }
+
+    if (outcome == MatMulRCValidationOutcome::INVALID_CONSENSUS) {
+        if (m_auth_prefix_heal_failed.size() < 256) {
+            m_auth_prefix_heal_failed.insert(hash);
+        }
+        LogWarning("MatMul authenticated-prefix heal rejected block height=%d "
+                   "hash=%s (%s); leaving unauthenticated\n",
+                   height, hash.ToString(), detail);
+        return MatMulAuthPrefixHealStatus::FAILED_CONSENSUS;
+    }
+
+    m_auth_prefix_heal_backoff_until =
+        std::chrono::steady_clock::now() + std::chrono::seconds{30};
+    LogDebug(BCLog::VALIDATION,
+             "MatMul authenticated-prefix heal deferred at height=%d hash=%s "
+             "(unqualified=%d detail=%s)\n",
+             height, hash.ToString(),
+             unqualified_device_authority ? 1 : 0, detail);
+    return MatMulAuthPrefixHealStatus::DEFERRED_BACKOFF;
 }
 
 std::optional<ChainstateManager::MatMulEncDrClassifyResult>
@@ -17221,6 +17414,8 @@ VerifyDBResult CVerifyDB::VerifyDB(
     int reportDone = 0;
     bool skipped_no_block_data{false};
     bool skipped_l3_checks{false};
+    std::vector<CBlockIndex*> rc_exact_healed;
+    std::vector<CBlockIndex*> rc_trusted_healed;
     const auto verify_start = std::chrono::steady_clock::now();
     auto last_progress_log = verify_start;
     LogPrintf("Verification progress: 0%% (checking last %i blocks at level %i from height %d)\n",
@@ -17266,6 +17461,41 @@ VerifyDBResult CVerifyDB::VerifyDB(
             LogPrintf("Verification error: found bad block at %d, hash=%s (%s)\n",
                       pindex->nHeight, pindex->GetBlockHash().ToString(), state.ToString());
             return VerifyDBResult::CORRUPTED_BLOCK_DB;
+        }
+        if (nCheckLevel >= 4 && consensus_params.fMatMulPOW &&
+            consensus_params.IsMatMulTrustedReplayAttestationActive(pindex->nHeight) &&
+            (pindex->nStatus & (BLOCK_EXACT_REPLAY_VERIFIED |
+                                BLOCK_TRUSTED_REPLAY_ATTESTED)) == 0) {
+            const auto mode{chainstate.m_chainman.GetMatMulValidationMode()};
+            if (mode == kernel::MatMulValidationMode::CONSENSUS) {
+                if constexpr (!matmul::v4::rc::kRCStage3SuccinctAuthorityReady) {
+                    const matmul::v4::rc::ScopedExactReplayCancellation shutdown_cancel{
+                        &chainstate.m_chainman.m_interrupt.Flag()};
+                    std::string rc_detail;
+                    bool unqualified_device_authority{false};
+                    const auto outcome{CheckMatMulProofOfWork_RCOutcome(
+                        block, consensus_params, pindex->nHeight,
+                        /*carrier_missing=*/nullptr, &rc_detail,
+                        &unqualified_device_authority)};
+                    if (outcome == MatMulRCValidationOutcome::INVALID_CONSENSUS) {
+                        LogPrintf("Verification error: MatMul RC ExactReplay failed at %d, hash=%s (%s)\n",
+                                  pindex->nHeight, pindex->GetBlockHash().ToString(), rc_detail);
+                        return VerifyDBResult::CORRUPTED_BLOCK_DB;
+                    }
+                    if (outcome == MatMulRCValidationOutcome::CANCELLED) {
+                        return VerifyDBResult::INTERRUPTED;
+                    }
+                    if (outcome == MatMulRCValidationOutcome::VALID &&
+                        !unqualified_device_authority) {
+                        rc_exact_healed.push_back(pindex);
+                    }
+                }
+            } else if (mode == kernel::MatMulValidationMode::TRUSTED &&
+                       node::matmul_trusted::MayPersistTrustedReplayAttestationBit(
+                           node::matmul_trusted::IsTrustedMirror(),
+                           chainstate.m_chainman.IndexHasTrustedMatMulAuthority(pindex))) {
+                rc_trusted_healed.push_back(pindex);
+            }
         }
         // check level 2: verify undo validity
         if (nCheckLevel >= 2 && pindex) {
@@ -17356,6 +17586,23 @@ VerifyDBResult CVerifyDB::VerifyDB(
             LogPrintf("Verification error: shielded state audit failed (%s)\n", shielded_error);
             return VerifyDBResult::CORRUPTED_BLOCK_DB;
         }
+    }
+
+    if (!rc_exact_healed.empty() || !rc_trusted_healed.empty()) {
+        std::reverse(rc_exact_healed.begin(), rc_exact_healed.end());
+        for (CBlockIndex* healed : rc_exact_healed) {
+            (void)chainstate.m_chainman.PersistMatMulExactReplayVerdict(
+                healed->GetBlockHash());
+        }
+        std::reverse(rc_trusted_healed.begin(), rc_trusted_healed.end());
+        for (CBlockIndex* healed : rc_trusted_healed) {
+            (void)chainstate.m_chainman.PersistMatMulTrustedReplayAttestation(
+                healed->GetBlockHash());
+        }
+        (void)chainstate.m_blockman.WriteBlockIndexDB();
+        LogPrintf("VerifyDB(): restored MatMul replay authority bits (exact=%u trusted=%u)\n",
+                  static_cast<unsigned>(rc_exact_healed.size()),
+                  static_cast<unsigned>(rc_trusted_healed.size()));
     }
 
     LogPrintf("Verification: No coin database inconsistencies in last %i blocks (%i transactions)\n", block_count, nGoodTransactions);

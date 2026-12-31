@@ -9866,6 +9866,32 @@ void PeerManagerImpl::RunMatMulDeferredRecoveryPass()
             LogDebug(BCLog::VALIDATION, "bounded stall activation retry failed (%s)\n", state.ToString());
         }
     }
+    // Background authenticated-prefix heal (#305): when foreground RC
+    // verification and block downloads are idle, incrementally re-verify or
+    // backfill missing Profile-1 RC authority bits on already-connected active
+    // blocks so a replay-context migration or historical index hole does not
+    // permanently freeze nAuthenticatedChainWork.
+    constexpr int kMaxAuthHealStepsPerPass{4};
+    int healed_steps{0};
+    for (; healed_steps < kMaxAuthHealStepsPerPass; ++healed_steps) {
+        if (m_stopping.load(std::memory_order_acquire) ||
+            m_matmul_rc_pending_verifications.load(std::memory_order_acquire) != 0) {
+            break;
+        }
+        const bool busy{WITH_LOCK(cs_main, {
+            return m_need_activate_best_chain || !mapBlocksInFlight.empty();
+        })};
+        if (busy) break;
+        const auto status{m_chainman.HealMatMulAuthenticatedPrefixStep()};
+        if (status != ChainstateManager::MatMulAuthPrefixHealStatus::HEALED) {
+            break;
+        }
+    }
+    if (healed_steps == kMaxAuthHealStepsPerPass &&
+        !m_stopping.load(std::memory_order_acquire) &&
+        m_matmul_rc_pending_verifications.load(std::memory_order_acquire) == 0) {
+        WakeMatMulDeferredRecoveryWorker();
+    }
 }
 
 void PeerManagerImpl::SetDandelionManager(Dandelion::DandelionManager* mgr)

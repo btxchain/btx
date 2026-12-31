@@ -6664,4 +6664,317 @@ BOOST_FIXTURE_TEST_CASE(phase1_only_header_does_not_become_best_header_at_securi
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(matmul_assumevalid_does_not_skip_unverified_profile1_rc, TestChain100Setup)
+{
+    ChainstateManager& chainman{*Assert(m_node.chainman)};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto& assume_valid{const_cast<std::optional<uint256>&>(chainman.m_options.assumed_valid_block)};
+    auto& min_work{const_cast<std::optional<arith_uint256>&>(chainman.m_options.minimum_chain_work)};
+    const int32_t saved_v4{consensus.nMatMulV4Height};
+    const int32_t saved_bmx{consensus.nMatMulBMX4CHeight};
+    const int32_t saved_rc{consensus.nMatMulRCHeight};
+    const int32_t saved_phase1{consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    const uint32_t saved_min_age{consensus.nMatMulProofAssumeValidMinAge};
+    const std::optional<uint256> saved_av{assume_valid};
+    const std::optional<arith_uint256> saved_mw{min_work};
+    struct Restore {
+        Consensus::Params& consensus;
+        int32_t v4, bmx, rc, phase1;
+        uint32_t min_age;
+        std::optional<uint256>& av_ref;
+        std::optional<uint256> av_val;
+        std::optional<arith_uint256>& mw_ref;
+        std::optional<arith_uint256> mw_val;
+        ~Restore()
+        {
+            consensus.nMatMulV4Height = v4;
+            consensus.nMatMulBMX4CHeight = bmx;
+            consensus.nMatMulRCHeight = rc;
+            consensus.nMatMulPhase1HeaderNotMostWorkHeight = phase1;
+            consensus.nMatMulProofAssumeValidMinAge = min_age;
+            av_ref = av_val;
+            mw_ref = mw_val;
+        }
+    } restore{consensus, saved_v4, saved_bmx, saved_rc, saved_phase1,
+              saved_min_age, assume_valid, saved_av, min_work, saved_mw};
+
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    std::vector<CBlockIndex*> suffix;
+    for (int i = 0; i < 4; ++i) {
+        const CBlock blk{CreateAndProcessBlock({}, script)};
+        CBlockIndex* idx{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(blk.GetHash()))};
+        BOOST_REQUIRE(idx != nullptr);
+        suffix.push_back(idx);
+    }
+    CBlockIndex* const first{suffix.front()};
+    CBlockIndex* const last{suffix.back()};
+    consensus.nMatMulV4Height = first->nHeight;
+    consensus.nMatMulBMX4CHeight = first->nHeight;
+    consensus.nMatMulRCHeight = first->nHeight;
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = std::numeric_limits<int32_t>::max();
+    consensus.nMatMulProofAssumeValidMinAge = 0;
+    assume_valid = last->GetBlockHash();
+    min_work = arith_uint256{0};
+
+    LOCK(::cs_main);
+    BOOST_REQUIRE(consensus.IsMatMulTrustedReplayAttestationActive(first->nHeight));
+    chainman.SetBestHeader(last);
+    first->nStatus &= ~(BLOCK_EXACT_REPLAY_VERIFIED | BLOCK_TRUSTED_REPLAY_ATTESTED);
+    BOOST_CHECK(!chainman.IsMatMulRecomputeAssumeValidTrusted(first, first->nHeight));
+
+    first->nStatus |= BLOCK_EXACT_REPLAY_VERIFIED;
+    BOOST_CHECK(chainman.IsMatMulRecomputeAssumeValidTrusted(first, first->nHeight));
+}
+
+BOOST_FIXTURE_TEST_CASE(matmul_authenticated_prefix_heal_trusted_mirror_backfills_frontier, TestChain100Setup)
+{
+    ChainstateManager& chainman{*Assert(m_node.chainman)};
+    Chainstate& chainstate{chainman.ActiveChainstate()};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto& mode{const_cast<kernel::MatMulValidationMode&>(chainman.m_options.matmul_validation_mode)};
+    const int32_t saved_v4{consensus.nMatMulV4Height};
+    const int32_t saved_bmx{consensus.nMatMulBMX4CHeight};
+    const int32_t saved_rc{consensus.nMatMulRCHeight};
+    const auto saved_mode{mode};
+    struct Restore {
+        Consensus::Params& consensus;
+        int32_t v4, bmx, rc;
+        kernel::MatMulValidationMode& mode_ref;
+        kernel::MatMulValidationMode saved_mode;
+        ~Restore()
+        {
+            node::matmul_trusted::ResetForTest();
+            consensus.nMatMulV4Height = v4;
+            consensus.nMatMulBMX4CHeight = bmx;
+            consensus.nMatMulRCHeight = rc;
+            mode_ref = saved_mode;
+        }
+    } restore{consensus, saved_v4, saved_bmx, saved_rc, mode, saved_mode};
+
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    CBlockIndex* const parent{WITH_LOCK(::cs_main, return chainstate.m_chain.Tip())};
+    BOOST_REQUIRE(parent != nullptr);
+
+    std::vector<CBlockIndex*> suffix;
+    for (int i = 0; i < 6; ++i) {
+        const CBlock blk{CreateAndProcessBlock({}, script)};
+        CBlockIndex* idx{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(blk.GetHash()))};
+        BOOST_REQUIRE(idx != nullptr);
+        suffix.push_back(idx);
+    }
+    CBlockIndex* const first{suffix.front()};
+    CBlockIndex* const last{suffix.back()};
+    consensus.nMatMulV4Height = first->nHeight;
+    consensus.nMatMulBMX4CHeight = first->nHeight;
+    consensus.nMatMulRCHeight = first->nHeight;
+
+    CKey signer;
+    signer.MakeNewKey(/*fCompressed=*/true);
+    matmul::trusted::StoreConfig config;
+    config.chain_id = uint256::ONE;
+    config.replay_authority_context = uint256::FromHex(std::string(64, 'e')).value();
+    config.trusted_signers = {signer.GetPubKey()};
+    config.threshold = 1;
+    config.local_signer = signer;
+    std::string error;
+    BOOST_REQUIRE(node::matmul_trusted::Configure(
+        std::move(config), /*trusted_mirror=*/true, /*serve=*/false,
+        std::chrono::milliseconds{50}, error));
+    mode = kernel::MatMulValidationMode::TRUSTED;
+    BOOST_REQUIRE(node::matmul_trusted::SignAuthoritative(
+                      last->GetBlockHash(), last->nHeight) ==
+                  matmul::trusted::AddResult::Accepted);
+
+    {
+        LOCK(::cs_main);
+        for (CBlockIndex* idx : suffix) {
+            idx->nStatus &= ~(BLOCK_EXACT_REPLAY_VERIFIED | BLOCK_TRUSTED_REPLAY_ATTESTED);
+        }
+        last->nStatus |= BLOCK_TRUSTED_REPLAY_ATTESTED;
+        node::RecomputeMatMulAuthenticatedChainWork(chainman.m_blockman.GetAllBlockIndices(), consensus);
+        BOOST_REQUIRE(last->nAuthenticatedChainWork == parent->nChainWork);
+        BOOST_REQUIRE(last->nAuthenticatedChainWork < last->nChainWork);
+    }
+
+    BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                ChainstateManager::MatMulAuthPrefixHealStatus::HEALED);
+    {
+        LOCK(::cs_main);
+        for (CBlockIndex* idx : suffix) {
+            BOOST_CHECK((idx->nStatus & BLOCK_TRUSTED_REPLAY_ATTESTED) != 0);
+        }
+        BOOST_CHECK_EQUAL(last->nAuthenticatedChainWork.GetHex(), last->nChainWork.GetHex());
+    }
+    BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                ChainstateManager::MatMulAuthPrefixHealStatus::IDLE);
+}
+
+BOOST_FIXTURE_TEST_CASE(matmul_authenticated_prefix_heal_consensus_and_verifydb, TestChain100Setup)
+{
+    ChainstateManager& chainman{*Assert(m_node.chainman)};
+    Chainstate& chainstate{chainman.ActiveChainstate()};
+    auto& consensus{const_cast<Consensus::Params&>(chainman.GetConsensus())};
+    auto& mode{const_cast<kernel::MatMulValidationMode&>(chainman.m_options.matmul_validation_mode)};
+
+    const bool saved_pow{consensus.fMatMulPOW};
+    const bool saved_skip{consensus.fSkipMatMulValidation};
+    const bool saved_toy{consensus.fMatMulRCUseToyDims};
+    const int32_t saved_bind{consensus.nMatMulFreivaldsBindingHeight};
+    const int32_t saved_digest{consensus.nMatMulProductDigestHeight};
+    const bool saved_payload{consensus.fMatMulRequireProductPayload};
+    const int32_t saved_v4{consensus.nMatMulV4Height};
+    const uint32_t saved_v4_dim{consensus.nMatMulV4Dimension};
+    const int32_t saved_bmx{consensus.nMatMulBMX4CHeight};
+    const int32_t saved_drlt{consensus.nMatMulDRLTHeight};
+    const bool saved_seal{consensus.fMatMulLTSealAsPoW};
+    const int32_t saved_rc{consensus.nMatMulRCHeight};
+    const uint32_t saved_rc_prof{consensus.nMatMulRCProfile};
+    const auto saved_mode{mode};
+    struct Restore {
+        Consensus::Params& c;
+        bool pow, skip, toy, payload, seal;
+        int32_t bind, digest, v4, bmx, drlt, rc;
+        uint32_t v4_dim, rc_prof;
+        kernel::MatMulValidationMode& mode_ref;
+        kernel::MatMulValidationMode saved_mode;
+        ~Restore()
+        {
+            c.fMatMulPOW = pow;
+            c.fSkipMatMulValidation = skip;
+            c.fMatMulRCUseToyDims = toy;
+            c.nMatMulFreivaldsBindingHeight = bind;
+            c.nMatMulProductDigestHeight = digest;
+            c.fMatMulRequireProductPayload = payload;
+            c.nMatMulV4Height = v4;
+            c.nMatMulV4Dimension = v4_dim;
+            c.nMatMulBMX4CHeight = bmx;
+            c.nMatMulDRLTHeight = drlt;
+            c.fMatMulLTSealAsPoW = seal;
+            c.nMatMulRCHeight = rc;
+            c.nMatMulRCProfile = rc_prof;
+            mode_ref = saved_mode;
+        }
+    } restore{consensus, saved_pow, saved_skip, saved_toy, saved_payload, saved_seal,
+              saved_bind, saved_digest, saved_v4, saved_bmx, saved_drlt, saved_rc,
+              saved_v4_dim, saved_rc_prof, mode, saved_mode};
+
+    const CScript script{GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()))};
+    CBlockIndex* const pre_rc{WITH_LOCK(::cs_main, return chainstate.m_chain.Tip())};
+    BOOST_REQUIRE(pre_rc != nullptr);
+    const int32_t rc_start{pre_rc->nHeight + 1};
+
+    consensus.fMatMulPOW = true;
+    consensus.fSkipMatMulValidation = false;
+    consensus.nMatMulFreivaldsBindingHeight = 2;
+    consensus.nMatMulProductDigestHeight = 2;
+    consensus.fMatMulRequireProductPayload = false;
+    consensus.nMatMulV4Height = rc_start;
+    consensus.nMatMulV4Dimension = 128;
+    consensus.nMatMulBMX4CHeight = rc_start;
+    consensus.nMatMulDRLTHeight = rc_start;
+    consensus.fMatMulLTSealAsPoW = false;
+    consensus.nMatMulRCHeight = rc_start;
+    consensus.nMatMulRCProfile = 1;
+    consensus.fMatMulRCUseToyDims = true;
+    mode = kernel::MatMulValidationMode::ECONOMIC;
+
+    std::vector<CBlockIndex*> rc_blocks;
+    for (int i = 0; i < 4; ++i) {
+        const CBlock blk{CreateAndProcessBlock({}, script)};
+        CBlockIndex* idx{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(blk.GetHash()))};
+        BOOST_REQUIRE(idx != nullptr);
+        rc_blocks.push_back(idx);
+    }
+    CBlockIndex* const tip{rc_blocks.back()};
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return chainstate.m_chain.Tip()) == tip);
+
+    mode = kernel::MatMulValidationMode::CONSENSUS;
+
+    // 1) Simulate Trigger 1 (replay-context migration clears all exact bits).
+    {
+        LOCK(::cs_main);
+        for (CBlockIndex* idx : rc_blocks) {
+            idx->nStatus &= ~(BLOCK_EXACT_REPLAY_VERIFIED | BLOCK_TRUSTED_REPLAY_ATTESTED);
+        }
+        node::RecomputeMatMulAuthenticatedChainWork(chainman.m_blockman.GetAllBlockIndices(), consensus);
+        BOOST_REQUIRE_EQUAL(tip->nAuthenticatedChainWork.GetHex(), pre_rc->nChainWork.GetHex());
+        BOOST_REQUIRE(tip->nAuthenticatedChainWork < tip->nChainWork);
+    }
+
+    for (size_t i = 0; i < rc_blocks.size(); ++i) {
+        BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                    ChainstateManager::MatMulAuthPrefixHealStatus::HEALED);
+        LOCK(::cs_main);
+        BOOST_CHECK((rc_blocks[i]->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0);
+        BOOST_CHECK_EQUAL(rc_blocks[i]->nAuthenticatedChainWork.GetHex(),
+                          rc_blocks[i]->nChainWork.GetHex());
+    }
+    BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return tip->nAuthenticatedChainWork.GetHex()),
+                      WITH_LOCK(::cs_main, return tip->nChainWork.GetHex()));
+    BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                ChainstateManager::MatMulAuthPrefixHealStatus::IDLE);
+
+    // 2) Single-block hole in the middle freezes tip; one heal step repairs
+    //    the hole and promotes every already-verified descendant immediately.
+    {
+        LOCK(::cs_main);
+        rc_blocks[1]->nStatus &= ~BLOCK_EXACT_REPLAY_VERIFIED;
+        node::RecomputeMatMulAuthenticatedChainWork(chainman.m_blockman.GetAllBlockIndices(), consensus);
+        BOOST_REQUIRE_EQUAL(tip->nAuthenticatedChainWork.GetHex(), rc_blocks[0]->nChainWork.GetHex());
+    }
+    BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                ChainstateManager::MatMulAuthPrefixHealStatus::HEALED);
+    {
+        LOCK(::cs_main);
+        BOOST_CHECK((rc_blocks[1]->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0);
+        BOOST_CHECK_EQUAL(tip->nAuthenticatedChainWork.GetHex(), tip->nChainWork.GetHex());
+    }
+
+    // 3) VerifyDB level 4 also repairs cleared exact-replay bits and restores
+    //    authenticated chainwork on demand.
+    {
+        LOCK(::cs_main);
+        for (CBlockIndex* idx : rc_blocks) {
+            idx->nStatus &= ~BLOCK_EXACT_REPLAY_VERIFIED;
+        }
+        node::RecomputeMatMulAuthenticatedChainWork(chainman.m_blockman.GetAllBlockIndices(), consensus);
+        BOOST_REQUIRE_EQUAL(tip->nAuthenticatedChainWork.GetHex(), pre_rc->nChainWork.GetHex());
+        const VerifyDBResult res{CVerifyDB(chainman.GetNotifications()).VerifyDB(
+            chainstate, consensus, chainstate.CoinsTip(), /*nCheckLevel=*/4,
+            /*nCheckDepth=*/static_cast<int>(rc_blocks.size()))};
+        BOOST_CHECK(res == VerifyDBResult::SUCCESS);
+        for (CBlockIndex* idx : rc_blocks) {
+            BOOST_CHECK((idx->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0);
+        }
+        BOOST_CHECK_EQUAL(tip->nAuthenticatedChainWork.GetHex(), tip->nChainWork.GetHex());
+    }
+
+    // 4) Fail-closed on invalid ExactReplay: a corrupted RC digest must not be
+    //    marked verified, returns FAILED_CONSENSUS, and is skipped on repeat
+    //    calls without hot-looping.
+    {
+        uint256 saved_digest;
+        {
+            LOCK(::cs_main);
+            saved_digest = rc_blocks[1]->matmul_digest;
+            rc_blocks[1]->matmul_digest = uint256::ONE;
+            rc_blocks[1]->nStatus &= ~BLOCK_EXACT_REPLAY_VERIFIED;
+            node::RecomputeMatMulAuthenticatedChainWork(chainman.m_blockman.GetAllBlockIndices(), consensus);
+            BOOST_REQUIRE_EQUAL(tip->nAuthenticatedChainWork.GetHex(), rc_blocks[0]->nChainWork.GetHex());
+        }
+        BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                    ChainstateManager::MatMulAuthPrefixHealStatus::FAILED_CONSENSUS);
+        {
+            LOCK(::cs_main);
+            BOOST_CHECK((rc_blocks[1]->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) == 0);
+            BOOST_CHECK_EQUAL(tip->nAuthenticatedChainWork.GetHex(), rc_blocks[0]->nChainWork.GetHex());
+            rc_blocks[1]->matmul_digest = saved_digest;
+        }
+        // Repeat call must short-circuit via m_auth_prefix_heal_failed without
+        // re-running ExactReplay.
+        BOOST_CHECK(chainman.HealMatMulAuthenticatedPrefixStep() ==
+                    ChainstateManager::MatMulAuthPrefixHealStatus::FAILED_CONSENSUS);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
