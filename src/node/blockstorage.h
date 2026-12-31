@@ -198,7 +198,8 @@ using BlockMap = std::unordered_map<uint256, CBlockIndex, BlockHasher>;
  *
  * Default ON through -randomtiebreak=1 during normal startup. Operators and
  * legacy-ordering tests can disable it with -randomtiebreak=0; when disabled,
- * the legacy nSequenceId tie-break is used unchanged.
+ * the legacy nSequenceId tie-break is used unchanged. A block that the operator
+ * chose with preciousblock is preferred in both cases.
  */
 extern bool g_random_tiebreak_enabled;
 extern uint256 g_tiebreak_seed;
