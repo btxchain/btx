@@ -64,10 +64,12 @@ v0.34.15 macOS btxd linked libsodium's randombytes into ML-DSA keygen and
 failed this (#253); `test_btx` is a separate link and cannot show it. It
 needs a gate host that can run the binary.
 
-A macOS archive also fails when a Mach-O minos is 27.0 or newer, or when a
-`libexec/metal` library is Metal 4.1 or carries a deployment target newer
-than the library's floor. Those libraries were refused on macOS 26, and a
-daemon then fell back to runtime compilation.
+A macOS archive also fails when a Mach-O minos is 27.0 or newer, when a
+BTX program in `libexec` is not minos 13.0.0, when a required
+`libexec/metal` library is missing, or when a `libexec/metal` library is
+Metal 4.1 or carries a deployment target newer than the library's floor.
+Those libraries were refused on macOS 26, and a daemon then fell back to
+runtime compilation. Bundled Homebrew Python may still carry minos 26.
 """
 
 from __future__ import annotations
@@ -280,6 +282,25 @@ def macho_minos_problems(path: Path, label: str) -> list[str]:
     return problems
 
 
+def macho_btx_minos_problems(path: Path, label: str) -> list[str]:
+    """Refuse a BTX libexec binary whose minos is not the published macOS 13 floor."""
+    try:
+        versions = macho_minos_versions(path)
+    except (VerifyError, struct.error) as exc:
+        return [f"{label}: unreadable Mach-O minos: {exc}"]
+    problems = []
+    if not versions:
+        problems.append(f"{label}: Mach-O minos is missing; rebuild with CMAKE_OSX_DEPLOYMENT_TARGET=13.0")
+    for version in versions:
+        if version != MACHO_BTX_MINOS:
+            rendered = ".".join(str(part) for part in version)
+            problems.append(
+                f"{label}: Mach-O minos {rendered} is not 13.0.0; "
+                "rebuild with CMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+            )
+    return problems
+
+
 def _metallib_versions(data: bytes) -> tuple[tuple[int, int], list[tuple[int, int]]]:
     if len(data) < 88 or data[:4] != b"MTLB":
         raise VerifyError("not a Metal library")
@@ -369,6 +390,21 @@ METAL4_METALLIB_NAMES = {
     "matmul_v4_lt_tensor_gemm.metallib",
 }
 MACHO_MINOS_CEILING = (27, 0, 0)
+# BTX programs in libexec are built with CMAKE_OSX_DEPLOYMENT_TARGET=13.0.
+# Bundled Homebrew Python may still carry minos 26; that is not a BTX binary.
+MACHO_BTX_MINOS = (13, 0, 0)
+MACOS_METALLIB_NAMES = (
+    "btx_metal_basic_probe.metallib",
+    "matmul_accel_kernels.metallib",
+    "matmul_v4_accel_kernels.metallib",
+    "matmul_v4_accel_kernels_metal4.metallib",
+    "matmul_v4_bmx4_accel_kernels.metallib",
+    "matmul_v4_bmx4_accel_kernels_metal4.metallib",
+    "matmul_v4_lt_tensor_gemm.metallib",
+    "matmul_v4_rc_fp3_lde_gpu.metallib",
+    "matmul_v4_rc_rowleaf_gpu_kernels.metallib",
+    "oracle_accel_kernels.metallib",
+)
 PORTABLE_METALLIB_DEPLOY_MAX = (13, 0)
 PORTABLE_METALLIB_LANGUAGE_MAX = (3, 0)
 METAL4_METALLIB_DEPLOY_MAX = (26, 4)
@@ -1482,6 +1518,8 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
         load_problems = macos_archive_load_problems(path, label)
         problems.extend(load_problems)
         problems.extend(macho_minos_problems(path, label))
+        if path.parent.name == "libexec" and path.name.endswith(".real"):
+            problems.extend(macho_btx_minos_problems(path, label))
         try:
             problem = macho_randombytes_problem(path, str(path.relative_to(root)), skip_unsupported=True)
         except (VerifyError, struct.error) as exc:
@@ -1498,6 +1536,12 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
                    if not {name, f"{name}.real", f"{name}.exe"} & present]
         if missing:
             problems.append(f"model helpers missing: {', '.join(missing)}")
+        if machos:
+            metal_dir = root / "libexec" / "metal"
+            missing_metal = [name for name in MACOS_METALLIB_NAMES
+                             if not (metal_dir / name).is_file()]
+            if missing_metal:
+                problems.append("macOS Metal libraries missing: " + ", ".join(missing_metal))
     problems += release_version_problems(root, elves + pes + machos)
     return problems
 

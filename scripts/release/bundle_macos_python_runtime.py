@@ -162,6 +162,10 @@ def bundle_macos_python(release_root, *, source_root, python=None, architecture=
     crypto = subprocess.check_output([str(python), '-I', '-c', 'import cryptography; print(cryptography.__version__)'], text=True).strip()
     if not expected or crypto != expected.group(1):
         raise RuntimeError('Packaging cryptography must match requirements-tested-runtime.txt')
+    expected_cffi = re.search(r'^cffi==([^\s]+)', pin, re.M)
+    cffi_version = subprocess.check_output([str(python), '-I', '-c', 'import cffi; print(cffi.__version__)'], text=True).strip()
+    if not expected_cffi or cffi_version != expected_cffi.group(1):
+        raise RuntimeError('Packaging cffi must match requirements-tested-runtime.txt')
     prefix = Path(info['prefix']).resolve()
     library = prefix / 'Python'
     if not library.is_file():
