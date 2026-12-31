@@ -38,7 +38,7 @@ tc filter add dev ${IF} parent 1: protocol ip prio 2 handle 2 fw classid 1:11
 if [ -n "${LOCALNET_V6}" ] ; then
 	# v6 cannot have the same priority value as v4
 	tc filter add dev ${IF} parent 1: protocol ipv6 prio 3 handle 1 fw classid 1:10
-	tc filter add dev ${IF} parent 1: protocol ipv6 prio 4 handle 2 fw classid 1:11
+	tc filter add dev ${IF} parent 1: protocol ipv6 prio 4 handle 4 fw classid 1:11
 fi
 
 #delete any existing rules
@@ -53,7 +53,7 @@ fi
 #	(defined by $LOCALNET_V4 and $LOCALNET_V6)
 #	--set-mark marks packages matching these criteria with the number "2" (v4)
 #	--set-mark marks packages matching these criteria with the number "4" (v6)
-#	these packets are filtered by the tc filter with "handle 2"
+#	these packets are filtered by the tc filter with "handle 2" (v4) or "handle 4" (v6)
 #	this filter sends the packages into the 1:11 class, and this class is limited to ${LIMIT}
 iptables -t mangle -A OUTPUT -p tcp -m tcp --dport ${P2P_PORT} ! -d ${LOCALNET_V4} -j MARK --set-mark 0x2
 iptables -t mangle -A OUTPUT -p tcp -m tcp --sport ${P2P_PORT} ! -d ${LOCALNET_V4} -j MARK --set-mark 0x2
