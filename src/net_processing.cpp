@@ -694,6 +694,10 @@ static constexpr auto BLOCK_INFLIGHT_HARD_RECLAIM_AFTER{BLOCK_REREQUEST_STALE_AF
 
 /** Minimum interval between hard-reclaim sweeps (anti-thrash). */
 static constexpr auto BLOCK_INFLIGHT_RECLAIM_COOLDOWN{15s};
+/** How long a catch-up successor request this node cancelled stays eligible
+ *  to skip the competing-sibling HEADER_ONLY cooldown if the body arrives. */
+static constexpr auto CATCHUP_SELF_CANCELLED_REQUEST_TTL{60s};
+static constexpr size_t CATCHUP_SELF_CANCELLED_REQUEST_MAX{1024};
 
 /** Depth behind the best known header past which a node is treated as
  *  catching up / racing a competing branch for MatMul RC verify budgeting. */
@@ -1640,6 +1644,8 @@ public:
             }
             m_header_only_competing.clear();
             m_header_only_followed_skip.clear();
+            m_catchup_self_cancelled_requests.clear();
+            m_last_catchup_successor_reclaim = 0us;
             m_structural_download_skip.clear();
             m_background_headers_pending.clear();
             m_background_headers_last_peer = -1;
@@ -3292,6 +3298,16 @@ private:
     bool m_need_activate_best_chain GUARDED_BY(cs_main){false};
     std::chrono::microseconds m_last_unconnected_abc_kick GUARDED_BY(cs_main){0us};
     std::chrono::microseconds m_last_catchup_successor_reclaim GUARDED_BY(cs_main){0us};
+    /** Hashes whose in-flight request this node cancelled during catch-up
+     *  successor reclaim. A late followed-chain body stays HEADER_ONLY until
+     *  its parent connects, but it must not take the competing-sibling 60s
+     *  cooldown: this node asked for that body. */
+    std::map<uint256, std::chrono::steady_clock::time_point>
+        m_catchup_self_cancelled_requests GUARDED_BY(cs_main);
+    void NoteCatchupSelfCancelledRequest(const uint256& hash)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    [[nodiscard]] bool IsCatchupSelfCancelledFollowedSuccessor(
+        const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Reconcile mapBlocksInFlight ↔ per-peer vBlocksInFlight and
      *  m_peers_downloading_from; clear orphaned MatMul async-verify markers
@@ -5058,6 +5074,59 @@ void PeerManagerImpl::ClearMatMulRCBodyDeferred(const uint256& hash)
     m_matmul_rc_deferred_bodies.Erase(hash);
 }
 
+void PeerManagerImpl::NoteCatchupSelfCancelledRequest(const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    const auto now{std::chrono::steady_clock::now()};
+    for (auto it = m_catchup_self_cancelled_requests.begin();
+         it != m_catchup_self_cancelled_requests.end();) {
+        if (now - it->second > CATCHUP_SELF_CANCELLED_REQUEST_TTL) {
+            it = m_catchup_self_cancelled_requests.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (m_catchup_self_cancelled_requests.size() >=
+            CATCHUP_SELF_CANCELLED_REQUEST_MAX &&
+        !m_catchup_self_cancelled_requests.contains(hash)) {
+        auto oldest{m_catchup_self_cancelled_requests.begin()};
+        for (auto it = m_catchup_self_cancelled_requests.begin();
+             it != m_catchup_self_cancelled_requests.end(); ++it) {
+            if (it->second < oldest->second) oldest = it;
+        }
+        m_catchup_self_cancelled_requests.erase(oldest);
+    }
+    m_catchup_self_cancelled_requests[hash] = now;
+}
+
+bool PeerManagerImpl::IsCatchupSelfCancelledFollowedSuccessor(
+    const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    const auto now{std::chrono::steady_clock::now()};
+    const auto it{m_catchup_self_cancelled_requests.find(hash)};
+    if (it == m_catchup_self_cancelled_requests.end()) return false;
+    if (now - it->second > CATCHUP_SELF_CANCELLED_REQUEST_TTL) {
+        m_catchup_self_cancelled_requests.erase(it);
+        return false;
+    }
+    const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
+    const CBlockIndex* const indexed{
+        m_chainman.m_blockman.LookupBlockIndex(hash)};
+    if (tip == nullptr || indexed == nullptr || indexed->pprev == nullptr) {
+        return false;
+    }
+    // Followed-chain successor whose parent is not yet connected. Competing
+    // siblings and already-connectable tip-children keep the usual policy.
+    if (indexed->nHeight <= tip->nHeight ||
+        indexed->GetAncestor(tip->nHeight) != tip ||
+        m_chainman.ActiveChain().Contains(indexed->pprev)) {
+        return false;
+    }
+    // Keep the mark for a duplicate delivery. The next request clears it.
+    return true;
+}
+
 void PeerManagerImpl::PinMatMulBlockSource(const uint256& hash)
 {
     AssertLockHeld(cs_main);
@@ -5220,6 +5289,7 @@ bool PeerManagerImpl::BlockRequested(NodeId nodeid, const CBlockIndex& block, st
         m_peers_downloading_from++;
     }
     auto itInFlight = mapBlocksInFlight.insert(std::make_pair(hash, std::make_pair(nodeid, it)));
+    m_catchup_self_cancelled_requests.erase(hash);
     if (pit) {
         *pit = &itInFlight->second.second;
     }
@@ -5853,6 +5923,7 @@ int PeerManagerImpl::ReclaimCatchupSuccessorRequests(int keep_through_height, co
     m_last_catchup_successor_reclaim = now;
     for (const auto& [nodeid, hash] : extra) {
         RemoveBlockRequest(hash, nodeid);
+        NoteCatchupSelfCancelledRequest(hash);
     }
     LogInfo("Block download slot reclaim (%s): released %d successor request(s) "
             "above height %d, remaining_in_flight=%d\n",
@@ -9157,12 +9228,8 @@ int32_t PeerManagerImpl::VerifiedUnfollowedCatchupBehindLocked(
     if (tip == nullptr || child == nullptr || child->pprev != tip) return 0;
     const CBlockIndex* const best{m_chainman.m_best_header};
     if (best != nullptr && best->nHeight > tip->nHeight) return 0;
-    const CBlockIndex* const claimed{m_chainman.m_best_claimed_header};
-    if (claimed == nullptr ||
-        claimed->nHeight < tip->nHeight + MATMUL_RC_CATCHUP_DEPTH_THRESHOLD ||
-        claimed->GetAncestor(child->nHeight) != child) {
-        return 0;
-    }
+    // Cheap gates first: a live tip without verified progress cannot lift,
+    // so do not scan peers for a followed claimed backlog.
     const uint32_t streak{
         m_matmul_verified_tip_streak.load(std::memory_order_relaxed)};
     if (streak == 0) return 0;
@@ -9173,6 +9240,29 @@ int32_t PeerManagerImpl::VerifiedUnfollowedCatchupBehindLocked(
         m_chainman.IsInitialBlockDownload() ||
         tip->GetBlockTime() + stale_age <= GetTime()};
     if (streak < 2 && !tip_stale) return 0;
+    const auto extends_child = [&](const CBlockIndex* header)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        return header != nullptr && (header->nStatus & BLOCK_FAILED_MASK) == 0 &&
+               !m_chainman.IsOnParkedReorgBranch(header) &&
+               header->GetAncestor(child->nHeight) == child;
+    };
+    const CBlockIndex* claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr) return 0;
+    if (claimed->GetAncestor(child->nHeight) != child) {
+        // A heavier claimed header beside this chain must not hide the backlog.
+        claimed = nullptr;
+        for (const auto& [id, state] : m_node_states) {
+            const CBlockIndex* const best_known{state.pindexBestKnownBlock};
+            if (extends_child(best_known) &&
+                (claimed == nullptr || best_known->nHeight > claimed->nHeight)) {
+                claimed = best_known;
+            }
+        }
+    }
+    if (!extends_child(claimed) ||
+        claimed->nHeight < tip->nHeight + MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+        return 0;
+    }
     return claimed->nHeight - tip->nHeight;
 }
 
@@ -9194,14 +9284,8 @@ int32_t PeerManagerImpl::EffectivePhase1CatchUpHeaderHeightLocked(
     const int32_t best_h{
         m_chainman.m_best_header != nullptr ? m_chainman.m_best_header->nHeight : -1};
     if (tip == nullptr || best_h > tip->nHeight) return best_h;
-    const CBlockIndex* const claimed{m_chainman.m_best_claimed_header};
-    if (claimed == nullptr ||
-        claimed->nHeight <= tip->nHeight ||
-        (claimed->nStatus & BLOCK_FAILED_MASK) != 0 ||
-        m_chainman.IsOnParkedReorgBranch(claimed) ||
-        claimed->GetAncestor(tip->nHeight) != tip) {
-        return best_h;
-    }
+    // Cheap IBD/stale gate before any claimed-header or peer scan. A fresh
+    // live tip must not pay for a followed-backlog lookup.
     const int64_t stale_age{
         static_cast<int64_t>(MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) *
         m_chainparams.GetConsensus().nPowTargetSpacing};
@@ -9209,6 +9293,26 @@ int32_t PeerManagerImpl::EffectivePhase1CatchUpHeaderHeightLocked(
         m_chainman.IsInitialBlockDownload() ||
         tip->GetBlockTime() + stale_age <= GetTime()};
     if (!catchup_eligible) return best_h;
+    const auto extends_tip = [&](const CBlockIndex* header) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        return header != nullptr && header->nHeight > tip->nHeight &&
+               (header->nStatus & BLOCK_FAILED_MASK) == 0 &&
+               header->GetAncestor(tip->nHeight) == tip &&
+               !m_chainman.IsOnParkedReorgBranch(header);
+    };
+    const CBlockIndex* claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr) return best_h;
+    if (claimed->GetAncestor(tip->nHeight) != tip) {
+        // A heavier claimed header beside this chain must not hide the backlog.
+        claimed = nullptr;
+        for (const auto& [id, state] : m_node_states) {
+            const CBlockIndex* const best_known{state.pindexBestKnownBlock};
+            if (extends_tip(best_known) &&
+                (claimed == nullptr || best_known->nHeight > claimed->nHeight)) {
+                claimed = best_known;
+            }
+        }
+    }
+    if (!extends_tip(claimed)) return best_h;
     return claimed->nHeight;
 }
 
@@ -17474,6 +17578,18 @@ bool PeerManagerImpl::AdmitMatMulBlockVerification(
         }
         const auto gate_action{node::ClassifyTicketlessRCBody(
             persist_followed_hole, tip_child, persist_without_gpu)};
+        if (gate_action == node::TicketlessRCBodyAction::HeaderOnlyPerPeerCooldown &&
+            WITH_LOCK(cs_main, return IsCatchupSelfCancelledFollowedSuccessor(block_hash))) {
+            // This node requested the followed successor, then cancelled that
+            // request for root-first catch-up. HEADER_ONLY until the parent
+            // connects; do not install the competing-sibling 60s cooldown.
+            LogDebug(BCLog::NET,
+                     "HEADER_ONLY self-cancelled followed successor %s hash=%s "
+                     "from peer=%d until parent connects\n",
+                     source, block_hash.ToString(), node.GetId());
+            admission.state = MatMulBlockAdmission::State::HEADER_ONLY;
+            return true;
+        }
         if (gate_action == node::TicketlessRCBodyAction::PersistWithoutGpu) {
             LogDebug(BCLog::NET,
                      "Persisting ticketless followed-chain %s hash=%s from "
@@ -17757,6 +17873,18 @@ bool PeerManagerImpl::AdmitMatMulBlockVerification(
             }
             const auto action{node::ClassifyTicketlessRCBody(
                 followed_historical_hole, tip_child, persist_without_gpu)};
+            if (action == node::TicketlessRCBodyAction::HeaderOnlyPerPeerCooldown &&
+                WITH_LOCK(cs_main, return IsCatchupSelfCancelledFollowedSuccessor(block_hash))) {
+                // Requested, then cancelled by catch-up reclaim. Keep HEADER_ONLY
+                // (no unbudgeted ExactReplay) and skip the competing 60s cooldown
+                // so the same peer can be asked once the parent connects.
+                LogDebug(BCLog::NET,
+                         "HEADER_ONLY self-cancelled followed successor %s hash=%s "
+                         "from peer=%d until parent connects\n",
+                         source, block_hash.ToString(), node.GetId());
+                admission.state = MatMulBlockAdmission::State::HEADER_ONLY;
+                return true;
+            }
             if (action == node::TicketlessRCBodyAction::PersistWithoutGpu) {
                 // The unique followed tip-child, or a followed historical
                 // hole. Persist it so AcceptBlock can ExactReplay. Holding
