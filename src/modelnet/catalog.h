@@ -133,6 +133,13 @@ public:
     UniValue FileAvailabilityJson(const Digest48& artifact, const ModelCore& core) const;
     uint64_t PinnedBytes() const;
     uint64_t ReclaimableBytes() const;
+    /** Whether an import of this many bytes fits the quota. \p evicts is set
+     *  when it fits only after unpinned models are removed. */
+    bool ImportFits(uint64_t bytes, bool& evicts) const;
+    /** Remove unpinned models, as getmodel does, until an import of \p src with
+     *  this many bytes fits. Removes nothing when that cannot make enough room,
+     *  or when \p src is inside the model directory. */
+    void MakeRoomForImport(const fs::path& src, uint64_t bytes);
 
     /** `demand_seed_allowed` empty keeps the usual demand seed. When it is set
      *  and returns false, the catalog.json rename that publishes the entry

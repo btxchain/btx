@@ -204,8 +204,11 @@ hash** and does not write the catalog.
 
 **Request:** filesystem `path`.
 
-**Response:** `bytes`, `quota_bytes`, `would_fit`, inferred labels,
+**Response:** `bytes`, `quota_bytes`, `would_fit`, `would_evict`, inferred labels,
 `hashes: false`, `automatic_spend_atoms: 0`.
+
+`would_evict: true` means that the model fits only after `hostmodel` or
+`importmodel` has removed unpinned models, in the order `getmodel` uses.
 
 ### getmodelsharecard
 
