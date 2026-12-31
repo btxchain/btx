@@ -1864,7 +1864,7 @@ RPCHelpMan exportwalletbundle()
         {
             {"bundle_file", RPCArg::Type::STR, RPCArg::Optional::NO, "Destination path for the .btxwallet or .btxwallet.json file."},
             {"wallet_passphrase", RPCArg::Type::STR, RPCArg::DefaultHint{"omit if wallet is already unlocked"}, "Wallet passphrase used for a temporary unlock when exporting an encrypted locked wallet."},
-            {"birthday", RPCArg::Type::NUM, RPCArg::DefaultHint{"oldest wallet keypool time, or 1 when unavailable"}, "Unix timestamp used by importers as the rescan start time."},
+            {"birthday", RPCArg::Type::NUM, RPCArg::DefaultHint{"creation time of the oldest key or time of the oldest transaction in the wallet, or 1 when unavailable"}, "Unix timestamp used by importers as the rescan start time."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -1903,9 +1903,11 @@ RPCHelpMan exportwalletbundle()
     const fs::path bundle_path = fs::u8path(request.params[0].get_str());
     EnsureFreshFileDestination(bundle_path);
     const std::optional<std::string> wallet_passphrase = request.params[1].isNull() ? std::nullopt : std::optional<std::string>{request.params[1].get_str()};
-    const int64_t birthday = request.params[2].isNull() ?
-        std::max<int64_t>(1, wallet.GetOldestKeyPoolTime().value_or(1)) :
-        request.params[2].getInt<int64_t>();
+    // Descriptor wallets have no keypool time. Their birth time covers every
+    // descriptor and every transaction; it is the maximum when nothing is known.
+    const int64_t wallet_birth_time = wallet.GetBirthTime();
+    const int64_t birthday = !request.params[2].isNull() ? request.params[2].getInt<int64_t>() :
+        wallet_birth_time == std::numeric_limits<int64_t>::max() ? 1 : std::max<int64_t>(1, wallet_birth_time);
     if (birthday < 1) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "birthday must be a positive Unix timestamp");
     }
@@ -3919,6 +3921,7 @@ RPCHelpMan restorewalletbundle()
 
     bilingual_str error;
     std::vector<bilingual_str> warnings;
+    const bool wallet_dir_existed = fs::exists(fsbridge::AbsPathJoin(GetWalletDir(), fs::u8path(wallet_name)));
     std::shared_ptr<CWallet> wallet = CreateWallet(context, wallet_name, load_on_start, options, status, error, warnings);
     HandleWalletError(wallet, status, error);
 
@@ -3940,9 +3943,17 @@ RPCHelpMan restorewalletbundle()
         if (relock) wallet->Lock();
         if (!bundle.master_seed.empty()) memory_cleanse(bundle.master_seed.data(), bundle.master_seed.size());
         if (wallet) {
+            const std::vector<fs::path> wallet_files{wallet->GetDatabase().Files()};
+            const fs::path wallet_dir{fs::PathFromString(wallet->GetDatabase().Filename()).parent_path()};
             std::vector<bilingual_str> cleanup_warnings;
             if (RemoveWallet(context, wallet, /*load_on_start=*/false, cleanup_warnings)) {
                 WaitForDeleteWallet(std::move(wallet));
+                // The files were created above. Left behind, they would refuse a
+                // retry with this name and load as a wallet without keys. The
+                // directory is removed only if it is new and empty.
+                std::error_code ec;
+                for (const fs::path& file : wallet_files) fs::remove(file, ec);
+                if (!wallet_dir_existed) fs::remove(wallet_dir, ec);
             }
         }
         throw;
