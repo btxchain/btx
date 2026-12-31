@@ -69,6 +69,9 @@ artifacts only. A local-only download (`-modelseed=off`) is not advertised.
 
 ## Eviction
 
+A model deleted with `removemodel` is not fetched again by peer-follow or
+preserve-rare, also after a restart. `getmodel` still fetches it.
+
 When the working budget is exceeded, unpinned **common** replicas (many
 observed sources) go first. Rare seeded copies rank higher. Pinned copies
 are never deleted by this path. The store garbage collector also removes
