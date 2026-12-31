@@ -1916,6 +1916,24 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         return BuildSignedEnvelope("BountyTerms", m_network, pk, sk, payload, del, env, err);
     };
 
+    // The helper signs this record and lists it in the search index, where other
+    // nodes find the bounty.
+    auto search_record = [](const std::string& bounty_id, const UniValue& terms) {
+        UniValue rec(UniValue::VOBJ);
+        rec.pushKV("object_kind", "BOUNTY");
+        rec.pushKV("model_id", bounty_id);
+        rec.pushKV("artifact_id", bounty_id);
+        rec.pushKV("canonical_name", terms["title"]);
+        rec.pushKV("display_name", terms["title"]);
+        rec.pushKV("short_description", terms["description"]);
+        rec.pushKV("description", terms["description"]);
+        rec.pushKV("bounty_id", bounty_id);
+        rec.pushKV("published_at", 1);
+        rec.pushKV("expires_at", 0);
+        rec.pushKV("metadata_sequence", 1);
+        return rec;
+    };
+
     if (method == "publishbounty") {
         const UniValue a = ObjArg(params, 0);
         const std::string draft_id = a.exists("draft_id") ? a["draft_id"].get_str() : StrArg(params, 0);
@@ -1948,19 +1966,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         m_bounties[bounty_id] = b;
         result = EnvelopeToJson(env);
         result.pushKV("bounty_id", bounty_id);
-        UniValue rec(UniValue::VOBJ);
-        rec.pushKV("object_kind", "BOUNTY");
-        rec.pushKV("model_id", bounty_id);
-        rec.pushKV("artifact_id", bounty_id);
-        rec.pushKV("canonical_name", it->second["title"]);
-        rec.pushKV("display_name", it->second["title"]);
-        rec.pushKV("short_description", it->second["description"]);
-        rec.pushKV("description", it->second["description"]);
-        rec.pushKV("bounty_id", bounty_id);
-        rec.pushKV("published_at", 1);
-        rec.pushKV("expires_at", 0);
-        rec.pushKV("metadata_sequence", 1);
-        result.pushKV("search_record", rec);
+        result.pushKV("search_record", search_record(bounty_id, it->second));
         result.pushKV("next_actions", BountyNextActions(true, true));
         result.pushKV("automatic_spend_atoms", 0);
         Event("publish", bounty_id, result);
@@ -1991,6 +1997,7 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         result.pushKV("bounty_id", bounty_id);
         result.pushKV("old_bounty_id", old_id);
         result.pushKV("deposits_migrated", false);
+        result.pushKV("search_record", search_record(bounty_id, terms));
         Event("revise", bounty_id, result);
         return ok();
     }
