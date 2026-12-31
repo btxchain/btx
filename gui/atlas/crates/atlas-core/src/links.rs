@@ -2,6 +2,10 @@
 use crate::files;
 use std::path::PathBuf;
 
+const MAX_URI: usize = 4096;
+const MAX_SWAPNET_INVITE_URI: usize = 32768;
+const SWAPNET_INVITE_PREFIX: &str = "btx://swapnet/v1/";
+
 pub fn preview_target(value: &str) -> Option<String> {
     let value = value.trim();
     if uri_ok(value) {
@@ -24,7 +28,7 @@ pub fn preview_target(value: &str) -> Option<String> {
     if !name.to_ascii_lowercase().ends_with(".btx") || name.len() < 5 {
         return None;
     }
-    let bytes = files::read_bounded(&path, 4096).ok()?;
+    let bytes = files::read_bounded(&path, MAX_SWAPNET_INVITE_URI + 64).ok()?;
     let text = String::from_utf8(bytes).ok()?;
     let text = text.trim();
     if text.lines().count() != 1 || !uri_ok(text) {
@@ -86,8 +90,13 @@ fn file_url_path(rest: &str) -> Option<PathBuf> {
 }
 
 fn uri_ok(value: &str) -> bool {
+    let max_len = if value.starts_with(SWAPNET_INVITE_PREFIX) {
+        MAX_SWAPNET_INVITE_URI
+    } else {
+        MAX_URI
+    };
     !value.is_empty()
-        && value.len() <= 4096
+        && value.len() <= max_len
         && (value.starts_with("btx:") || value.starts_with("btx-p2p:"))
         && !value.chars().any(char::is_control)
 }
@@ -203,5 +212,69 @@ mod tests {
         ] {
             assert!(file_url_path(rest).is_none(), "{rest}");
         }
+    }
+    #[test]
+    fn swapnet_invitations_allow_pq_sizes_while_other_uris_stay_capped() {
+        let prefix = "btx://swapnet/v1/";
+        let invite_18k = format!("{prefix}{}", "A".repeat(18_000 - prefix.len()));
+        assert_eq!(invite_18k.len(), 18_000);
+        assert_eq!(
+            preview_target(&invite_18k).as_deref(),
+            Some(invite_18k.as_str())
+        );
+
+        let invite_max = format!("{prefix}{}", "B".repeat(32_768 - prefix.len()));
+        assert_eq!(invite_max.len(), 32_768);
+        assert_eq!(
+            preview_target(&invite_max).as_deref(),
+            Some(invite_max.as_str())
+        );
+
+        let invite_too_long = format!("{prefix}{}", "C".repeat(32_769 - prefix.len()));
+        assert_eq!(invite_too_long.len(), 32_769);
+        assert!(preview_target(&invite_too_long).is_none());
+
+        let payment_max = format!("btx:{}", "a".repeat(4096 - 4));
+        assert_eq!(payment_max.len(), 4096);
+        assert_eq!(
+            preview_target(&payment_max).as_deref(),
+            Some(payment_max.as_str())
+        );
+
+        let payment_too_long = format!("btx:{}", "a".repeat(4097 - 4));
+        assert_eq!(payment_too_long.len(), 4097);
+        assert!(preview_target(&payment_too_long).is_none());
+
+        let p2p_too_long = format!("btx-p2p:{}", "a".repeat(4097 - 8));
+        assert_eq!(p2p_too_long.len(), 4097);
+        assert!(preview_target(&p2p_too_long).is_none());
+
+        let dir = std::env::temp_dir().join(format!("atlas-link-swapnet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ok_file = dir.join("invite.btx");
+        std::fs::write(&ok_file, format!("{invite_18k}\n")).unwrap();
+        assert_eq!(
+            preview_target(&ok_file.to_string_lossy()).as_deref(),
+            Some(invite_18k.as_str())
+        );
+
+        let max_file = dir.join("invite-max.btx");
+        std::fs::write(&max_file, format!("{invite_max}\n")).unwrap();
+        assert_eq!(
+            preview_target(&max_file.to_string_lossy()).as_deref(),
+            Some(invite_max.as_str())
+        );
+
+        let too_long_file = dir.join("invite-too-long.btx");
+        std::fs::write(&too_long_file, format!("{invite_too_long}\n")).unwrap();
+        assert!(preview_target(&too_long_file.to_string_lossy()).is_none());
+
+        let payment_too_long_file = dir.join("payment-too-long.btx");
+        std::fs::write(&payment_too_long_file, format!("{payment_too_long}\n")).unwrap();
+        assert!(preview_target(&payment_too_long_file.to_string_lossy()).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
