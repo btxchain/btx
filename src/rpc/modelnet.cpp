@@ -234,6 +234,16 @@ RPCHelpMan ProxyOrLocal(const std::string& name, const std::string& help, std::v
             req.pushKV("params", params);
             UniValue result;
             std::string err;
+            if (modelnet::IsWalletObservationRead(name)) {
+                // These show the state of a release, and the helper does not
+                // follow the chain: tell it the height, or a campaign past its
+                // refund_height looks open. A helper without the method ignores it.
+                UniValue height(UniValue::VARR);
+                height.push_back(WITH_LOCK(cs_main, return EnsureAnyChainman(request.context).ActiveChain().Height()));
+                UniValue ignored;
+                std::string ignored_err;
+                (void)HelperCall("setchainheight", height, ignored, ignored_err);
+            }
             std::string wallet_restriction;
             const bool restricted_view = modelnet::IsWalletObservationRead(name) &&
                 GetWalletRestrictionFromJSONRPCRequest(request, wallet_restriction);
