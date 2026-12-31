@@ -1201,6 +1201,12 @@ BOOST_AUTO_TEST_CASE(replaced_bounty_store_keeps_its_chain_facts)
     std::string wrong{parsed.write()};
     BOOST_REQUIRE(wrong.find(amount) != std::string::npos);
     wrong.replace(wrong.find(amount), amount.size(), "\"amount_atoms\":100000");
+    std::string other_amount{parsed.write()};
+    other_amount.replace(other_amount.find(amount), amount.size(), "\"amount_atoms\":\"200000\"");
+    UniValue chain{parsed["chain"]};
+    chain.pushKV("height", 121);
+    UniValue at_height{parsed};
+    at_height.pushKV("chain", chain);
 
     for (const bool seen_missing : {false, true}) {
         const auto replace = [&](BountyStore& store, const std::string& text) {
@@ -1231,6 +1237,17 @@ BOOST_AUTO_TEST_CASE(replaced_bounty_store_keeps_its_chain_facts)
             BountyStore restarted;
             BOOST_CHECK(!draft(restarted));
             BOOST_CHECK_EQUAL(read(), wrong);
+        }
+        // As many facts as in memory, but another height or another fact.
+        for (const bool new_height : {false, true}) {
+            write(good);
+            BountyStore store;
+            BOOST_REQUIRE_EQUAL(facts(store), 2U);
+            BOOST_REQUIRE_EQUAL(result["height"].getInt<int64_t>(), 120);
+            replace(store, new_height ? at_height.write() : other_amount);
+            BOOST_CHECK_EQUAL(facts(store), 2U);
+            BOOST_CHECK_EQUAL(result["height"].getInt<int64_t>(), new_height ? 121 : 120);
+            BOOST_CHECK_EQUAL(result["facts"][0]["amount_atoms"].get_str(), new_height ? "100000" : "200000");
         }
         // The store saved a file of its own before the good one came back.
         {
