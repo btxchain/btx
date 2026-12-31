@@ -407,6 +407,67 @@ BOOST_AUTO_TEST_CASE(unwatch_drops_the_actions_the_watch_queued)
     BOOST_CHECK_EQUAL(result["actions"][0]["object_id"].get_str(), "kept-model");
 }
 
+BOOST_AUTO_TEST_CASE(queued_actions_survive_a_restart)
+{
+    // An event is seen once. The queue was in memory only, so what waited in it
+    // when the helper stopped was never fetched.
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-queue-restart";
+    BindModelEventLayer(dir, 3);
+    ModelWatchStore& store = *BoundModelWatchStore();
+    std::string err;
+    std::vector<ModelWatch> watches(2);
+    for (size_t i = 0; i < watches.size(); ++i) {
+        watches[i].kind = WatchKind::PUBLISHER;
+        watches[i].publisher_id = "publisher-" + std::to_string(i);
+        watches[i].action = ActionPolicy::FREE_DOWNLOAD;
+        BOOST_REQUIRE(store.PutWatch(watches[i], err));
+    }
+    const auto observe = [&](int publisher, const std::string& model) {
+        ObserveResult observed;
+        BOOST_REQUIRE(JournalObserve(MakeSigned("publisher-" + std::to_string(publisher), model), observed, err));
+    };
+    const auto models = [](const std::vector<QueuedWatchAction>& actions) {
+        std::vector<std::string> out;
+        for (const auto& a : actions) {
+            BOOST_CHECK(a.action == ActionPolicy::FREE_DOWNLOAD && a.downloads && !a.spends && !a.requires_mandate);
+            out.push_back(a.object_id);
+        }
+        return out;
+    };
+    const auto reopened = [&] { return models(ModelWatchStore{dir, 3}.PeekActions()); };
+    using Models = std::vector<std::string>;
+
+    observe(0, "a");
+    observe(1, "b");
+    BOOST_CHECK(reopened() == (Models{"a", "b"}));
+    // The queue keeps its bound, and so does the file.
+    for (int i = 0; i < 20; ++i) observe(0, "more-" + std::to_string(i));
+    observe(1, "c");
+    BOOST_CHECK(models(store.PeekActions()) == (Models{"more-18", "more-19", "c"}));
+    BOOST_CHECK(reopened() == (Models{"more-18", "more-19", "c"}));
+    BOOST_CHECK_LT(fs::file_size(dir / "watch-actions.jsonl"), 6000U);
+
+    // A line that was cut off is skipped, and the next action is not added to it.
+    {
+        std::ofstream out(dir / "watch-actions.jsonl", std::ios::app);
+        out << "{\"watch_id\":\"";
+    }
+    {
+        ModelWatchStore again{dir, 3};
+        auto actions = again.PeekActions();
+        BOOST_REQUIRE_EQUAL(actions.size(), 3U);
+        BOOST_CHECK_EQUAL(again.DrainActions().size(), 3U);
+        BOOST_CHECK(reopened().empty());
+        again.PutBackAction(actions[1]);
+        again.PutBackAction(actions[2]);
+        BOOST_CHECK(reopened() == (Models{"more-19", "c"}));
+        // An action goes with its watch.
+        BOOST_REQUIRE(again.RemoveWatch(watches[1].watch_id, err));
+        BOOST_CHECK(reopened() == (Models{"more-19"}));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(watch_persist_restart)
 {
     using namespace modelnet;

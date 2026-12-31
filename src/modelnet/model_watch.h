@@ -127,8 +127,11 @@ class ModelWatchStore
     bool m_channels_unreadable{false};
     std::map<std::string, ModelWatch> m_watches;
     std::map<std::string, SignedChannel> m_channels;
+    fs::path m_action_path;
     //! Oldest first. Bounded by m_action_cap: nothing drains it unless getmodelwatchactions is called.
     std::deque<QueuedWatchAction> m_actions;
+    //! Lines in watch-actions.jsonl. More than m_actions once old actions were dropped.
+    size_t m_action_lines{0};
     size_t m_action_cap{MODEL_EVENT_CAP_DEFAULT};
     uint64_t m_dropped_actions{0};
     ModelEventJournal* m_journal{nullptr};
@@ -137,6 +140,10 @@ class ModelWatchStore
     bool PersistWatchesLocked(std::string& err) const;
     bool PersistChannelsLocked(std::string& err) const;
     bool LoadLocked(std::string& err);
+    void LoadActionsLocked();
+    //! A new action is added to the file, any other change writes it again.
+    void AppendActionLocked(const QueuedWatchAction& action);
+    void SaveActionsLocked();
     void EnqueueLocked(const ModelWatch& w, const ModelEvent& ev);
 
 public:
@@ -153,6 +160,8 @@ public:
     void NoteEvent(const ModelEvent& ev);
     /** Admission gate: FUND_WITH_MANDATE is omitted if the mandate is missing or Revoked(). */
     std::vector<QueuedWatchAction> DrainActions();
+    /** Queue a drained action again that could not start yet. */
+    void PutBackAction(QueuedWatchAction action);
     std::vector<QueuedWatchAction> PeekActions() const;
     /** Actions dropped because the queue was full, since the store was created. */
     uint64_t DroppedActions() const;

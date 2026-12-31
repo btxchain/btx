@@ -732,14 +732,74 @@ bool ModelWatchStore::LoadLocked(std::string& err)
     return true;
 }
 
+// An event is seen once, so an action that is lost is not queued again: the
+// queue is kept in a file, one action per line. A failed write leaves the queue
+// in memory as it is.
+void ModelWatchStore::LoadActionsLocked()
+{
+    std::ifstream in(m_action_path);
+    std::string line;
+    while (std::getline(in, line)) {
+        ++m_action_lines;
+        UniValue o;
+        // The last line can be cut off when the helper was killed.
+        if (!o.read(line) || !o.isObject()) continue;
+        QueuedWatchAction a;
+        a.watch_id = JsonStr(o, "watch_id");
+        const auto watch = m_watches.find(a.watch_id);
+        if (watch == m_watches.end() || !ParseActionPolicy(JsonStr(o, "action"), a.action) ||
+            a.action != watch->second.action) {
+            continue;
+        }
+        a.object_id = JsonStr(o, "object_id");
+        a.event_id = JsonStr(o, "event_id");
+        a.job_id = JsonStr(o, "job_id");
+        a.publisher_id = JsonStr(o, "publisher_id");
+        a.mandate_id = JsonStr(o, "mandate_id");
+        a.downloads = a.action == ActionPolicy::FREE_DOWNLOAD;
+        a.requires_mandate = a.action == ActionPolicy::FUND_WITH_MANDATE;
+        m_actions.push_back(std::move(a));
+        if (m_action_cap > 0 && m_actions.size() > m_action_cap) m_actions.pop_front();
+    }
+    in.close();
+    // The next action must not be added to a line that was cut off.
+    if (m_action_lines != 0) SaveActionsLocked();
+}
+
+void ModelWatchStore::AppendActionLocked(const QueuedWatchAction& action)
+{
+    if (m_action_path.empty() || m_watches_unreadable) return;
+    if (m_action_cap > 0 && m_action_lines >= 2 * m_action_cap) return SaveActionsLocked();
+    std::ofstream out(m_action_path, std::ios::app);
+    out << WatchActionToJson(action).write() << "\n";
+    ++m_action_lines;
+}
+
+void ModelWatchStore::SaveActionsLocked()
+{
+    if (m_action_path.empty() || m_watches_unreadable) return;
+    const fs::path tmp = m_action_path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        for (const auto& a : m_actions) out << WatchActionToJson(a).write() << "\n";
+        out.flush();
+        if (!out) return;
+    }
+    std::error_code ec;
+    fs::rename(tmp, m_action_path, ec);
+    if (!ec) m_action_lines = m_actions.size();
+}
+
 ModelWatchStore::ModelWatchStore(fs::path modeldir, size_t action_cap) : m_action_cap{action_cap}
 {
     if (!modeldir.empty()) {
         m_dir = std::move(modeldir);
         m_watch_path = m_dir / "watches.json";
         m_channel_path = m_dir / "channels.json";
+        m_action_path = m_dir / "watch-actions.jsonl";
         std::string err;
         (void)LoadLocked(err);
+        LoadActionsLocked();
     }
 }
 
@@ -837,6 +897,7 @@ bool ModelWatchStore::RemoveWatch(const std::string& watch_id, std::string& err)
     m_actions.erase(std::remove_if(m_actions.begin(), m_actions.end(),
                                    [&](const QueuedWatchAction& a) { return a.watch_id == watch_id; }),
                     m_actions.end());
+    if (m_action_lines != m_actions.size()) SaveActionsLocked();
     return true;
 }
 
@@ -869,6 +930,7 @@ void ModelWatchStore::EnqueueLocked(const ModelWatch& w, const ModelEvent& ev)
         ++m_dropped_actions;
     }
     m_actions.push_back(std::move(a));
+    AppendActionLocked(m_actions.back());
 }
 
 void ModelWatchStore::NoteEvent(const ModelEvent& ev)
@@ -886,6 +948,7 @@ std::vector<QueuedWatchAction> ModelWatchStore::DrainActions()
         std::lock_guard<std::mutex> lock(m_mu);
         queued.assign(std::make_move_iterator(m_actions.begin()), std::make_move_iterator(m_actions.end()));
         m_actions.clear();
+        if (m_action_lines != 0) SaveActionsLocked();
     }
     std::vector<QueuedWatchAction> out;
     out.reserve(queued.size());
@@ -902,6 +965,17 @@ std::vector<QueuedWatchAction> ModelWatchStore::DrainActions()
         out.push_back(std::move(a));
     }
     return out;
+}
+
+void ModelWatchStore::PutBackAction(QueuedWatchAction action)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    if (m_action_cap > 0 && m_actions.size() >= m_action_cap) {
+        ++m_dropped_actions;
+        return;
+    }
+    m_actions.push_back(std::move(action));
+    AppendActionLocked(m_actions.back());
 }
 
 std::vector<QueuedWatchAction> ModelWatchStore::PeekActions() const
