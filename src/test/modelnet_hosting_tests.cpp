@@ -532,6 +532,21 @@ BOOST_AUTO_TEST_CASE(grow_auto_cap_message)
     BOOST_CHECK(g.error.find("Model requires") != std::string::npos);
 }
 
+BOOST_AUTO_TEST_CASE(automatic_download_leaves_the_free_space_reserve)
+{
+    using namespace modelnet;
+    AutoStorageParams p;
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({100 * GIB, 60 * GIB}, p, 20 * GIB), 20 * GIB);
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({100 * GIB, 15 * GIB}, p, 20 * GIB), 10 * GIB);
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({100 * GIB, 5 * GIB}, p, 20 * GIB), 0U);
+    // A small disk keeps a tenth.
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({10 * GIB, 3 * GIB}, p, 20 * GIB), 2 * GIB);
+    p.reserve_override = 2 * GIB;
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({100 * GIB, 10 * GIB}, p, 20 * GIB), 8 * GIB);
+    // A disk that cannot be measured keeps the quota as the only limit.
+    BOOST_CHECK_EQUAL(AutomaticDownloadRoom({}, p, 20 * GIB), 20 * GIB);
+}
+
 BOOST_AUTO_TEST_CASE(start_12_with_modelnet_on)
 {
 #ifdef ENABLE_MODELNET

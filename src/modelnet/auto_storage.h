@@ -67,6 +67,14 @@ AutoGrowResult GrowAutoQuotaForRequest(const FsStats& fs, const AutoStorageParam
 
 bool StatFilesystem(const fs::path& path, FsStats& out, std::string& err);
 
+/** Free space kept on the disk when the operator chose the quota. The 10% that
+ *  AUTO keeps would stop downloads on a large disk that still has room. */
+constexpr uint64_t FIXED_QUOTA_FREE_SPACE_RESERVE = 5 * GIB;
+
+/** Bytes a download nobody asked for may take: the free quota, but never the
+ *  free-space reserve of the disk. A fixed quota says nothing about the disk. */
+uint64_t AutomaticDownloadRoom(const FsStats& fs, const AutoStorageParams& p, uint64_t free_quota);
+
 /** True when a write of need_bytes would keep reserve free space. */
 bool WriteKeepsReserve(const FsStats& fs, uint64_t reserve_bytes, uint64_t need_bytes);
 

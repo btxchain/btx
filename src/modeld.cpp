@@ -57,7 +57,7 @@ static void Usage()
         "  -modelstorage=<size>  payload quota: auto (default), 0, 80GiB. Alias: -modelcache\n"
         "  -modelcache=<size>   alias of -modelstorage; packaged default auto\n"
         "  -modelstorageautocap=<size>  AUTO hard cap (default 512GiB)\n"
-        "  -modelfreespacereserve=<size>  AUTO free-space reserve override\n"
+        "  -modelfreespacereserve=<size>  free space that AUTO storage and automatic downloads leave\n"
         "  -modelseed=auto|manual|off  default auto (demand-seed after import/getmodel)\n"
         "  -modelseedupondownload=0|1  B0 alias of -modelseed=off|auto; not a second opt-in\n"
         "  -modelpreserverare     fetch qualified under-replicated models into spare quota\n"
