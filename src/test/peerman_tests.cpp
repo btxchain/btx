@@ -28,6 +28,7 @@
 #include <scheduler.h>
 #include <script/script.h>
 #include <streams.h>
+#include <test/util/chainstate.h>
 #include <test/util/logging.h>
 #include <test/util/matmul_fixture.h>
 #include <test/util/mining.h>
@@ -19044,6 +19045,275 @@ BOOST_AUTO_TEST_CASE(invalidateblock_notifies_peerman_without_caller_chain_lock)
         LOCK(::cs_main);
         signals.ActiveTipChange(*parent, chainman.IsInitialBlockDownload());
     }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+// Snapshot activation rewrites chainstate. Keep it off the shared
+// RegTestingSetup peerman_tests fixture.
+struct SnapshotBackgroundPeermanSetup : TestingSetup {
+    SnapshotBackgroundPeermanSetup()
+        : TestingSetup{ChainType::REGTEST} {}
+};
+
+BOOST_FIXTURE_TEST_SUITE(peerman_snapshot_background_tests, SnapshotBackgroundPeermanSetup)
+
+namespace {
+
+struct AssumeutxoTestAccess : CChainParams {
+    static std::vector<AssumeutxoData>& Data(CChainParams& params)
+    {
+        return static_cast<AssumeutxoTestAccess&>(params).m_assumeutxo_data;
+    }
+};
+
+struct SnapshotBackgroundWorld {
+    node::NodeContext& node;
+    ChainstateManager& chainman;
+    ConnmanTestMsg& connman;
+    PeerManager& peerman;
+    std::vector<CBlock> blocks;
+    CNode archive;
+    std::unique_ptr<peerman_tests::RestoreMatMulHeights> restore_heights;
+    kernel::MatMulValidationMode& mode;
+    kernel::MatMulValidationMode saved_mode;
+    std::vector<AssumeutxoData> saved_assumeutxo;
+    bool peer_added{false};
+
+    explicit SnapshotBackgroundWorld(node::NodeContext& node_in)
+        : node{node_in},
+          chainman{*Assert(node_in.chainman)},
+          connman{static_cast<ConnmanTestMsg&>(*node_in.connman)},
+          peerman{*node_in.peerman},
+          archive{/*id=*/3400, /*sock=*/nullptr,
+                  CAddress{peerman_tests::PeermanTestService(0x3400007f), NODE_NETWORK},
+                  /*nKeyedNetGroupIn=*/0x340, /*nLocalHostNonceIn=*/0,
+                  CAddress{}, /*addrNameIn=*/"archive-340",
+                  ConnectionType::OUTBOUND_FULL_RELAY,
+                  /*inbound_onion=*/false, /*network_key=*/0},
+          mode{const_cast<kernel::MatMulValidationMode&>(
+              chainman.m_options.matmul_validation_mode)},
+          saved_mode{chainman.m_options.matmul_validation_mode}
+    {
+        node::matmul_trusted::ResetForTest();
+        peerman.ResetMatMulVerifyAdmissionForTest();
+        BOOST_REQUIRE(!node::matmul_trusted::IsConfigured());
+        mode = kernel::MatMulValidationMode::CONSENSUS;
+
+        Consensus::Params& consensus = const_cast<Consensus::Params&>(
+            chainman.GetParams().GetConsensus());
+        restore_heights = std::make_unique<peerman_tests::RestoreMatMulHeights>(
+            peerman_tests::SaveMatMulHeights(consensus));
+        const CBlockIndex* tip{WITH_LOCK(::cs_main, return chainman.ActiveTip())};
+        BOOST_REQUIRE(tip != nullptr);
+        BOOST_REQUIRE_EQUAL(tip->nHeight, 0);
+        SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+        peerman_tests::ActivateRcAtTip(consensus, *tip);
+
+        SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+            []() -> std::optional<bool> { return true; });
+        // Eight attestation-active bodies. After the snapshot, height 1 sits
+        // more than MATMUL_RC_NEAR_TIP_DEPTH below the snapshot base.
+        constexpr int kBlocks{8};
+        blocks.reserve(kBlocks);
+        for (int i = 0; i < kBlocks; ++i) {
+            const CBlockIndex* parent{
+                WITH_LOCK(::cs_main, return chainman.ActiveTip())};
+            CBlock block{peerman_tests::MineTipChild(node, *parent, /*extra_time=*/89)};
+            SetMockTime(std::chrono::seconds{block.GetBlockTime() + 1});
+            BOOST_REQUIRE(chainman.ProcessNewBlock(
+                std::make_shared<const CBlock>(block), /*force_processing=*/true,
+                /*min_pow_checked=*/true, nullptr));
+            blocks.push_back(std::move(block));
+        }
+        node.validation_signals->SyncWithValidationInterfaceQueue();
+        tip = WITH_LOCK(::cs_main, return chainman.ActiveTip());
+        BOOST_REQUIRE_EQUAL(tip->nHeight, kBlocks);
+        BOOST_REQUIRE(tip->GetBlockHash() == blocks.back().GetHash());
+        BOOST_REQUIRE(!chainman.IsInitialBlockDownload());
+
+        auto& assumeutxo = AssumeutxoTestAccess::Data(
+            const_cast<CChainParams&>(chainman.GetParams()));
+        saved_assumeutxo = assumeutxo;
+        assumeutxo.push_back(AssumeutxoData{
+            .height = tip->nHeight,
+            .hash_serialized = AssumeutxoHash{uint256{}},
+            .m_chain_tx_count = tip->m_chain_tx_count,
+            .blockhash = uint256{},
+        });
+    }
+
+    void ActivateSnapshot(TestingSetup* fixture)
+    {
+        SetMatMulExactReplayUnderReleasedCsMainHookForTest(nullptr);
+        BOOST_REQUIRE(CreateAndActivateUTXOSnapshot(
+            fixture, NoMalleation, /*reset_chainstate=*/true));
+        const CBlockIndex* tip{WITH_LOCK(::cs_main, return chainman.ActiveTip())};
+        BOOST_REQUIRE(tip != nullptr);
+        {
+            LOCK(::cs_main);
+            BOOST_REQUIRE(chainman.BackgroundSyncInProgress());
+            BOOST_REQUIRE(chainman.GetSnapshotBaseBlock() == tip);
+            BOOST_REQUIRE_EQUAL(chainman.GetBackgroundSyncTip()->nHeight, 0);
+            CBlockIndex* hole{
+                chainman.m_blockman.LookupBlockIndex(blocks.front().GetHash())};
+            BOOST_REQUIRE(hole != nullptr);
+            BOOST_REQUIRE_EQUAL(hole->nHeight, 1);
+            BOOST_REQUIRE((hole->nStatus & BLOCK_HAVE_DATA) == 0);
+            BOOST_REQUIRE(chainman.IsMatMulFollowedHistoricalHole(hole));
+            BOOST_REQUIRE(chainman.GetConsensus().IsMatMulTrustedReplayAttestationActive(
+                hole->nHeight));
+            BOOST_REQUIRE(hole->nHeight < tip->nHeight - 3);
+            BOOST_REQUIRE(!chainman.IndexHasTrustedMatMulAuthority(hole));
+        }
+        SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+        peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+        const ServiceFlags services{ServiceFlags(
+            NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+        connman.Handshake(archive, /*successfully_connected=*/true, services,
+                          services, PROTOCOL_VERSION, /*relay_txs=*/true,
+                          /*starting_height=*/tip->nHeight);
+        connman.AddTestNode(archive);
+        peer_added = true;
+        connman.FlushSendBuffer(archive);
+        archive.fPauseSend = false;
+    }
+
+    CBlockIndex* HoleIndex() const
+    {
+        return WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(
+            blocks.front().GetHash()));
+    }
+
+    void DeliverRequested()
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex)
+    {
+        CBlockIndex* hole{HoleIndex()};
+        BOOST_REQUIRE(hole != nullptr);
+        BOOST_REQUIRE(!peerman.FetchBlock(archive.GetId(), *hole).has_value());
+        connman.FlushSendBuffer(archive);
+        archive.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            archive, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(blocks.front()))));
+        (void)connman.ProcessMessagesOnce(archive);
+        connman.FlushSendBuffer(archive);
+        archive.fPauseSend = false;
+    }
+
+    void DeliverUnsolicited()
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex)
+    {
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            archive, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(blocks.front()))));
+        (void)connman.ProcessMessagesOnce(archive);
+        connman.FlushSendBuffer(archive);
+        archive.fPauseSend = false;
+    }
+
+    ~SnapshotBackgroundWorld()
+    {
+        peerman.InstallMatMulVerifyOverrideForTest({});
+        SetMatMulExactReplayUnderReleasedCsMainHookForTest(nullptr);
+        ResetMatMulEncDrVerdictsForTest();
+        if (peer_added) {
+            peerman.FinalizeNode(archive);
+            connman.RemoveTestNode(archive);
+        }
+        peerman.ResetMatMulVerifyAdmissionForTest();
+        AssumeutxoTestAccess::Data(
+            const_cast<CChainParams&>(chainman.GetParams())) = saved_assumeutxo;
+        mode = saved_mode;
+        node::matmul_trusted::ResetForTest();
+    }
+};
+
+bool HoleHasData(ChainstateManager& chainman, const uint256& hash)
+{
+    LOCK(::cs_main);
+    const CBlockIndex* index{chainman.m_blockman.LookupBlockIndex(hash)};
+    return index != nullptr && (index->nStatus & BLOCK_HAVE_DATA) != 0;
+}
+
+bool HoleExactReplayed(ChainstateManager& chainman, const uint256& hash)
+{
+    LOCK(::cs_main);
+    const CBlockIndex* index{chainman.m_blockman.LookupBlockIndex(hash)};
+    return index != nullptr &&
+           (index->nStatus & BLOCK_HAVE_DATA) != 0 &&
+           (index->nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0;
+}
+
+} // namespace
+
+// A requested snapshot-ancestor body at an attestation-active height is
+// stored and ExactReplayed. Unsolicited copies of the same hole do not
+// occupy the ExactReplay device. A body whose ExactReplay fails is not stored.
+BOOST_AUTO_TEST_CASE(requested_snapshot_background_body_is_stored_and_exactreplayed)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    SnapshotBackgroundWorld world{m_node};
+    world.ActivateSnapshot(this);
+
+    std::atomic<int> replay_calls{0};
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        [&]() -> std::optional<bool> {
+            ++replay_calls;
+            return true;
+        });
+
+    world.DeliverRequested();
+    BOOST_REQUIRE(peerman_tests::PeermanWaitFor([&] {
+        return HoleExactReplayed(world.chainman, world.blocks.front().GetHash());
+    }));
+    BOOST_CHECK(!world.archive.fDisconnect);
+    BOOST_CHECK_GE(replay_calls.load(), 1);
+}
+
+BOOST_AUTO_TEST_CASE(failed_snapshot_background_replay_is_not_stored)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    SnapshotBackgroundWorld world{m_node};
+    world.ActivateSnapshot(this);
+
+    std::atomic<int> replay_calls{0};
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        [&]() -> std::optional<bool> {
+            ++replay_calls;
+            return false;
+        });
+
+    world.DeliverRequested();
+    BOOST_REQUIRE(peerman_tests::PeermanWaitFor([&] {
+        return replay_calls.load() >= 1;
+    }));
+    BOOST_CHECK(peerman_tests::PeermanWaitFor([&] {
+        return !HoleHasData(world.chainman, world.blocks.front().GetHash());
+    }, std::chrono::milliseconds{2000}));
+    BOOST_CHECK(!HoleHasData(world.chainman, world.blocks.front().GetHash()));
+    BOOST_CHECK(!world.peerman.UnitTestHasMatMulRetainedBody(
+        world.blocks.front().GetHash()));
+}
+
+BOOST_AUTO_TEST_CASE(unsolicited_snapshot_background_body_does_not_take_gpu)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    SnapshotBackgroundWorld world{m_node};
+    world.ActivateSnapshot(this);
+
+    std::atomic<int> replay_calls{0};
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        [&]() -> std::optional<bool> {
+            ++replay_calls;
+            return true;
+        });
+
+    world.DeliverUnsolicited();
+    BOOST_CHECK(!world.archive.fDisconnect);
+    BOOST_CHECK_EQUAL(replay_calls.load(), 0);
+    BOOST_CHECK(!HoleHasData(world.chainman, world.blocks.front().GetHash()));
+    BOOST_CHECK(!world.peerman.UnitTestHasMatMulRetainedBody(
+        world.blocks.front().GetHash()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
