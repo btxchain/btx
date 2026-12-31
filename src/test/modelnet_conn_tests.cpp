@@ -188,6 +188,9 @@ BOOST_AUTO_TEST_CASE(conn_nat_01_to_09)
 
     BOOST_CHECK(MappingRenewalDue(3600 * 1000, 0, MODEL_MAP_LIFETIME_MS));
     BOOST_CHECK(!MappingRenewalDue(1000, 0, MODEL_MAP_LIFETIME_MS));
+    // A gateway may grant less than the five minutes before expiry.
+    BOOST_CHECK(!MappingRenewalDue(59 * 1000, 0, 120 * 1000));
+    BOOST_CHECK(MappingRenewalDue(60 * 1000, 0, 120 * 1000));
 
     ReachabilityTracker t;
     t.SetMapped("198.51.100.9:29447");

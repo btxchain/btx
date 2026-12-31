@@ -2515,7 +2515,8 @@ std::string FormatHttpResponse(const NativeResponse& resp)
 struct SwarmRuntime {
     ProviderExchange pex;
     std::mutex pex_mu;
-    ModelMapResult nat;
+    ModelMapResult nat;      //!< written by the main thread only
+    std::mutex nat_mu;       //!< for that write, and for reads by other threads
     std::string bind;
     bool relay{false};
     bool host{false};
@@ -6480,7 +6481,10 @@ static bool PreservationPermitted(const ModelCatalog& cat)
 
 static std::string LocalPexEndpoint()
 {
-    if (!g_swarm.nat.external.empty()) return g_swarm.nat.external;
+    {
+        std::lock_guard<std::mutex> lock(g_swarm.nat_mu);
+        if (!g_swarm.nat.external.empty()) return g_swarm.nat.external;
+    }
     if (g_swarm.bind.empty()) return {};
     if (g_swarm.bind.rfind("0.0.0.0:", 0) == 0 || g_swarm.bind.rfind("[::]:", 0) == 0) return {};
     return g_swarm.bind;
@@ -7935,7 +7939,10 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             result.pushKV("origin_stampede", GlobalOriginStampede().Json(ConnNowMs()));
         }
         result.pushKV("nat_limited", !g_runtime.public_host_reachable);
-        result.pushKV("nat_status", ModelNatStatusName(g_swarm.nat.status));
+        {
+            std::lock_guard<std::mutex> lock(g_swarm.nat_mu);
+            result.pushKV("nat_status", ModelNatStatusName(g_swarm.nat.status));
+        }
         result.pushKV("relay_status", g_swarm.relay ? "optional" : "off");
         result.pushKV("peers_connected", GlobalConnLimits().Inbound() + GlobalConnLimits().Outbound());
         result.pushKV("native_participation", NativeParticipationJson(cat));
@@ -14055,7 +14062,10 @@ static void RefreshAdvertisedHost(const ModelCatalog* cat)
 {
     const uint64_t storage = g_runtime.effective_quota ? g_runtime.effective_quota :
                             (cat ? cat->QuotaBytes() : 0);
-    const bool loopback = g_swarm.nat.status == ModelNatStatus::LOOPBACK;
+    const bool loopback = [] {
+        std::lock_guard<std::mutex> lock(g_swarm.nat_mu);
+        return g_swarm.nat.status == ModelNatStatus::LOOPBACK;
+    }();
     const bool host = g_swarm.host;
     const bool reach = g_swarm.reach.MayAdvertiseHost(host) ||
                         MayAdvertiseModelHost(host, g_runtime.public_host_reachable, loopback);
@@ -14868,6 +14878,43 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         }
     });
 
+    // The gateway grants a mapping for a limited time and then closes the port.
+    const auto mono_ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    int64_t mapped_at_ms = mono_ms();
+    int64_t next_map_ms = 0;
+    const auto renew_port_map = [&] {
+        const int64_t now_ms = mono_ms();
+        if (!g_swarm.nat.owned_mapping || now_ms < next_map_ms ||
+            !MappingRenewalDue(now_ms, mapped_at_ms, g_swarm.nat.lifetime_ms)) return;
+        ModelMapResult renewed = AttemptModelPortMap(cfg.bind, cfg.natpmp, &g_swarm.nat);
+        if (renewed.owned_mapping) {
+            mapped_at_ms = now_ms;
+            next_map_ms = now_ms + 1000;
+        } else {
+            next_map_ms = now_ms + std::min(MODEL_MAP_RETRY_MS, std::max<int64_t>(1000, g_swarm.nat.lifetime_ms / 4));
+            if (now_ms < mapped_at_ms + g_swarm.nat.lifetime_ms) return;
+            // Expired. Keep what a later attempt has to repeat, but announce nothing.
+            renewed = g_swarm.nat;
+            renewed.status = ModelNatStatus::UNMAPPED;
+            renewed.external.clear();
+        }
+        if (renewed.status != g_swarm.nat.status || renewed.external != g_swarm.nat.external) {
+            LogPrintf("btx-modeld: port mapping is now %s %s\n", ModelNatStatusName(renewed.status), renewed.external);
+        }
+        const bool mapped = renewed.status == ModelNatStatus::MAPPED;
+        {
+            std::lock_guard<std::mutex> lock(g_swarm.nat_mu);
+            g_swarm.nat = std::move(renewed);
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_swarm.conn_mu);
+            g_swarm.reach.SetMapped(g_swarm.nat.external);
+        }
+        cfg.public_host_reachable = mapped;
+        g_runtime.public_host_reachable = mapped;
+        RefreshAdvertisedHost(&cat);
+    };
+
     auto last_quota = std::chrono::steady_clock::now();
     auto last_records_save = std::chrono::steady_clock::now();
     while (!stop->load()) {
@@ -14907,6 +14954,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         }
         const int pr = poll(fds, nf, 250);
         pq1_share_workers();
+        renew_port_map();
         if (cfg.storage_mode == StorageMode::AUTO &&
             std::chrono::steady_clock::now() - last_quota >= std::chrono::seconds(60)) {
             RefreshAutoStorage(cfg, &cat);
