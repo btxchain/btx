@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
+#include <crypto/sha384.h>
 #include <modelnet/catalog.h>
 #include <modelnet/feed.h>
 #include <modelnet/helper.h>
@@ -9,6 +10,7 @@
 #include <modelnet/protocol.h>
 #include <modelnet/records.h>
 #include <modelnet/search.h>
+#include <modelnet/store.h>
 #include <span.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -396,6 +398,65 @@ BOOST_AUTO_TEST_CASE(model_identity_label_is_bounded)
     BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
     BOOST_REQUIRE_MESSAGE(call("listmodelidentities", UniValue(UniValue::VARR)), err);
     BOOST_CHECK_EQUAL(result["identities"].size(), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(materialize_file_handles_uncreatable_parent_and_copy_failure_without_throwing)
+{
+    const fs::path dir = m_path_root / "materialize-guards";
+    fs::create_directories(dir);
+    modelnet::ModelStore store{dir / "store", 8 << 20};
+
+    modelnet::Digest48 art{};
+    art.data[0] = 0xD1;
+    const std::string payload = "materialize-guard-payload";
+    const std::vector<unsigned char> bytes(payload.begin(), payload.end());
+    const modelnet::Digest48 leaf = modelnet::ChunkLeaf(0, bytes);
+    modelnet::Digest48 sha384{};
+    CSHA384 hasher;
+    hasher.Write(bytes.data(), bytes.size());
+    hasher.Finalize(sha384.data.data());
+
+    std::string err;
+    BOOST_REQUIRE_MESSAGE(store.PutVerifiedPiece(art, 0, 0, bytes, leaf, err), err);
+
+    // Regular file blocking parent directory creation.
+    const fs::path blocker = dir / "blocker";
+    {
+        std::ofstream out(blocker, std::ios::binary | std::ios::trunc);
+        out << "not-a-dir";
+    }
+    err.clear();
+    BOOST_CHECK(!store.MaterializeFile(art, 0, bytes.size(), sha384, blocker / "out.bin", err));
+    BOOST_CHECK(!err.empty());
+
+    // Matching prefer_link with blocked parent directory must not throw.
+    const fs::path prefer_src = dir / "prefer-src.bin";
+    {
+        std::ofstream out(prefer_src, std::ios::binary | std::ios::trunc);
+        out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    }
+    err.clear();
+    BOOST_CHECK(!store.MaterializeFile(art, 0, bytes.size(), sha384, blocker / "linked.bin", err, prefer_src));
+    BOOST_CHECK(!err.empty());
+
+    // Matching prefer_link where dest is a non-empty directory so remove, hard_link,
+    // and copy_file all fail must not throw.
+    const fs::path dest_dir = dir / "dest-dir";
+    fs::create_directories(dest_dir);
+    {
+        std::ofstream out(dest_dir / "keep", std::ios::binary | std::ios::trunc);
+        out << "keep";
+    }
+    err.clear();
+    BOOST_CHECK(!store.MaterializeFile(art, 0, bytes.size(), sha384, dest_dir, err, prefer_src));
+    BOOST_CHECK(!err.empty());
+    BOOST_CHECK(fs::exists(dest_dir / "keep"));
+
+    // Valid nested destination still succeeds.
+    const fs::path ok_dest = dir / "nested" / "sub" / "out.bin";
+    err.clear();
+    BOOST_REQUIRE_MESSAGE(store.MaterializeFile(art, 0, bytes.size(), sha384, ok_dest, err, prefer_src), err);
+    BOOST_CHECK(fs::exists(ok_dest));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

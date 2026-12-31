@@ -8,6 +8,7 @@
 #include <util/fs.h>
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -114,8 +115,14 @@ bool LocalPieceStore::LoadResidency()
             !e.exists("residency") || !e["residency"].isStr()) {
             continue;
         }
-        const int64_t file64 = e["file"].getInt<int64_t>();
-        const int64_t piece64 = e["piece"].getInt<int64_t>();
+        int64_t file64 = -1;
+        int64_t piece64 = -1;
+        try {
+            file64 = e["file"].getInt<int64_t>();
+            piece64 = e["piece"].getInt<int64_t>();
+        } catch (const std::exception&) {
+            continue;
+        }
         if (file64 < 0 || piece64 < 0 ||
             file64 > static_cast<int64_t>(std::numeric_limits<uint32_t>::max()) ||
             piece64 > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
