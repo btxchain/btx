@@ -1430,4 +1430,184 @@ BOOST_AUTO_TEST_CASE(rejected_channel_replacement_allows_identical_retry)
     CheckRejectedChannelSave(m_path_root / "channel-replace-save", true);
 }
 
+BOOST_AUTO_TEST_CASE(getmodelwatchactions_rejects_malformed_drain)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-rpc-malformed-drain";
+    BindModelEventLayer(dir, 16);
+
+    const auto check_bad = [&](const UniValue& bad_val) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("drain", bad_val);
+        UniValue result;
+        std::string code, err;
+        BOOST_CHECK(!DispatchModelWatchRpc("getmodelwatchactions", RpcParamsObj(p), result, code, err, nullptr));
+        BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+        BOOST_CHECK_EQUAL(err, "drain");
+    };
+
+    check_bad(UniValue("false"));
+    check_bad(UniValue(1));
+    check_bad(UniValue());
+
+    UniValue ok_p(UniValue::VOBJ);
+    ok_p.pushKV("drain", false);
+    UniValue result;
+    std::string code, err;
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("getmodelwatchactions", RpcParamsObj(ok_p), result, code, err, nullptr), err);
+    BOOST_CHECK(!result["drained"].get_bool());
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("getmodelwatchactions", RpcParamsObj(UniValue(UniValue::VOBJ)), result, code, err, nullptr), err);
+    BOOST_CHECK(result["drained"].get_bool());
+}
+
+BOOST_AUTO_TEST_CASE(watchmodelcollection_rejects_malformed_keep_n)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-rpc-malformed-keep-n";
+    BindModelEventLayer(dir, 16);
+
+    const auto check_bad = [&](const UniValue& bad_val) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("collection_id", "col-type-guard");
+        p.pushKV("keep_n", bad_val);
+        UniValue result;
+        std::string code, err;
+        BOOST_CHECK(!DispatchModelWatchRpc("watchmodelcollection", RpcParamsObj(p), result, code, err, nullptr));
+        BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+        BOOST_CHECK_EQUAL(err, "keep_n");
+    };
+
+    check_bad(UniValue("3"));
+    check_bad(UniValue(1.5));
+    check_bad(UniValue(int64_t{9999999999999LL}));
+    check_bad(UniValue(true));
+
+    UniValue ok_p(UniValue::VOBJ);
+    ok_p.pushKV("collection_id", "col-type-guard");
+    ok_p.pushKV("keep_n", 3);
+    UniValue result;
+    std::string code, err;
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("watchmodelcollection", RpcParamsObj(ok_p), result, code, err, nullptr), err);
+    BOOST_CHECK_EQUAL(result["keep_n"].getInt<int>(), 3);
+}
+
+BOOST_AUTO_TEST_CASE(getmodelevents_rejects_malformed_cursor_and_limit)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-rpc-malformed-events";
+    BindModelEventLayer(dir, 16);
+
+    UniValue result;
+    std::string code, err;
+
+    UniValue float_cursor(UniValue::VARR);
+    float_cursor.push_back(1.5);
+    BOOST_CHECK(!DispatchModelWatchRpc("getmodelevents", float_cursor, result, code, err, nullptr));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+    BOOST_CHECK_EQUAL(err, "cursor");
+
+    UniValue overflow_cursor;
+    BOOST_REQUIRE(overflow_cursor.read("[99999999999999999999999999]"));
+    code.clear();
+    err.clear();
+    BOOST_CHECK(!DispatchModelWatchRpc("getmodelevents", overflow_cursor, result, code, err, nullptr));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+    BOOST_CHECK_EQUAL(err, "cursor");
+
+    const auto check_bad_limit = [&](const UniValue& bad_val) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("cursor", "0");
+        p.pushKV("limit", bad_val);
+        UniValue r;
+        std::string c, e;
+        BOOST_CHECK(!DispatchModelWatchRpc("getmodelevents", RpcParamsObj(p), r, c, e, nullptr));
+        BOOST_CHECK_EQUAL(c, "INVALID_PARAMETER");
+        BOOST_CHECK_EQUAL(e, "limit");
+    };
+
+    check_bad_limit(UniValue(1.5));
+    check_bad_limit(UniValue(int64_t{9999999999999LL}));
+    check_bad_limit(UniValue("10"));
+
+    UniValue ok_pos(UniValue::VARR);
+    ok_pos.push_back(0);
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("getmodelevents", ok_pos, result, code, err, nullptr), err);
+    BOOST_CHECK(result["events"].isArray());
+}
+
+BOOST_AUTO_TEST_CASE(waitformodelevent_rejects_malformed_timeout_and_positional_args)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-rpc-malformed-wait";
+    BindModelEventLayer(dir, 16);
+
+    const auto check_bad_timeout = [&](const UniValue& bad_val) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("cursor", 0);
+        p.pushKV("timeout_ms", bad_val);
+        UniValue r;
+        std::string c, e;
+        BOOST_CHECK(!DispatchModelWatchRpc("waitformodelevent", RpcParamsObj(p), r, c, e, nullptr));
+        BOOST_CHECK_EQUAL(c, "INVALID_PARAMETER");
+        BOOST_CHECK_EQUAL(e, "timeout_ms");
+    };
+
+    check_bad_timeout(UniValue(1.5));
+    check_bad_timeout(UniValue(int64_t{9999999999999LL}));
+    check_bad_timeout(UniValue(true));
+
+    // Positional float and overflow arguments flow through IntArg and must not throw.
+    UniValue float_pos(UniValue::VARR);
+    float_pos.push_back(1.5);
+    float_pos.push_back(2.5);
+    UniValue result;
+    std::string code, err;
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("waitformodelevent", float_pos, result, code, err, nullptr), err);
+    BOOST_CHECK(result["events"].isArray());
+
+    UniValue overflow_pos;
+    BOOST_REQUIRE(overflow_pos.read("[99999999999999999999999999, 99999999999999999999999999]"));
+    BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("waitformodelevent", overflow_pos, result, code, err, nullptr), err);
+    BOOST_CHECK(result["events"].isArray());
+}
+
+BOOST_AUTO_TEST_CASE(observemodelchannel_rejects_malformed_fields)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "watch-rpc-malformed-channel";
+    BindModelEventLayer(dir, 16);
+
+    const auto check_bad_field = [&](const std::string& field, const UniValue& bad_val) {
+        UniValue p(UniValue::VOBJ);
+        p.pushKV("publisher_id", "pub-x");
+        p.pushKV("name", "coder");
+        p.pushKV("channel", "stable");
+        p.pushKV("target_uri", "btx://model/00");
+        p.pushKV("sequence", 1);
+        p.pushKV("expiry", 0);
+        p.pushKV("pubkey", "");
+        p.pushKV("signature", "");
+        p.pushKV(field, bad_val);
+        UniValue r;
+        std::string c, e;
+        BOOST_CHECK(!DispatchModelWatchRpc("observemodelchannel", RpcParamsObj(p), r, c, e, nullptr));
+        BOOST_CHECK_EQUAL(c, "INVALID_PARAMETER");
+        BOOST_CHECK_EQUAL(e, field);
+    };
+
+    UniValue huge_int;
+    BOOST_REQUIRE(huge_int.read("99999999999999999999999999"));
+
+    check_bad_field("sequence", UniValue("1"));
+    check_bad_field("sequence", UniValue(1.5));
+    check_bad_field("sequence", huge_int);
+
+    check_bad_field("expiry", UniValue("100"));
+    check_bad_field("expiry", UniValue(1.5));
+    check_bad_field("expiry", huge_int);
+
+    check_bad_field("pubkey", UniValue(12345));
+    check_bad_field("signature", UniValue(true));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
