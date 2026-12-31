@@ -181,7 +181,6 @@ class BountyStore {
     std::deque<std::string> m_idem_order;
     std::deque<std::string> m_idem_replies;
     size_t m_idem_reply_bytes{0};
-    std::map<std::string, UniValue> m_activity;
     std::set<std::string> m_revoked_delegations;
     uint64_t m_seq{0};
     uint64_t m_epoch{1};
@@ -231,7 +230,6 @@ class BountyStore {
         std::deque<std::string> idem_order;
         std::deque<std::string> idem_replies;
         size_t idem_reply_bytes{0};
-        std::map<std::string, UniValue> activity;
         std::set<std::string> revoked_delegations;
         uint64_t seq{0};
         uint64_t epoch{1};
