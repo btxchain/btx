@@ -196,7 +196,12 @@ class EVMAdapter:
             require(int(self.rpc('eth_chainId'),16)==self.chain_id,'CHAIN_ID','Wrong EVM chain ID')
             require(self.rpc('eth_getBlockByNumber','0x0',False)['hash'][2:]==self.genesis,'GENESIS_MISMATCH','Wrong EVM genesis')
             raw=bytes.fromhex(self.rpc('eth_getCode',self.contract,'latest')[2:])
-            require(raw and keccak256(raw).hex()==self.runtime_hash,'CONTRACT_CODE','Unrecognized contract runtime')
+            # Empty code is a missing deployment, not a foreign runtime. The
+            # pinned CREATE2 address is a recommendation; this release does
+            # not send the creation transaction and does not appoint a deployer.
+            require(raw,'CONTRACT_UNDEPLOYED',
+                    'Pinned HTLC contract %s has no code on this chain. This release does not send the creation transaction and does not appoint a deployer. Native ETH and BNB swaps cannot start until that pinned creation code is deployed and the owner pins its creation manifest.'%self.contract)
+            require(keccak256(raw).hex()==self.runtime_hash,'CONTRACT_CODE','Unrecognized contract runtime')
             self._identity_until=now+self.IDENTITY_TTL
         if force or now>=self._sync_until:
             require(self.rpc('eth_syncing') is False,'CHAIN_SYNC','EVM client still syncing')

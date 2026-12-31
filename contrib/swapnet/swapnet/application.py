@@ -397,9 +397,11 @@ class Application:
         for asset,d in self.drivers.items():
             try:
                 getattr(d, 'status_ready', d.ready)()
-                ready=True;reason=None
-            except SwapError as e:ready=False;reason=e.code
-            out.append({'asset':asset,'family':d.family,'ready':ready,'reason':reason})
+                ready=True;reason=None;message=None
+            except SwapError as e:ready=False;reason=e.code;message=e.message
+            row={'asset':asset,'family':d.family,'ready':ready,'reason':reason}
+            if message:row['message']=message
+            out.append(row)
         return {'assets':out,'unknown_assets_enabled':False}
     def rpc_requestswapquote(self,ctx,sell_asset,buy_asset,sell_atoms,nonce=None):
         from .assets import Asset

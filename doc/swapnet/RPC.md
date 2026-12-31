@@ -43,6 +43,8 @@ Scope: `read`.
 
 No request fields.
 
+Each configured asset reports `ready`. When the asset is not ready, `reason` is the SwapNet error code. `message` carries the operator text for that failure. An EVM asset whose configured HTLC address has no runtime code reports `CONTRACT_UNDEPLOYED`: the release does not appoint a deployer, and a native ETH or BNB swap cannot start until the pinned creation code is deployed.
+
 ## listswapproviders
 
 Scope: `read`.
@@ -276,4 +278,4 @@ Native RPC results are returned directly; rejected requests use a normal JSON-RP
 
 ## Common codes
 
-`OWNER_REQUIRED`, `AUTH`, `FORBIDDEN`, `WALLET_SCOPE`, `WALLET_SELECTION`, `WALLET_UNLOADED`, `GENESIS_MISMATCH`, `CONTRACT_CODE`, `FINALITY_LAG`, `ASSET_UNAVAILABLE`, `QUOTE_EXPIRED`, `QUOTE_ALREADY_ACCEPTED`, `BAD_SIGNATURE`, `FEE_CAP`, `REFUND_EARLY`, `INPUT_UNCONFIRMED`, `SCRIPT_MISMATCH`, `REVISION_CONFLICT`, `SECRET_ROLLBACK`, `AUDIT_CORRUPT`, `BACKUP_AUTHENTICATION`, `LEGACY_STATE`, `SESSION_LIMIT`, and `ACTIVE_LIMIT` indicate explicit rejected conditions rather than permission to bypass checks.
+`OWNER_REQUIRED`, `AUTH`, `FORBIDDEN`, `WALLET_SCOPE`, `WALLET_SELECTION`, `WALLET_UNLOADED`, `GENESIS_MISMATCH`, `CONTRACT_UNDEPLOYED`, `CONTRACT_CODE`, `FINALITY_LAG`, `ASSET_UNAVAILABLE`, `QUOTE_EXPIRED`, `QUOTE_ALREADY_ACCEPTED`, `BAD_SIGNATURE`, `FEE_CAP`, `REFUND_EARLY`, `INPUT_UNCONFIRMED`, `SCRIPT_MISMATCH`, `REVISION_CONFLICT`, `SECRET_ROLLBACK`, `AUDIT_CORRUPT`, `BACKUP_AUTHENTICATION`, `LEGACY_STATE`, `SESSION_LIMIT`, and `ACTIVE_LIMIT` indicate explicit rejected conditions rather than permission to bypass checks. `CONTRACT_UNDEPLOYED` means the configured HTLC address has no runtime code on that chain.
