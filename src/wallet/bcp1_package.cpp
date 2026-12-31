@@ -767,26 +767,27 @@ bool InsertSignature(Package& pkg, size_t input_index, Span<const unsigned char>
         return false;
     }
     if (!ValidateStructure(pkg, error)) return false;
-    Input& in = pkg.inputs[input_index];
     if (pubkey.empty()) {
         error = ERR_CORRUPT_SIGNATURE;
         return false;
     }
-    in.pubkey.assign(pubkey.begin(), pubkey.end());
-    if (!in.algo) {
-        const auto inferred = GetPQAlgorithmByPubKeySize(in.pubkey.size());
+    Package staged = pkg;
+    Input& candidate = staged.inputs[input_index];
+    candidate.pubkey.assign(pubkey.begin(), pubkey.end());
+    if (!candidate.algo) {
+        const auto inferred = GetPQAlgorithmByPubKeySize(candidate.pubkey.size());
         if (!inferred) {
             error = ERR_CORRUPT_SIGNATURE;
             return false;
         }
-        in.algo = *inferred;
+        candidate.algo = *inferred;
     }
-    if (!in.digest && !FillCanonicalDigests(pkg, error)) return false;
-    in.signature.assign(signature.begin(), signature.end());
-    if (!VerifyInputSig(in, *in.digest, error)) {
-        in.signature.clear();
+    if (!candidate.digest && !FillCanonicalDigests(staged, error)) return false;
+    candidate.signature.assign(signature.begin(), signature.end());
+    if (!VerifyInputSig(candidate, *candidate.digest, error)) {
         return false;
     }
+    pkg = std::move(staged);
     return true;
 }
 

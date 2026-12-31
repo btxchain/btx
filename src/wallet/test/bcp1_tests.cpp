@@ -51,6 +51,7 @@
 #include <vector>
 
 namespace wallet {
+RPCHelpMan buildhtlcclaim();
 RPCHelpMan dumpprivkey();
 RPCHelpMan signrawtransactionwithwallet();
 RPCHelpMan signmessage();
@@ -544,14 +545,16 @@ BOOST_AUTO_TEST_CASE(corrupt_mldsa_signature_rejected)
     BOOST_REQUIRE_MESSAGE(bcp1::InsertSignature(pkg, 0, sig, err), err);
     BOOST_REQUIRE_MESSAGE(bcp1::PackageReadyToBroadcast(pkg, err), err);
 
-    const bool inserted_corrupt = bcp1::InsertSignature(pkg, 0, corrupt, err);
-    const bool ready_corrupt = bcp1::PackageReadyToBroadcast(pkg, err);
+    bcp1::Package corrupt_pkg = PackageFromSpend(spend);
+    const bool inserted_corrupt = bcp1::InsertSignature(corrupt_pkg, 0, corrupt, err);
+    const std::string insert_err = err;
+    const bool ready_corrupt = bcp1::PackageReadyToBroadcast(corrupt_pkg, err);
     BOOST_CHECK_MESSAGE(!inserted_corrupt,
                         "InsertSignature must fail closed on a corrupt ML-DSA-44 signature");
     BOOST_CHECK_MESSAGE(!ready_corrupt,
                         "PackageReadyToBroadcast must not accept a corrupt ML-DSA-44 signature");
     if (!inserted_corrupt) {
-        BOOST_CHECK(err.find("CORRUPT") != std::string::npos || err == bcp1::ERR_CORRUPT_SIGNATURE);
+        BOOST_CHECK(insert_err.find("CORRUPT") != std::string::npos || insert_err == bcp1::ERR_CORRUPT_SIGNATURE);
     }
 }
 
@@ -1706,6 +1709,160 @@ BOOST_AUTO_TEST_CASE(deposit_spender_states)
     const auto s3 = GetDepositStatus(*wallet, fund_txid, 3);
     BOOST_CHECK(s3.status == DepositStatus::SPENT);
     BOOST_CHECK_EQUAL(s3.spent_by, e->GetHash().ToUint256());
+}
+
+BOOST_AUTO_TEST_CASE(insert_signature_atomic_on_failure_and_self_span)
+{
+    const auto seed = MasterSeedFromDerivation();
+    const Bcp1Spend spend = MakeSpend(seed);
+
+    std::vector<unsigned char> valid_sig;
+    BOOST_REQUIRE(spend.deposit_key.Sign(spend.digest, valid_sig));
+    std::vector<unsigned char> corrupt_sig = valid_sig;
+    corrupt_sig.front() ^= 0x01;
+
+    std::array<unsigned char, 32> other_seed{};
+    other_seed.fill(0x33);
+    auto other = pq::DerivePQKeyFromBIP39(other_seed, PQAlgorithm::ML_DSA_44, CoinTypeForParams(),
+                                          /*account=*/0, /*branch=*/0, /*index=*/1);
+    BOOST_REQUIRE(other && other->IsValid());
+    std::vector<unsigned char> other_sig;
+    BOOST_REQUIRE(other->Sign(spend.digest, other_sig));
+
+    std::string err;
+
+    // 1. Failing on invalid pubkey size must not mutate pubkey, algo, digest, or signature.
+    bcp1::Package pkg_unfilled = PackageFromSpend(spend);
+    pkg_unfilled.inputs[0].algo.reset();
+    pkg_unfilled.inputs[0].digest.reset();
+    const std::vector<unsigned char> orig_pubkey = pkg_unfilled.inputs[0].pubkey;
+    const std::vector<unsigned char> bad_size_pubkey{0x01, 0x02, 0x03, 0x04, 0x05};
+    BOOST_CHECK(!bcp1::InsertSignature(pkg_unfilled, 0, bad_size_pubkey, valid_sig, err));
+    BOOST_CHECK_EQUAL(err, bcp1::ERR_CORRUPT_SIGNATURE);
+    BOOST_CHECK(pkg_unfilled.inputs[0].pubkey == orig_pubkey);
+    BOOST_CHECK(!pkg_unfilled.inputs[0].algo.has_value());
+    BOOST_CHECK(!pkg_unfilled.inputs[0].digest.has_value());
+    BOOST_CHECK(pkg_unfilled.inputs[0].signature.empty());
+
+    // 2. Failing on mismatched leaf pubkey must not overwrite input pubkey or mutate algo/digest/signature.
+    bcp1::Package pkg_wrong_key = PackageFromSpend(spend);
+    BOOST_CHECK(!bcp1::InsertSignature(pkg_wrong_key, 0, other->GetPubKey(), other_sig, err));
+    BOOST_CHECK_EQUAL(err, bcp1::ERR_CORRUPT_SIGNATURE);
+    BOOST_CHECK(pkg_wrong_key.inputs[0].pubkey == orig_pubkey);
+    BOOST_CHECK(pkg_wrong_key.inputs[0].algo == PQAlgorithm::ML_DSA_44);
+    BOOST_CHECK(pkg_wrong_key.inputs[0].digest == spend.digest);
+    BOOST_CHECK(pkg_wrong_key.inputs[0].signature.empty());
+
+    // 3. 4-arg overload (self-span over in.pubkey) succeeds cleanly, and subsequent
+    //    rejected InsertSignature calls leave the existing valid signature and pubkey intact.
+    bcp1::Package pkg_signed = PackageFromSpend(spend);
+    BOOST_REQUIRE_MESSAGE(bcp1::InsertSignature(pkg_signed, 0, valid_sig, err), err);
+    BOOST_REQUIRE_MESSAGE(bcp1::PackageReadyToBroadcast(pkg_signed, err), err);
+    BOOST_CHECK(pkg_signed.inputs[0].pubkey == orig_pubkey);
+    BOOST_CHECK(pkg_signed.inputs[0].signature == valid_sig);
+
+    BOOST_CHECK(!bcp1::InsertSignature(pkg_signed, 0, corrupt_sig, err));
+    BOOST_CHECK(pkg_signed.inputs[0].pubkey == orig_pubkey);
+    BOOST_CHECK(pkg_signed.inputs[0].signature == valid_sig);
+    BOOST_CHECK_MESSAGE(bcp1::PackageReadyToBroadcast(pkg_signed, err), err);
+
+    BOOST_CHECK(!bcp1::InsertSignature(pkg_signed, 0, other->GetPubKey(), other_sig, err));
+    BOOST_CHECK(pkg_signed.inputs[0].pubkey == orig_pubkey);
+    BOOST_CHECK(pkg_signed.inputs[0].signature == valid_sig);
+    BOOST_CHECK_MESSAGE(bcp1::PackageReadyToBroadcast(pkg_signed, err), err);
+}
+
+BOOST_AUTO_TEST_CASE(buildhtlcclaim_null_options_treated_as_unset)
+{
+    const auto seed = MasterSeedFromDerivation();
+    const Bcp1Spend spend = MakeSpend(seed);
+    const std::string dest_addr = P2MRAddressFromMlDsaKey(spend.deposit_key);
+
+    auto wallet = MakeWatchOnlyDescriptorWallet(*this, "bcp1-htlc-null-opts");
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    AddWallet(context, wallet);
+
+    auto make_params = [&](const UniValue& options) {
+        UniValue params(UniValue::VARR);
+        params.push_back("not-a-valid-htlc-descriptor");
+        UniValue prevout(UniValue::VOBJ);
+        prevout.pushKV("txid", std::string(64, '1'));
+        prevout.pushKV("vout", 0);
+        params.push_back(prevout);
+        params.push_back(std::string(64, '2'));
+        params.push_back(dest_addr);
+        params.push_back(1000);
+        params.push_back(options);
+        return params;
+    };
+
+    auto invoke = [&](const UniValue& options, std::string& out_msg) {
+        JSONRPCRequest req = WalletRpc(context, make_params(options));
+        try {
+            (void)buildhtlcclaim().HandleRequest(req);
+            BOOST_FAIL("buildhtlcclaim unexpectedly succeeded with invalid descriptor");
+        } catch (const UniValue& rpc_err) {
+            BOOST_CHECK_EQUAL(rpc_err["code"].getInt<int>(), RPC_INVALID_PARAMETER);
+            out_msg = rpc_err["message"].get_str();
+            return true;
+        } catch (const std::exception& e) {
+            BOOST_FAIL("buildhtlcclaim threw non-JSONRPC exception on null option: " << e.what());
+        }
+        return false;
+    };
+
+    const std::vector<std::string> null_keys{
+        "allow_unconfirmed_funding",
+        "allow_late_claim",
+        "min_refund_margin",
+        "min_confirmations",
+    };
+
+    for (const std::string& key : null_keys) {
+        UniValue opts(UniValue::VOBJ);
+        opts.pushKV(key, UniValue{});
+        std::string msg;
+        BOOST_REQUIRE(invoke(opts, msg));
+        BOOST_CHECK_MESSAGE(msg.find("min_confirmations") == std::string::npos &&
+                            msg.find("allow_unconfirmed_funding") == std::string::npos &&
+                            msg.find("min_refund_margin") == std::string::npos,
+                            "null option '" << key << "' should be treated as unset, got: " << msg);
+    }
+
+    {
+        UniValue all_null(UniValue::VOBJ);
+        for (const std::string& key : null_keys) all_null.pushKV(key, UniValue{});
+        std::string msg;
+        BOOST_REQUIRE(invoke(all_null, msg));
+        BOOST_CHECK_MESSAGE(msg.find("min_confirmations") == std::string::npos &&
+                            msg.find("allow_unconfirmed_funding") == std::string::npos &&
+                            msg.find("min_refund_margin") == std::string::npos,
+                            "all-null options should be treated as unset, got: " << msg);
+    }
+
+    {
+        UniValue opts(UniValue::VOBJ);
+        opts.pushKV("allow_unconfirmed_funding", true);
+        opts.pushKV("min_confirmations", UniValue{});
+        std::string msg;
+        BOOST_REQUIRE(invoke(opts, msg));
+        BOOST_CHECK_MESSAGE(msg.find("cannot be combined with min_confirmations") == std::string::npos,
+                            "null min_confirmations must not conflict with allow_unconfirmed_funding, got: " << msg);
+    }
+
+    {
+        UniValue opts(UniValue::VOBJ);
+        opts.pushKV("allow_unconfirmed_funding", true);
+        opts.pushKV("min_confirmations", 2);
+        std::string msg;
+        BOOST_REQUIRE(invoke(opts, msg));
+        BOOST_CHECK_MESSAGE(msg.find("allow_unconfirmed_funding cannot be combined with min_confirmations") != std::string::npos,
+                            "non-null min_confirmations must still conflict with allow_unconfirmed_funding, got: " << msg);
+    }
+
+    RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
