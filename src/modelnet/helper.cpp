@@ -5991,7 +5991,11 @@ bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, st
     return true;
 }
 
-bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool publish, UniValue& result, std::string& err_code, std::string& err)
+//! serve_again: serve a model that is in the catalog but was unseeded, as a new
+//! import would be. The scan of a watched folder leaves it off: it must not undo
+//! the operator's unhostmodel.
+bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool publish, UniValue& result, std::string& err_code, std::string& err,
+                      bool serve_again = false)
 {
     CatalogEntry e;
     // The held-back decision is inside ImportPath's catalog.json rename.
@@ -6004,6 +6008,13 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
             err = err.empty() ? "payload storage is 0 until -modelstorage allocates a quota" : err;
         }
         return false;
+    }
+    std::string live_code;
+    if (serve_again && !e.seeded && ShouldDemandSeed(cat.Policy(), e.admission) && ImportMayDemandSeed(cat, e) &&
+        LivePathAllowed(e.model_id.Hex(), false, live_code)) {
+        std::string seed_err;
+        e.seeded = cat.Seed(e.model_id, true, seed_err);
+        if (!e.seeded) result.pushKV("seed_error", seed_err);
     }
     std::string uri;
     EncodeResource(ResourceKind::MODEL, e.model_id, uri, err);
@@ -8217,7 +8228,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (params[1].exists("pin")) pin = params[1]["pin"].get_bool();
             if (params[1].exists("publish")) publish = params[1]["publish"].get_bool();
         }
-        return ImportAndPublish(cat, path, pin, publish, result, err_code, err);
+        return ImportAndPublish(cat, path, pin, publish, result, err_code, err, /*serve_again=*/true);
     }
     if (method == "previewmodelimport") {
         const std::string path = Arg(0).get_str();
