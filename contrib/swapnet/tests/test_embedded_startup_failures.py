@@ -296,3 +296,35 @@ def test_reattach_is_rate_limited(tmp_path, monkeypatch, bitcoin_rpc):
         assert len(calls) == before
     finally:
         host.close()
+
+
+def test_startup_failure_closes_store(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setattr(embedded, 'discover_bitcoin', lambda *args: None)
+    host = open_host(tmp_path)
+    host.close()
+
+    key = tmp_path / 'swapnet' / 'vault.key'
+    key.write_bytes(b'wrong length')
+
+    opened = []
+
+    class TrackingStore(Store):
+        def __init__(self, path):
+            super().__init__(path)
+            self.closed_count = 0
+            opened.append(self)
+
+        def close(self):
+            self.closed_count += 1
+            super().close()
+
+    monkeypatch.setattr(embedded, 'Store', TrackingStore)
+    with pytest.raises(SwapError) as raised:
+        open_host(tmp_path)
+    assert raised.value.code == 'VAULT_FORMAT'
+    assert len(opened) == 1
+    assert opened[0].closed_count == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].db.execute('SELECT 1')
