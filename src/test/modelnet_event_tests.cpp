@@ -308,4 +308,51 @@ BOOST_AUTO_TEST_CASE(event_from_bounty_event)
     BOOST_CHECK(!o.event_id.empty());
 }
 
+BOOST_AUTO_TEST_CASE(event_journal_and_bounty_float_or_overflow_int_does_not_throw)
+{
+    using namespace modelnet;
+    const fs::path dir = m_path_root / "event-float-overflow";
+    fs::create_directories(dir / "events");
+    {
+        std::ofstream out(dir / "events" / "journal.jsonl", std::ios::binary | std::ios::trunc);
+        out << "{\"event_id\":\"ev-bad-num\",\"event_type\":\"MODEL_PUBLISHED\","
+               "\"local_sequence\":1.5,\"observed_at\":999999999999999999999999999999,"
+               "\"record_sequence\":2.5,\"object_id\":\"m-bad\",\"dedupe_key\":\"dk-bad\","
+               "\"match\":{\"parameter_count\":3.14,\"size_bytes\":999999999999999999999999999999}}\n";
+        out << "{\"event_id\":\"ev-good\",\"event_type\":\"MODEL_PUBLISHED\","
+               "\"local_sequence\":2,\"observed_at\":1234,\"record_sequence\":7,"
+               "\"object_id\":\"m-good\",\"dedupe_key\":\"dk-good\"}\n";
+    }
+    ModelEventJournal j(dir, 32);
+    ModelEvent bad_ev;
+    BOOST_REQUIRE(j.Get("ev-bad-num", bad_ev));
+    BOOST_CHECK_EQUAL(bad_ev.local_sequence, 0U);
+    BOOST_CHECK_EQUAL(bad_ev.observed_at, 0);
+    BOOST_CHECK_EQUAL(bad_ev.record_sequence, 0U);
+    BOOST_CHECK_EQUAL(bad_ev.match.parameter_count, -1);
+    BOOST_CHECK_EQUAL(bad_ev.match.size_bytes, -1);
+
+    ModelEvent good_ev;
+    BOOST_REQUIRE(j.Get("ev-good", good_ev));
+    BOOST_CHECK_EQUAL(good_ev.local_sequence, 2U);
+    BOOST_CHECK_EQUAL(good_ev.observed_at, 1234);
+    BOOST_CHECK_EQUAL(good_ev.record_sequence, 7U);
+
+    UniValue bounty_float;
+    BOOST_REQUIRE(bounty_float.read(
+        "{\"kind\":\"publish\",\"bounty_id\":\"" + std::string(96, 'b') +
+        "\",\"seq\":1.5,\"event_id\":\"bf1\",\"authority\":\"local_signed_or_chain\"}"));
+    ModelEvent bev1;
+    BOOST_REQUIRE(ModelEventFromBountyEvent(bounty_float, bev1));
+    BOOST_CHECK_EQUAL(bev1.record_sequence, 0U);
+
+    UniValue bounty_overflow;
+    BOOST_REQUIRE(bounty_overflow.read(
+        "{\"kind\":\"publish\",\"bounty_id\":\"" + std::string(96, 'c') +
+        "\",\"seq\":999999999999999999999999999999,\"event_id\":\"bf2\",\"authority\":\"local_signed_or_chain\"}"));
+    ModelEvent bev2;
+    BOOST_REQUIRE(ModelEventFromBountyEvent(bounty_overflow, bev2));
+    BOOST_CHECK_EQUAL(bev2.record_sequence, 0U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
