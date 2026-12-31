@@ -931,7 +931,7 @@ BOOST_AUTO_TEST_CASE(search_update_keeps_the_other_fields)
     const auto record = [&] {
         UniValue r = call("getmodelsearchrecord", "");
         // These change with every signature.
-        for (const char* key : {"metadata_sequence", "signature"}) r.pushKV(key, UniValue{});
+        for (const char* key : {"metadata_sequence", "updated_at", "signature"}) r.pushKV(key, UniValue{});
         return r;
     };
     call("publishmodelsearchrecord", R"({"display_name":"Patch Lab","canonical_name":"patch-lab","family":"llama",
