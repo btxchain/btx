@@ -2201,4 +2201,205 @@ BOOST_AUTO_TEST_CASE(rehydrate_keeps_spending_index_that_received_a_note)
     }
 }
 
+BOOST_AUTO_TEST_CASE(create_v2_send_nullifier_collision_preserves_both_notes)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+
+    const int tip_height = m_node.chain->getHeight().value_or(0);
+    BOOST_REQUIRE_GT(tip_height, 0);
+    const uint256 tip_hash = m_node.chain->getBlockHash(tip_height);
+    CBlock block;
+    BOOST_REQUIRE(m_node.chain->findBlock(tip_hash, interfaces::FoundBlock().data(block)));
+
+    const ShieldedNote colliding_note = MakeNote(owned_addr.pk_hash, 5 * COIN, 0x9101);
+    const auto expected_smile_nullifier = smile2::wallet::ComputeSmileNullifierFromNote(
+        smile2::wallet::SMILE_GLOBAL_SEED,
+        colliding_note);
+    BOOST_REQUIRE(expected_smile_nullifier.has_value());
+
+    // 1. Legacy output for colliding_note (stored under its RingCT nullifier != SMILE nullifier).
+    CMutableTransaction legacy_tx;
+    legacy_tx.version = CTransaction::CURRENT_VERSION;
+    legacy_tx.nLockTime = 0x9101;
+    {
+        CShieldedOutput out;
+        out.note_commitment = colliding_note.GetCommitment();
+        out.encrypted_note = EncryptNote(colliding_note, owned_kem_pk, 0x9102);
+        legacy_tx.shielded_bundle.shielded_outputs.push_back(std::move(out));
+    }
+
+    // 2. V2 output for the same note with smile_account (stored under its SMILE nullifier).
+    CMutableTransaction v2_tx;
+    v2_tx.version = CTransaction::CURRENT_VERSION;
+    v2_tx.nLockTime = 0x9103;
+    {
+        const shielded::EncryptedNote enc = EncryptNote(colliding_note, owned_kem_pk, 0x9104);
+        const auto payload_bytes = EncodeLegacyEncryptedNotePayload(enc, owned_kem_pk, ScanDomain::USER);
+        BOOST_REQUIRE(payload_bytes.has_value());
+
+        auto smile_account = smile2::wallet::BuildCompactPublicAccountFromNote(
+            smile2::wallet::SMILE_GLOBAL_SEED,
+            colliding_note);
+        BOOST_REQUIRE(smile_account.has_value());
+
+        OutputDescription out;
+        out.note_class = NoteClass::USER;
+        out.note_commitment = smile2::ComputeCompactPublicAccountHash(*smile_account);
+        out.value_commitment = DeriveUint256("BTX_ShieldedV2_CollisionTest_ValComm", 0x9105);
+        out.smile_account = std::move(*smile_account);
+        out.encrypted_note = *payload_bytes;
+        BOOST_REQUIRE(out.IsValid());
+
+        SendPayload payload;
+        payload.spend_anchor = DeriveUint256("BTX_ShieldedV2_CollisionTest_Anchor", 0x9106);
+        payload.outputs = {out};
+        payload.fee = 0;
+        payload.value_balance = -colliding_note.value;
+
+        ProofEnvelope envelope;
+        envelope.proof_kind = ProofKind::DIRECT_MATRICT;
+        envelope.membership_proof_kind = ProofComponentKind::MATRICT;
+        envelope.amount_proof_kind = ProofComponentKind::RANGE;
+        envelope.balance_proof_kind = ProofComponentKind::BALANCE;
+        envelope.settlement_binding_kind = SettlementBindingKind::NONE;
+        envelope.statement_digest = DeriveUint256("BTX_ShieldedV2_CollisionTest_Stmt", 0x9107);
+
+        TransactionBundle tx_bundle;
+        tx_bundle.header.family_id = TransactionFamily::V2_SEND;
+        tx_bundle.header.proof_envelope = envelope;
+        tx_bundle.header.payload_digest = ComputeSendPayloadDigest(payload);
+        tx_bundle.payload = payload;
+        tx_bundle.proof_payload = {0x91};
+        v2_tx.shielded_bundle.v2_bundle = tx_bundle;
+    }
+
+    // 3. Pad tree with enough dummy outputs to satisfy ring size and privacy pool minimum.
+    block.vtx.push_back(MakeTransactionRef(CTransaction{legacy_tx}));
+    block.vtx.push_back(MakeTransactionRef(CTransaction{v2_tx}));
+    for (uint32_t i = 0; i < 64; ++i) {
+        CMutableTransaction decoy_tx;
+        decoy_tx.version = CTransaction::CURRENT_VERSION;
+        decoy_tx.nLockTime = 0x9108 + i;
+        CShieldedOutput dummy;
+        dummy.note_commitment = DeriveUint256("BTX_ShieldedV2_CollisionTest_Decoy", i + 1);
+        decoy_tx.shielded_bundle.shielded_outputs.push_back(std::move(dummy));
+        block.vtx.push_back(MakeTransactionRef(CTransaction{decoy_tx}));
+    }
+    shielded_wallet->ScanBlock(block, tip_height);
+
+    const auto notes_before = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+    BOOST_REQUIRE_EQUAL(notes_before.size(), 2U);
+
+    std::optional<wallet::ShieldedCoin> legacy_coin;
+    std::optional<wallet::ShieldedCoin> smile_coin;
+    for (const auto& coin : notes_before) {
+        if (coin.nullifier == *expected_smile_nullifier) {
+            smile_coin = coin;
+        } else {
+            legacy_coin = coin;
+        }
+    }
+    BOOST_REQUIRE(legacy_coin.has_value());
+    BOOST_REQUIRE(smile_coin.has_value());
+
+    const std::vector<wallet::ShieldedCoin> selected_override{*legacy_coin};
+    std::string error;
+    const auto built = shielded_wallet->CreateShieldedSpend(
+        {{owned_addr, 1 * COIN}},
+        /*transparent_recipients=*/{},
+        shielded::SHIELDED_PRIVACY_FEE_QUANTUM,
+        /*allow_transparent_fallback=*/false,
+        &error,
+        &selected_override);
+
+    BOOST_CHECK(!built.has_value());
+    BOOST_CHECK_NE(error.find("SMILE nullifier migration collision"), std::string::npos);
+
+    const auto notes_after = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+    BOOST_REQUIRE_EQUAL(notes_after.size(), 2U);
+    bool has_legacy{false};
+    bool has_smile{false};
+    for (const auto& coin : notes_after) {
+        if (coin.nullifier == legacy_coin->nullifier) has_legacy = true;
+        if (coin.nullifier == smile_coin->nullifier) has_smile = true;
+    }
+    BOOST_CHECK(has_legacy);
+    BOOST_CHECK(has_smile);
+}
+
+BOOST_AUTO_TEST_CASE(locked_mempool_note_rekeyed_on_unlock_is_removed_on_mempool_eviction)
+{
+    BOOST_REQUIRE(wallet.Lock());
+
+    const ShieldedNote note = MakeNote(owned_addr.pk_hash, 3 * COIN, 0x9201);
+    CMutableTransaction mtx;
+    mtx.version = CTransaction::CURRENT_VERSION;
+    mtx.nLockTime = 0x9201;
+    {
+        CShieldedOutput out;
+        out.note_commitment = note.GetCommitment();
+        out.encrypted_note = EncryptNote(note, owned_kem_pk, 0x9202);
+        mtx.shielded_bundle.shielded_outputs.push_back(std::move(out));
+    }
+    const CTransaction tx{mtx};
+
+    Nullifier locked_nullifier;
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        shielded_wallet->TransactionAddedToMempool(tx);
+        const auto notes = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        BOOST_CHECK(!notes.front().is_mine_spend);
+        locked_nullifier = notes.front().nullifier;
+    }
+
+    BOOST_REQUIRE(wallet.Unlock(passphrase));
+
+    {
+        LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+        BOOST_REQUIRE(shielded_wallet->MaybeRehydrateSpendingKeys());
+        const auto notes_after_unlock = shielded_wallet->GetUnspentNotes(/*min_depth=*/0);
+        BOOST_REQUIRE_EQUAL(notes_after_unlock.size(), 1U);
+        BOOST_CHECK(notes_after_unlock.front().is_mine_spend);
+        BOOST_CHECK_NE(notes_after_unlock.front().nullifier, locked_nullifier);
+
+        shielded_wallet->TransactionRemovedFromMempool(tx);
+        BOOST_CHECK(shielded_wallet->GetUnspentNotes(/*min_depth=*/0).empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(address_lifecycle_chain_resolution_and_self_rotation_rejection)
+{
+    LOCK2(wallet.cs_wallet, shielded_wallet->cs_shielded);
+    const int32_t activation_height = Params().GetConsensus().nShieldedMatRiCTDisableHeight;
+
+    // 1. Rotated A -> B, then B revoked: resolving A must be rejected.
+    const auto addr_a = shielded_wallet->GenerateNewAddress();
+    const auto addr_b = shielded_wallet->RotateAddress(addr_a);
+    BOOST_REQUIRE(addr_b.has_value());
+    BOOST_REQUIRE(shielded_wallet->RevokeAddress(*addr_b));
+    std::string err;
+    BOOST_CHECK(!shielded_wallet->ResolveLifecycleDestination(addr_a, activation_height, &err).has_value());
+
+    // 2. Chained rotation X -> Y -> Z: resolving X must reach Z.
+    const auto addr_x = shielded_wallet->GenerateNewAddress();
+    const auto addr_y = shielded_wallet->RotateAddress(addr_x);
+    BOOST_REQUIRE(addr_y.has_value());
+    const auto addr_z = shielded_wallet->RotateAddress(*addr_y);
+    BOOST_REQUIRE(addr_z.has_value());
+    err.clear();
+    const auto resolved_chain = shielded_wallet->ResolveLifecycleDestination(addr_x, activation_height, &err);
+    BOOST_REQUIRE(resolved_chain.has_value());
+    BOOST_CHECK(*resolved_chain == *addr_z);
+
+    // 3. Self-rotation ApplyCommittedAddressRotation(S, S) must be rejected.
+    const auto addr_s = shielded_wallet->GenerateNewAddress();
+    err.clear();
+    BOOST_CHECK(!shielded_wallet->ApplyCommittedAddressRotation(addr_s, addr_s, &err));
+    BOOST_CHECK(!err.empty());
+    const auto resolved_s = shielded_wallet->ResolveLifecycleDestination(addr_s, activation_height, &err);
+    BOOST_REQUIRE(resolved_s.has_value());
+    BOOST_CHECK(*resolved_s == addr_s);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
