@@ -124,9 +124,11 @@ export function swapnetWorkspace(app){
    for(const row of rows){
     const request=action('Request exact signed quote',()=>reviewed('requestpublicswapquote',
       {provider:row.provider,offer_id:row.offerId,tier:row.tier},async r=>{selectedRequest=r.request_id;await showQuotes();}));
+    const expiresDate=new Date(row.expiresAt*1000);
+    const expiresText=Number.isNaN(expiresDate.getTime())?String(row.expiresAt):expiresDate.toISOString();
     panel.append(box(`${row.kind==='firm'?'Reserved firm':'Indicative'} · ${row.sellAtoms} input atoms`,
       note(`${row.sellAsset} → ${row.buyAsset}`),note(`Minimum receive under the advertised fee caps: ${row.minimumReceiveAtoms} atoms.`),
-      note(`Provider: ${row.provider}`),note(row.assurance),note(`Expires: ${new Date(row.expiresAt*1000).toISOString()}`),request));
+      note(`Provider: ${row.provider}`),note(row.assurance),note(`Expires: ${expiresText}`),request));
    }
   }catch(e){if(e?.code!=='STALE_CONTEXT'&&currentPanel())panel.append(note(e.message,'warning'));}
  }

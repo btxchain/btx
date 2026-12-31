@@ -13,15 +13,26 @@ export function parseInvitation(value){
  return Object.freeze({kind:'swapnet',uri:value,requiresNativeVerification:true,connectionStarted:false,spendingAuthority:false});
 }
 export function unwrap(value){return value&&Object.prototype.hasOwnProperty.call(value,'result')?value.result:value;}
+const MAX_DATE_SECONDS=8_640_000_000_000;
 export function offerRows(result,now=Math.floor(Date.now()/1000)){
- return (result?.offers||[]).flatMap(envelope=>{
-  const b=envelope.body;if(!b||b.withdrawn||b.expires_at<=now||!['firm','indicative'].includes(b.kind))return [];
-  return b.tiers.map((t,index)=>({provider:b.provider,offerId:b.offer_id,sequence:b.sequence,tier:index,
-   kind:b.kind,sellAsset:b.sell_asset,buyAsset:b.buy_asset,sellAtoms:atomString(t.sell_atoms,{positive:true}),
-   grossBuyAtoms:atomString(t.buy_atoms,{positive:true}),makerFeeAtoms:atomString(t.maker_fee_atoms),
-   networkFeeCapAtoms:atomString(t.max_receive_network_fee_atoms),
-   minimumReceiveAtoms:(BigInt(t.buy_atoms)-BigInt(t.maker_fee_atoms)-BigInt(t.max_receive_network_fee_atoms)).toString(),
-   slots:t.slots,expiresAt:b.expires_at,assurance:b.kind==='firm'?'Maker-local reserved capacity; allocation and on-chain funding still required':'Indicative only; request an exact signed quote'}));
+ return (Array.isArray(result?.offers)?result.offers:[]).flatMap(envelope=>{
+  const b=envelope?.body;
+  if(!b||typeof b!=='object'||b.withdrawn||!Number.isSafeInteger(b.expires_at)||Math.abs(b.expires_at)>MAX_DATE_SECONDS||b.expires_at<=now||!['firm','indicative'].includes(b.kind)||!Array.isArray(b.tiers))return [];
+  return b.tiers.flatMap((t,index)=>{
+   try{
+    if(!t||typeof t!=='object')return [];
+    const sellAtoms=atomString(t.sell_atoms,{positive:true});
+    const grossBuyAtoms=atomString(t.buy_atoms,{positive:true});
+    const makerFeeAtoms=atomString(t.maker_fee_atoms);
+    const networkFeeCapAtoms=atomString(t.max_receive_network_fee_atoms);
+    const minimumReceive=BigInt(grossBuyAtoms)-BigInt(makerFeeAtoms)-BigInt(networkFeeCapAtoms);
+    if(minimumReceive<0n)return [];
+    return [{provider:b.provider,offerId:b.offer_id,sequence:b.sequence,tier:index,
+     kind:b.kind,sellAsset:b.sell_asset,buyAsset:b.buy_asset,sellAtoms,grossBuyAtoms,makerFeeAtoms,
+     networkFeeCapAtoms,minimumReceiveAtoms:minimumReceive.toString(),
+     slots:t.slots,expiresAt:b.expires_at,assurance:b.kind==='firm'?'Maker-local reserved capacity; allocation and on-chain funding still required':'Indicative only; request an exact signed quote'}];
+   }catch{return [];}
+  });
  });
 }
 export async function prepareReviewed(bridge,method,request,wallet=null){
