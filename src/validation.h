@@ -1601,6 +1601,23 @@ public:
     void RefreshAuthenticatedChainWork(CBlockIndex& index)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+    enum class MatMulAuthPrefixHealStatus {
+        IDLE,
+        HEALED,
+        DEFERRED_BACKOFF,
+        FAILED_CONSENSUS,
+    };
+
+    /** Incrementally repair missing Profile-1 RC authority bits on already
+     *  connected active-chain blocks (lowest unauthenticated height first) so
+     *  nAuthenticatedChainWork recovers after a replay-context migration or
+     *  historical index hole without requiring -reindex from genesis.
+     *  Runs ExactReplay off cs_main in CONSENSUS mode and backfills
+     *  signed-frontier coverage in TRUSTED mirror mode. Fails closed on
+     *  invalid proofs or unqualified devices. */
+    MatMulAuthPrefixHealStatus HealMatMulAuthenticatedPrefixStep()
+        EXCLUSIVE_LOCKS_REQUIRED(!::cs_main);
+
     /** Cheap complete-block checks that must pass before P2P admission charges
      *  an expensive MatMul recomputation. This covers context-free body rules,
      *  contextual header rules, and contextual body rules, but deliberately
@@ -2979,6 +2996,11 @@ public:
     }
 
     ~ChainstateManager();
+
+private:
+    std::set<uint256> m_auth_prefix_heal_failed GUARDED_BY(::cs_main);
+    std::chrono::steady_clock::time_point m_auth_prefix_heal_backoff_until GUARDED_BY(::cs_main){};
+    size_t m_auth_prefix_healed_since_flush GUARDED_BY(::cs_main){0};
 };
 
 /** Deployment* info via ChainstateManager */
