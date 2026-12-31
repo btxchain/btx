@@ -225,8 +225,8 @@ use RPC or native PQ1 for normative behavior.
 | `query_id` | required | Deduped per node (`QueryDedupe`) |
 | `text` / `text_terms` | | ≤ 16 terms |
 | `ttl` | 2 | Clamped to max 4 |
-| `limit` | 25 | Local slice before merge |
-| `filters`, `sort_hint` | | Same semantics as RPC |
+| `limit`, `offset` | 50, 0 | The peer's slice, after its filters and sort |
+| `filters`, `sort` | | Same semantics as RPC |
 
 ### SearchResponse (peer)
 

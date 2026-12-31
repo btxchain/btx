@@ -40,6 +40,8 @@ constexpr size_t INDEX_PEERS_MAX{32};
 constexpr size_t INDEX_ENDPOINT_MAX{256};
 constexpr int SEARCH_PEER_TIMEOUT_MS = 1500;
 constexpr int SEARCH_TERMS_MAX = 16;
+//! Further replies a network search fetches from one peer for its page.
+constexpr int SEARCH_PEER_REPLIES_MAX = 8;
 constexpr size_t SEARCH_QUERY_BYTES_MAX = 4096;
 //! Search jobs a SearchRuntime keeps for getsearchstatus and cancelmodelsearch.
 constexpr size_t SEARCH_JOBS_KEPT = 64;

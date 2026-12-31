@@ -40,6 +40,7 @@ Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
 | `query` | Structured query: text, object kinds, filters, scope, sort, page limit, opaque cursor. No global-completeness claim. |
 
 Result: `BountyResultPage`.
+For scopes other than LOCAL, `offset` starts a later page: each peer is asked for its rows from there on.
 Network work is bounded and cancellable. LOCAL scope must send no network requests.
 For LOCAL scope the helper applies `limit` and does not read a cursor; the returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
 
@@ -51,6 +52,7 @@ Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
 | `query` | Structured query: text, object kinds, filters, scope, sort, page limit, opaque cursor. No global-completeness claim. |
 
 Result: `BountyResultPage`.
+For scopes other than LOCAL, `offset` starts a later page: each peer is asked for its rows from there on.
 Network work is bounded and cancellable. LOCAL scope must send no network requests.
 For LOCAL scope the helper applies `limit` and does not read a cursor; the returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
 

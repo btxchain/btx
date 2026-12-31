@@ -2391,6 +2391,36 @@ bool QuerySearchPeer(Pq1Context& pq, const fs::path& pinfile, const std::string&
     return QueryExtPeer(pq, pinfile, endpoint, "ext/search", query_body, out, timed_out, err);
 }
 
+/** Ask a peer for the rows [offset, offset + limit) of a search.
+ *
+ * A reply holds the rows that fit into its size, which can be fewer than asked
+ * for. The rest is fetched with further requests. `take` stores the rows of a
+ * reply and returns their number. False when the first request had no answer.
+ */
+bool QuerySearchPeerRows(Pq1Context& pq, const fs::path& pinfile, const std::string& endpoint,
+                         const UniValue& query_body, const std::function<size_t(const UniValue&)>& take,
+                         bool& timed_out, std::string& err)
+{
+    UniValue reply;
+    if (!QuerySearchPeer(pq, pinfile, endpoint, query_body, reply, timed_out, err)) return false;
+    const int first = query_body["offset"].getInt<int>();
+    const int wanted = query_body["limit"].getInt<int>();
+    size_t rows = take(reply);
+    int have = static_cast<int>(rows);
+    for (int more = 0; more < SEARCH_PEER_REPLIES_MAX && rows > 0 && have < wanted && reply["truncated"].isTrue(); ++more) {
+        UniValue rest = query_body;
+        rest.pushKV("offset", first + have);
+        rest.pushKV("limit", wanted - have);
+        rest.pushKV("query_id", ""); // not a duplicate of the first request
+        bool late = false;
+        std::string rest_err;
+        if (!QuerySearchPeer(pq, pinfile, endpoint, rest, reply, late, rest_err)) break;
+        rows = take(reply);
+        have += static_cast<int>(rows);
+    }
+    return true;
+}
+
 std::string FirstBtxToken(const std::string& s)
 {
     const auto pos = s.find("btx://");
@@ -7741,10 +7771,13 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 UniValue qbody(UniValue::VOBJ);
                 qbody.pushKV("text", sq.text);
                 qbody.pushKV("limit", sq.limit);
+                qbody.pushKV("offset", sq.offset);
+                qbody.pushKV("sort", SearchSortName(sq.sort));
                 qbody.pushKV("ttl", SEARCH_TTL_DEFAULT);
                 qbody.pushKV("query_id", job.query_id);
                 qbody.pushKV("scope", "LOCAL");
                 UniValue filters(UniValue::VOBJ);
+                if (q["filters"].isObject()) filters = q["filters"];
                 filters.pushKV("object_kind", "BOUNTY");
                 qbody.pushKV("filters", filters);
                 int index_queried = 0;
@@ -7760,17 +7793,19 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                         ++timed;
                         continue;
                     }
-                    UniValue reply;
                     bool to = false;
                     std::string perr2;
-                    const bool is_index = std::find(index_peers.begin(), index_peers.end(), ep) != index_peers.end();
-                    if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, to, perr2)) {
-                        ++responses;
-                        if (is_index) ++index_queried;
+                    const auto take_cards = [&](const UniValue& reply) -> size_t {
                         const UniValue cards = PeerBountySearchCards(reply, ConnNowMs());
                         for (const auto& card : cards.getValues()) {
                             extra.push_back(card);
                         }
+                        return reply["records"].isArray() ? reply["records"].size() : 0;
+                    };
+                    const bool is_index = std::find(index_peers.begin(), index_peers.end(), ep) != index_peers.end();
+                    if (QuerySearchPeerRows(pq, pinfile, ep, qbody, take_cards, to, perr2)) {
+                        ++responses;
+                        if (is_index) ++index_queried;
                     } else if (to) {
                         ++timed;
                     }
@@ -7778,8 +7813,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 {
                     std::lock_guard<std::mutex> lock(g_search_mu);
                     const auto local_hits = g_search_idx.Search(sq, ConnNowMs());
-                    UniValue arr = result.exists("results") && result["results"].isArray() ? result["results"]
-                                                                                            : UniValue(UniValue::VARR);
+                    // The bounties of this node come with the first page only.
+                    UniValue arr = sq.offset <= 0 && result.exists("results") && result["results"].isArray() ? result["results"]
+                                                                                                              : UniValue(UniValue::VARR);
                     std::set<std::string> seen;
                     for (const auto& r : arr.getValues()) {
                         if (r.exists("bounty_id") && r["bounty_id"].isStr()) seen.insert(r["bounty_id"].get_str());
@@ -8764,6 +8800,16 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             for (const auto& p : index_peers) add_ep(p);
             for (const auto& p : cat.Peers()) add_ep(p);
         }
+        // The page is cut from the rows stored here. A caller that starts with a
+        // later page needs the rows before it as well.
+        int first_row = 0;
+        if (q.offset > 0 && q.scope != SearchScope::LOCAL) {
+            SearchQuery all = q;
+            all.offset = 0;
+            all.limit = q.offset;
+            if (g_search_idx.Search(all, ConnNowMs()).size() >= static_cast<size_t>(q.offset)) first_row = q.offset;
+        }
+        const int rows_wanted = std::clamp(q.offset - first_row, 0, 10000) + q.limit;
         lock.unlock();
         int index_queried = 0;
         std::vector<std::pair<std::string, UniValue>> remote_records;
@@ -8780,10 +8826,38 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             const bool pq_ok = LoadPq1Identity(pq, HelperDir(cat), tls_err);
             UniValue qbody(UniValue::VOBJ);
             qbody.pushKV("text", q.text);
-            qbody.pushKV("limit", q.limit);
+            qbody.pushKV("limit", rows_wanted);
+            qbody.pushKV("offset", first_row);
+            qbody.pushKV("sort", SearchSortName(q.sort));
+            // As the caller gave them: the peer reads them with the same parser.
+            for (const char* key : {"filters", "filter", "format"}) {
+                if (Arg(0).isObject() && Arg(0).exists(key)) qbody.pushKV(key, Arg(0)[key]);
+            }
             qbody.pushKV("ttl", SEARCH_TTL_DEFAULT);
             qbody.pushKV("query_id", job.query_id);
             qbody.pushKV("scope", "LOCAL");
+            // Puts the rows of a reply into the lists above. Returns their number.
+            const auto take_reply = [&](const std::string& ep, const UniValue& reply) -> size_t {
+                size_t rows = 0;
+                if (reply.exists("records") && reply["records"].isArray()) {
+                    rows = reply["records"].size();
+                    for (const auto& recj : reply["records"].getValues()) {
+                        if (recj.isObject()) remote_records.emplace_back(ep, recj);
+                    }
+                }
+                if (reply.exists("results") && reply["results"].isArray()) {
+                    rows = std::max(rows, reply["results"].size());
+                    for (const auto& card : reply["results"].getValues()) {
+                        SearchHit hit;
+                        std::string herr;
+                        if (SearchHitFromCard(card, hit, herr)) {
+                            hit.provenance = {ep};
+                            remote_hits.push_back(std::move(hit));
+                        }
+                    }
+                }
+                return rows;
+            };
             for (const auto& ep : fanout) {
                 {
                     std::lock_guard<std::mutex> cl(g_search_mu);
@@ -8793,29 +8867,13 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                     NoteSearchPeerTimeout(job.coverage);
                     continue;
                 }
-                UniValue reply;
                 bool timed = false;
                 std::string perr;
                 const bool is_index = std::find(index_peers.begin(), index_peers.end(), ep) != index_peers.end();
-                if (QuerySearchPeer(pq, pinfile, ep, qbody, reply, timed, perr)) {
+                if (QuerySearchPeerRows(pq, pinfile, ep, qbody, [&](const UniValue& reply) { return take_reply(ep, reply); }, timed, perr)) {
                     job.coverage.responses_received += 1;
                     if (is_index) ++index_queried;
                     else job.coverage.connected_peers_queried += 1;
-                    if (reply.exists("records") && reply["records"].isArray()) {
-                        for (const auto& recj : reply["records"].getValues()) {
-                            if (recj.isObject()) remote_records.emplace_back(ep, recj);
-                        }
-                    }
-                    if (reply.exists("results") && reply["results"].isArray()) {
-                        for (const auto& card : reply["results"].getValues()) {
-                            SearchHit hit;
-                            std::string herr;
-                            if (SearchHitFromCard(card, hit, herr)) {
-                                hit.provenance = {ep};
-                                remote_hits.push_back(std::move(hit));
-                            }
-                        }
-                    }
                 } else if (timed) {
                     NoteSearchPeerTimeout(job.coverage);
                 }
