@@ -1306,6 +1306,19 @@ std::vector<ModelSearchRecord> SearchIndex::List(int64_t updated_after, const st
     return out;
 }
 
+std::vector<ModelSearchRecord> SearchIndex::Withdrawn(std::string& after, size_t max) const
+{
+    std::vector<ModelSearchRecord> out;
+    auto it = m_by_model.upper_bound(after);
+    for (size_t seen = 0; seen < m_by_model.size() && out.size() < max; ++seen, ++it) {
+        if (it == m_by_model.end()) it = m_by_model.begin();
+        if (!it->second.tombstone || !it->second.signed_ok) continue;
+        out.push_back(it->second);
+        after = it->first;
+    }
+    return out;
+}
+
 std::vector<SearchHit> SearchIndex::Search(const SearchQuery& q, int64_t now_ms) const
 {
     const auto terms = TokenizeSearch(q.text);

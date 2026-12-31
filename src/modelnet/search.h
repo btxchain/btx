@@ -34,6 +34,8 @@ constexpr size_t SEARCH_PAGE_MAX = 100;
 constexpr int SEARCH_TTL_DEFAULT = 2;
 constexpr int SEARCH_TTL_MAX = 4;
 constexpr int SEARCH_FANOUT_MAX = 8;
+//! Signed withdrawals added to the last page of an unfiltered peer search.
+constexpr size_t SEARCH_WITHDRAWN_PER_REPLY = 16;
 //! Every search copies the list of index peers and queries at most
 //! SEARCH_FANOUT_MAX endpoints from it: the list and each endpoint are bounded.
 constexpr size_t INDEX_PEERS_MAX{32};
@@ -342,6 +344,9 @@ public:
     const ModelSearchRecord* FindByAlias(const std::string& alias, int64_t now_ms = 0, bool* ambiguous = nullptr) const;
     std::vector<ModelSearchRecord> List(int64_t updated_after, const std::string& cursor, int limit) const;
     std::vector<SearchHit> Search(const SearchQuery& q, int64_t now_ms) const;
+    //! Signed withdrawals (tombstones), at most `max`, starting behind `after`
+    //! and going round, so that repeated calls reach all of them.
+    std::vector<ModelSearchRecord> Withdrawn(std::string& after, size_t max) const;
     void Hide(const Digest48& model_id, bool on);
     void MutePublisher(const std::string& publisher_hex, bool on);
     bool Hidden(const Digest48& model_id) const;
