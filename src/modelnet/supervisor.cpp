@@ -154,6 +154,9 @@ std::vector<std::string> BuildHelperArgv(const HelperLaunchConfig& launch)
     argv.push_back("-modelseed=" + (cfg.seed.empty() ? std::string("auto") : cfg.seed));
     if (!cfg.bind.empty()) argv.push_back("-modelbind=" + cfg.bind);
     if (!cfg.bind.empty() && !cfg.natpmp) argv.push_back("-modelnatpmp=0");
+    if (!cfg.bind.empty()) {
+        for (const auto& ip : cfg.external_ips) argv.push_back("-modelexternalip=" + ip);
+    }
     if (cfg.preserve_rare) argv.push_back("-modelpreserverare");
     if (!cfg.follow_peers) argv.push_back("-modelfollowpeers=0");
     if (!cfg.lan_discovery) argv.push_back("-modellandiscovery=0");

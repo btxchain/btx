@@ -2517,6 +2517,7 @@ struct SwarmRuntime {
     std::mutex pex_mu;
     ModelMapResult nat;
     std::string bind;
+    std::vector<std::string> external_ips;
     bool relay{false};
     bool host{false};
     std::atomic<uint64_t> bytes_served_while_partial{0};
@@ -6482,8 +6483,16 @@ static std::string LocalPexEndpoint()
 {
     if (!g_swarm.nat.external.empty()) return g_swarm.nat.external;
     if (g_swarm.bind.empty()) return {};
-    if (g_swarm.bind.rfind("0.0.0.0:", 0) == 0 || g_swarm.bind.rfind("[::]:", 0) == 0) return {};
-    return g_swarm.bind;
+    const bool any_v4 = g_swarm.bind.rfind("0.0.0.0:", 0) == 0;
+    const bool any_v6 = g_swarm.bind.rfind("[::]:", 0) == 0;
+    if (!any_v4 && !any_v6) return g_swarm.bind;
+    // The listener takes one address family only (IPV6_V6ONLY).
+    const std::string port = g_swarm.bind.substr(g_swarm.bind.rfind(':'));
+    for (const std::string& ip : g_swarm.external_ips) {
+        if ((ip.find(':') != std::string::npos) != any_v6) continue;
+        return (any_v6 ? "[" + ip + "]" : ip) + port;
+    }
+    return {};
 }
 
 static void RefreshLocalPex(ModelCatalog& cat)
@@ -6497,6 +6506,8 @@ static void RefreshLocalPex(ModelCatalog& cat)
         std::chrono::system_clock::now().time_since_epoch()).count());
     int n = 0;
     std::lock_guard<std::mutex> lock(g_swarm.pex_mu);
+    // A contact sends this node's own hint back. Do not store and dial it.
+    g_swarm.pex.NoteSelf(ep);
     for (const auto& m : listed["models"].getValues()) {
         if (!m.exists("seeded") || !m["seeded"].get_bool() || !m.exists("model_id")) continue;
         ProviderHint h;
@@ -14610,6 +14621,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         }
     }
     g_swarm.bind = cfg.bind;
+    g_swarm.external_ips = cfg.external_ips;
     g_swarm.relay = cfg.relay;
     g_swarm.host = cfg.host;
     g_native_network = cfg.pwc_chain;

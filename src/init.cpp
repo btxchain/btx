@@ -4699,6 +4699,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             LogPrintf("model helper: -modelhost is on but -modelbind is off, so the helper listens on loopback only; set -modelbind=<ip:port> to serve peers (-listen=0 turns the default off)\n");
         }
         hcfg.natpmp = args.GetBoolArg("-natpmp", DEFAULT_NATPMP);
+        // A helper that listens on all interfaces cannot name an address peers
+        // can dial. Pass the public addresses this node announces for itself.
+        if (node.connman) {
+            for (const auto& [addr, info] : node.connman->getNetLocalAddresses()) {
+                if ((addr.IsIPv4() || addr.IsIPv6()) && addr.IsRoutable()) hcfg.external_ips.push_back(addr.ToStringAddr());
+            }
+        }
         // The helper reaches its peers by the node's -proxy, -onion and -onlynet.
         {
             Proxy proxy;

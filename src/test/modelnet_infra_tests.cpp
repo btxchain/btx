@@ -558,6 +558,21 @@ BOOST_AUTO_TEST_CASE(operator_rpc_override_rejects_authority_and_ambiguity)
     }
 }
 
+BOOST_AUTO_TEST_CASE(infra_external_ips_reach_helper)
+{
+    using namespace modelnet;
+    HelperLaunchConfig cfg;
+    cfg.helper_exe = "btx-modeld";
+    cfg.external_ips = {"240.0.0.1", "2000::1"};
+    // No PQ1 listener, nothing to announce.
+    cfg.bind.clear();
+    BOOST_CHECK(!ArgvHas(BuildHelperArgv(cfg), "-modelexternalip=240.0.0.1"));
+    cfg.bind = "0.0.0.0:29447";
+    const auto argv = BuildHelperArgv(cfg);
+    BOOST_CHECK(ArgvHas(argv, "-modelexternalip=240.0.0.1"));
+    BOOST_CHECK(ArgvHas(argv, "-modelexternalip=2000::1"));
+}
+
 BOOST_AUTO_TEST_CASE(infra_13_natpmp_off_reaches_helper)
 {
     using namespace modelnet;

@@ -68,6 +68,9 @@ static void Usage()
         "  -modelallowencrypted   allow preserve-rare of unqualified ciphertext\n"
         "  -modelbind=<ip:port>  PQ1 TLS listen address (empty = unix RPC only)\n"
         "  -modelnatpmp=0|1     map the PQ1 port with PCP/NAT-PMP (default 1)\n"
+        "  -modelexternalip=<ip>  public address peers can reach this host at, announced with the\n"
+        "                        -modelbind port when that listens on all interfaces (repeatable;\n"
+        "                        btxd passes its -externalip and discovered public addresses)\n"
         "  -modelrpcsocket=<path> unix JSON-RPC socket\n"
         "  -modeltransport=pq1  only accepted value; anything else fail-closes\n"
         "  -modelcryptomanifest=<file>  explicit enrolled approved PQ1 and AES-GCM storage profile\n"
@@ -198,6 +201,7 @@ int main(int argc, char* argv[])
             }
         } else if (auto v = take("-modelbind"); !v.empty()) cfg.bind = v;
         else if (auto v = take("-modelnatpmp"); !v.empty()) cfg.natpmp = !(v == "0" || v == "false" || v == "off");
+        else if (auto v = take("-modelexternalip"); !v.empty()) cfg.external_ips.push_back(v);
         else if (auto v = take("-modelrpcsocket"); !v.empty()) cfg.rpc_socket = v.c_str();
         else if (auto v = take("-modeltransport"); !v.empty()) transport = v;
         else if (auto v = take("-modeltlscert"); !v.empty()) cfg.tls_cert = v.c_str();

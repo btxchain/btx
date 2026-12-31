@@ -14,6 +14,9 @@ Rules:
   off); otherwise `btxd` passes `-modelnatpmp=0` to its helper
 - renew before expiry (`MappingRenewalDue`)
 - delete owned mappings on shutdown
+- without a mapping, a helper that listens on all interfaces is announced to
+  its contacts (PEX) under the public address `btxd` knows for itself:
+  `-externalip`, or one that `-discover` found on an interface
 - mapping success still requires reachability proof before
   `advertised_host`
 
