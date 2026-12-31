@@ -72,6 +72,10 @@ contrib/modelnet/btx-model --json mirror --publisher '<publisher_id>' --keep-lat
 
 Keep-N is “keep the latest N verified artifacts matching the selector.”
 It is not a paid pin and not an auto-`getmodel` of arbitrary advertisements.
+When a download needs room, the models it keeps stay on disk like pinned ones.
+An older model of the same selector can be removed. Latest means the order of
+the `NEWEST` feed. If only kept and pinned models are left, the download is
+refused.
 Preserve-rare remains a separate explicit flag (`-modelpreserverare`).
 
 ### 0.34.9-dev: `min_independent_origins` (>= 1)

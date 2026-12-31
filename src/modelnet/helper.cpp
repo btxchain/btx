@@ -7403,6 +7403,56 @@ bool DispatchMirrorRpc(ModelCatalog& cat, const std::string& method, const UniVa
     return false;
 }
 
+//! Tells the catalog which models setmodelmirror's keep_latest protects from
+//! quota eviction: per KEEP watch with a count, the latest that many verified
+//! models matching it. The order is that of the NEWEST feed: published_at, then
+//! arrival, then id. \p incoming is a model about to be downloaded; it takes a
+//! place, so that the oldest kept one can make room for it.
+//! Takes g_search_mu; the caller does not hold it.
+static void RefreshKeptModels(ModelCatalog& cat, const Digest48* incoming = nullptr)
+{
+    std::vector<ModelWatch> keeps;
+    if (ModelWatchStore* watches = BoundModelWatchStore()) {
+        for (ModelWatch& w : watches->List()) {
+            if (w.action == ActionPolicy::KEEP && w.keep_n > 0) keeps.push_back(std::move(w));
+        }
+    }
+    std::set<Digest48> kept;
+    if (!keeps.empty()) {
+        EnsureEconomy(cat); // loads the search index
+        std::map<Digest48, int64_t> arrived = cat.VerifiedModels();
+        if (incoming) arrived[*incoming] = std::numeric_limits<int64_t>::max();
+        struct Candidate { ModelSearchRecord rec; int64_t arrived_at; };
+        std::vector<Candidate> candidates;
+        {
+            std::lock_guard<std::mutex> lock(g_search_mu);
+            for (const auto& [id, at] : arrived) {
+                const ModelSearchRecord* rec = g_search_idx.Get(id);
+                if (!rec) continue;
+                Candidate c{*rec, at};
+                std::string verr;
+                c.rec.signed_ok = VerifySearchRecord(c.rec, ConnNowMs(), verr);
+                candidates.push_back(std::move(c));
+            }
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            if (a.rec.published_at != b.rec.published_at) return a.rec.published_at > b.rec.published_at;
+            if (a.arrived_at != b.arrived_at) return a.arrived_at > b.arrived_at;
+            return a.rec.model_id < b.rec.model_id;
+        });
+        for (const ModelWatch& w : keeps) {
+            int left = w.keep_n;
+            for (const Candidate& c : candidates) {
+                if (left == 0) break;
+                if (!SearchRecordMatchesWatch(w, c.rec)) continue;
+                kept.insert(c.rec.model_id);
+                --left;
+            }
+        }
+    }
+    cat.SetKeptModels(std::move(kept));
+}
+
 void ExecuteQueuedFreeDownloads(ModelCatalog& cat, UniValue& result, std::atomic<bool>* stop)
 {
     static thread_local bool in_drain = false;
@@ -12491,6 +12541,7 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
     // An automatic job was picked because the peer said the model fits the
     // free quota. The manifest gives the real size; a larger model must not
     // remove this node's other models to make room.
+    if (!automatic) RefreshKeptModels(cat, &vm.model_id);
     if (!cat.EnforceDownloadQuota(vm, err, stop, /*may_evict=*/!automatic)) return false;
     {
         std::string ierr;
@@ -14114,6 +14165,7 @@ static void RefreshAutoStorage(HelperConfig& cfg, ModelCatalog* cat)
         cat->SetQuotaBytes(q.effective_bytes);
         std::string qerr;
         if (cat->UsedBytes() > q.effective_bytes) {
+            RefreshKeptModels(*cat);
             (void)cat->EnforceQuota(0, qerr);
         }
     }

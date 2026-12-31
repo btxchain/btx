@@ -74,6 +74,7 @@ class ModelCatalog {
     //! Running transfers per artifact. Several catalog entries can share one
     //! artifact, so more than one transfer can protect it at a time.
     std::map<Digest48, uint32_t> m_active_artifacts;
+    std::set<Digest48> m_kept_models; //!< see SetKeptModels
     //! Empty outside tests. Invoked with the entry a successful import stored,
     //! after that catalog.json rename and after m_mu is released.
     std::function<void(const CatalogEntry&)> m_publication_observer;
@@ -107,6 +108,11 @@ public:
     void SetPolicy(PreservationPolicy p);
     PreservationPolicy Policy() const;
     bool ApplyDemandSeed(const Digest48& model_id, std::string& err);
+    /** Models that quota eviction leaves alone like pinned ones, without being
+     *  pinned (setmodelmirror keep_latest). Replaces the previous set. */
+    void SetKeptModels(std::set<Digest48> model_ids);
+    /** Complete models with verified bytes, and when each arrived here. */
+    std::map<Digest48, int64_t> VerifiedModels() const;
     bool EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict = true);
     /** Admit a verified download, crediting proof-verified pieces only while
      *  its artifact is active and protected from quota eviction. With

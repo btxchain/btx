@@ -586,6 +586,23 @@ bool ModelCatalog::ApplyDemandSeed(const Digest48& model_id, std::string& err)
     return false;
 }
 
+void ModelCatalog::SetKeptModels(std::set<Digest48> model_ids)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    m_kept_models = std::move(model_ids);
+}
+
+std::map<Digest48, int64_t> ModelCatalog::VerifiedModels() const
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    std::map<Digest48, int64_t> out;
+    for (const auto& m : m_models) {
+        if (m.incomplete || !(m.bytes_verified || AdmissionImpliesBytesVerified(m.admission))) continue;
+        out[m.model_id] = m.completed_at ? m.completed_at : m.imported_at;
+    }
+    return out;
+}
+
 bool ModelCatalog::EnforceQuota(uint64_t need_bytes, std::string& err, bool may_evict)
 {
     std::lock_guard<std::mutex> lock(m_mu);
@@ -681,7 +698,7 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, boo
         EvictItem it;
         it.model_id = m.model_id;
         it.artifact_id = m.artifact_id;
-        it.pinned = m.pinned;
+        it.pinned = m.pinned || m_kept_models.count(m.model_id) > 0;
         it.seeded = m.seeded;
         it.observed_sources = m.observed_sources;
         it.incomplete = m.incomplete || m.admission == AdmissionLevel::FETCHING;
@@ -690,11 +707,11 @@ bool ModelCatalog::EnforceQuotaLocked(uint64_t need_bytes, std::string& err, boo
         it.giveback_complete = GiveBackComplete(m_policy, m.useful_bytes_served, m.useful_bytes_received,
                                                m.seeding_started_at ? m.seeding_started_at : m.imported_at, now);
         const int64_t protect_from = m.completed_at ? m.completed_at : m.imported_at;
-        it.recently_protected = !m.pinned && protect_from > 0 && (now - protect_from) < m_policy.retain_seconds &&
+        it.recently_protected = !it.pinned && protect_from > 0 && (now - protect_from) < m_policy.retain_seconds &&
                                !it.giveback_complete;
         it.last_access_at = m.last_access_at ? m.last_access_at : m.imported_at;
         for (const auto& f : m.core.files) it.bytes += f.size;
-        if (m.pinned) pinned_bytes += it.bytes;
+        if (it.pinned) pinned_bytes += it.bytes;
         items.push_back(it);
     }
     // Find out first whether eviction can make room at all. The loop below
