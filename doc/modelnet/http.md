@@ -24,7 +24,7 @@ cannot bypass verification of an accepted paid quote.
 | `POST` | `/records/get` | 16 IDs; 128 KiB aggregate | Fetch signed/local provider records |
 | `POST` | `/records/announce` | 16 KiB | Introduce a record to an opted-in router cache |
 | `GET` | `/manifests/{id}` | 1 MiB | Manifest + model-core references |
-| `POST` | `/availability` | 64 KiB | Bounded local availability |
+| `POST` | `/availability` | 64 KiB | Bounded local availability. `{"brief": true}` lists more models, without their files; `{"model_id": "<hex>"}` lists that model only |
 | `POST` | `/quotes` | 64 KiB | Buyer-bound prepaid quote (no spend) |
 | `POST` | `/transfers/{id}/payment` | 64 KiB | Journal a txid; duplicate txid → 409; **no chain verify** |
 | `GET` | `/transfers/{id}/pieces/{file}/{piece}` | 4 MiB + proof headers | Verified chunk as `application/octet-stream` + `X-BTX-*` |

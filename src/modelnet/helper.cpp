@@ -4012,12 +4012,26 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
         pub.pushKV("coverage", "incomplete");
         UniValue models(UniValue::VARR);
         // A peer reads a body of at most MAX_RPC_BODY. List the models that fit.
+        // That is fewer than 200 with their files: a peer that follows models
+        // asks for the "brief" rows, and one that looks for the ranges of a
+        // model names it.
+        UniValue asked;
+        (void)asked.read(req.body);
+        const bool brief = asked.isObject() && asked["brief"].isTrue();
+        const std::string only = asked.isObject() && asked["model_id"].isStr() ? asked["model_id"].get_str() : "";
         size_t used = o.write().size() + pub.write().size() + 256;
         bool truncated = false;
         if (listed.exists("models")) {
             for (const auto& m : listed["models"].getValues()) {
                 if (!PeerMayListModel(cat, m)) continue;
+                if (!only.empty() && m["model_id"].get_str() != only) continue;
                 UniValue one = m;
+                if (brief) {
+                    one.setObject();
+                    for (const char* key : {"model_id", "bytes", "seeded", "admission", "complete", "observed_sources"}) {
+                        if (m.exists(key)) one.pushKV(key, m[key]);
+                    }
+                }
                 if (one.exists("files") && one["files"].isArray()) {
                     UniValue files(UniValue::VARR);
                     for (const auto& f : one["files"].getValues()) {
@@ -12986,7 +13000,9 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                 NativeResponse aresp;
                 areq.method = "POST";
                 areq.path = std::string(MODEL_HTTP_ROOT) + "availability";
-                areq.body = "{}";
+                UniValue which(UniValue::VOBJ);
+                which.pushKV("model_id", model_id.Hex());
+                areq.body = which.write();
                 if (!av.Request(areq, aresp, aerr) || aresp.status != 200) return;
                 UniValue aj;
                 if (!aj.read(aresp.body)) return;
@@ -14323,15 +14339,16 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     // Peer authentication and family observation also run for storage-disabled
     // observers. Storage policy is checked only before acquiring any bytes.
     RefreshLocalPex(cat);
-    std::set<Digest48> local;
+    std::set<Digest48> local, partial;
     UniValue listed;
     cat.List(listed);
     if (listed.exists("models")) {
         for (const auto& m : listed["models"].getValues()) {
             Digest48 id;
             std::string e;
-            if (m["bytes_verified"].isTrue() && m["incomplete"].isBool() && !m["incomplete"].get_bool() &&
-                m["model_id"].isStr() && Digest48::FromHex(m["model_id"].get_str(), id, e)) local.insert(id);
+            if (!m["model_id"].isStr() || !Digest48::FromHex(m["model_id"].get_str(), id, e)) continue;
+            if (m["bytes_verified"].isTrue() && m["incomplete"].isBool() && !m["incomplete"].get_bool()) local.insert(id);
+            else partial.insert(id);
         }
     }
     {
@@ -14373,7 +14390,7 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
         NativeResponse resp;
         req.method = "POST";
         req.path = std::string(MODEL_HTTP_ROOT) + "availability";
-        req.body = "{}";
+        req.body = "{\"brief\":true}";
         if (!sess.Request(req, resp, err) || resp.status != 200) continue;
         UniValue body;
         if (!body.read(resp.body) || !body.isObject()) continue;
@@ -14395,7 +14412,7 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
         observation.network = g_native_network;
         observation.transport_pin = sess.transport_pin;
         observation.observed_at_ms = ConnNowMs();
-        std::map<std::string, PreserveCandidate> peer_candidates;
+        std::vector<PreserveCandidate> offered;
         for (const auto& m : models.getValues()) {
             if (!m.isObject() || !m["model_id"].isStr() || !m["seeded"].isTrue()) continue;
             Digest48 id;
@@ -14404,8 +14421,6 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
             if (GlobalSafety().SubjectBlocked(id.Hex())) continue;
             const std::string adm = (m.exists("admission") && m["admission"].isStr()) ? m["admission"].get_str() : "";
             if (adm == "FAILED" || adm == "NOT_RUN_RESOURCE_LIMIT") continue;
-            const std::string key = id.Hex();
-            if (!RecordNativeAdvertisedModel(observation, key) || peer_candidates.count(key)) continue;
             PreserveCandidate c;
             c.model_id = id;
             try { c.bytes = m["bytes"].isNum() ? m["bytes"].getInt<uint64_t>() : 0; }
@@ -14414,7 +14429,19 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
             c.peer = endpoint;
             c.admission = AdmissionLevel::BYTES_VERIFIED;
             c.encrypted = (adm == "ENCRYPTED_UNQUALIFIED");
-            peer_candidates.emplace(key, std::move(c));
+            offered.push_back(std::move(c));
+        }
+        // An observation keeps a bounded number of models. In the order of the
+        // reply, a contact with more of them hid its newer ones for good. Keep
+        // the ones this node is loading, then those it does not have, small first.
+        std::stable_sort(offered.begin(), offered.end(), [&](const PreserveCandidate& a, const PreserveCandidate& b) {
+            const auto rank = [&](const PreserveCandidate& c) { return partial.count(c.model_id) ? 0 : local.count(c.model_id) ? 2 : 1; };
+            return std::pair{rank(a), a.bytes} < std::pair{rank(b), b.bytes};
+        });
+        std::map<std::string, PreserveCandidate> peer_candidates;
+        for (auto& c : offered) {
+            const std::string key = c.model_id.Hex();
+            if (RecordNativeAdvertisedModel(observation, key)) peer_candidates.emplace(key, std::move(c));
         }
         bool recorded = false;
         if (observation.transport_pin.size() == 96) {
