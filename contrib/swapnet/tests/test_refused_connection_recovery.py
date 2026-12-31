@@ -258,3 +258,99 @@ def test_litecoin_and_evm_refusal_keeps_refund_fences(tmp_path, monkeypatch, for
         assert p.state('alice')['stage'] == 'funded'
         assert p.state('alice')['last_error'] is not None
         assert len(p.a.transactions) == 1 and identities(p) == original and not p.b.records
+
+
+def test_offline_refund_finalizes_via_read_tx_without_txindex(tmp_path):
+    with funded_pair(tmp_path / 'pair') as p, refused_client(tmp_path) as client:
+        c = wire(p, client)
+        c.tick()
+        assert p.state('alice')['stage'] == 'refund_broadcast'
+        retry = c._retry.get(p.sid)
+        if retry:
+            p.time.n = max(p.time.n, retry[1])
+        p.a.mine(2)
+        refund = next(o for o in p.nodes['alice'][1].operations(p.sid, private=True) if o['kind'] == 'refund')
+        local = c.drivers[A]
+        base_rpc = local.rpc
+
+        def no_txindex_rpc(method, *args):
+            if method == 'getrawtransaction':
+                raise SwapError('CHAIN_RPC', 'No such mempool or blockchain transaction. Use -txindex')
+            if method == 'getblockheader':
+                assert args == ('blk-canonical',)
+                return {'confirmations': 2}
+            return base_rpc(method, *args)
+
+        local.rpc = no_txindex_rpc
+        local._read_tx = lambda txid: (
+            {'txid': txid, 'confirmations': 2, 'blockhash': 'blk-canonical'}
+            if txid == refund['txid']
+            else (_ for _ in ()).throw(SwapError('CHAIN_RPC', 'Not found'))
+        )
+        c.tick()
+        assert p.state('alice')['stage'] == 'refunded'
+
+
+def test_offline_refund_finalizes_when_rbf_replacement_confirms(tmp_path):
+    with funded_pair(tmp_path / 'pair') as p, refused_client(tmp_path) as client:
+        c = wire(p, client)
+        c.tick()
+        assert p.state('alice')['stage'] == 'refund_broadcast'
+        retry = c._retry.get(p.sid)
+        if retry:
+            p.time.n = max(p.time.n, retry[1])
+        p.a.mine(2)
+        s = p.state('alice')
+        orig_refund = next(o for o in p.nodes['alice'][1].operations(p.sid, private=True) if o['kind'] == 'refund')
+        rbf_txid = '77' * 32
+        p.nodes['alice'][1].prepare(
+            p.sid, A, 'refund', rbf_txid, '02000000',
+            {'reference': s['refs']['a'], 'replacement_of': orig_refund['txid'], 'fee_atoms': '2000'},
+        )
+        local = c.drivers[A]
+        base_rpc = local.rpc
+
+        def rbf_rpc(method, *args):
+            if method == 'getrawtransaction':
+                raise SwapError('CHAIN_RPC', 'No such mempool or blockchain transaction. Use -txindex')
+            if method == 'getblockheader':
+                assert args == ('blk-rbf',)
+                return {'confirmations': 2}
+            return base_rpc(method, *args)
+
+        local.rpc = rbf_rpc
+        local._read_tx = lambda txid: (
+            {'txid': rbf_txid, 'confirmations': 2, 'blockhash': 'blk-rbf'}
+            if txid == rbf_txid
+            else (_ for _ in ()).throw(SwapError('CHAIN_RPC', 'Replaced transaction not found'))
+        )
+        c.tick()
+        assert p.state('alice')['stage'] == 'refunded'
+
+
+def test_offline_refund_rejects_noncanonical_blockhash(tmp_path):
+    with funded_pair(tmp_path / 'pair') as p, refused_client(tmp_path) as client:
+        c = wire(p, client)
+        c.tick()
+        assert p.state('alice')['stage'] == 'refund_broadcast'
+        retry = c._retry.get(p.sid)
+        if retry:
+            p.time.n = max(p.time.n, retry[1])
+        p.a.mine(2)
+        refund = next(o for o in p.nodes['alice'][1].operations(p.sid, private=True) if o['kind'] == 'refund')
+        local = c.drivers[A]
+        base_rpc = local.rpc
+
+        def orphan_rpc(method, *args):
+            if method == 'getrawtransaction':
+                return {'txid': refund['txid'], 'confirmations': 2, 'blockhash': 'blk-orphan'}
+            if method == 'getblockheader':
+                assert args == ('blk-orphan',)
+                return {'confirmations': -1}
+            return base_rpc(method, *args)
+
+        local.rpc = orphan_rpc
+        local._read_tx = lambda txid: {'txid': txid, 'confirmations': 2, 'blockhash': 'blk-orphan'}
+        c.tick()
+        assert p.state('alice')['stage'] == 'refund_broadcast'
+
