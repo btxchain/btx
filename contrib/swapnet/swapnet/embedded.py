@@ -42,87 +42,91 @@ class Host:
         require(not self.directory.is_symlink(),'DATABASE_PATH','SwapNet directory cannot be a symlink')
         self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         protect_private_directory(self.directory)
-        self.store=Store(self.directory/'state.sqlite');self.journal=Journal(self.store)
-        require(self.store.db.execute('SELECT count(*) FROM sessions').fetchone()[0]==0,'LEGACY_STATE','Legacy observer sessions require offline review; preserve their database and native wallet')
-        self._wallet=self.config.get('wallet','') or self.journal.setting('native_wallet','')
-        keypath=self.directory/'vault.key'
-        if not keypath.exists():atomic_private_write(keypath,os.urandom(32))
-        require(keypath.is_file() and not keypath.is_symlink(),'VAULT_PATH','Unsafe wrapping key')
-        if os.name!='nt':require(keypath.stat().st_uid==os.getuid() and not keypath.stat().st_mode&0o077,'VAULT_PERMISSIONS','Wrapping key must be private')
-        master=keypath.read_bytes();require(len(master)==32,'VAULT_FORMAT','Wrong wrapping key length')
-        self.vault=ForeignKeyVault(self.directory/'foreign-vault.json',master)
-        if not self.vault.path.exists():self.vault.save()
-        private_transport=self.config.get('private_transport')
-        self.private_recovery_offline=self.config.get('private_recovery_offline',False)
-        require(type(self.private_recovery_offline) is bool and (not self.private_recovery_offline or
-                (private_transport is not None and self.config.get('market_startup_mode')=='recovery')),
-                'PRIVATE_CONFIG','Offline private recovery requires explicit recovery-only startup')
-        self.private_migration=None
-        if private_transport is not None:
-            from .private_transport import PrivateRoutingPolicy
-            private_policy=PrivateRoutingPolicy(self.network,private_transport)
-            self.private_migration=private_policy.migration_preflight(self.journal)
-            if not self.private_recovery_offline and not self.private_migration['new_private_commitments_permitted']:
-                self.store.close()
-                raise SwapError('PRIVATE_MIGRATION_REQUIRED',
-                    'Active historical signatures or restricted settlement routes require original-profile completion or explicit offline recovery before private financial activation')
-            saved_identity=self.journal.setting('identity')
-            require(saved_identity is None or saved_identity==private_policy.local,
-                    'PRIVATE_IDENTITY','Private local identity differs from the existing durable wallet identity')
-            # Financial identity selection creates no treasury key or authority.
-            # Private financial signing uses the separately enrolled CryptoCore
-            # identity service; public discovery keeps its native wallet binding.
-            if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
-        self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
-                                     private=private_transport is not None,offline_recovery=self.private_recovery_offline,
-                                     cryptocore_active=self.config.get('cryptocore_active') is True)
-        native_asset=Asset('btx',self.network).id
-        self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
-                           network=self.network,confirmations=self.config.get('btx_confirmations',20))}
-        self.startup_errors={}
-        policies=self.journal.setting('asset_policies',{})
-        for asset,policy in policies.items():
-            try:self.drivers[asset]=self.configure_asset(policy,saved=True)
-            except SwapError as e:self.startup_errors[asset]=e.code
-        # Discover an already-running same-network Bitcoin node without new ports,
-        # installers, downloaded binaries, seeds, or assumptions about liquidity.
-        # Never substitute a discovered wallet for an explicit Bitcoin policy
-        # that failed validation during restore.
-        if not any(asset.startswith('btc:') for asset in policies):
-            try:self.auto_bitcoin()
-            except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
-        directory_url=self.config.get('directory_url') or ''
-        directory_endpoint=self.config.get('directory_endpoint') or ''
+        self.store=Store(self.directory/'state.sqlite')
         try:
-            if directory_url:https_contact(directory_url)
-        except SwapError as e:
-            self.startup_errors['directory_url']=e.code;directory_url=''
-        try:
-            if directory_endpoint:dial_endpoint(directory_endpoint)
-        except SwapError as e:
-            self.startup_errors['directory_endpoint']=e.code;directory_endpoint=''
-        self.app=MarketApplication(self.store,self.network,self.identity,self.vault,self.drivers,self.send,
-                             configure_asset=self.configure_asset,wallet_info=self.wallet_info,
-                             clear_startup_error=self.clear_startup_error,
-                             export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
-                             client_version=self.config.get('client_version'),
-                             cryptocore_active=self.config.get('cryptocore_active') is True,
-                             cryptocore_mode=self.config.get('cryptocore_mode'),
-                             cryptocore_network_sha384=self.config.get('cryptocore_network_sha384'),
-                             private_transport=private_transport,
-                             startup_mode=self.config.get('market_startup_mode') or None,
-                             directory_bootstrap=self.config.get('directory_bootstrap', True),
-                             directory_url=directory_url,
-                             directory_endpoint=directory_endpoint,
-                             connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
-                             note_candidate=lambda endpoint:self.native('_swapnet_note_candidate',endpoint),
-                             peer_group=lambda peer:self.native('_swapnet_peer_group',str(peer)),
-                             setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
-                             shared_core=lambda op,body:self.native('_shared_p2p',op,body))
-        # btxd refuses native RPC until this host is built (RPC warmup), so
-        # reserved funding inputs are locked again from the first ticks.
-        self._relock_pending=set(self.drivers)
-        self._reattach_next=0.0
+            self.journal=Journal(self.store)
+            require(self.store.db.execute('SELECT count(*) FROM sessions').fetchone()[0]==0,'LEGACY_STATE','Legacy observer sessions require offline review; preserve their database and native wallet')
+            self._wallet=self.config.get('wallet','') or self.journal.setting('native_wallet','')
+            keypath=self.directory/'vault.key'
+            if not keypath.exists():atomic_private_write(keypath,os.urandom(32))
+            require(keypath.is_file() and not keypath.is_symlink(),'VAULT_PATH','Unsafe wrapping key')
+            if os.name!='nt':require(keypath.stat().st_uid==os.getuid() and not keypath.stat().st_mode&0o077,'VAULT_PERMISSIONS','Wrapping key must be private')
+            master=keypath.read_bytes();require(len(master)==32,'VAULT_FORMAT','Wrong wrapping key length')
+            self.vault=ForeignKeyVault(self.directory/'foreign-vault.json',master)
+            if not self.vault.path.exists():self.vault.save()
+            private_transport=self.config.get('private_transport')
+            self.private_recovery_offline=self.config.get('private_recovery_offline',False)
+            require(type(self.private_recovery_offline) is bool and (not self.private_recovery_offline or
+                    (private_transport is not None and self.config.get('market_startup_mode')=='recovery')),
+                    'PRIVATE_CONFIG','Offline private recovery requires explicit recovery-only startup')
+            self.private_migration=None
+            if private_transport is not None:
+                from .private_transport import PrivateRoutingPolicy
+                private_policy=PrivateRoutingPolicy(self.network,private_transport)
+                self.private_migration=private_policy.migration_preflight(self.journal)
+                if not self.private_recovery_offline and not self.private_migration['new_private_commitments_permitted']:
+                    raise SwapError('PRIVATE_MIGRATION_REQUIRED',
+                        'Active historical signatures or restricted settlement routes require original-profile completion or explicit offline recovery before private financial activation')
+                saved_identity=self.journal.setting('identity')
+                require(saved_identity is None or saved_identity==private_policy.local,
+                        'PRIVATE_IDENTITY','Private local identity differs from the existing durable wallet identity')
+                # Financial identity selection creates no treasury key or authority.
+                # Private financial signing uses the separately enrolled CryptoCore
+                # identity service; public discovery keeps its native wallet binding.
+                if saved_identity is None:self.journal.set_setting('identity',private_policy.local)
+            self.identity=NativeIdentity(self.network,self.journal,self.native,self.wallet,
+                                         private=private_transport is not None,offline_recovery=self.private_recovery_offline,
+                                         cryptocore_active=self.config.get('cryptocore_active') is True)
+            native_asset=Asset('btx',self.network).id
+            self.drivers={native_asset:UTXODriver(native_asset,self.native,self.wallet,self.wallet,self.journal,self.vault,
+                               network=self.network,confirmations=self.config.get('btx_confirmations',20))}
+            self.startup_errors={}
+            policies=self.journal.setting('asset_policies',{})
+            for asset,policy in policies.items():
+                try:self.drivers[asset]=self.configure_asset(policy,saved=True)
+                except SwapError as e:self.startup_errors[asset]=e.code
+            # Discover an already-running same-network Bitcoin node without new ports,
+            # installers, downloaded binaries, seeds, or assumptions about liquidity.
+            # Never substitute a discovered wallet for an explicit Bitcoin policy
+            # that failed validation during restore.
+            if not any(asset.startswith('btc:') for asset in policies):
+                try:self.auto_bitcoin()
+                except SwapError as e:self.startup_errors['bitcoin_auto']=e.code
+            directory_url=self.config.get('directory_url') or ''
+            directory_endpoint=self.config.get('directory_endpoint') or ''
+            try:
+                if directory_url:https_contact(directory_url)
+            except SwapError as e:
+                self.startup_errors['directory_url']=e.code;directory_url=''
+            try:
+                if directory_endpoint:dial_endpoint(directory_endpoint)
+            except SwapError as e:
+                self.startup_errors['directory_endpoint']=e.code;directory_endpoint=''
+            self.app=MarketApplication(self.store,self.network,self.identity,self.vault,self.drivers,self.send,
+                                 configure_asset=self.configure_asset,wallet_info=self.wallet_info,
+                                 clear_startup_error=self.clear_startup_error,
+                                 export_recovery=lambda passphrase:export_bundle(self.journal,self.directory,passphrase,self.network),
+                                 client_version=self.config.get('client_version'),
+                                 cryptocore_active=self.config.get('cryptocore_active') is True,
+                                 cryptocore_mode=self.config.get('cryptocore_mode'),
+                                 cryptocore_network_sha384=self.config.get('cryptocore_network_sha384'),
+                                 private_transport=private_transport,
+                                 startup_mode=self.config.get('market_startup_mode') or None,
+                                 directory_bootstrap=self.config.get('directory_bootstrap', True),
+                                 directory_url=directory_url,
+                                 directory_endpoint=directory_endpoint,
+                                 connect_peer=lambda endpoint:self.native('_swapnet_connect_peer',endpoint),
+                                 note_candidate=lambda endpoint:self.native('_swapnet_note_candidate',endpoint),
+                                 peer_group=lambda peer:self.native('_swapnet_peer_group',str(peer)),
+                                 setup_bitcoin=lambda policy:configure_bitcoin(self,policy),
+                                 shared_core=lambda op,body:self.native('_shared_p2p',op,body))
+            # btxd refuses native RPC until this host is built (RPC warmup), so
+            # reserved funding inputs are locked again from the first ticks.
+            self._relock_pending=set(self.drivers)
+            self._reattach_next=0.0
+        except BaseException:
+            self.store.close()
+            raise
     def clear_startup_error(self, asset):
         self.startup_errors.pop(asset, None)
         if asset.startswith('btc:'):

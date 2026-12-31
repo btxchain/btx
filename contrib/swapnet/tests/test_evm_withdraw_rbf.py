@@ -161,6 +161,32 @@ class EvmWithdrawRbfTests(unittest.TestCase):
         self.assertEqual(ops[-1]['asset'], _agreement().short_leg.asset)
         self.assertEqual(broadcasts, ['op-2'])
 
+    def test_withdraw_rbf_replaces_early_incoming_evm_withdraw_in_claim_broadcast(self):
+        coord, ops, broadcasts = self._fixture(stage='claim_broadcast', last_action=None)
+        res = bump(coord, {}, 'sid1', 'withdraw', '4000000000000000')
+        self.assertEqual(res['kind'], 'withdraw')
+        self.assertEqual(res['txid'], '0x' + '02' * 32)
+        self.assertEqual(res['replacement_of'], '0x' + '01' * 32)
+        self.assertEqual(len(ops), 2)
+        self.assertEqual(ops[-1]['asset'], _agreement().short_leg.asset)
+        self.assertEqual(ops[-1]['metadata']['nonce'], 7)
+        self.assertEqual(broadcasts, ['op-2'])
+
+    def test_withdraw_rbf_rejects_active_stage_without_withdraw_op(self):
+        coord, ops, _ = self._fixture(stage='claim_broadcast', last_action=None)
+        ops.clear()
+        with self.assertRaises(SwapError) as cm:
+            bump(coord, {}, 'sid1', 'withdraw', '4000000000000000')
+        self.assertEqual(cm.exception.code, 'WITHDRAW_SCOPE')
+
+    def test_withdraw_rbf_rejects_all_terminal_stages(self):
+        for stage in ('complete', 'refunded', 'cancelled', 'rejected'):
+            with self.subTest(stage=stage):
+                coord, _, _ = self._fixture(stage=stage)
+                with self.assertRaises(SwapError) as cm:
+                    bump(coord, {}, 'sid1', 'withdraw', '4000000000000000')
+                self.assertEqual(cm.exception.code, 'WITHDRAW_SCOPE')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
