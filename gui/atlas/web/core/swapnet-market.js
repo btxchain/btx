@@ -14,10 +14,19 @@ export function parseInvitation(value){
 }
 export function unwrap(value){return value&&Object.prototype.hasOwnProperty.call(value,'result')?value.result:value;}
 const MAX_DATE_SECONDS=8_640_000_000_000;
+// Native atlas_read stringifies every RPC number (strict_json::for_ui). Browser
+// fixtures still pass integers. Accept only a safe integer or its canonical decimal.
+function offerExpiry(value){
+ if(Number.isSafeInteger(value))return value;
+ if(typeof value==='string'&&/^(0|[1-9][0-9]*)$/.test(value)){
+  const n=Number(value);if(Number.isSafeInteger(n))return n;
+ }
+ return null;
+}
 export function offerRows(result,now=Math.floor(Date.now()/1000)){
  return (Array.isArray(result?.offers)?result.offers:[]).flatMap(envelope=>{
-  const b=envelope?.body;
-  if(!b||typeof b!=='object'||b.withdrawn||!Number.isSafeInteger(b.expires_at)||Math.abs(b.expires_at)>MAX_DATE_SECONDS||b.expires_at<=now||!['firm','indicative'].includes(b.kind)||!Array.isArray(b.tiers))return [];
+  const b=envelope?.body,expiresAt=offerExpiry(b?.expires_at);
+  if(!b||typeof b!=='object'||b.withdrawn||expiresAt===null||Math.abs(expiresAt)>MAX_DATE_SECONDS||expiresAt<=now||!['firm','indicative'].includes(b.kind)||!Array.isArray(b.tiers))return [];
   return b.tiers.flatMap((t,index)=>{
    try{
     if(!t||typeof t!=='object')return [];
@@ -30,7 +39,7 @@ export function offerRows(result,now=Math.floor(Date.now()/1000)){
     return [{provider:b.provider,offerId:b.offer_id,sequence:b.sequence,tier:index,
      kind:b.kind,sellAsset:b.sell_asset,buyAsset:b.buy_asset,sellAtoms,grossBuyAtoms,makerFeeAtoms,
      networkFeeCapAtoms,minimumReceiveAtoms:minimumReceive.toString(),
-     slots:t.slots,expiresAt:b.expires_at,assurance:b.kind==='firm'?'Maker-local reserved capacity; allocation and on-chain funding still required':'Indicative only; request an exact signed quote'}];
+     slots:t.slots,expiresAt,assurance:b.kind==='firm'?'Maker-local reserved capacity; allocation and on-chain funding still required':'Indicative only; request an exact signed quote'}];
    }catch{return [];}
   });
  });

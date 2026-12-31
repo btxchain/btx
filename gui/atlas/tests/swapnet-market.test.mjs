@@ -97,7 +97,7 @@ test('offerRows isolates malformed offers, invalid expiries, bad tiers, and nega
       null,
       {},
       {body: null},
-      {body: {...validBody, offer_id: '2'.repeat(64), expires_at: '500'}},
+      {body: {...validBody, offer_id: '2'.repeat(64), expires_at: '500abc'}},
       {body: {...validBody, offer_id: '3'.repeat(64), expires_at: 9_000_000_000_000}},
       {body: {...validBody, offer_id: '4'.repeat(64), expires_at: -9_000_000_000_000}},
       {body: {...validBody, offer_id: '5'.repeat(64), expires_at: Number.NaN}},
@@ -112,6 +112,9 @@ test('offerRows isolates malformed offers, invalid expiries, bad tiers, and nega
   assert.equal(rows[0].minimumReceiveAtoms, '235');
   assert.equal(rows[0].expiresAt, 500);
   assert.deepEqual(offerRows({offers: 'bad'}, 100), []);
+  const nativeRows = offerRows({offers: [{body: {...validBody, expires_at: '500'}}]}, 100);
+  assert.equal(nativeRows.length, 1);
+  assert.equal(nativeRows[0].expiresAt, 500);
 });
 
 test('SwapNet Markets renders valid offers even when catalog includes malformed offers or tiers', async () => {
@@ -144,3 +147,70 @@ test('SwapNet Markets renders valid offers even when catalog includes malformed 
   assert.ok(!root.textContent.includes('Invalid time value'));
 });
 
+test('SwapNet Markets renders a native offer whose expires_at arrived as a decimal string', async () => {
+  installDom();
+  const app = fakeApp();
+  const future = String(Math.floor(Date.now() / 1000) + 3600);
+  app.bridge.epoch = 1;
+  app.bridge.cancel = async () => {};
+  app.bridge.read = async (method) => {
+    if (method === 'listwallets') return [];
+    if (method === 'listswappublicoffers') {
+      return {offers: [{body: {provider: 'native-maker', offer_id: 'd'.repeat(64), sequence: '1', expires_at: future, kind: 'firm', sell_asset: 'btx', buy_asset: 'btc', withdrawn: false, tiers: [{sell_atoms: '50', buy_atoms: '90', maker_fee_atoms: '5', max_receive_network_fee_atoms: '5', slots: '1'}]}}]};
+    }
+    return {};
+  };
+  const root = swapnetWorkspace(app);
+  await settle();
+  await settle();
+  assert.ok(root.textContent.includes('Provider: native-maker'));
+  assert.ok(root.textContent.includes('Minimum receive under the advertised fee caps: 80 atoms.'));
+  assert.ok(!root.textContent.includes('No live public offers are known'));
+});
+
+test('SwapNet workspace keeps valid quotes, swaps, and invitation endpoints beside malformed list entries', async () => {
+  installDom();
+  const app = fakeApp();
+  app.bridge.epoch = 1;
+  app.bridge.cancel = async () => {};
+  app.bridge.read = async (method) => {
+    if (method === 'listwallets') return [];
+    if (method === 'listswappublicoffers') return {offers: {bad: true}};
+    if (method === 'getswapquotes') {
+      return {quotes: [null, {id: 'cd'.repeat(32), provider: 'good-quote', minimum_receive_atoms: '12'}]};
+    }
+    if (method === 'listswaps') {
+      return {swaps: [null, {swap_id: 'sample-swap', stage: 'funded'}]};
+    }
+    if (method === 'inspectswapinvite') {
+      return {endpoints: [null, {endpoint: 'peer.example:1'}, {endpoint:7}]};
+    }
+    return {};
+  };
+  const root = swapnetWorkspace(app);
+  await settle();
+  await settle();
+  assert.ok(!root.textContent.includes('is not iterable'));
+  assert.ok(root.textContent.includes('No live public offers are known'));
+
+  fire(buttonNamed(root, 'Quotes'), 'click');
+  const request = findAll(root, n => n.getAttribute('aria-label') === 'Request identifier')[0];
+  request.value = 'ab'.repeat(32);
+  fire(buttonNamed(root, 'Refresh quotes'), 'click');
+  await settle();
+  assert.ok(root.textContent.includes('Provider: good-quote'));
+  assert.ok(root.textContent.includes('Net floor: 12 output atoms'));
+
+  fire(buttonNamed(root, 'Swaps & recovery'), 'click');
+  await settle();
+  assert.ok(root.textContent.includes('funded · sample-swap'));
+
+  fire(buttonNamed(root, 'Peer invitations'), 'click');
+  const invitation = findAll(root, n => n.getAttribute('aria-label') === 'Signed SwapNet invitation')[0];
+  invitation.value = 'btx://swapnet/v1/abc_DEF-123';
+  fire(buttonNamed(root, 'Verify invitation without connecting'), 'click');
+  await settle();
+  const options = findAll(root, n => n.tagName === 'OPTION' && n.textContent === 'peer.example:1');
+  assert.equal(options.length, 1);
+  assert.equal(options[0].value, '1');
+});
