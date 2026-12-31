@@ -3115,6 +3115,28 @@ static bool SaveSearchRecordLocked(ModelCatalog& cat, const ModelSearchRecord& r
     return true;
 }
 
+// An alias for a model whose card another key signed is kept on this node, next
+// to the hidden models and muted publishers. Nothing is signed or sent.
+static bool SaveLocalAliasLocked(ModelCatalog& cat, const Digest48& id, const std::string& alias, bool on,
+                                 UniValue& result, std::string& err_code, std::string& err)
+{
+    const auto before = g_search_idx.LocalAliases(id);
+    const bool was_set = std::find(before.begin(), before.end(), alias) != before.end();
+    g_search_idx.SetLocalAlias(id, alias, on);
+    if (!g_search_idx.Save(HelperDir(cat) / "search-index.json", err)) {
+        g_search_idx.SetLocalAlias(id, alias, was_set);
+        err_code = "INTERNAL";
+        return false;
+    }
+    result.pushKV("schema_version", 2);
+    result.pushKV("model_id", id.Hex());
+    result.pushKV(on ? "alias" : "removed", alias);
+    result.pushKV("signed_metadata", false);
+    result.pushKV("local_only", true);
+    result.pushKV("automatic_spend_atoms", 0);
+    return true;
+}
+
 // Save the proposed index before exposing the alias or its derived events.
 static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
                             std::string& err_code, std::string& err)
@@ -5684,7 +5706,7 @@ UniValue MakeShareObject(const std::string& uri, const ModelSearchRecord& rec)
 
 /** Alias lookup. The caller already holds g_search_mu. That mutex is not
  *  recursive, so ResolveUserId must not be used under it: a 64-hex id is not
- *  a 48-byte model id and falls through to FindByAlias. */
+ *  a 48-byte model id and falls through to ResolveAlias. */
 static Digest48 ResolveUserIdLocked(const std::string& s, std::string& err)
 {
     Digest48 id = IdFromUser(s, err);
@@ -5694,7 +5716,8 @@ static Digest48 ResolveUserIdLocked(const std::string& s, std::string& err)
     }
     err.clear();
     bool ambiguous = false;
-    if (const auto* rec = g_search_idx.FindByAlias(s, ConnNowMs(), &ambiguous)) return rec->model_id;
+    id = g_search_idx.ResolveAlias(s, ConnNowMs(), &ambiguous);
+    if (!id.IsNull()) return id;
     err = ambiguous ? "alias names more than one model; use the model id" : "unknown id or alias";
     return {};
 }
@@ -5804,6 +5827,17 @@ bool LooksLikeWatchTemp(const std::string& lower_name)
            lower_name.ends_with(".!qb") || lower_name.starts_with(".");
 }
 
+/** The names a model has on this node: the aliases set here first, then those
+ *  of its card. A share object takes the card alone. Needs g_search_mu. */
+std::vector<std::string> AliasesHereLocked(const Digest48& id, const ModelSearchRecord& rec)
+{
+    std::vector<std::string> names = g_search_idx.LocalAliases(id);
+    for (const auto& a : rec.aliases) {
+        if (std::find(names.begin(), names.end(), a) == names.end()) names.push_back(a);
+    }
+    return names;
+}
+
 void DecorateCatalogRow(ModelCatalog& cat, UniValue& o)
 {
     Digest48 id;
@@ -5847,10 +5881,12 @@ void DecorateCatalogRow(ModelCatalog& cat, UniValue& o)
         o.pushKV("state", state);
     }
     ModelSearchRecord rec;
+    std::vector<std::string> names;
     {
         std::lock_guard<std::mutex> lock(g_search_mu);
         if (const auto* r = g_search_idx.Get(id)) rec = *r;
         else if (local) rec = DraftSearchFromCatalog(e);
+        names = AliasesHereLocked(id, rec);
     }
     std::string uri = o.exists("uri") && o["uri"].isStr() ? o["uri"].get_str() : rec.btx_uri;
     if (uri.empty() && local) EncodeResource(ResourceKind::MODEL, e.model_id, uri, ierr);
@@ -5860,9 +5896,9 @@ void DecorateCatalogRow(ModelCatalog& cat, UniValue& o)
     if (local) share.pushKV("file_count", static_cast<int>(e.core.files.size()));
     o.pushKV("share", share);
     UniValue aliases(UniValue::VARR);
-    for (const auto& a : rec.aliases) aliases.push_back(a);
+    for (const auto& a : names) aliases.push_back(a);
     o.pushKV("aliases", aliases);
-    const std::string name = !rec.aliases.empty() ? rec.aliases.front() :
+    const std::string name = !names.empty() ? names.front() :
         (!rec.display_name.empty() ? rec.display_name : (o.exists("label") ? o["label"].get_str() : ""));
     o.pushKV("name", name);
     if (local) o.pushKV("imported_at", e.imported_at);
@@ -8309,10 +8345,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         CatalogEntry e;
         const bool local = cat.Find(id, e);
         ModelSearchRecord rec;
+        std::vector<std::string> names;
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
             if (const auto* r = g_search_idx.Get(id)) rec = *r;
             else if (local) rec = DraftSearchFromCatalog(e);
+            names = AliasesHereLocked(id, rec);
         }
         std::string uri = rec.btx_uri;
         if (uri.empty() && local) EncodeResource(ResourceKind::MODEL, e.model_id, uri, err);
@@ -8323,9 +8361,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("share", MakeShareObject(uri, rec));
         result.pushKV("local", local);
         UniValue aliases(UniValue::VARR);
-        for (const auto& a : rec.aliases) aliases.push_back(a);
+        for (const auto& a : names) aliases.push_back(a);
         result.pushKV("aliases", aliases);
-        result.pushKV("name", !rec.aliases.empty() ? rec.aliases.front() : rec.display_name);
+        result.pushKV("name", !names.empty() ? names.front() : rec.display_name);
         result.pushKV("family", rec.family);
         result.pushKV("format", rec.format);
         result.pushKV("quantization", rec.quantization);
@@ -8519,6 +8557,13 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         const std::string alias = Arg(1).get_str();
+        {
+            std::lock_guard<std::mutex> lock(g_search_mu);
+            const auto here = g_search_idx.LocalAliases(id);
+            if (std::find(here.begin(), here.end(), alias) != here.end()) {
+                return SaveLocalAliasLocked(cat, id, alias, /*on=*/false, result, err_code, err);
+            }
+        }
         ModelSearchRecord rec;
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
@@ -8649,7 +8694,18 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         CatalogEntry local;
         {
             std::lock_guard<std::mutex> lock(g_search_mu);
-            if (const auto* prev = g_search_idx.Get(id)) {
+            const auto* prev = g_search_idx.Get(id);
+            if (prev && prev->signed_ok && !prev->local_catalog) {
+                // Another key signed this card, so the alias cannot go into it.
+                const auto names = AliasesHereLocked(id, *prev);
+                if (names.size() >= SEARCH_ALIASES_MAX && std::find(names.begin(), names.end(), alias) == names.end()) {
+                    err_code = "INVALID_PARAMETER";
+                    err = "alias cap";
+                    return false;
+                }
+                return SaveLocalAliasLocked(cat, id, alias, /*on=*/true, result, err_code, err);
+            }
+            if (prev) {
                 rec = *prev;
                 rec.metadata_sequence = prev->metadata_sequence + 1;
             }
@@ -9250,10 +9306,24 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             }
         };
         std::lock_guard<std::mutex> lock(g_search_mu);
+        auto push_local = [&](const Digest48& id) {
+            for (const auto& a : g_search_idx.LocalAliases(id)) {
+                std::string uri, uri_err;
+                EncodeResource(ResourceKind::MODEL, id, uri, uri_err);
+                UniValue o(UniValue::VOBJ);
+                o.pushKV("alias", a);
+                o.pushKV("model_id", id.Hex());
+                o.pushKV("uri", uri);
+                o.pushKV("provenance", "local");
+                arr.push_back(o);
+            }
+        };
         if (Arg(0).isStr() && !Arg(0).get_str().empty()) {
             const Digest48 id = ResolveUserIdLocked(Arg(0).get_str(), err);
+            push_local(id);
             if (const auto* r = g_search_idx.Get(id)) push_aliases(*r);
         } else {
+            for (const auto& id : g_search_idx.LocallyNamed()) push_local(id);
             for (const auto& r : g_search_idx.All()) push_aliases(r);
         }
         result.pushKV("schema_version", 2);

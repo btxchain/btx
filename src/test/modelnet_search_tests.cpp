@@ -1437,6 +1437,71 @@ BOOST_AUTO_TEST_CASE(alias_resolves_own_records_first_and_refuses_a_clash)
     BOOST_CHECK(idx.FindByAlias("solo", 1'000'000) == nullptr);
 }
 
+// The card of a found model carries its publisher's signature, so an alias set
+// here is kept beside the records.
+BOOST_AUTO_TEST_CASE(local_alias_names_a_model_of_another_key)
+{
+    using namespace modelnet;
+    std::string err;
+    std::vector<unsigned char> own_pk, own_sk, peer_pk, peer_sk;
+    BOOST_REQUIRE(GenerateMlDsa44(own_pk, own_sk, err));
+    BOOST_REQUIRE(GenerateMlDsa44(peer_pk, peer_sk, err));
+    SearchIndex idx;
+    const auto put = [&](uint8_t tag, const std::string& alias, uint64_t sequence, bool own) {
+        ModelSearchRecord r;
+        r.model_id.data[0] = tag;
+        r.artifact_id.data[0] = static_cast<unsigned char>(tag + 1);
+        r.canonical_name = "model" + std::to_string(tag);
+        r.display_name = r.canonical_name;
+        r.aliases = {alias};
+        r.metadata_sequence = sequence;
+        r.pubkey = own ? own_pk : peer_pk;
+        auto& sk = own ? own_sk : peer_sk;
+        BOOST_REQUIRE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err));
+        r.local_catalog = own;
+        BOOST_REQUIRE_MESSAGE(idx.Put(r, 1, err), err);
+        return r.model_id;
+    };
+    bool ambiguous{false};
+    const Digest48 first = put(0x10, "theirs", 1, false), second = put(0x20, "other", 1, false);
+    BOOST_CHECK(idx.ResolveAlias("theirs", 2, &ambiguous) == first);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous).IsNull());
+    BOOST_CHECK(!ambiguous);
+
+    idx.SetLocalAlias(first, "mine", true);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous) == first);
+    BOOST_CHECK(idx.ResolveAlias("MINE", 2, &ambiguous) == first);
+    BOOST_CHECK(idx.Get(first)->aliases == std::vector<std::string>{"theirs"});
+    // A local alias comes before a peer's record, also one that turns up later.
+    put(0x30, "mine", 1, false);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous) == first);
+    // The publisher changes the card.
+    put(0x10, "theirs", 2, false);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous) == first);
+    BOOST_CHECK(!ambiguous);
+
+    // It is saved with the index.
+    const fs::path path = m_args.GetDataDirBase() / "local-alias-index.json";
+    BOOST_REQUIRE_MESSAGE(idx.Save(path, err), err);
+    SearchIndex loaded;
+    BOOST_REQUIRE(loaded.Load(path, 2, err));
+    BOOST_CHECK(loaded.LocalAliases(first) == std::vector<std::string>{"mine"});
+    BOOST_CHECK(loaded.ResolveAlias("mine", 2) == first);
+
+    // On a second model, or in a record this node signed: neither.
+    idx.SetLocalAlias(second, "mine", true);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous).IsNull());
+    BOOST_CHECK(ambiguous);
+    idx.SetLocalAlias(second, "mine", false);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous) == first);
+    put(0x40, "mine", 1, true);
+    BOOST_CHECK(idx.ResolveAlias("mine", 2, &ambiguous).IsNull());
+    BOOST_CHECK(ambiguous);
+    idx.SetLocalAlias(first, "mine", false);
+    BOOST_CHECK_EQUAL(idx.ResolveAlias("mine", 2, &ambiguous).data[0], 0x40);
+    BOOST_CHECK(!ambiguous);
+}
+
 BOOST_AUTO_TEST_CASE(search_cap_and_local_records)
 {
     // The index cap limits what peers can add; this node's own records still
