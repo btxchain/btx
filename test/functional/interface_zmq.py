@@ -171,7 +171,8 @@ class ZMQTest (BitcoinTestFramework):
                 socket.setsockopt(zmq.IPV6, 1)
             subscribers.append(ZMQSubscriber(socket, topic.encode()))
 
-        self.restart_node(0, [f"-zmqpub{topic}={address.replace('ipc://', 'unix:')}" for topic, address in services])
+        # The reorg tests expect first-seen ordering between equal-work blocks.
+        self.restart_node(0, ["-randomtiebreak=0"] + [f"-zmqpub{topic}={address.replace('ipc://', 'unix:')}" for topic, address in services])
 
         for i, sub in enumerate(subscribers):
             sub.socket.connect(services[i][1])
@@ -360,7 +361,11 @@ class ZMQTest (BitcoinTestFramework):
         # Generate 2 blocks in nodes[1] to a different address to ensure split
         connect_blocks = self.generatetoaddress(self.nodes[1], 2, ADDRESS_BCRT1_P2WSH_OP_TRUE, sync_fun=self.no_op)
 
-        # nodes[0] will reorg chain after connecting back nodes[1]
+        # Hand nodes[0] both blocks in order, so the reorg runs in one step
+        # however p2p would have delivered them.
+        assert_equal(self.nodes[0].submitblock(self.nodes[1].getblock(connect_blocks[0], 0)), "inconclusive")
+        assert_equal(self.nodes[0].getbestblockhash(), disconnect_block)
+        assert_equal(self.nodes[0].submitblock(self.nodes[1].getblock(connect_blocks[1], 0)), None)
         self.connect_nodes(0, 1)
         self.sync_blocks() # tx in mempool valid but not advertised
 
