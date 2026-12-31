@@ -453,7 +453,22 @@ public:
         std::vector<CTxOut> outputs; // just an empty list of new recipients for now
         return feebumper::CreateRateBumpTransaction(*m_wallet.get(), txid, coin_control, errors, old_fee, new_fee, mtx, /* require_mine= */ true, outputs) == feebumper::Result::OK;
     }
-    bool signBumpTransaction(CMutableTransaction& mtx) override { return feebumper::SignTransaction(*m_wallet.get(), mtx); }
+    bool signBumpTransaction(const uint256& txid, CMutableTransaction& mtx) override
+    {
+        const auto preferred_pq_algo = feebumper::PreferredPQSigningAlgoForBump(*m_wallet.get(), txid);
+        return feebumper::SignTransaction(*m_wallet.get(), mtx, preferred_pq_algo);
+    }
+    std::optional<PSBTError> fillBumpPSBT(const uint256& txid,
+        PartiallySignedTransaction& psbtx,
+        bool& complete) override
+    {
+        const auto preferred_pq_algo = feebumper::PreferredPQSigningAlgoForBump(*m_wallet.get(), txid);
+        feebumper::PopulateBumpPSBTLeafSelections(*m_wallet.get(), txid, psbtx, preferred_pq_algo);
+        return m_wallet->FillPSBT(psbtx, complete, SIGHASH_ALL, /*sign=*/false, /*bip32derivs=*/true,
+                                  /*n_signed=*/nullptr, /*finalize=*/true, /*adjust_timelocks=*/true,
+                                  /*error_detail=*/nullptr, /*timelock_adjustment=*/nullptr, /*prepare=*/{},
+                                  /*htlc_presign=*/false, preferred_pq_algo);
+    }
     bool commitBumpTransaction(const uint256& txid,
         CMutableTransaction&& mtx,
         std::vector<bilingual_str>& errors,

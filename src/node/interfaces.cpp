@@ -682,6 +682,11 @@ public:
     }
     void findCoins(std::map<COutPoint, Coin>& coins) override { return FindCoins(m_node, coins); }
     void findConfirmedCoins(std::map<COutPoint, Coin>& coins) override { return FindConfirmedCoins(m_node, coins); }
+    bool isSpentInMempool(const COutPoint& outpoint) override
+    {
+        if (!m_node.mempool) return false;
+        return m_node.mempool->isSpent(outpoint);
+    }
     double guessVerificationProgress(const uint256& block_hash) override
     {
         LOCK(chainman().GetMutex());

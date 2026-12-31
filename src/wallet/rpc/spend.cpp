@@ -164,7 +164,10 @@ bool CheckHtlcPresignFunding(const CWallet& wallet, const PartiallySignedTransac
         coins[prevout];
         wallet.chain().findCoins(coins);
         auto it = coins.find(prevout);
-        bool known = it != coins.end() && !it->second.IsSpent();
+        // findCoins uses CCoinsViewMemPool, which still returns a coin that an
+        // unconfirmed mempool transaction already spends. Treat that as unknown
+        // unless the caller is presigning an RBF claim replacement.
+        bool known = it != coins.end() && !it->second.IsSpent() && !wallet.chain().isSpentInMempool(prevout);
         if (!known && guard.allow_mempool_spent_funding) {
             // An RBF claim replacement presigns while our own unconfirmed claim already spends
             // prevout in the mempool. Verify the funding coin directly against the confirmed UTXO tip.
