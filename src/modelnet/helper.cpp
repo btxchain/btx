@@ -5635,11 +5635,8 @@ struct HelperRuntimeInfo {
     uint64_t fs_available{0};
     uint64_t reserve_bytes{0};
     bool demand_seed{true};
-    bool preserve_rare{false};
-    bool follow_peers{true};
     bool public_host_reachable{false};
     bool advertised_host{false};
-    uint64_t upload_bps{0};
     int active_transfers{0};
     std::string watch_dir;
     int64_t last_watch_scan_ms{0};
@@ -5930,9 +5927,6 @@ void AttachDoctor(ModelCatalog& cat, UniValue& result)
 
 void ApplyProfilePolicyLive(ModelCatalog& cat, const ProfilePolicy& policy)
 {
-    g_runtime.preserve_rare = policy.preserve_rare;
-    g_runtime.follow_peers = policy.follow_peers;
-    g_runtime.upload_bps = policy.upload_bps;
     g_runtime.demand_seed = policy.seed != "off";
     g_swarm.relay = policy.relay;
     g_swarm.host = HostModeWantsHosting(policy.host_mode);
@@ -5940,6 +5934,7 @@ void ApplyProfilePolicyLive(ModelCatalog& cat, const ProfilePolicy& policy)
     p.preserve_rare = policy.preserve_rare;
     p.follow_configured_peers = policy.follow_peers;
     p.upload_bps = policy.upload_bps;
+    p.storage_quota_bytes = cat.QuotaBytes();
     SeedMode sm;
     if (SeedModeFromName(policy.seed, sm)) {
         p.seed_mode = sm;
@@ -6259,7 +6254,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                 }
             }
         }
-        if (cat.QuotaBytes() > 0 && !FitsQuota(cat.QuotaBytes(), cat.UsedBytes(), cat.ReservedBytes(), nbytes)) {
+        if (cat.QuotaBytes() > 0 && !FitsQuota(cat.Policy().storage_quota_bytes, cat.UsedBytes(), cat.ReservedBytes(), nbytes)) {
             skip_obj(key, "would not fit quota");
             return;
         }
@@ -6426,12 +6421,14 @@ bool AllowModelSeedBytes(const ModelCatalog& cat, size_t n)
     }
     if (have_gov && gov_cap <= 0) return false;
     uint64_t cap = 0;
+    // The policy holds the limit from the options, the profile and setmodelpolicy.
+    const uint64_t upload_bps = cat.Policy().upload_bps;
     if (have_gov) {
-        cap = EffectiveHostUploadBps(g_runtime.upload_bps, gov_cap, seeding_allowed);
-    } else if (g_runtime.upload_bps == 0) {
+        cap = EffectiveHostUploadBps(upload_bps, gov_cap, seeding_allowed);
+    } else if (upload_bps == 0) {
         return true;
     } else {
-        cap = g_runtime.upload_bps;
+        cap = upload_bps;
     }
     if (cap == 0) return false;
     const int64_t cap_i = cap > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ?
@@ -7898,7 +7895,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("filesystem_reserve_bytes", g_runtime.reserve_bytes);
         result.pushKV("seed_mode", cat.Policy().seed_mode == SeedMode::AUTO ? "auto" : SeedModeName(cat.Policy().seed_mode));
         result.pushKV("demand_seed", g_runtime.demand_seed && cat.Policy().seed_mode == SeedMode::AUTO && cat.QuotaBytes() > 0);
-        result.pushKV("preserve_rare", g_runtime.preserve_rare);
+        result.pushKV("preserve_rare", cat.Policy().preserve_rare);
         result.pushKV("follow_configured_peers", cat.Policy().follow_configured_peers);
         result.pushKV("public_host_reachable", g_runtime.public_host_reachable);
         RefreshAdvertisedHost(&cat);
@@ -7977,7 +7974,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("relay_bytes", g_swarm.relay_bytes.load());
         result.pushKV("direct_bytes", g_swarm.direct_bytes.load());
         result.pushKV("classical_fallback", false);
-        result.pushKV("upload_limit", g_runtime.upload_bps);
+        result.pushKV("upload_limit", cat.Policy().upload_bps);
         result.pushKV("active_transfers", g_runtime.active_transfers);
         result.pushKV("helper_managed_by_btxd", false);
         result.pushKV("helper_state", "READY");
@@ -8254,11 +8251,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("path", path);
         result.pushKV("file_count", static_cast<int>(files.size()));
         result.pushKV("bytes", bytes);
-        result.pushKV("quota_bytes", cat.QuotaBytes());
+        const uint64_t quota = cat.Policy().storage_quota_bytes; // the store quota, or a lower setmodelpolicy limit
+        result.pushKV("quota_bytes", quota);
         result.pushKV("used_bytes", cat.UsedBytes());
-        result.pushKV("would_fit", cat.QuotaBytes() > 0 && cat.UsedBytes() + bytes <= cat.QuotaBytes());
-        result.pushKV("remaining_bytes", cat.QuotaBytes() > cat.UsedBytes() ? cat.QuotaBytes() - cat.UsedBytes() : 0);
-        result.pushKV("one_liner", (cat.QuotaBytes() > 0 && cat.UsedBytes() + bytes <= cat.QuotaBytes()) ? ("hostmodel " + path) : "would not fit quota");
+        result.pushKV("would_fit", quota > 0 && cat.UsedBytes() + bytes <= quota);
+        result.pushKV("remaining_bytes", quota > cat.UsedBytes() ? quota - cat.UsedBytes() : 0);
+        result.pushKV("one_liner", (quota > 0 && cat.UsedBytes() + bytes <= quota) ? ("hostmodel " + path) : "would not fit quota");
         const std::string preview_format = saw_gguf && !saw_st ? "gguf"
                                             : (saw_exl3 && !saw_gguf ? "exl3"
                                                : (saw_st ? "safetensors" : ""));
@@ -11253,8 +11251,6 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
             cat.SetPolicy(live);
-            g_runtime.follow_peers = live.follow_configured_peers;
-            g_runtime.preserve_rare = live.preserve_rare;
         }
         result = PolicyToJson(cat.Policy());
         result.pushKV("auto_pay", false);
@@ -14068,9 +14064,6 @@ static void RefreshAutoStorage(HelperConfig& cfg, ModelCatalog* cat)
 {
     g_runtime.storage_mode = cfg.storage_mode;
     g_runtime.demand_seed = cfg.seed == "auto";
-    g_runtime.preserve_rare = cfg.preserve_rare;
-    g_runtime.follow_peers = cfg.follow_peers;
-    g_runtime.upload_bps = cfg.upload_bps;
     // The unix RPC workers copy watch_dir without a lock, and cfg.watch_dir
     // never changes after start. Write it only when it differs, so the 60 s
     // refresh does not free the string while a worker is reading it.

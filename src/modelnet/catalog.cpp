@@ -564,6 +564,7 @@ void ModelCatalog::SetPolicy(PreservationPolicy p)
     std::lock_guard<std::mutex> lock(m_mu);
     const uint64_t hard = m_store.QuotaBytes();
     if (p.storage_quota_bytes == 0 || p.storage_quota_bytes > hard) p.storage_quota_bytes = hard;
+    m_policy_limit = p.storage_quota_bytes < hard ? p.storage_quota_bytes : 0;
     m_policy = p;
 }
 
@@ -1119,7 +1120,7 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         }
         payload_bytes += static_cast<uint64_t>(sz);
     }
-    if (!m_store.TryReserve(payload_bytes, err)) return false;
+    if (!m_store.TryReserve(payload_bytes, err, Policy().storage_quota_bytes)) return false;
     struct ReservationRelease {
         ModelStore& store;
         uint64_t bytes;
@@ -1597,7 +1598,8 @@ void ModelCatalog::SetQuotaBytes(uint64_t bytes)
 {
     std::lock_guard<std::mutex> lock(m_mu);
     m_store.SetQuotaBytes(bytes);
-    m_policy.storage_quota_bytes = bytes;
+    // The AUTO budget is measured again every minute: keep a lower limit from setmodelpolicy.
+    m_policy.storage_quota_bytes = m_policy_limit ? std::min(m_policy_limit, bytes) : bytes;
 }
 
 void ModelCatalog::BeginTransfer(const Digest48& artifact)

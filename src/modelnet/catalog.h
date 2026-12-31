@@ -71,6 +71,8 @@ class ModelCatalog {
     //! durable catalog still carries the same token.
     std::string m_import_commit;
     PreservationPolicy m_policy;
+    /** Storage limit set below the store quota, 0 = none. */
+    uint64_t m_policy_limit{0};
     //! Running transfers per artifact. Several catalog entries can share one
     //! artifact, so more than one transfer can protect it at a time.
     std::map<Digest48, uint32_t> m_active_artifacts;

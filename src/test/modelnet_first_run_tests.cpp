@@ -1993,6 +1993,26 @@ BOOST_AUTO_TEST_CASE(rejected_policy_save_keeps_live_settings_and_allows_retry)
     }
 }
 
+BOOST_AUTO_TEST_CASE(storage_policy_limit_survives_a_new_store_quota)
+{
+    using namespace modelnet;
+    ModelCatalog cat{m_path_root / "policy-limit-requota", 8 << 20};
+    PreservationPolicy p = cat.Policy();
+    p.storage_quota_bytes = 1 << 20;
+    cat.SetPolicy(p);
+    // The minute refresh of the AUTO budget, also through a full disk.
+    for (const uint64_t quota : {uint64_t{16} << 20, uint64_t{0}, uint64_t{4} << 20}) {
+        cat.SetQuotaBytes(quota);
+        BOOST_CHECK_EQUAL(cat.QuotaBytes(), quota);
+        BOOST_CHECK_EQUAL(cat.Policy().storage_quota_bytes, std::min<uint64_t>(quota, 1 << 20));
+    }
+    // 0 removes the limit: the policy follows the store quota again.
+    p.storage_quota_bytes = 0;
+    cat.SetPolicy(p);
+    cat.SetQuotaBytes(32 << 20);
+    BOOST_CHECK_EQUAL(cat.Policy().storage_quota_bytes, uint64_t{32} << 20);
+}
+
 BOOST_AUTO_TEST_CASE(saved_policy_quota_matches_catalog_normalization)
 {
     using namespace modelnet;
