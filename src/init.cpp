@@ -4721,6 +4721,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                   hcfg.helper_explicitly_missing ? 1 : 0,
                   hcfg.proxies.size(),
                   hcfg.onlynets.empty() ? "all" : Join(hcfg.onlynets, ","));
+        hcfg.network_active = [&node] { return !node.connman || node.connman->GetNetworkActive(); };
         modelnet::SetModelHostServiceBitHook([&node](bool on) {
             if (!node.connman) return;
             if (on) {

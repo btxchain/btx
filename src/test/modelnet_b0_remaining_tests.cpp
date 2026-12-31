@@ -536,6 +536,7 @@ BOOST_AUTO_TEST_CASE(iso_01_08_http_flood_helper_bounds)
     BOOST_CHECK(modelnet::IsTransientPq1Error("timeout"));
     BOOST_CHECK(modelnet::IsTransientPq1Error("truncated http"));
     BOOST_CHECK(modelnet::IsTransientPq1Error("resolve failed"));
+    BOOST_CHECK(modelnet::IsTransientPq1Error("network is off (setnetworkactive)"));
     BOOST_CHECK(!modelnet::IsTransientPq1Error("missing FreeGrant"));
     BOOST_CHECK(!modelnet::IsTransientPq1Error("cancelled"));
     BOOST_CHECK(!modelnet::IsTransientPq1Error("pin mismatch"));

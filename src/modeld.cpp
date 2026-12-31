@@ -56,6 +56,7 @@ static void Usage()
         "  -modeldir=<dir>        catalog/store directory (never wallet/chainstate)\n"
         "  -modelstorage=<size>  payload quota: auto (default), 0, 80GiB. Alias: -modelcache\n"
         "  -modelcache=<size>   alias of -modelstorage; packaged default auto\n"
+        "  -networkactive=0|1   0: no connection to or from peers (default 1)\n"
         "  -modelstorageautocap=<size>  AUTO hard cap (default 512GiB)\n"
         "  -modelfreespacereserve=<size>  AUTO free-space reserve override\n"
         "  -modelseed=auto|manual|off  default auto (demand-seed after import/getmodel)\n"
@@ -168,6 +169,8 @@ int main(int argc, char* argv[])
                 std::cerr << err << "\n";
                 return 1;
             }
+        } else if (auto v = take("-networkactive"); !v.empty()) {
+            cfg.network_active = !(v == "0" || v == "false" || v == "off");
         } else if (auto v = take("-modelseedupondownload"); !v.empty()) {
             modelnet::SeedMode mode;
             if (!modelnet::SeedModeFromName(v, mode)) {

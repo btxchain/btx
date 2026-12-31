@@ -13,6 +13,7 @@
 #include <util/strencodings.h>
 #include <util/string.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -168,6 +169,7 @@ std::vector<std::string> BuildHelperArgv(const HelperLaunchConfig& launch)
     if (cfg.upload_bps > 0) argv.push_back("-modeluploadlimit=" + std::to_string(cfg.upload_bps));
     if (!cfg.watch_dir.empty()) argv.push_back("-modelwatch=" + cfg.watch_dir);
     if (cfg.relay) argv.push_back("-modelrelay");
+    if (cfg.network_active && !cfg.network_active()) argv.push_back("-networkactive=0");
     if (!cfg.pwc_chain.empty()) argv.push_back("-pwcchain=" + cfg.pwc_chain);
     if (!cfg.qualification_file.empty()) argv.push_back("-computequalificationfile=" + cfg.qualification_file);
     if (!cfg.commercial_book.empty()) argv.push_back("-modelcommercialbook=" + cfg.commercial_book);
@@ -443,6 +445,7 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
     }
 
     const auto argv_s = BuildHelperArgv(m_cfg);
+    m_helper_network_active = std::find(argv_s.begin(), argv_s.end(), "-networkactive=0") == argv_s.end();
     if (ArgvContainsWalletMaterial(argv_s)) {
         err = "refusing to spawn helper with wallet material in argv";
         return false;
@@ -614,6 +617,22 @@ void HelperSupervisor::RequestStopOwned()
 #endif
 }
 
+void HelperSupervisor::SyncNetworkActive()
+{
+    if (!m_cfg.network_active) return;
+    const bool active = m_cfg.network_active();
+    if (active == m_helper_network_active) return;
+    {
+        std::lock_guard<std::mutex> lock(m_mu);
+        if (m_pid <= 0) return;
+    }
+    UniValue params(UniValue::VARR), result;
+    params.push_back(active);
+    std::string err;
+    // Not answered: the next round of Loop() asks again.
+    if (CallUnixRpc(m_cfg.rpc_socket, "setnetworkactive", params, result, err, &m_stop)) m_helper_network_active = active;
+}
+
 void HelperSupervisor::Loop()
 {
     int fails = 0;
@@ -762,6 +781,7 @@ void HelperSupervisor::Loop()
                 if (st == HelperState::READY) PollAndSyncHostBit();
             }
         }
+        SyncNetworkActive();
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 }

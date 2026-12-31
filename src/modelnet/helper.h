@@ -128,6 +128,8 @@ struct HelperConfig {
     uint64_t quota_bytes{0};
     uint64_t auto_cap_bytes{0};
     uint64_t free_space_reserve_bytes{0};
+    /** False: no connection to or from peers. btxd passes -networkactive, and setnetworkactive later. */
+    bool network_active{true};
     std::string bind; // host:port; empty = unix RPC only
     /** Ask the default gateway to map the PQ1 port (PCP, then NAT-PMP). btxd passes its -natpmp. */
     bool natpmp{true};
