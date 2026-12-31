@@ -769,12 +769,31 @@ class Coordinator:
         if (report.clock.height<own.lock_value or obs.claimed
                 or not obs.settled(driver.family,self.policy,now)):
             return False
-        op=next((item for item in self.journal.operations(sid,private=True) if item['id']==s['refund_op']),None)
+        ops=self.journal.operations(sid,private=True)
+        op=next((item for item in ops if item['id']==s['refund_op']),None)
         require(op and op['kind']=='refund' and op['asset']==own.asset
                 and op['metadata'].get('reference')==s['refs']['a'],'RECOVERY_CONFLICT','Saved refund does not match local funding')
         if obs.refunded:
-            tx=driver.rpc('getrawtransaction',op['txid'],True)
-            if tx.get('confirmations',0)<self.policy.confirmations(driver.family):
+            read_tx=getattr(driver,'_read_tx',None)
+            needed=self.policy.confirmations(driver.family)
+            confirmed=False
+            for cand in ops:
+                if cand['kind']!='refund' or cand['asset']!=own.asset or cand['metadata'].get('reference')!=s['refs']['a']:
+                    continue
+                try:
+                    tx=read_tx(cand['txid']) if callable(read_tx) else driver.rpc('getrawtransaction',cand['txid'],True)
+                    if not isinstance(tx,dict) or tx.get('confirmations',0)<needed:
+                        continue
+                    if tx.get('blockhash'):
+                        header=driver.rpc('getblockheader',tx['blockhash'])
+                        if not isinstance(header,dict) or header.get('confirmations',0)<=0:
+                            continue
+                except SwapError as error:
+                    if error.code!='CHAIN_RPC':raise
+                    continue
+                confirmed=True
+                break
+            if not confirmed:
                 return False
             if s['stage']=='refunded':
                 # Stage persistence can precede terminal budget cleanup across a crash.
