@@ -21,25 +21,31 @@ export function twoSidedMakerPanel(app) {
  }
  const output=e('pre');output.style.whiteSpace='pre-wrap';panel.append(output);
  const review=e('button','Review both market policies');review.type='button';panel.append(review);
- let operation=null;let oldWallet='';
+ let operation=null;let oldWallet='';let confirmButton=null;let reviewGen=0;
+ function clearConfirm(){if(confirmButton){confirmButton.remove();confirmButton=null;}}
  async function cancel(){if(operation){try{await app.bridge.cancel(operation);}catch{}operation=null;}}
- controls.wallet.addEventListener('change',()=>{cancel();output.textContent='Wallet changed. Prepare a new native review.';});
+ controls.wallet.addEventListener('change',()=>{reviewGen++;clearConfirm();cancel();output.textContent='Wallet changed. Prepare a new native review.';});
  review.addEventListener('click',async()=>{
-  review.disabled=true;await cancel();
+  const gen=++reviewGen;clearConfirm();review.disabled=true;await cancel();
+  if(gen!==reviewGen){review.disabled=false;return;}
   try{
    const data={base_asset:controls.base_asset.value,quote_asset:controls.quote_asset.value,ttl_seconds:controls.ttl_seconds.value,buy_base:{},sell_base:{}};
    for(const [key,n]of Object.entries(controls)){if(key.includes('.')){const [side,field]=key.split('.');data[side][field]=n.value;}}
-   const markets=twoSidedPolicies(data);oldWallet=controls.wallet.value;
-   const prepared=await prepareReviewed(app.bridge,'setswapmarkets',{markets},oldWallet||null);
+   const markets=twoSidedPolicies(data);const selectedWallet=controls.wallet.value;oldWallet=selectedWallet;
+   const prepared=await prepareReviewed(app.bridge,'setswapmarkets',{markets},selectedWallet||null);
+   if(gen!==reviewGen||controls.wallet.value!==selectedWallet){
+    await app.bridge.cancel(previewId(prepared)).catch(()=>{});
+    return;
+   }
    operation=previewId(prepared);output.textContent=JSON.stringify(prepared,null,2);
-   const confirm=e('button','Confirm both reviewed market policies');confirm.type='button';
+   const confirm=e('button','Confirm both reviewed market policies');confirm.type='button';confirmButton=confirm;
    confirm.addEventListener('click',async()=>{
-    if(!operation||controls.wallet.value!==oldWallet){output.textContent='The prepared review is no longer current.';return;}
-    confirm.disabled=true;
-    try{const value=await app.bridge.execute(operation);operation=null;output.textContent=JSON.stringify(value,null,2);confirm.remove();}
-    catch(error){output.textContent=error.message;confirm.disabled=false;}
+    if(!operation||controls.wallet.value!==oldWallet){clearConfirm();output.textContent='The prepared review is no longer current.';return;}
+    const id=operation;operation=null;clearConfirm();
+    try{const value=await app.bridge.execute(id);output.textContent=JSON.stringify(value,null,2);}
+    catch(error){output.textContent=error.message;}
    },{once:false});panel.append(confirm);
-  }catch(error){output.textContent=error.message;}
+  }catch(error){if(gen===reviewGen)output.textContent=error.message;}
   finally{review.disabled=false;}
  });
  return panel;
