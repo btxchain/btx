@@ -5,6 +5,7 @@
 #include <modelnet/provider_exchange.h>
 #include <modelnet/model_nat.h>
 #include <modelnet/types.h>
+#include <random.h>
 
 #include <algorithm>
 #include <cctype>
@@ -198,22 +199,39 @@ UniValue ProviderExchange::Advertise(int64_t now_ms, size_t max_records) const
 {
     UniValue arr(UniValue::VARR);
     std::vector<std::string> seen;
+    size_t bytes = 64; // the object around the records
     auto emit = [&](const ProviderHint& h) {
         if (h.expiry_ms <= now_ms) return;
         if (arr.size() >= max_records) return;
         const std::string key = h.endpoint + "|" + h.model_id;
         if (std::find(seen.begin(), seen.end(), key) != seen.end()) return;
-        seen.push_back(key);
         UniValue o(UniValue::VOBJ);
         o.pushKV("endpoint", h.endpoint);
         if (!h.service_id.empty()) o.pushKV("service_id", h.service_id);
         if (!h.model_id.empty()) o.pushKV("model_id", h.model_id);
         if (!h.availability_summary.empty()) o.pushKV("availability", h.availability_summary);
         o.pushKV("expiry", h.expiry_ms);
+        // The receiver refuses the whole message above this size.
+        const size_t size = o.write().size() + 1;
+        if (bytes + size > m_limits.max_bytes) return;
+        bytes += size;
+        seen.push_back(key);
         arr.push_back(o);
     };
+    // One record introduces this node, whatever number of models it has. The
+    // other providers come next, from a random one on, so that each of them has
+    // its turn when they do not all fit. More models of this node fill the rest.
+    std::string introduced;
+    for (const auto& h : m_local) {
+        if (h.expiry_ms <= now_ms || h.endpoint == introduced) continue;
+        introduced = h.endpoint;
+        emit(h);
+    }
+    if (!m_cache.empty()) {
+        const size_t first = FastRandomContext().randrange(m_cache.size());
+        for (size_t i = 0; i < m_cache.size(); ++i) emit(m_cache[(first + i) % m_cache.size()]);
+    }
     for (const auto& h : m_local) emit(h);
-    for (const auto& h : m_cache) emit(h);
     UniValue body(UniValue::VOBJ);
     body.pushKV("schema_version", 2);
     body.pushKV("providers", arr);
