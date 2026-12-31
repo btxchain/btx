@@ -487,6 +487,8 @@ public:
         static const std::string fetch_script = R"PY(
 import base64
 import json
+import os
+import selectors
 import socket
 import sys
 import time
@@ -499,28 +501,61 @@ max_bytes = int(sys.argv[2])
 timeout = float(sys.argv[3])
 deadline = time.monotonic() + timeout
 
-# urllib gives every address of a host the whole timeout. Share what is left of
-# the deadline among the addresses not tried yet, so that one that does not
-# answer leaves time for the next.
+# urllib gives every address of a host the whole timeout, one after the other.
+# Here an address has a share of the deadline before the next one is tried too,
+# and it can still answer until the deadline. The first to connect is used.
 def connect(address, *args, **kwargs):
     infos = socket.getaddrinfo(address[0], address[1], 0, socket.SOCK_STREAM)
     error = OSError("no address")
-    for index, (family, kind, proto, _, addr) in enumerate(infos):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        sock = None
-        try:
-            sock = socket.socket(family, kind, proto)
-            sock.settimeout(max(0.1, remaining / (len(infos) - index)))
-            sock.connect(addr)
-            sock.settimeout(max(0.1, deadline - time.monotonic()))
-            return sock
-        except OSError as exc:
-            error = exc
-            if sock is not None:
-                sock.close()
-    raise error
+    waiting = set()
+    selector = selectors.DefaultSelector()
+    try:
+        for index in range(len(infos) + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            current = None
+            until = deadline
+            if index < len(infos):
+                family, kind, proto, _, addr = infos[index]
+                until = time.monotonic() + remaining / (len(infos) - index)
+                try:
+                    current = socket.socket(family, kind, proto)
+                    waiting.add(current)
+                    current.setblocking(False)
+                    try:
+                        current.connect(addr)
+                    except (BlockingIOError, InterruptedError):
+                        pass
+                    selector.register(current, selectors.EVENT_WRITE)
+                except OSError as exc:
+                    error = exc
+                    if current is not None:
+                        waiting.discard(current)
+                        current.close()
+                    continue
+            # After the last address, wait for all that have not failed.
+            while waiting and (current is None or current in waiting):
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                for key, _ in selector.select(remaining):
+                    sock = key.fileobj
+                    selector.unregister(sock)
+                    waiting.discard(sock)
+                    code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if code == 0:
+                        sock.settimeout(max(0.1, deadline - time.monotonic()))
+                        return sock
+                    error = OSError(code, os.strerror(code))
+                    sock.close()
+        if waiting:
+            error = socket.timeout("timed out")
+        raise error
+    finally:
+        for sock in waiting:
+            sock.close()
+        selector.close()
 
 socket.create_connection = connect
 

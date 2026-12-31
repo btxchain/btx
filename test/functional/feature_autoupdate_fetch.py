@@ -8,7 +8,8 @@ A local server offers a manifest and a signature that does not verify. The node
 has to download both and then refuse the signature. The server sends the body
 once with a Content-Length and once in chunks. A server that sends one byte at
 a time must not hold the download past its deadline of 20 seconds, and an address
-that does not answer must leave time for the next address of the same host.
+that does not answer must leave time for the next address of the same host. An
+address that is slower than the others must still be used when they refuse.
 """
 
 import http.server
@@ -56,22 +57,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.ThreadingHTTPServer):
-    def __init__(self):
+    def __init__(self, listener=None):
         self.seen = []
         self.cut_short = []
         self.chunked = False
         self.slow = False
-        super().__init__(("127.0.0.1", 0), Handler)
+        super().__init__(("127.0.0.1", 0), Handler, bind_and_activate=listener is None)
+        if listener is not None:
+            self.socket.close()
+            self.socket = listener
 
 
 # Used as -autoupdatepython: the node's script runs unchanged, but the host has
-# three addresses that do not answer in front of the good one.
+# the given ports of 127.0.0.1 as its addresses. The file tells that it started.
 RESOLVER = """#!{python}
 import socket
 import sys
 
 def getaddrinfo(host, port, *args, **kwargs):
-    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p)) for p in ({silent}, {silent}, {silent}, port)]
+    open({started!r}, "w", encoding="utf8").close()
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p)) for p in {ports}]
 
 socket.getaddrinfo = getaddrinfo
 script = sys.argv[sys.argv.index("-c") + 1]
@@ -105,6 +110,7 @@ class AutoUpdateFetchTest(BitcoinTestFramework):
     def run_test(self):
         self.test_download()
         self.test_silent_address()
+        self.test_slow_address()
 
     def files(self, origin):
         return {
@@ -163,14 +169,13 @@ class AutoUpdateFetchTest(BitcoinTestFramework):
             return  # -autoupdatepython takes a script with a shebang line here
         self.log.info("Use the next address of a host when the ones before it do not answer")
         waiting = silent_listener()
-        resolver = os.path.join(self.options.tmpdir, "resolver.py")
-        with open(resolver, "w", encoding="utf8") as file:
-            file.write(RESOLVER.format(python=sys.executable, silent=waiting[0].getsockname()[1]))
-        os.chmod(resolver, 0o700)
+        silent = waiting[0].getsockname()[1]
         server = Server()
-        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        port = server.server_address[1]
+        origin = f"http://127.0.0.1:{port}"
         server.files = self.files(origin)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        resolver, _ = self.resolver("silent", [silent, silent, silent, port])
         with self.nodes[0].assert_debug_log(["Auto-update check skipped: bad-signature"], unexpected_msgs=["fetch-failed"], timeout=60):
             self.start_node(0, extra_args=self.node_args(origin) + [f"-autoupdatepython={resolver}"])
         self.stop_node(0)
@@ -178,6 +183,41 @@ class AutoUpdateFetchTest(BitcoinTestFramework):
             sock.close()
         server.shutdown()
         server.server_close()
+
+    def test_slow_address(self):
+        if platform.system() == "Windows":
+            return  # -autoupdatepython takes a script with a shebang line here
+        self.log.info("Use an address that takes longer than its share when the ones after it refuse")
+        waiting = silent_listener()
+        port = waiting[0].getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        # Eight addresses, so each has a share of 2.5 seconds. Nothing listens on port 1.
+        resolver, started = self.resolver("slow", [port] + [1] * 7)
+        server = Server(waiting[0])
+        server.files = self.files(origin)
+
+        def answer_late():
+            while not os.path.exists(started):
+                time.sleep(0.05)
+            time.sleep(3)
+            waiting[0].listen(16)
+            server.serve_forever()
+
+        threading.Thread(target=answer_late, daemon=True).start()
+        with self.nodes[0].assert_debug_log(["Auto-update check skipped: bad-signature"], unexpected_msgs=["fetch-failed"], timeout=60):
+            self.start_node(0, extra_args=self.node_args(origin) + [f"-autoupdatepython={resolver}"])
+        self.stop_node(0)
+        server.shutdown()
+        for sock in waiting:
+            sock.close()
+
+    def resolver(self, name, ports):
+        path = os.path.join(self.options.tmpdir, f"resolver_{name}.py")
+        started = os.path.join(self.options.tmpdir, f"started_{name}")
+        with open(path, "w", encoding="utf8") as file:
+            file.write(RESOLVER.format(python=sys.executable, ports=ports, started=started))
+        os.chmod(path, 0o700)
+        return path, started
 
 
 if __name__ == '__main__':
