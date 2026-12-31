@@ -1529,6 +1529,12 @@ BOOST_AUTO_TEST_CASE(getmodelevents_rejects_malformed_cursor_and_limit)
     check_bad_limit(UniValue(int64_t{9999999999999LL}));
     check_bad_limit(UniValue("10"));
 
+    UniValue bad_cursor(UniValue::VOBJ);
+    bad_cursor.pushKV("cursor", true);
+    BOOST_CHECK(!DispatchModelWatchRpc("getmodelevents", RpcParamsObj(bad_cursor), result, code, err, nullptr));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+    BOOST_CHECK_EQUAL(err, "cursor");
+
     UniValue ok_pos(UniValue::VARR);
     ok_pos.push_back(0);
     BOOST_REQUIRE_MESSAGE(DispatchModelWatchRpc("getmodelevents", ok_pos, result, code, err, nullptr), err);

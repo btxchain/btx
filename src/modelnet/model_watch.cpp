@@ -142,16 +142,23 @@ int64_t IntArg(const UniValue& params, size_t i, const std::string& key, int64_t
     return def;
 }
 
-uint64_t CursorField(const UniValue& o, const char* k, uint64_t def = 0)
+bool CursorField(const UniValue& o, const char* k, uint64_t def, uint64_t& out)
 {
-    if (!o.exists(k)) return def;
-    try {
-        if (o[k].isStr() && !o[k].get_str().empty()) return std::stoull(o[k].get_str());
-        if (o[k].isNum()) return static_cast<uint64_t>(o[k].getInt<int64_t>());
-    } catch (...) {
-        return def;
+    out = def;
+    if (!o.exists(k) || o[k].isNull()) return true;
+    if (o[k].isStr()) {
+        if (o[k].get_str().empty()) return true;
+        try {
+            out = std::stoull(o[k].get_str());
+            return true;
+        } catch (...) {
+            return false;
+        }
     }
-    return def;
+    int64_t n = 0;
+    if (!SafeInt<int64_t>(o[k], n) || n < 0) return false;
+    out = static_cast<uint64_t>(n);
+    return true;
 }
 
 bool WriteJson(const fs::path& p, const UniValue& o, std::string& err)
@@ -1152,7 +1159,10 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         return true;
     }
     if (method == "getmodelevents") {
-        uint64_t cursor = CursorField(a, "cursor", 0);
+        uint64_t cursor = 0;
+        if (!CursorField(a, "cursor", 0, cursor)) {
+            return fail("INVALID_PARAMETER", "cursor");
+        }
         if (!a.exists("cursor") && params.isArray() && params.size() > 0 && ArgN(params, 0).isNum()) {
             int64_t raw_cursor = 0;
             if (!SafeInt<int64_t>(ArgN(params, 0), raw_cursor)) {
@@ -1177,7 +1187,10 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         return true;
     }
     if (method == "waitformodelevent") {
-        uint64_t cursor = CursorField(a, "cursor", 0);
+        uint64_t cursor = 0;
+        if (!CursorField(a, "cursor", 0, cursor)) {
+            return fail("INVALID_PARAMETER", "cursor");
+        }
         if (!a.exists("cursor")) cursor = static_cast<uint64_t>(IntArg(params, 0, "cursor", 0));
         int timeout_ms = 0;
         if (a.exists("timeout_ms")) {

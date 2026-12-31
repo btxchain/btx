@@ -3452,22 +3452,27 @@ bool TryConsumeChunkedBody(std::string& pending, size_t max_body_bytes, std::str
 {
     done = false;
     err.clear();
+    size_t pos = 0;
+    const auto finish = [&](bool ok) {
+        if (pos > 0) pending.erase(0, pos);
+        return ok;
+    };
     for (;;) {
-        const auto crlf = pending.find("\r\n");
+        const auto crlf = pending.find("\r\n", pos);
         if (crlf == std::string::npos) {
-            if (pending.size() > 64) {
+            if (pending.size() - pos > 64) {
                 err = "malformed chunk header";
-                return false;
+                return finish(false);
             }
-            return true;
+            return finish(true);
         }
-        std::string size_str = pending.substr(0, crlf);
+        std::string size_str = pending.substr(pos, crlf - pos);
         const auto semi = size_str.find(';');
         if (semi != std::string::npos) size_str.resize(semi);
         size_str = Trim(size_str);
         if (size_str.empty()) {
             err = "malformed chunk size";
-            return false;
+            return finish(false);
         }
         size_t chunk_len = 0;
         for (unsigned char ch : size_str) {
@@ -3477,45 +3482,45 @@ bool TryConsumeChunkedBody(std::string& pending, size_t max_body_bytes, std::str
             else if (ch >= 'A' && ch <= 'F') d = 10 + (ch - 'A');
             else {
                 err = "malformed chunk size";
-                return false;
+                return finish(false);
             }
             if (chunk_len > (max_body_bytes - body_out.size()) / 16) {
                 err = "chunked body exceeds limit";
-                return false;
+                return finish(false);
             }
             chunk_len = chunk_len * 16 + d;
             if (chunk_len > max_body_bytes - body_out.size()) {
                 err = "chunked body exceeds limit";
-                return false;
+                return finish(false);
             }
         }
         if (chunk_len == 0) {
             const size_t after_zero = crlf + 2;
             if (pending.size() >= after_zero + 2 && pending.compare(after_zero, 2, "\r\n") == 0) {
-                pending.erase(0, after_zero + 2);
+                pos = after_zero + 2;
                 done = true;
-                return true;
+                return finish(true);
             }
             const auto tr_end = pending.find("\r\n\r\n", crlf);
             if (tr_end != std::string::npos) {
-                pending.erase(0, tr_end + 4);
+                pos = tr_end + 4;
                 done = true;
-                return true;
+                return finish(true);
             }
             if (pending.size() - after_zero > max_body_bytes - body_out.size()) {
                 err = "chunked trailers exceed limit";
-                return false;
+                return finish(false);
             }
-            return true;
+            return finish(true);
         }
         const size_t needed = crlf + 2 + chunk_len + 2;
-        if (pending.size() < needed) return true;
+        if (pending.size() < needed) return finish(true);
         if (pending.compare(crlf + 2 + chunk_len, 2, "\r\n") != 0) {
             err = "malformed chunk terminator";
-            return false;
+            return finish(false);
         }
         body_out.append(pending, crlf + 2, chunk_len);
-        pending.erase(0, needed);
+        pos = needed;
     }
 }
 

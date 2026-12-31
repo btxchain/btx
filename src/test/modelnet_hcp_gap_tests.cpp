@@ -270,6 +270,32 @@ BOOST_AUTO_TEST_CASE(hcp_gap_http_framing_and_chunked_decode)
     std::string too_big = "5\r\nhello\r\n0\r\n\r\n";
     body.clear();
     BOOST_CHECK(!modelnet::TryConsumeChunkedBody(too_big, 4, body, done, err));
+
+    // Incomplete input keeps the unconsumed suffix; a later chunk finishes it.
+    std::string partial = "5\r\nhel";
+    body.clear();
+    done = false;
+    BOOST_REQUIRE(modelnet::TryConsumeChunkedBody(partial, 64, body, done, err));
+    BOOST_CHECK(!done);
+    BOOST_CHECK(body.empty());
+    BOOST_CHECK_EQUAL(partial, "5\r\nhel");
+    partial += "lo\r\n0\r\n\r\n";
+    BOOST_REQUIRE(modelnet::TryConsumeChunkedBody(partial, 64, body, done, err));
+    BOOST_CHECK(done);
+    BOOST_CHECK_EQUAL(body, "hello");
+    BOOST_CHECK(partial.empty());
+
+    std::string leftover = "5\r\nhello\r\n0\r\n\r\nNEXT";
+    body.clear();
+    BOOST_REQUIRE(modelnet::TryConsumeChunkedBody(leftover, 64, body, done, err));
+    BOOST_CHECK(done);
+    BOOST_CHECK_EQUAL(body, "hello");
+    BOOST_CHECK_EQUAL(leftover, "NEXT");
+
+    std::string bad_term = "5\r\nhelloXX0\r\n\r\n";
+    body.clear();
+    BOOST_CHECK(!modelnet::TryConsumeChunkedBody(bad_term, 64, body, done, err));
+    BOOST_CHECK_EQUAL(bad_term, "5\r\nhelloXX0\r\n\r\n");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

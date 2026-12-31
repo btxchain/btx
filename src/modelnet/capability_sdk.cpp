@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/license/mit/.
 
 #include <clientversion.h>
+#include <modelnet/capability.h>
 #include <modelnet/capability_sdk.h>
 
 #include <util/fs.h>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <string_view>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -338,7 +340,7 @@ std::string CapabilityCliUsage()
         }
     };
     line("ensure", "ensurebtxcapability", "<path.btx|--recipe json|--plan-id ID> [--policy personal] [--ready first-useful-result]");
-    line("prefetch", "prefetchbtxcapability", "[--lock <lock>] [--recipe <json>] [--deadline <duration>]");
+    line("prefetch", "prefetchbtxcapability", "[--lock <lock>] [--recipe <json|path.btx|id>] [--deadline <duration>]");
     line("status", "getbtxcapability", "JOB|LEASE [--json]");
     line("get", "getbtxcapability", "JOB|LEASE [--json]");
     line("sleep", "sleepbtxcapability", "LEASE");
@@ -805,10 +807,26 @@ int RunCapabilityCli(const std::vector<std::string>& args, std::string& out, std
     if (method == "prefetchbtxcapability") {
         params.pushKV("grant", grant);
         if (!recipe_arg.empty()) {
-            if (recipe_arg[0] == '{') {
-                UniValue r;
-                if (r.read(recipe_arg) && r.isObject()) params.pushKV("recipe", r);
-                else params.pushKV("recipe_id", recipe_arg);
+            // A recipe is inline JSON or a .btx/.json file. Anything else is an opaque id.
+            const auto ends_with = [&](std::string_view ext) {
+                return recipe_arg.size() > ext.size() &&
+                       recipe_arg.compare(recipe_arg.size() - ext.size(), ext.size(), ext) == 0;
+            };
+            if (recipe_arg[0] == '{' || ends_with(".btx") || ends_with(".json")) {
+                UniValue recipe;
+                std::string emsg;
+                if (!load_recipe(recipe, emsg)) {
+                    err_out = emsg + "\n";
+                    return 1;
+                }
+                CapabilityRecipe parsed;
+                std::string code, perr;
+                if (!ParseCapabilityRecipe(recipe, parsed, code, perr)) {
+                    err_out = code + ": " + perr + "\n";
+                    return 1;
+                }
+                if (recipe_arg[0] == '{') params.pushKV("recipe", recipe);
+                params.pushKV("recipe_id", parsed.recipe_id.Hex());
             } else {
                 params.pushKV("recipe_id", recipe_arg);
             }

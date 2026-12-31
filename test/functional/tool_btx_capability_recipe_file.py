@@ -89,6 +89,21 @@ class BtxCapabilityRecipeFileTest(BitcoinTestFramework):
             res = run("ensure", good)
             assert_equal(res.returncode, 0)
             assert "lease_id=" in res.stdout, res.stdout
+
+            self.log.info("prefetch refuses a recipe file it cannot use")
+            for args, reason in ((("--recipe", missing), "cannot open"),
+                                 (("--recipe", truncated), "is not a JSON recipe")):
+                res = run("prefetch", *args)
+                assert_equal((res.returncode, res.stdout), (1, ""))
+                assert reason in res.stderr, res.stderr
+
+            self.log.info("prefetch of a recipe file uses that recipe; a plain id still works")
+            pref = run("prefetch", "--recipe", good)
+            assert_equal(pref.returncode, 0)
+            assert_equal(json.loads(pref.stdout)["recipe_id"], inline)
+            pref_id = run("prefetch", "--recipe", "base")
+            assert_equal(pref_id.returncode, 0)
+            assert_equal(json.loads(pref_id.stdout)["recipe_id"], "base")
         finally:
             proc.terminate()
             proc.wait(timeout=30)
