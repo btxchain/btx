@@ -1,6 +1,6 @@
 # Local generate (host-profile match)
 
-**Status:** this tree is **0.34.19**. The shipped release is **v0.34.19**.
+**Status:** this tree is **0.34.20**. The shipped release is **v0.34.19**.
 `v0.34.18` is the previous shipped release. Published archives are
 **v0.34.19**. This page is the operator contract for
 **local one-shot generate** after a replica is complete. It is **not** a

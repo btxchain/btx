@@ -1,6 +1,6 @@
 # Capability evidence (0.34.9)
 
-**Status:** this tree is **0.34.19**. The shipped release is
+**Status:** this tree is **0.34.20**. The shipped release is
 **v0.34.19**. This is the **run**
 question: *can this verified artifact execute here?* It is not a vendor name,
 not a Hugging Face `pipeline_tag`, not a vendor marketing tier, and not a

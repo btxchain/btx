@@ -2,7 +2,7 @@
 
 ## Start with the recorded source and a separate state directory
 
-Build this release-0.34.19 tree. ComputeNet is already in the source. The public CryptoCore provider is the default. Approved CryptoCore is not the default and stays on an explicit manifest. Native ComputeNet requires the existing CryptoCore dependency stack, including a compatible OpenSSL 3.5-or-later build with the required PQ algorithms. The exact Approved provider and operating environment remain separate deployment requirements described under `doc/cryptocore`.
+Build this release-0.34.20 tree. ComputeNet is already in the source. The public CryptoCore provider is the default. Approved CryptoCore is not the default and stays on an explicit manifest. Native ComputeNet requires the existing CryptoCore dependency stack, including a compatible OpenSSL 3.5-or-later build with the required PQ algorithms. The exact Approved provider and operating environment remain separate deployment requirements described under `doc/cryptocore`.
 
 From the source root:
 

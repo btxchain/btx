@@ -20,6 +20,7 @@ doc/release-notes-0.34.16.md
 doc/release-notes-0.34.17.md
 doc/release-notes-0.34.18.md
 doc/release-notes-0.34.19.md
+doc/release-notes-0.34.20.md
 doc/release-notes/release-notes-0.34.11.md
 doc/release-notes/release-notes-0.34.10.md
 doc/release-notes/release-notes-0.34.9.md

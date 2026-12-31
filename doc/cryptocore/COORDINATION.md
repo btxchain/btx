@@ -2,7 +2,7 @@
 
 ## Objective and baseline
 
-This source tree is 0.34.19. The shipped release is v0.34.19.
+This source tree is 0.34.20. The shipped release is v0.34.19.
 Integrate the supplied cumulative implementation into a branch derived from
 PR #990 at `6baa4fdd1493fcebb4b835882c20a92fc576871f`, preserving all monetary
 semantics. This package supersedes package 1's application-binding and deployment

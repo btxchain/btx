@@ -1,7 +1,7 @@
 # macOS Build Guide
 
 v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
-This source tree is **0.34.19**. This guide covers the supported Apple Silicon
+This source tree is **0.34.20**. This guide covers the supported Apple Silicon
 build with Metal validation.
 
 This guide describes how to build `btxd`, command-line utilities, and GUI on macOS.

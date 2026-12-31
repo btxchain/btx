@@ -1,6 +1,6 @@
 # Registry independence (0.34.9)
 
-**Status:** this tree is **0.34.19**. The shipped release is
+**Status:** this tree is **0.34.20**. The shipped release is
 **v0.34.19**. This is the model-plane
 resolver: one verified BTX artifact, many disposable origins. It is **not** a
 ModelScope clone, **not** a replacement for Hugging Face, **not** a competitor

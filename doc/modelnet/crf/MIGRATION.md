@@ -1,6 +1,6 @@
 # v1.0 → v1.1 migration
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 Preserve the original 34 HCP operations and seven signed object schemas byte-for-byte. The copied baseline artifacts are exact source bytes where available; BASELINE_MANIFEST.json records them. The agent also has the original v1.0 package and the current private implementation.
 

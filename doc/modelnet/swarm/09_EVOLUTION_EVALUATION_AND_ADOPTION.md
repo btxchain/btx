@@ -2,7 +2,7 @@
 
 Document: **BTX-SWARM-SPEC-09**, revision **0.1.0**, 19 October 2026.
 
-**Implementation scope:** This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The node cycle records 12 in-process stages and leaves generation at 0. `passed()` stays false. Nothing is adopted as a release. Candidate frontiers, paired evidence, certificates, channel transitions, and local activation remain design. Public evaluator independence and automatic production-runtime adoption remain unqualified. Bounty `preparebountyevaluation` refuses `memory_bytes` below 1. A restored `bounty-store.json` keeps chain facts.
+**Implementation scope:** This tree is **0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The node cycle records 12 in-process stages and leaves generation at 0. `passed()` stays false. Nothing is adopted as a release. Candidate frontiers, paired evidence, certificates, channel transitions, and local activation remain design. Public evaluator independence and automatic production-runtime adoption remain unqualified. Bounty `preparebountyevaluation` refuses `memory_bytes` below 1. A restored `bounty-store.json` keeps chain facts.
 
 ## Population model
 

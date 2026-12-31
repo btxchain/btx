@@ -1,6 +1,6 @@
 # Model-plane connectivity
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 BTX 0.34.7 borrows **ideas** from libp2p/IPFS (AutoNAT, Circuit v2-style
 reservations, DCUtR-style hole punch, Kademlia-inspired provider records)

@@ -1,8 +1,8 @@
 # Mirroring (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
-**Status:** this tree is **0.34.19**. The shipped release is
+**Status:** this tree is **0.34.20**. The shipped release is
 **v0.34.19**. `v0.34.18` is the previous shipped release. `getmodelmirror` / `setmodelmirror` /
 `setmodelprofile` exist in this helper (keep-N, `automatic_spend_atoms=0`).
 The CLI wrapper **fails closed** if an older helper lacks the method. This
@@ -112,4 +112,4 @@ required for the role. FakeS3 is unit-tested; live HTTPS/R2 is **NOT_RUN**
 is **NOT_RUN**. R2 AUTO is `SOURCE_FILES` + `STREAM_FILE`. Pieces remain the
 swarm unit. See [cloud-seeding.md](cloud-seeding.md). Secrets never appear in
 mirror JSON. GUI is 0.34.8-dev source (`BUILD_GUI=OFF`).
-`CLIENT_VERSION_IS_RELEASE=true` for the 0.34.19 candidate (native release evidence remains separate).
+`CLIENT_VERSION_IS_RELEASE=true` for the 0.34.20 candidate (native release evidence remains separate).

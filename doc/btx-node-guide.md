@@ -358,6 +358,22 @@ The node refuses a serialized block above 24,000,000 bytes.
 `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000.
 `automatic_spend_atoms` stays `"0"`.
 
+### 0.34.20 coin selection and timelocks
+
+Automatic coin selection leaves out a P2MR coin while the timelock of the
+leaf the wallet would sign with is not met. `listunspent` shows
+`spendable: false` for it until then. `getbalance` still counts it. An input
+you select yourself is handled as before.
+
+A coin on a descriptor of fixed pubkeys, such as `mr(K1)`, is selected when
+the wallet holds every key in the script in other descriptors.
+
+`adjust_timelocks` in `walletprocesspsbt` and `signrawtransactionwithwallet`,
+and `send`, `sendall`, and `walletcreatefundedpsbt`, refuse to replace a lock
+you set in the other unit (block height or time). For a PSBT from an older
+version that carries an anti-fee-sniping height and needs a time leaf, create
+the PSBT again with `locktime` 0.
+
 ### Backup
 
 ```bash

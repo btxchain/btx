@@ -1,6 +1,6 @@
 # Operator surface
 
-This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The swarm an operator is running is a thread inside `btxd`. ModelNet defaults on. `-modelnet=0` turns the thread off. There is no separate swarm startup command; the node supervises its model helper and guard child.
+This tree is **0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The swarm an operator is running is a thread inside `btxd`. ModelNet defaults on. `-modelnet=0` turns the thread off. There is no separate swarm startup command; the node supervises its model helper and guard child.
 
 Modelnet defaults on. `src/init.cpp` starts the supervised helper and then `modelnet::StartSwarmObserver` with the node model directory. That thread is the default swarm membership. `StopSwarmObserver` runs at shutdown and joins the thread. A failure inside the thread is logged. The monetary node continues. `btx-swarmd` and `btx-paynetd` are not used, because participation is this thread rather than another program. The reference Python package is not the running control plane.
 

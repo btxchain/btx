@@ -1,6 +1,6 @@
 # BTX CryptoCore package 2 — integration audit and handoff
 
-This source tree is 0.34.19. The shipped release is v0.34.19.
+This source tree is 0.34.20. The shipped release is v0.34.19.
 **Baseline:** BTX 0.34.18, PR #990, commit
 `6baa4fdd1493fcebb4b835882c20a92fc576871f`.
 

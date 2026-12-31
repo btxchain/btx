@@ -210,7 +210,9 @@ Startup checks run after `-autoupdateinitialdelay` plus at most
 `-autoupdateinitialjitter` seconds, so urgent releases are normally discovered
 within a short window after restart. Transient manifest/signature/script fetch
 failures retry from `-autoupdateretryinterval` with exponential backoff instead
-of waiting the full steady-state `-autoupdateinterval`.
+of waiting the full steady-state `-autoupdateinterval`. When the host has
+several addresses, each gets an equal share of what is left of the download
+deadline, so an address that does not answer leaves time for the next.
 
 ## Staged / canary rollout
 

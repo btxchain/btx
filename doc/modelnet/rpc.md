@@ -53,7 +53,7 @@ Conceptual background: [search.md](search.md), [directory.md](directory.md),
 | `exportmodellink` | Write/return a `.btx` JSON magnet analog (canonical `uri` + `copy_text`) |
 | `openmodelshare` | Preview-only parse of copy_text / `.btx` file / `btx://` (same contract as `openbtxuri`) |
 | `unhostmodel` | Unpin + unseed in one call (does not delete catalog bytes) |
-| `removemodel` | Delete a downloaded model's pieces and `exportmodelpath` checkout, unpin and unseed. `IN_USE` while a retrieve runs. Local only; never spends |
+| `removemodel` | Delete a downloaded model's pieces and `exportmodelpath` checkout, unpin and unseed. `IN_USE` while a retrieve runs. `IO`, with no bytes deleted, while `catalog.json` cannot be read. Local only; never spends |
 | `getmodeltransfers` | Torrent-style list: `state`, ratio, served/received, `share`; live job `percent`, `bytes_per_sec`, `eta_s`, `job_id` |
 | `setmodelalias` / `getmodelaliases` / `removemodelalias` | Ollama-style alias; omit id on get to list all |
 | `scanmodelwatch` | Host new GGUF/SafeTensors from `-modelwatch=` or an explicit path; skip when `would_fit` is false; `.btx` cards are **opened**, not imported as weights |
@@ -160,7 +160,7 @@ Helper doctor. No arguments. On helper start, a `catalog.json`,
 Catalog, watch, and channel saves are refused until the file is repaired.
 Safety keeps the other reports and refuses to save over the damaged file. A
 restored `bounty-store.json` reloads chain facts before the next change is
-saved.
+saved. While `catalog.json` cannot be read, `removemodel` and quota eviction delete no model bytes.
 
 **Response:** `identity_ready`, `quota` / `quota_bytes`, `remaining_bytes`
 (quota minus used; `0` when quota is `0`), `pq1` / `pq1_ready`,
@@ -822,7 +822,7 @@ JSON object from `btx-model bounty-draft @file.json`. `listbountydrafts` /
 `getbountydraft` inspect. `updatebountydraft` patches in place.
 `deletebountydraft` drops a local draft. Do not invent a publishable council.
 Do not collapse prepare/sign/submit. A restored `bounty-store.json` reloads
-chain facts before the next change is saved. A bounty-store field of the
+chain facts before the next change is saved. A replaced `bounty-store.json` without a `chain` entry leaves the facts in memory. A `chain` entry that does not parse makes the file unreadable, and bounty changes are refused until it is repaired. A bounty-store field of the
 wrong type is kept. `preparebountyevaluation` refuses `memory_bytes` below 1.
 
 ---

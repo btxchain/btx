@@ -1,6 +1,6 @@
 # Research identities
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 Normative: root addendum §7 (D06). Qt identity UI is **out of scope**.
 

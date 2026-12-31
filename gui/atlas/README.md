@@ -6,7 +6,7 @@ Rust/Tauri host owns node authentication, exact financial operations, native
 confirmation, file access and the bounded local-model session. `btxd` remains the
 monetary, ModelNet and swarm authority.
 
-Atlas in this source tree is the 0.34.19 source.
+Atlas in this source tree is the 0.34.20 source.
 v0.34.19 is the shipped release. The node refuses a serialized block
 above 24,000,000 bytes. Atlas talks to that node. Atlas itself does not
 change consensus. A consensus node with only its own attestation key can
@@ -21,7 +21,7 @@ reads native `listmodels` size as `bytes`, format as `share.format`, and
 served bytes as `useful_bytes_served`. The journal records a clean RPC
 rejection as `REJECTED` and an unknown outcome as `UNKNOWN`. An interrupted
 RPC read is retried. Atlas web views ignore a stale wallet, SwapNet, or
-network reply after the operator has moved on. On this 0.34.19 tree, a
+network reply after the operator has moved on. On this 0.34.20 tree, a
 ModelNet file with a field of the wrong type is kept at helper start.
 Restored bounty chain facts reload. Whole-file retrieve progress counts
 streamed bytes. A restored retrieve job reports `running` once its worker

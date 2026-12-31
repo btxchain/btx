@@ -1,7 +1,7 @@
 # Native participation, execution and release evidence
 
 Candidate baseline: PR 245 at
-`7f59e41f08e0394b13dd8e9f47015c0e7a3f8753`. This source tree is **0.34.19**.
+`7f59e41f08e0394b13dd8e9f47015c0e7a3f8753`. This source tree is **0.34.20**.
 The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped
 release. `CLIENT_VERSION_IS_RELEASE=true` describes the build version; it does
 not mean that the native acceptance catalogue has passed.

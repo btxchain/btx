@@ -1,6 +1,6 @@
 # HUMANS.md
 
-**Candidate and evidence:** this source tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. `production_qualified`, `gpu_qualified`, and `physical_two_host_qualified` stay false. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`); the shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. `production_qualified`, `gpu_qualified`, and `physical_two_host_qualified` stay false. See [native participation and release evidence](doc/modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 ## CryptoCore and ComputeNet
 
@@ -10,7 +10,7 @@ ComputeNet compiles by default. `-computenet` and `-computenethost` stay off unt
 
 This release finishes an auto-update download from a server that sends `Content-Length`. ModelNet keeps a catalog, watch, or safety file whose field has the wrong type, and a restored bounty store keeps its chain facts. Retrieve progress counts bytes on a whole-file stream. A restored retrieve job reports running once its worker starts. A governor permit whose `upload_bps` is not an integer is unreadable. Bounty evaluation refuses `memory_bytes` below 1. `analyzepsbt` names the updater when a fully signed P2MR multisig is still waiting on its lock. ComputeNet no longer copies every retained ledger record for each new record, and a refused write keeps the earlier records. Consensus is unchanged.
 
-Operator notes: [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
+Operator notes: [doc/release-notes-0.34.20.md](doc/release-notes-0.34.20.md) and [doc/release-notes-0.34.19.md](doc/release-notes-0.34.19.md).
 
 This file is for **people**: researchers, communities, enterprises, independent
 labs, creators, hosts, and anyone who wants to use BTX without becoming a
@@ -123,7 +123,7 @@ path. Machine sequences belong in [AGENTS.md](AGENTS.md).
 
 ### 1. Run the current line
 
-This tree reports **v0.34.19**. Install the
+This tree reports **v0.34.20**. Install the
 [v0.34.19 release](https://github.com/btxchain/btx/releases/tag/v0.34.19).
 That page has the Linux x86-64 CPU archive, a CUDA 13 archive, and an Apple Silicon archive.
 The published CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`) starts and falls back to CPU. Ampere and Ada have no matching image in that archive. `gpu_qualified` stays false.
@@ -131,7 +131,7 @@ The archives include ZeroMQ. `SHA256SUMS` is unsigned.
 For a fresh mainnet chainstate, the fast-start snapshot is
 **assumeutxo-228000**. [Install and first-run guide](doc/btx-download-and-go.md).
 
-Release notes: [0.34.19](doc/release-notes-0.34.19.md). The previous shipped release notes are
+Release notes: [0.34.20](doc/release-notes-0.34.20.md), [0.34.19](doc/release-notes-0.34.19.md). The previous shipped release notes are
 [0.34.18](doc/release-notes-0.34.18.md). Historical notes:
 [0.34.17](doc/release-notes-0.34.17.md),
 [0.35.0rc1](doc/release-notes/release-notes-0.35.0.md),
@@ -203,7 +203,7 @@ hosted plane**, not a fifth product, not a new coin, and not remote inference.
 The original **34** HCP operations stay as they are. A venue’s catalogue does
 not imply reserve, committee, or programme support — those require an explicit
 `GET /extensions/cognitive-reserve` profile. Automatic spend remains **0**.
-This tree is **0.34.19** (`CLIENT_VERSION_IS_RELEASE=true`) and does
+This tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`) and does
 not replace the production GPU attestor. Operator notes:
 [doc/hosted/HCP_OPERATOR_NOTES.md](doc/hosted/HCP_OPERATOR_NOTES.md). Spec:
 [doc/modelnet/crf/](doc/modelnet/crf/).
@@ -337,7 +337,7 @@ search when you do not want the query to leave this node.
 
 ## Current line
 
-- **Current line:** **0.34.19**; shipped release **v0.34.19**; `v0.34.18` is the previous shipped release; native release qualification is separate. `production_qualified` stays false. `gpu_qualified` stays false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
+- **Current line:** **0.34.20**; shipped release **v0.34.19**; `v0.34.18` is the previous shipped release; native release qualification is separate. `production_qualified` stays false. `gpu_qualified` stays false. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged. Registry independence, host/load/generate, assumeutxo persist, on-chain bounty/WRC. Native
   Model Network first-run, HCP, JIT capability, search, release campaigns,
   and creation bounties remain.
 - Host / seed / search / share / watch / doctor / load / generate / bounty:

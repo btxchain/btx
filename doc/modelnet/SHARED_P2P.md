@@ -1,6 +1,6 @@
 # Shared P2P service core: ModelNet and SwapNet
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 The authoritative service core is instantiated in `btxd`, keyed by the exact native network genesis. SwapNet uses direct typed calls. A supervised ModelNet helper delegates through a private local IPC broker. Merely compiling the same header into two executables is not treated as shared state.
 

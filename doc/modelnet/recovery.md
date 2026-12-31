@@ -36,7 +36,7 @@ On helper start, a `catalog.json`, `watches.json`, `channels.json`,
 kept. The helper starts. Catalog, watch, and channel saves are refused until
 the file is repaired. Safety keeps the other reports and refuses to save over
 the damaged file. A restored `bounty-store.json` reloads chain facts before
-the next change is saved.
+the next change is saved. A replaced `bounty-store.json` without a `chain` entry leaves the facts in memory. A `chain` entry that does not parse makes the file unreadable, and bounty changes are refused until it is repaired. While `catalog.json` cannot be read, `removemodel` and quota eviction delete no model bytes.
 
 Catalog pieces that were committed under `modeldir/store/` survive. Leftover
 `tmp/` files are ignored (STORE-07).

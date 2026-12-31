@@ -5,7 +5,7 @@ a model that matches published requirements **before** a winning `model_id`
 exists. Release campaigns (supply-side: disclose an already-encrypted model)
 remain a separate product path — see [modelnet/model-economy.md](modelnet/model-economy.md).
 
-This source tree is **0.34.19**. The shipped release is **v0.34.19**.
+This source tree is **0.34.20**. The shipped release is **v0.34.19**.
 `v0.34.18` is the previous shipped release. `CLIENT_VERSION_IS_RELEASE` is
 **true**. Schemas and RPC
 names document the product contract; implementation gates and evidence rows in
@@ -171,7 +171,7 @@ Installed profiles only:
 
 `getbountycapabilities` lists only profiles with real harness support.
 `preparebountyevaluation` refuses `memory_bytes` below 1. A restored
-`bounty-store.json` keeps chain facts. `runbountyevaluation` runs an isolated
+`bounty-store.json` keeps chain facts. A replaced `bounty-store.json` without a `chain` entry leaves the facts in memory. A `chain` entry that does not parse makes the file unreadable, and bounty changes are refused until it is repaired. `runbountyevaluation` runs an isolated
 child process and returns when it exits or `timeout_ms` passes, without wallet
 keys or arbitrary network. `automatic_spend_atoms` stays `"0"`.
 
