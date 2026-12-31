@@ -8,6 +8,9 @@
   csv_multi_pq) is left out until the next block can include the spend.
   Before, sendtoaddress returned a txid for a non-final transaction that never
   reached the mempool.
+- A swap, escrow, or HTLC output stays out of automatic selection after that
+  lock matures, even when a seed descriptor holds the refund key. The caller
+  can still select that input.
 - A descriptor made of fixed PQ pubkeys is spendable when the wallet holds all
   of the keys in other descriptors, and stays unspendable when it does not.
 """
@@ -97,7 +100,6 @@ class WalletP2MRCoinSelectionTest(BitcoinTestFramework):
         node = self.nodes[0]
         seed_key = self.seed_key_expression()
         cases = {
-            "refund, key in the same descriptor": lambda lock, a, b: f"mr(htlc_sha256({HASH},{self.foreign_key}),refund({lock},{seed_key}))",
             "cltv_multi_pq": lambda lock, a, b: f"mr(cltv_multi_pq({lock},1,{a},{b}))",
             # The wallet signs with the refund leaf although it holds the multisig keys too.
             "refund beside multisig": lambda lock, a, b: f"mr(multi_pq(1,{a},{b}),refund({lock},{a}))",
@@ -124,6 +126,60 @@ class WalletP2MRCoinSelectionTest(BitcoinTestFramework):
             self.mine()
             assert_equal(wallet.listunspent()[0]["spendable"], True)
             self.assert_sends(wallet)
+
+        self.log.info("Height lock: seed-descriptor HTLC stays out after the refund matures")
+        wallet = self.new_wallet("height_htlc")
+        lock = node.getblockcount() + 4
+        utxo = self.fund(wallet, f"mr(htlc_sha256({HASH},{self.foreign_key}),refund({lock},{seed_key}))")
+        assert_equal((utxo["solvable"], utxo["spendable"]), (True, False))
+
+        self.log.info("- an ordinary coin is used, the locked HTLC is not")
+        ordinary = self.miner.sendtoaddress(wallet.getnewaddress(), 3)
+        self.mine()
+        assert_raises_rpc_error(-6, "Insufficient funds", wallet.sendtoaddress, self.miner_addr, 4)
+        swept = wallet.sendall([self.miner_addr])["txid"]
+        assert swept in node.getrawmempool()
+        assert_equal([vin["txid"] for vin in node.getrawtransaction(swept, 1)["vin"]], [ordinary])
+        self.mine()
+
+        self.log.info("- one block early it is still left out")
+        assert_equal(node.getblockcount(), lock - 1)
+        self.assert_not_selected(wallet)
+        self.mine()
+        matured = next(u for u in wallet.listunspent() if u["txid"] == utxo["txid"])
+        assert_equal((matured["solvable"], matured["spendable"]), (True, False))
+        self.assert_not_selected(wallet)
+        assert_raises_rpc_error(-6, "Total value of UTXO pool too low", wallet.sendall, [self.miner_addr])
+
+        self.log.info("- the caller can still select the matured HTLC input")
+        selected = {"txid": utxo["txid"], "vout": utxo["vout"], "p2mr_leaf": 1}
+        funded = wallet.walletcreatefundedpsbt(
+            [selected],
+            [{self.miner_addr: 1}],
+            0,
+            {"add_inputs": False, "subtractFeeFromOutputs": [0], "fee_rate": 30},
+        )
+        signed = wallet.walletprocesspsbt(funded["psbt"])
+        assert_equal(signed["complete"], True)
+        decoded = node.decodepsbt(signed["psbt"])
+        assert_equal(decoded["tx"]["vin"][0]["txid"], utxo["txid"])
+        assert_equal(decoded["tx"]["vin"][0]["vout"], utxo["vout"])
+
+        self.log.info("Height lock: seed-descriptor council escrow stays out after the refund matures")
+        wallet = self.new_wallet("height_escrow")
+        award = node.getblockcount() + 2
+        refund_lock = award + 2
+        council_a, council_b = self.new_key(self.new_wallet("council_a")), self.new_key(self.new_wallet("council_b"))
+        escrow = self.fund(
+            wallet,
+            f"mr(cltv_multi_pq({award},1,{council_a},{council_b}),refund({refund_lock},{seed_key}))",
+        )
+        assert_equal((escrow["solvable"], escrow["spendable"]), (True, False))
+        while node.getblockcount() < refund_lock:
+            self.mine()
+        matured = next(u for u in wallet.listunspent() if u["txid"] == escrow["txid"])
+        assert_equal((matured["solvable"], matured["spendable"]), (True, False))
+        self.assert_not_selected(wallet)
 
     def test_csv_blocks(self):
         self.log.info("Relative lock in blocks")

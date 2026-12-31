@@ -188,6 +188,15 @@ bool HasGenericP2MRSigningPath(
     const CScript& script_pubkey,
     const SigningProvider& provider);
 
+/** True when this P2MR tree is a swap, escrow, or HTLC. The refund leaf of
+ *  such a tree is a generic CLTV checksig, so a wallet that holds that key
+ *  could otherwise select the coin for an ordinary send after the lock
+ *  matures. Dedicated claim and refund RPCs still spend a caller-selected
+ *  input. Returns false when the script is not P2MR or spend data is missing. */
+bool IsP2MRReservedContractOutput(
+    const CScript& script_pubkey,
+    const SigningProvider& provider);
+
 /** Conservative standard-policy fallback for a P2MR input whose exact
  *  metadata is unavailable. */
 int64_t GetMaximumStandardP2MRInputWeight();
