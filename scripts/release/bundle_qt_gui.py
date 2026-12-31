@@ -70,12 +70,16 @@ def _host_soname(name: str) -> bool:
 
 
 @lru_cache(maxsize=1)
-def _elf_reader():
-    # Reuse the release gate's bounded ELF parser, including static executables.
+def _verify_release_module():
+    # Reuse the release gate's bounded ELF and Mach-O parsers.
     spec = importlib.util.spec_from_file_location("qt_bundle_elf_reader", Path(__file__).with_name("verify_release_btxd.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.elf_dynamic_info
+    return module
+
+
+def _elf_reader():
+    return _verify_release_module().elf_dynamic_info
 
 
 def _needed(path: Path) -> set[str]:
@@ -351,22 +355,16 @@ def _remove_homebrew_rpaths(app: Path) -> None:
 
 
 def _macho_homebrew_loads(path: Path) -> list[str]:
-    if path.stat().st_size < 4 or path.read_bytes()[:4] != b"\xcf\xfa\xed\xfe":
+    with path.open("rb") as image:
+        magic = image.read(4)
+    verifier = _verify_release_module()
+    if magic not in verifier.MACHO_THIN_MAGICS and magic not in verifier.MACHO_FAT_MAGICS:
         return []
     try:
-        output = subprocess.check_output(["otool", "-L", str(path)], text=True, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError):
+        dylibs = verifier.macho_dylibs(path)
+    except verifier.VerifyError:
         return []
-    bad: list[str] = []
-    # The first dependency line is the install id, not a library the file loads.
-    for line in output.splitlines()[2:]:
-        token = line.strip().split()
-        if not token:
-            continue
-        name = token[0]
-        if _is_homebrew(name):
-            bad.append(name)
-    return bad
+    return [name for name in dict.fromkeys(dylibs) if _is_homebrew(name)]
 
 
 def deploy_macos_qt_app(source_binary: Path, release_root: Path, version: str) -> Path:
