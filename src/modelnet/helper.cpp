@@ -288,8 +288,6 @@ constexpr size_t MAX_PIECE_HTTP = MAX_HTTP_HEADERS + PIECE_SIZE + 4096;
 constexpr uint64_t PQ1_RECONNECT_BYTES = 8ULL << 30;
 
 NativeLanDiscovery g_native_lan;
-std::atomic<bool> g_native_lan_enabled{false};
-std::string g_native_lan_error;
 std::string g_native_network;
 std::atomic<uint64_t> g_native_acquired{0};
 std::mutex g_native_peers_mu;
@@ -6571,8 +6569,8 @@ static UniValue NativeParticipationJson(ModelCatalog& cat)
     }
     out.pushKV("schema", "BTX/NativeParticipation/1");
     out.pushKV("network", g_native_network);
-    out.pushKV("lan_enabled", g_native_lan_enabled.load());
-    out.pushKV("lan_error", g_native_lan_error);
+    out.pushKV("lan_enabled", g_native_lan.IsOpen());
+    out.pushKV("lan_error", g_native_lan.Error());
     out.pushKV("hint_count", static_cast<uint64_t>(g_native_lan.Endpoints().size()));
     out.pushKV("authenticated_peers", static_cast<uint64_t>(authenticated_identities.size()));
     out.pushKV("peer_observations", peers);
@@ -14613,7 +14611,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     g_swarm.relay = cfg.relay;
     g_swarm.host = cfg.host;
     g_native_network = cfg.pwc_chain;
-    g_native_lan_error.clear();
     g_native_acquired.store(0);
     {
         std::lock_guard<std::mutex> lock(g_native_peers_mu);
@@ -14622,10 +14619,8 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     std::string lan_host;
     uint16_t lan_port = 0;
     if (cfg.lan_discovery && tcp_fd >= 0 && SplitListenBind(cfg.bind, lan_host, lan_port)) {
-        g_native_lan_enabled.store(g_native_lan.Open(cfg.pwc_chain, lan_host, lan_port, g_native_lan_error));
-        if (!g_native_lan_enabled.load()) LogPrintf("model LAN discovery: %s\n", g_native_lan_error);
-    } else {
-        g_native_lan_enabled.store(false);
+        std::string lan_err;
+        if (!g_native_lan.Open(cfg.pwc_chain, lan_host, lan_port, lan_err)) LogPrintf("model LAN discovery: %s\n", lan_err);
     }
     PersistNativeParticipation(cat);
     StartRetrieveWorkers(cat);
@@ -14976,7 +14971,6 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     FlushRecords(cat);
     (void)FlushGossipSearchIndex(cat, ConnNowMs(), /*force=*/true);
     g_native_lan.Close();
-    g_native_lan_enabled.store(false);
     JoinRetrieveJobs();
     g_socks5_interrupt.reset();
     close(unix_fd);

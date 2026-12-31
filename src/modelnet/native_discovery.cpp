@@ -71,11 +71,6 @@ bool SocketOption(intptr_t fd, int level, int option, const void* data, size_t s
 #endif
     ) == 0;
 }
-struct LanInterface {
-    uint32_t address;
-    uint32_t netmask;
-    unsigned int index;
-};
 std::vector<LanInterface> Interfaces(const std::string& bind_host)
 {
     std::vector<LanInterface> out;
@@ -293,19 +288,36 @@ void LanHintBook::Clear() { std::lock_guard<std::mutex> lock(m_mutex); m_seen.cl
 NativeLanDiscovery::~NativeLanDiscovery() { Close(); }
 void NativeLanDiscovery::Close()
 {
+    Stop();
+    m_hints.Clear();
+    m_found.clear();
+    m_configured = false;
+    m_last_check = -1;
+    std::lock_guard<std::mutex> lock(m_error_mutex);
+    m_error.clear();
+}
+void NativeLanDiscovery::Stop()
+{
     if (m_fd != -1) CloseSocket(m_fd);
     m_fd = -1;
-    m_hints.Clear();
+    m_open = false;
     m_interfaces.clear();
     m_last_announce = -1;
+}
+std::string NativeLanDiscovery::Error()
+{
+    std::lock_guard<std::mutex> lock(m_error_mutex);
+    return m_error;
+}
+std::vector<LanInterface> NativeLanDiscovery::CurrentInterfaces() const
+{
+    return m_source ? m_source(m_bind_host) : Interfaces(m_bind_host);
 }
 bool NativeLanDiscovery::Open(const std::string& network, const std::string& bind_host,
                               uint16_t model_port, std::string& err)
 {
     Close();
     if (!ValidNetwork(network) || !ValidPort(model_port)) { err = "LAN_CONFIG"; return false; }
-    for (const auto& iface : Interfaces(bind_host)) m_interfaces.push_back({iface.address, iface.index});
-    if (m_interfaces.empty()) { err = "LAN_NO_PRIVATE_INTERFACE"; return false; }
     m_self.network = network;
     m_self.port = model_port;
     try {
@@ -314,9 +326,38 @@ bool NativeLanDiscovery::Open(const std::string& network, const std::string& bin
     } catch (...) { err = "LAN_ENTROPY"; return false; }
     std::array<unsigned char, MODEL_LAN_BEACON_SIZE> encoded{};
     if (!EncodeLanBeacon(m_self, encoded)) { err = "LAN_ENTROPY"; return false; }
+    m_bind_host = bind_host;
+    m_configured = true;
+    m_last_check = Now();
+    return Start(err);
+}
+void NativeLanDiscovery::CheckInterfaces(int64_t now_ms)
+{
+    if (!m_configured || (now_ms >= m_last_check && now_ms - m_last_check < MODEL_LAN_INTERFACE_CHECK_MS)) return;
+    m_last_check = now_ms;
+    const auto current = CurrentInterfaces();
+    const bool same = std::is_permutation(current.begin(), current.end(), m_found.begin(), m_found.end(), [](const auto& a, const auto& b) {
+        return a.address == b.address && a.netmask == b.netmask && a.index == b.index;
+    });
+    if (m_fd != -1 && same) return;
+    std::string err;
+    Start(err);
+}
+bool NativeLanDiscovery::Start(std::string& err)
+{
+    Stop();
+    auto fail = [&](const char* reason) {
+        Stop();
+        err = reason;
+        std::lock_guard<std::mutex> lock(m_error_mutex);
+        m_error = err;
+        return false;
+    };
+    m_found = CurrentInterfaces();
+    for (const auto& iface : m_found) m_interfaces.push_back({iface.address, iface.index});
+    if (m_interfaces.empty()) return fail("LAN_NO_PRIVATE_INTERFACE");
     m_fd = static_cast<intptr_t>(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
-    if (m_fd == -1) { err = "LAN_SOCKET"; return false; }
-    auto fail = [&](const char* reason) { Close(); err = reason; return false; };
+    if (m_fd == -1) return fail("LAN_SOCKET");
     if (!EnableReceiveInterface(m_fd)) return fail("LAN_RECEIVE_SCOPE");
     int reuse = 1;
     if (!SocketOption(m_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) return fail("LAN_REUSE");
@@ -356,13 +397,17 @@ bool NativeLanDiscovery::Open(const std::string& network, const std::string& bin
     if (fcntl(m_fd, F_SETFL, fcntl(m_fd, F_GETFL, 0) | O_NONBLOCK) < 0 ||
         fcntl(m_fd, F_SETFD, FD_CLOEXEC) < 0) return fail("LAN_NONBLOCK");
 #endif
+    m_open = true;
     err.clear();
+    std::lock_guard<std::mutex> lock(m_error_mutex);
+    m_error.clear();
     return true;
 }
 void NativeLanDiscovery::Tick()
 {
-    if (m_fd == -1) return;
     const int64_t now = Now();
+    CheckInterfaces(now);
+    if (m_fd == -1) return;
     if (m_last_announce < 0 || now < m_last_announce || now - m_last_announce >= 3000) {
         std::array<unsigned char, MODEL_LAN_BEACON_SIZE> wire{};
         if (EncodeLanBeacon(m_self, wire)) {

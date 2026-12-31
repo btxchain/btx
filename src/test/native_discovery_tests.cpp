@@ -9,6 +9,7 @@
 #include <util/chaintype.h>
 #include <boost/test/unit_test.hpp>
 #include <array>
+#include <cstring>
 #include <limits>
 
 BOOST_AUTO_TEST_SUITE(native_discovery_tests)
@@ -175,6 +176,45 @@ BOOST_AUTO_TEST_CASE(every_automatic_transport_requires_an_explicit_network_resp
     BOOST_CHECK(modelnet::NativeAvailabilityMatchesNetwork(response, "regtest"));
     BOOST_CHECK(!modelnet::NativeAvailabilityMatchesNetwork(response, ""));
     BOOST_CHECK(!modelnet::NativeAvailabilityMatchesNetwork(UniValue(UniValue::VARR), "regtest"));
+}
+
+// The interfaces were read once, at the start. A host that got its network
+// later, or another address, was not found until the node was started again.
+BOOST_AUTO_TEST_CASE(discovery_follows_the_interfaces)
+{
+    const std::array<unsigned char, 4> address{127, 0, 0, 1}, netmask{255, 0, 0, 0};
+    modelnet::LanInterface loopback{0, 0, 1};
+    std::memcpy(&loopback.address, address.data(), address.size());
+    std::memcpy(&loopback.netmask, netmask.data(), netmask.size());
+
+    std::vector<modelnet::LanInterface> interfaces;
+    modelnet::NativeLanDiscovery discovery{[&](const std::string&) { return interfaces; }};
+    std::string err;
+    BOOST_CHECK(!discovery.Open("regtest", "0.0.0.0", 29447, err));
+    BOOST_CHECK_EQUAL(err, "LAN_NO_PRIVATE_INTERFACE");
+    BOOST_CHECK(!discovery.IsOpen());
+    BOOST_CHECK_EQUAL(discovery.Error(), "LAN_NO_PRIVATE_INTERFACE");
+
+    int64_t now{int64_t{1} << 50};
+    discovery.CheckInterfaces(now);
+    BOOST_CHECK(!discovery.IsOpen());
+    interfaces = {loopback};
+    discovery.CheckInterfaces(now + modelnet::MODEL_LAN_INTERFACE_CHECK_MS - 1);
+    BOOST_CHECK(!discovery.IsOpen());
+    discovery.CheckInterfaces(now += modelnet::MODEL_LAN_INTERFACE_CHECK_MS);
+    BOOST_CHECK(discovery.IsOpen());
+    BOOST_CHECK_EQUAL(discovery.Error(), "");
+
+    interfaces.clear();
+    discovery.CheckInterfaces(now += modelnet::MODEL_LAN_INTERFACE_CHECK_MS);
+    BOOST_CHECK(!discovery.IsOpen());
+    BOOST_CHECK_EQUAL(discovery.Error(), "LAN_NO_PRIVATE_INTERFACE");
+
+    // Closed is closed: it does not start again.
+    interfaces = {loopback};
+    discovery.Close();
+    discovery.CheckInterfaces(now += modelnet::MODEL_LAN_INTERFACE_CHECK_MS);
+    BOOST_CHECK(!discovery.IsOpen());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
