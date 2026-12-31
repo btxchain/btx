@@ -8,6 +8,7 @@
 #include <util/fs.h>
 
 #include <boost/test/unit_test.hpp>
+#include <test/util/environment.h>
 
 #include <atomic>
 #include <chrono>
@@ -1210,9 +1211,9 @@ BOOST_AUTO_TEST_CASE(gov_sample_host_signals_tolerates_malformed_json)
         out << R"({"battery_percent":"bad","gpu_utilization_pct":null,"gpu_temperature_c":12.5,"latency_baseline_ms":99999999999999999999,"latency_current_ms":[]})";
     }
     const std::string path_str = fs::PathToString(path);
-    setenv("BTX_GOV_SIGNALS_FILE", path_str.c_str(), 1);
+    BOOST_REQUIRE_EQUAL(test::SetEnv("BTX_GOV_SIGNALS_FILE", path_str.c_str()), 0);
     BOOST_CHECK_NO_THROW((void)SampleHostSignals());
-    unsetenv("BTX_GOV_SIGNALS_FILE");
+    BOOST_CHECK_EQUAL(test::UnsetEnv("BTX_GOV_SIGNALS_FILE"), 0);
 }
 
 BOOST_AUTO_TEST_CASE(gov_mining_resume_respects_cap_and_zero_cap)
