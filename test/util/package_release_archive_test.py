@@ -658,13 +658,13 @@ class PackageReleaseArchiveTest(unittest.TestCase):
                 )
 
     def _abi_floor_fixture(self, root: pathlib.Path, *, qt_glibc: str, plugin_needs=None) -> list[str]:
-        """A Linux GUI build: btxd at GLIBC_2.38, btx-qt and the Qt libraries at qt_glibc."""
+        """A Linux GUI build: btxd at GLIBC_2.35, btx-qt and the Qt libraries at qt_glibc."""
         make_elf = load_make_elf()
         source_root = self._build_source_root(root)
         build = root / "build"
         build.mkdir()
         for name in ("btxd", "btx-cli", "btx-util"):
-            (build / name).write_bytes(make_elf(["libc.so.6"], verneed={"libc.so.6": ["GLIBC_2.38"]}))
+            (build / name).write_bytes(make_elf(["libc.so.6"], verneed={"libc.so.6": ["GLIBC_2.35"]}))
         (build / "btx-qt").write_bytes(make_elf(["libQt6Gui.so.6", "libc.so.6"], runpath="$ORIGIN/../lib/qt-private",
                                                 verneed={"libc.so.6": [qt_glibc]}))
 
@@ -675,7 +675,7 @@ class PackageReleaseArchiveTest(unittest.TestCase):
                 (lib_dir / name).write_bytes(make_elf(["libc.so.6"], verneed={"libc.so.6": [qt_glibc]},
                                                       executable=False))
             plugin.write_bytes(make_elf(["libstdc++.so.6", "libc.so.6"], executable=False,
-                                        verneed=plugin_needs or {"libc.so.6": ["GLIBC_2.38"]}))
+                                        verneed=plugin_needs or {"libc.so.6": ["GLIBC_2.35"]}))
 
         self._stub_ship_gate()
         self.module._load_qt_bundle = lambda: types.SimpleNamespace(bundle_linux_qt=bundle_linux_qt)
@@ -717,15 +717,42 @@ class PackageReleaseArchiveTest(unittest.TestCase):
     def test_packaging_refuses_a_host_glibcxx_need_above_the_floor(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
-            needs = {"libstdc++.so.6": ["GLIBCXX_3.4.33", "CXXABI_1.3.16"], "libc.so.6": ["GLIBC_2.38"]}
-            argv = self._abi_floor_fixture(root, qt_glibc="GLIBC_2.38", plugin_needs=needs)
+            needs = {"libstdc++.so.6": ["GLIBCXX_3.4.33", "CXXABI_1.3.16"], "libc.so.6": ["GLIBC_2.35"]}
+            argv = self._abi_floor_fixture(root, qt_glibc="GLIBC_2.35", plugin_needs=needs)
             with self.assertRaises(RuntimeError) as caught:
                 self.module.main(argv)
             self.assertIn("lib/qt-private/qt6/plugins/platforms/libqxcb.so: needs "
-                          "CXXABI_1.3.16 from the host's libstdc++.so.6 (floor CXXABI_1.3.15), "
-                          "GLIBCXX_3.4.33 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.32)",
+                          "CXXABI_1.3.16 from the host's libstdc++.so.6 (floor CXXABI_1.3.13), "
+                          "GLIBCXX_3.4.33 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.30)",
                           str(caught.exception))
             self.assertNotIn("needs GLIBC_", str(caught.exception))
+
+    def test_packaging_refuses_cpu_binaries_above_ubuntu_2204(self):
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.dict(os.environ):
+            os.environ.pop("BTX_RELEASE_GLIBC_CEILING", None)
+            os.environ.pop("BTX_RELEASE_GLIBCXX_FLOOR", None)
+            os.environ.pop("BTX_RELEASE_CXXABI_FLOOR", None)
+            root = pathlib.Path(tmpdir)
+            argv = self._abi_floor_fixture(root, qt_glibc="GLIBC_2.35")
+            build = root / "build"
+            make_elf = load_make_elf()
+            for name in ("btxd", "btx-cli"):
+                (build / name).write_bytes(make_elf(
+                    ["libstdc++.so.6", "libc.so.6"],
+                    verneed={"libc.so.6": ["GLIBC_2.38"],
+                             "libstdc++.so.6": ["GLIBCXX_3.4.32", "CXXABI_1.3.15"]},
+                ))
+            with self.assertRaises(RuntimeError) as caught:
+                self.module.main(argv)
+            text = str(caught.exception)
+            self.assertIn("libexec/btxd.real needs GLIBC_2.38", text)
+            self.assertIn("libexec/btx-cli.real needs GLIBC_2.38", text)
+            self.assertIn("GLIBCXX_3.4.32 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.30)", text)
+            self.assertEqual(list((root / "out").iterdir()), [])
+            os.environ["BTX_RELEASE_GLIBC_CEILING"] = "2.38"
+            os.environ["BTX_RELEASE_GLIBCXX_FLOOR"] = "3.4.32"
+            os.environ["BTX_RELEASE_CXXABI_FLOOR"] = "1.3.15"
+            self.assertEqual(self.module.main(argv), 0)
 
     def _qt_bundle_fixture(self, root: pathlib.Path, binary_qt: str, plugin_qt: str):
         # 0.34.16 shipped a Qt 5 btx-qt.real next to the Qt 6 xcb plugin that

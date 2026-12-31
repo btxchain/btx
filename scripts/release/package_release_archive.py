@@ -495,20 +495,20 @@ def verify_shipped_helper(path: Path) -> None:
 def verify_staged_abi_floor(release_root: Path) -> None:
     """Refuse to pack any ELF that needs more than the documented floor.
 
-    verify_shipped_btxd reads btxd alone and prints its version nodes. 0.34.16
-    was packed after that note said GLIBC_2.38, while libexec/btx-qt.real,
-    lib/qt-private/libQt6Gui.so.6 and lib/qt-private/libgnutls.so.30 need
-    GLIBC_2.43, so the GUI cannot start on Ubuntu 24.04 or Debian 13. Read
-    every ELF in the staged tree with the `--archive` readers: the GLIBC
-    ceiling, and the GLIBCXX/CXXABI/GCC/OPENSSL floor for what a host
-    library must provide. The floor stays in verify_release_btxd.py.
+    verify_shipped_btxd reads btxd alone and prints its version nodes. The
+    default floor is Ubuntu 22.04: glibc 2.35 and the libstdc++ nodes that
+    host provides. A CPU archive whose btxd or btx-cli needs GLIBC_2.38 or
+    GLIBCXX_3.4.32 is refused unless that floor is raised. Read every ELF
+    in the staged tree with the `--archive` readers: the GLIBC ceiling, and
+    the GLIBCXX/CXXABI/GCC/OPENSSL floor for what a host library must
+    provide. The floor stays in verify_release_btxd.py.
     """
     module = _load_verify_module()
     elves = [path for path in sorted(release_root.rglob("*"))
              if not path.is_symlink() and path.is_file() and module.classify(path) == "elf"]
     if not elves:
         return
-    problems = module.linux_elf_problems(release_root, elves, dict(module.DEFAULT_ABI_FLOOR))
+    problems = module.linux_elf_problems(release_root, elves, module.documented_abi_floor())
     try:
         module.verify_glibc_ceiling(release_root)
     except module.VerifyError as exc:
