@@ -214,6 +214,12 @@ ModelLifecycle DeriveLifecycle(const SearchHit& h, const ReleaseCampaign* campai
         if (campaign->plaintext_verified) return ModelLifecycle::PUBLIC_RELEASED;
         if (fund.refund_available_locally && fund.wallet_contributor) return ModelLifecycle::REFUND_AVAILABLE;
         if (campaign->secret_disclosed) return ModelLifecycle::SECRET_DISCLOSED;
+        // A campaign learned from a peer has no local flags. The record's signer,
+        // the only one who can replace it, says there that the secret is out.
+        if (h.rec.signed_ok && h.rec.release_id == campaign->release_id.Hex()) {
+            const ModelLifecycle published = LifecycleFromReleaseState(h.rec.release_state);
+            if (published == ModelLifecycle::PUBLIC_RELEASED || published == ModelLifecycle::SECRET_DISCLOSED) return published;
+        }
         const int64_t confirmed = fund.confirmed_known ? fund.confirmed_funded_atoms : -1;
         if (campaign->target_atoms > 0 && fund.confirmed_known && confirmed >= campaign->target_atoms) {
             return ModelLifecycle::FUNDED_AWAITING_RELEASE;
