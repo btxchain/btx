@@ -47,6 +47,8 @@ public:
     // to that provider: a Quote its QuoteRequest, a lease record its
     // Reservation. A HistoryPage is checked against its request by Store.
     bool AnswersOutgoing(const Envelope& envelope) const;
+    // Distinct locally reserved leases with peer that have not received Stop.
+    std::size_t ActiveLeases(const Id& peer, std::uint64_t now_ms = 0) const;
     std::uint64_t NextSequence() const;
     static constexpr std::size_t MAX_RECORDS{8192};
     // The last records are kept for a result, fault, stop, cancel, acceptance

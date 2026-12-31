@@ -385,6 +385,33 @@ bool Mailbox::AnswersOutgoing(const Envelope& envelope) const
     }
     return false;
 }
+std::size_t Mailbox::ActiveLeases(const Id& peer, std::uint64_t now_ms) const
+{
+    std::lock_guard lock(m_mutex);
+    std::map<Id, std::uint64_t> reserved;
+    std::set<Id> acknowledged, ended;
+    for (const auto& [ignored, record] : m_state->records) {
+        (void)ignored;
+        const auto& env = record.envelope;
+        if (record.outgoing && env.kind == Kind::Reservation && env.recipient == peer) {
+            const auto lease = IdField(env.fields, "lease_id");
+            auto& exp = reserved[lease];
+            exp = std::max(exp, env.expires_ms);
+        } else if (!record.outgoing && env.sender == peer) {
+            if (env.kind == Kind::Stop) {
+                ended.insert(IdField(env.fields, "lease_id"));
+            } else if (env.kind == Kind::LeaseAck || env.kind == Kind::Ready || env.kind == Kind::Usage) {
+                acknowledged.insert(IdField(env.fields, "lease_id"));
+            }
+        }
+    }
+    std::size_t active{0};
+    for (const auto& [lease, expires_ms] : reserved) {
+        if (ended.contains(lease)) continue;
+        if (acknowledged.contains(lease) || now_ms == 0 || expires_ms > now_ms) ++active;
+    }
+    return active;
+}
 std::uint64_t Mailbox::NextSequence() const
 {
     std::lock_guard lock(m_mutex); Check();

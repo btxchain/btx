@@ -37,8 +37,9 @@ private:
         Id local_challenge{}, remote_challenge{}, claimed_identity{}, authenticated_identity{};
         bool hello{false};
         std::deque<InboundFrame> inbound;
-        std::deque<WireFrame> outbound;
-        std::size_t inbound_bytes{0}, outbound_bytes{0};
+        std::deque<WireFrame> outbound_control;
+        std::deque<WireFrame> outbound_usage;
+        std::size_t inbound_bytes{0}, outbound_bytes{0}, outbound_usage_bytes{0};
         std::uint64_t last_catalog_request_ms{0};
         std::uint64_t public_tokens{65536}, public_refill_ms{0};
         // Both directions share one budget. While both wait for it they take turns.
@@ -52,7 +53,8 @@ private:
     std::map<std::int64_t, Peer> m_peers;
     std::map<Id, std::int64_t> m_routes;
     struct Pending { Envelope envelope; std::optional<std::int64_t> peer; };
-    std::deque<Pending> m_pending;
+    std::deque<Pending> m_pending_control;
+    std::deque<Pending> m_pending_usage;
     std::thread m_thread;
     std::int64_t m_last_peer{-1};
     std::size_t m_total_inbound{0};
@@ -61,10 +63,11 @@ private:
     bool m_stop{false};
     void Pump() noexcept;
     void Process(std::int64_t peer, const WireFrame& frame);
-    void Outbound(std::int64_t peer, WireFrame frame);
+    void Outbound(std::int64_t peer, WireFrame frame, bool high_priority = true);
     bool ChargeLocked(Peer& peer, std::size_t bytes, bool outgoing);
     bool AdmitInboundLocked(Peer& peer);
-    void SendRecord(const Pending& pending);
+    std::optional<std::int64_t> SendRecord(const Pending& pending);
+    void SyncPeerBudget(std::int64_t peer) noexcept;
 };
 } // namespace computenet
 #endif

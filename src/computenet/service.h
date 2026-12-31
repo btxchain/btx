@@ -47,6 +47,8 @@ public:
     ApplyResult ImportPrivate(const Envelope& envelope);
     Envelope MakeChannelHello(const Id& recipient, const Id& challenge, const Id& local_challenge);
     RecordPage Offers(std::size_t limit, const std::string& cursor = {}) const;
+    // Active leases shared with peer (provider ledger + requester mailbox).
+    std::size_t ActiveLeaseCount(const Id& peer) const;
     std::shared_ptr<CryptoContext> Crypto() const { return m_crypto; }
     Id Identity() const { return m_config.ledger.provider_identity; }
     Id Genesis() const { return m_config.ledger.genesis; }
