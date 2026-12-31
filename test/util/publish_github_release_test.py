@@ -894,6 +894,22 @@ class PublishGitHubReleaseTest(unittest.TestCase):
                 lambda: self.module.delete_asset("example/btx", 7, "token"),
                 "",
             ),
+            (
+                "curl_json",
+                lambda: self.module.curl_json("GET", "https://api.github.com/example", token="token"),
+                '{"ok": true}',
+            ),
+            (
+                "curl_binary",
+                lambda: self.module.curl_binary(
+                    "POST",
+                    "https://uploads.example/assets?name=asset.bin",
+                    pathlib.Path("/tmp/does-not-need-to-exist.bin"),
+                    token="token",
+                    content_type="application/octet-stream",
+                ),
+                "",
+            ),
         )
         for name, invoke, stdout_payload in cases:
             with self.subTest(helper=name):

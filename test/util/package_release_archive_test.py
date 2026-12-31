@@ -1083,6 +1083,35 @@ class BundleQtGuiTest(unittest.TestCase):
             clean_fat.write_bytes(self._make_universal_macho(clean_slice, clean_slice))
             self.assertEqual(self.module._macho_homebrew_loads(clean_fat), [])
 
+    def test_rewrite_homebrew_ids_rewrites_universal_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = pathlib.Path(tmp)
+            plugin = app / "libqtplugin.dylib"
+            thin = self._make_macho_image(
+                [(0xD, "/opt/homebrew/opt/qt/lib/libqtplugin.dylib")],
+                filetype=6,
+            )
+            plugin.write_bytes(self._make_universal_macho(thin, thin))
+            rewritten = []
+
+            def otool(args, **kwargs):
+                self.assertEqual(args[:2], ["otool", "-D"])
+                return (
+                    f"{plugin} (architecture x86_64):\n"
+                    "/opt/homebrew/opt/qt/lib/libqtplugin.dylib\n"
+                    f"{plugin} (architecture arm64):\n"
+                    "/opt/homebrew/opt/qt/lib/libqtplugin.dylib\n"
+                )
+
+            with mock.patch.object(self.module.subprocess, "check_output", side_effect=otool), \
+                 mock.patch.object(self.module.subprocess, "check_call", side_effect=lambda args: rewritten.append(args)):
+                self.module._rewrite_homebrew_ids(app)
+
+            self.assertEqual(
+                rewritten,
+                [["install_name_tool", "-id", "@rpath/libqtplugin.dylib", str(plugin)]],
+            )
+
     def test_direct_private_dependency_survives_host_branch_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

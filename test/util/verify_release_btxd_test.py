@@ -882,6 +882,37 @@ class ArchiveContentGateTest(unittest.TestCase):
         with self.assertRaises(self.mod.VerifyError):  # a zero-size load command is refused, not looped on
             self.mod.macho_defined_symbols(self._write("btxd", make_macho()[:32] + bytes(24)))
 
+    def test_universal_macho_slices_are_checked_for_randombytes(self) -> None:
+        def universal(first, second):
+            first = first[:4] + struct.pack("<II", 0x01000007, 3) + first[12:]
+            start = 48
+            return (struct.pack(">12I", 0xCAFEBABE, 2, 0x01000007, 3, start, len(first), 0,
+                                0x0100000C, 0, start + len(first), len(second), 0)
+                    + first + second)
+
+        good = make_macho(["_ml_dsa_44_keygen", "_btx_mldsa_randombytes"], extra=ZMQ_HELP)
+        bad = make_macho(["_ml_dsa_44_keygen", "_randombytes"], extra=ZMQ_HELP)
+        fat_bad = self._write("btxd", universal(good, bad))
+        self.assertEqual(
+            self.mod.macho_defined_symbols(fat_bad),
+            {"_ml_dsa_44_keygen", "_btx_mldsa_randombytes", "_randombytes"},
+        )
+        with mock.patch.object(self.mod, "verify_macos_signature"):
+            with self.assertRaises(self.mod.VerifyError) as caught:
+                self.mod.verify_macos(fat_bad, require_zmq=True)
+            self.assertIn("btxd: has ML-DSA keygen but no _btx_mldsa_randombytes", str(caught.exception))
+            self.mod.verify_macos(self._write("btxd-ok", universal(good, good)), require_zmq=True)
+
+        archive = self.root / "macos-universal.tar.gz"
+        with mock.patch.object(self.mod, "verify_macos_signature"):
+            write_tar(archive, {
+                "btx-0.35.0/bin/btxd": good,
+                "btx-0.35.0/bin/btx-cli": universal(good, bad),
+            })
+            with self.assertRaises(self.mod.VerifyError) as caught:
+                self.mod.verify_archive(archive, launch=False)
+        self.assertIn("bin/btx-cli: has ML-DSA keygen but no _btx_mldsa_randombytes", str(caught.exception))
+
     def test_archive_checks_every_macho_for_the_randombytes_rename(self) -> None:
         good = make_macho(["_ml_dsa_44_keygen", "_btx_mldsa_randombytes"], extra=ZMQ_HELP)
         bad = make_macho(["_ml_dsa_44_keygen", "_randombytes"], extra=ZMQ_HELP)

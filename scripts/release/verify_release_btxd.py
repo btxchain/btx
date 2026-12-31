@@ -381,28 +381,22 @@ MLDSA_KEYGEN_SYMBOL = "_ml_dsa_44_keygen"
 MLDSA_RANDOMBYTES_SYMBOL = "_btx_mldsa_randombytes"
 
 
-def macho_defined_symbols(path: Path) -> set[str]:
-    """Names a thin 64-bit Mach-O defines in a section, from LC_SYMTAB.
-
-    The same names `nm -m` lists with a (__SEGMENT,__section), external or
-    not. Read in Python so a Linux host gating the macOS archive gets the
-    same answer. A fully stripped image gives an empty set.
-    """
-    data = path.read_bytes()
+def _macho_defined_symbols_thin(data: bytes, label: str) -> set[str]:
+    """Defined section names from one thin little-endian 64-bit Mach-O image."""
     if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] != MACHO_MAGIC_64LE:
-        raise VerifyError(f"{path}: not a little-endian 64-bit Mach-O")
+        raise VerifyError(f"{label}: not a little-endian 64-bit Mach-O")
     ncmds = struct.unpack_from("<I", data, 16)[0]
     off = 32
     for _ in range(ncmds):
         if off + 8 > len(data):
-            raise VerifyError(f"{path}: truncated Mach-O load commands")
+            raise VerifyError(f"{label}: truncated Mach-O load commands")
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmd == LC_SYMTAB:
             if off + 24 > len(data):
-                raise VerifyError(f"{path}: truncated LC_SYMTAB")
+                raise VerifyError(f"{label}: truncated LC_SYMTAB")
             symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
             if symoff + 16 * nsyms > len(data) or stroff + strsize > len(data):
-                raise VerifyError(f"{path}: symbol table past the end of the file")
+                raise VerifyError(f"{label}: symbol table past the end of the file")
             strings = data[stroff:stroff + strsize]
             names = set()
             for n_strx, n_type in struct.iter_unpack("<IB11x", data[symoff:symoff + 16 * nsyms]):
@@ -412,19 +406,38 @@ def macho_defined_symbols(path: Path) -> set[str]:
                 names.add(strings[n_strx:end if end >= 0 else len(strings)].decode("utf-8", "replace"))
             return names
         if cmdsize < 8:
-            raise VerifyError(f"{path}: Mach-O load command of size {cmdsize}")
+            raise VerifyError(f"{label}: Mach-O load command of size {cmdsize}")
         off += cmdsize
     return set()
 
 
-def macho_randombytes_problem(path: Path, label: str) -> str:
-    """'' unless the Mach-O links ML-DSA keygen without btx_mldsa_randombytes."""
-    symbols = macho_defined_symbols(path)
-    if MLDSA_KEYGEN_SYMBOL in symbols and MLDSA_RANDOMBYTES_SYMBOL not in symbols:
-        return (f"{label}: has ML-DSA keygen but no {MLDSA_RANDOMBYTES_SYMBOL}, so keygen calls "
-                "whichever randombytes the linker kept (libsodium's in the v0.34.15 macOS btxd: keys "
-                "did not follow from the seed, #253); build with the 17c2da89 rename in "
-                "src/libbitcoinpqc/CMakeLists.txt")
+def macho_defined_symbols(path: Path) -> set[str]:
+    """Names a thin or universal 64-bit Mach-O defines in a section, from LC_SYMTAB.
+
+    The same names `nm -m` lists with a (__SEGMENT,__section), external or
+    not. Read in Python so a Linux host gating the macOS archive gets the
+    same answer. A fully stripped image gives an empty set.
+    """
+    names: set[str] = set()
+    for data in macho_slices(path.read_bytes()):
+        names |= _macho_defined_symbols_thin(data, str(path))
+    return names
+
+
+def macho_randombytes_problem(path: Path, label: str, *, skip_unsupported: bool = False) -> str:
+    """'' unless any slice links ML-DSA keygen without btx_mldsa_randombytes.
+
+    With skip_unsupported, 32-bit and big-endian slices are not read.
+    """
+    for data in macho_slices(path.read_bytes()):
+        if skip_unsupported and data[:4] != b"\xcf\xfa\xed\xfe":
+            continue
+        symbols = _macho_defined_symbols_thin(data, str(path))
+        if MLDSA_KEYGEN_SYMBOL in symbols and MLDSA_RANDOMBYTES_SYMBOL not in symbols:
+            return (f"{label}: has ML-DSA keygen but no {MLDSA_RANDOMBYTES_SYMBOL}, so keygen calls "
+                    "whichever randombytes the linker kept (libsodium's in the v0.34.15 macOS btxd: keys "
+                    "did not follow from the seed, #253); build with the 17c2da89 rename in "
+                    "src/libbitcoinpqc/CMakeLists.txt")
     return ""
 
 
@@ -1469,10 +1482,8 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
         load_problems = macos_archive_load_problems(path, label)
         problems.extend(load_problems)
         problems.extend(macho_minos_problems(path, label))
-        if read_prefix(path, 4) != b"\xcf\xfa\xed\xfe":
-            continue  # the separate PQ symbol reader supports thin 64-bit images
         try:
-            problem = macho_randombytes_problem(path, str(path.relative_to(root)))
+            problem = macho_randombytes_problem(path, str(path.relative_to(root)), skip_unsupported=True)
         except (VerifyError, struct.error) as exc:
             problem = f"{path.relative_to(root)}: unreadable Mach-O: {str(exc).replace(f'{path}: ', '')}"
         if problem:

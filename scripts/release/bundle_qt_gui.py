@@ -320,29 +320,39 @@ def _rewrite_homebrew_ids(app: Path) -> None:
     runtime search path. Rewrite it so the shipped image does not name
     Homebrew at all.
     """
+    verifier = _verify_release_module()
+    magics = verifier.MACHO_THIN_MAGICS | verifier.MACHO_FAT_MAGICS
     for path in app.rglob("*"):
         if not path.is_file() or path.stat().st_size < 4:
             continue
-        if path.read_bytes()[:4] != b"\xcf\xfa\xed\xfe":
+        with path.open("rb") as image:
+            magic = image.read(4)
+        if magic not in magics:
             continue
         try:
             output = subprocess.check_output(["otool", "-D", str(path)], text=True, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
             continue
-        lines = [line.strip() for line in output.splitlines() if line.strip()]
-        if len(lines) < 2 or not _is_homebrew(lines[1]):
+        ids = [
+            line.strip()
+            for line in output.splitlines()
+            if line.strip() and not line.strip().endswith(":")
+        ]
+        if not any(_is_homebrew(name) for name in ids):
             continue
         subprocess.check_call(["install_name_tool", "-id", f"@rpath/{path.name}", str(path)])
 
 
 def _remove_homebrew_rpaths(app: Path) -> None:
     """Drop builder-only search paths after deployment and before signing."""
+    verifier = _verify_release_module()
+    magics = verifier.MACHO_THIN_MAGICS | verifier.MACHO_FAT_MAGICS
     for path in app.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as image:
             magic = image.read(4)
-        if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        if magic not in magics:
             continue
         loads = subprocess.check_output(["otool", "-l", str(path)], text=True)
         rpaths = re.findall(
