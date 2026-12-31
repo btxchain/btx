@@ -79,6 +79,12 @@ class ModeldirRelativeTest(BitcoinTestFramework):
         assert_equal(self.local_models(), [model])
         self.stop_node(0, expected_stderr=warning)
 
+        self.log.info("A store that never held a model has no catalog and stays in use too")
+        (old / "models" / "catalog.json").unlink()
+        self.start_in(old)
+        assert_equal(self.local_models(), [])
+        self.stop_node(0, expected_stderr=warning)
+
 
 if __name__ == '__main__':
     ModeldirRelativeTest(__file__).main()

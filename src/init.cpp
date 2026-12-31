@@ -240,8 +240,14 @@ static fs::path ModelDirPath(const ArgsManager& args)
     if (given.empty()) return args.GetDataDirNet() / "modelnet";
     if (given.is_absolute()) return given;
     const fs::path in_start_dir{fs::absolute(given)};
-    std::error_code ec;
-    if (std::filesystem::exists(in_start_dir / "catalog.json", ec)) return in_start_dir;
+    // catalog.json appears only with the first model or peer. The identity and
+    // the transport key are there from the first start of the helper, and an
+    // operator profile or a bounty can exist without a catalog. Do not look for
+    // governor-permit.json: this start writes it between the two calls.
+    for (const char* marker : {"catalog.json", "research_identity.json", "tls/cert.pem", "operator_profile.json", "bounty-store.json"}) {
+        std::error_code ec;
+        if (std::filesystem::exists(in_start_dir / fs::PathFromString(marker), ec)) return in_start_dir;
+    }
     return AbsPathForConfigVal(args, given);
 }
 
