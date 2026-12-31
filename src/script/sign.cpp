@@ -1281,6 +1281,44 @@ bool HasGenericP2MRSigningPath(
     return false;
 }
 
+bool IsP2MRReservedContractOutput(
+    const CScript& script_pubkey,
+    const SigningProvider& provider)
+{
+    std::vector<unsigned char> program;
+    P2MRSpendData spenddata;
+    if (!GetP2MRMetadata(script_pubkey, provider, program, spenddata)) return false;
+    if (!ValidateP2MRSpendData(program, spenddata)) return false;
+
+    bool has_htlc{false};
+    bool has_refund{false};
+    bool has_timelocked_multisig{false};
+    for (const auto& [script, _] : spenddata.scripts) {
+        P2MRLeafInfo info;
+        if (!ExtractP2MRLeafInfo(script, info)) return false;
+        switch (info.type) {
+        case P2MRLeafType::HTLC:
+        case P2MRLeafType::HTLC_TX:
+        case P2MRLeafType::HTLC_SHA256:
+            has_htlc = true;
+            break;
+        case P2MRLeafType::CLTV_CHECKSIG:
+            has_refund = true;
+            break;
+        case P2MRLeafType::CLTV_MULTISIG:
+        case P2MRLeafType::CSV_MULTISIG:
+            has_timelocked_multisig = true;
+            break;
+        default:
+            break;
+        }
+    }
+    // An HTLC leaf marks a swap or staged escrow. A refund leaf beside a
+    // timelocked council multisig marks public escrow. A lone delayed
+    // checksig or csv/cltv multisig is an ordinary wallet coin.
+    return has_htlc || (has_refund && has_timelocked_multisig);
+}
+
 int64_t GetMaximumStandardP2MRInputWeight()
 {
     static const int64_t weight{[] {

@@ -167,14 +167,23 @@ class WalletP2MRTimelockDomainsTest(BitcoinTestFramework):
 
             coins[name] = (wallet, coin, lock)
 
-        self.log.info("Funding: payments the wallet builds itself still spend a coin with a time leaf")
+        self.log.info("Funding: a matured seed HTLC stays out of automatic selection")
         node.setmocktime(time_lock + 7200)
         self.generatetoaddress(node, height + 60 - node.getblockcount(), self.miner_addr, sync_fun=self.no_op)
         assert node.getblockchaininfo()["mediantime"] > time_lock
         for wallet, coin, lock in coins.values():
-            txid = wallet.sendtoaddress(self.miner_addr, 1)
+            matured = next(u for u in wallet.listunspent() if u["txid"] == coin["txid"])
+            assert_equal((matured["solvable"], matured["spendable"]), (True, False))
+            assert_raises_rpc_error(-6, "Insufficient funds", wallet.sendtoaddress, self.miner_addr, 1)
+
+            self.log.info("Funding: a caller-selected input still spends a coin with a time leaf")
+            selected = dict(coin, p2mr_leaf=1)
+            psbt = fund_psbt(wallet, selected)
+            signed = wallet.walletprocesspsbt(psbt)
+            assert_equal(signed["complete"], True)
+            txid = node.sendrawtransaction(signed["hex"])
             assert txid in node.getrawmempool()
-            assert_greater_than_or_equal(wallet.gettransaction(txid=txid, verbose=True)["decoded"]["locktime"], lock)
+            assert_greater_than_or_equal(node.decoderawtransaction(signed["hex"])["locktime"], lock)
 
         self.log.info("Funding: send raises the lock but does not replace the caller's locktime")
         wallet = self.new_wallet("single_leaf")

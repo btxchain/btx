@@ -624,6 +624,7 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
     struct P2MRInputEstimate {
         int input_bytes{-1};
         P2MRLeafTimelock timelock;
+        bool reserved_contract{false};
     };
     std::map<CScript, P2MRInputEstimate> p2mr_input_cache;
 
@@ -731,15 +732,20 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
 
             int input_bytes{-1};
             bool timelock_mature{true};
+            bool reserved_contract{false};
             if (is_p2mr) {
                 auto [it, inserted] = p2mr_input_cache.try_emplace(output.scriptPubKey);
                 if (inserted) {
                     std::vector<unsigned char> leaf;
                     it->second.input_bytes = CalculateMaximumSignedInputSize(output, COutPoint(), &wallet, coinControl, &leaf);
                     it->second.timelock = GetP2MRLeafTimelock(leaf);
+                    const auto signing_provider{GetP2MRSigningProvider(&wallet, coinControl, output.scriptPubKey)};
+                    it->second.reserved_contract = signing_provider &&
+                        IsP2MRReservedContractOutput(output.scriptPubKey, *signing_provider);
                 }
                 input_bytes = it->second.input_bytes;
                 timelock_mature = IsP2MRTimelockMature(wallet, wtx, it->second.timelock);
+                reserved_contract = it->second.reserved_contract;
             } else {
                 input_bytes = CalculateMaximumSignedInputSize(output, &wallet, coinControl);
             }
@@ -758,6 +764,11 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
             // example the refund path of a running swap. A transaction spending it
             // now would be non-final: stored in the wallet, but not broadcast.
             if (!timelock_mature) spendable = false;
+            // After that lock matures the refund leaf is an ordinary CLTV
+            // checksig, so a seed descriptor that holds the refund key would
+            // otherwise offer the swap, escrow, or HTLC to sendtoaddress.
+            // Keep those coins for a caller-selected input.
+            if (reserved_contract) spendable = false;
 
             // Filter by spendable outputs only
             if (!spendable && params.only_spendable) continue;
