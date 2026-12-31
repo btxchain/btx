@@ -362,7 +362,8 @@ The node refuses a serialized block above 24,000,000 bytes.
 
 Above block 244000 a fully validating node uses the bounded catch-up budget
 again once it has verified progress and at least 8 headers lie ahead. Every
-block is still fully replayed.
+block is still fully replayed. A longer unverified header chain beside the
+followed one does not turn this off.
 
 `btxd` does not start when it cannot read `-modelstorage`,
 `-modelstorageautocap`, `-modelfreespacereserve`, `-modeluploadlimit`,
@@ -390,8 +391,11 @@ you set in the other unit (block height or time). For a PSBT from an older
 version that carries an anti-fee-sniping height and needs a time leaf, create
 the PSBT again with `locktime` 0.
 
-`bumpfee` and `psbtbumpfee` keep the SLH-DSA leaf when every own input of the
-original used it.
+`bumpfee`, `psbtbumpfee`, and the Qt fee bump keep the SLH-DSA leaf when every
+own input of the original used it.
+
+`htlc_presign` refuses a funding output that an unconfirmed transaction already
+spends. Pass `allow_mempool_spent_funding` to presign a claim replacement.
 
 ### Backup
 

@@ -54,7 +54,8 @@ inputs can be signed. A ninth transaction plan replaces the oldest sent or
 never-signed one. Wallet > Coins lists up to 4000 coins. The overview shows
 the balance on reused addresses, the history CSV keeps sent amounts numeric,
 and Models > Peers lists the node's model peers. Clearing a setting removes it
-from `btx.conf`.
+from `btx.conf`. One malformed SwapNet offer, quote, or swap does not hide
+the others.
 
 Atlas asks the operator to choose a verified, complete local model before a
 question is sent to that model. The choice is local. It does not spend, and it

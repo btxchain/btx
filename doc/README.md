@@ -61,7 +61,7 @@ service-profile, or release-publication workflow:
 - [BTX Download-and-Go Guide](btx-download-and-go.md)
 - [Linux Release Build Variants](linux-release-builds.md)
 - [Assumeutxo Usage](assumeutxo.md)
-- [0.34.20 notes](release-notes-0.34.20.md) — this tree. Faster catch-up, and wallet, node, ModelNet, ComputeNet, Atlas, and auto-update fixes. Consensus is unchanged.
+- [0.34.20 notes](release-notes-0.34.20.md) — this tree. Faster catch-up, and wallet, node, ModelNet, ComputeNet, SwapNet, Atlas, and auto-update fixes. Consensus is unchanged.
 - [0.34.19 notes](release-notes-0.34.19.md) — the shipped release. Published archives are v0.34.19. `v0.34.18` is the previous shipped release. `automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 - [0.34.18 notes](release-notes-0.34.18.md) — previous shipped release.
 - [0.34.5 release notes — automatic convergence / self-heal](release-notes/release-notes-0.34.5.md)
