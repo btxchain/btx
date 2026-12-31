@@ -266,7 +266,7 @@ bool SslWriteAll(void* ssl_void, int fd, const std::string& data, int timeout_ms
     return true;
 }
 
-std::string SslReadHttp(void* ssl_void, int fd, size_t cap, int timeout_ms, std::atomic<bool>* stop, std::string* err)
+std::string SslReadHttp(void* ssl_void, int fd, size_t cap, int timeout_ms, std::atomic<bool>* stop, std::string* err, int stall_ms)
 {
     auto* ssl = static_cast<SSL*>(ssl_void);
     SSL_clear_mode(ssl, SSL_MODE_AUTO_RETRY);
@@ -288,6 +288,7 @@ std::string SslReadHttp(void* ssl_void, int fd, size_t cap, int timeout_ms, std:
             set_err("timeout");
             break;
         }
+        if (stall_ms > 0) left = std::min<int64_t>(left, stall_ms);
         const int n = SSL_read(ssl, buf, sizeof(buf));
         if (n > 0) {
             out.append(buf, static_cast<size_t>(n));

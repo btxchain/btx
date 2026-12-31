@@ -54,6 +54,8 @@ constexpr int PQ1_PIECE_RETRIES = 8;
 constexpr int PQ1_THROTTLE_WAITS = 120;
 /** Longest a serving worker paces one piece under -modeluploadlimit; well inside a fetcher's PQ1_TRANSFER_MS. */
 constexpr int64_t PQ1_SEED_PACE_MAX_MS = 120000;
+/** A piece reply of which nothing arrives for this long has stalled: the longest pacing above plus PQ1_IDLE_MS. */
+constexpr int PQ1_STALL_MS = static_cast<int>(PQ1_SEED_PACE_MAX_MS) + PQ1_IDLE_MS;
 constexpr int PQ1_PEER_TRANSIENT_TRIES = 1024;
 constexpr int PQ1_PEER_RETRY_MS = 1000;
 constexpr uint64_t PQ1_RECONNECT_BYTES = 8ULL << 30;
@@ -66,7 +68,8 @@ bool WaitFd(int fd, bool want_write, int timeout_ms, std::atomic<bool>* stop, st
 
 bool SslHandshake(void* ssl, int fd, bool accept, int timeout_ms, std::atomic<bool>* stop, std::string& err);
 bool SslWriteAll(void* ssl, int fd, const std::string& data, int timeout_ms, std::atomic<bool>* stop, std::string& err);
-std::string SslReadHttp(void* ssl, int fd, size_t cap, int timeout_ms, std::atomic<bool>* stop, std::string* err = nullptr);
+/** timeout_ms bounds the whole reply, stall_ms (0: no limit) the time in which nothing arrives. */
+std::string SslReadHttp(void* ssl, int fd, size_t cap, int timeout_ms, std::atomic<bool>* stop, std::string* err = nullptr, int stall_ms = 0);
 /** WAN RST / timeout / truncated HTTP: retry the same seeder. Pin mismatch is not transient. */
 bool IsTransientPq1Error(const std::string& err);
 
