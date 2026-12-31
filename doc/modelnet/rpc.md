@@ -186,6 +186,11 @@ Never spends. Never starts a runtime.
 `format`, `quantization`, `signed`) and `next_actions`. Pass `{"publish":false}`
 to skip the signed card.
 
+In a folder, `skipped_files` names each file that other nodes do not get, with
+the reason: a symlink, a name with other characters than A-Z a-z 0-9
+`_ . -`, or a file type that is not shared. Hidden files are not named. A
+weight file that cannot be taken refuses the import.
+
 If `path` is a `.btx` link file or a text file whose contents are
 `copy_text` / a `btx://` token, the helper does **not** hash it as weights.
 It returns the share card and `next_actions` including `getmodel FREE_ONLY`

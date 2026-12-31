@@ -57,6 +57,13 @@ struct CatalogEntry {
     std::string weight_format;
 };
 
+/** The files of a model folder that an import takes, as (path, relative path).
+ *  A folder may hold other files: they are left out and named in `skipped` as
+ *  (relative path, reason), except hidden ones. A weight file that cannot be
+ *  taken fails the call, or the model would be shared without it. */
+bool ListModelFolder(const fs::path& src, std::vector<std::pair<fs::path, std::string>>& files,
+                     std::vector<std::pair<std::string, std::string>>& skipped, std::string& err);
+
 class ModelCatalog {
     fs::path m_dir;
     ModelStore m_store;

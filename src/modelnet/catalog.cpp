@@ -1035,6 +1035,40 @@ void ModelCatalog::RecoverImportJournal()
     }
 }
 
+bool ListModelFolder(const fs::path& src, std::vector<std::pair<fs::path, std::string>>& files,
+                     std::vector<std::pair<std::string, std::string>>& skipped, std::string& err)
+{
+    for (const auto& ent : fs::recursive_directory_iterator(src)) {
+        const bool symlink{ent.is_symlink()};
+        if (!symlink && !ent.is_regular_file()) continue;
+        // Not fs::relative(): it follows the symlink.
+        const std::string rel = ent.path().lexically_relative(src).generic_string();
+        if (rel.starts_with(".") || rel.find("/.") != std::string::npos) continue;
+        std::string why, perr;
+        bool unsupported{false};
+        (void)RoleFromRelPath(rel, unsupported);
+        if (symlink) {
+            why = "it is a symlink; copy the file itself into the folder";
+        } else if (!IsPortableRelPath(rel, perr)) {
+            why = "the name may only have A-Z a-z 0-9 _ . and -; rename it";
+        } else if (unsupported) {
+            why = "the file type is not shared";
+        } else {
+            files.emplace_back(ent.path(), rel);
+            continue;
+        }
+        const auto lower = ToLower(rel);
+        if (lower.ends_with(".gguf") || lower.ends_with(".safetensors") || lower.ends_with(".exl3") ||
+            lower.ends_with(".btxenc")) {
+            err = "weight file \"" + rel + "\" cannot be imported: " + why;
+            return false;
+        }
+        skipped.emplace_back(rel, why);
+    }
+    std::sort(skipped.begin(), skipped.end());
+    return true;
+}
+
 bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err,
                               const std::function<bool(const CatalogEntry&)>& demand_seed_allowed)
 {
@@ -1069,18 +1103,8 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
         }
         files.emplace_back(src, name);
     } else if (fs::is_directory(src)) {
-        for (const auto& ent : fs::recursive_directory_iterator(src)) {
-            if (ent.is_symlink()) continue;
-            if (!ent.is_regular_file()) continue;
-            fs::path rel = fs::relative(ent.path(), src);
-            std::string rels = rel.generic_string();
-            std::string perr;
-            if (!IsPortableRelPath(rels, perr)) continue;
-            bool skip = false;
-            (void)RoleFromRelPath(rels, skip);
-            if (skip) continue;
-            files.emplace_back(ent.path(), rels);
-        }
+        std::vector<std::pair<std::string, std::string>> skipped;
+        if (!ListModelFolder(src, files, skipped, err)) return false;
     } else {
         err = "not a file or directory";
         return false;
