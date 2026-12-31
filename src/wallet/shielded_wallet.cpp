@@ -1062,6 +1062,52 @@ void RegisterAccountLeafCommitment(std::map<uint256, uint256>& account_leaf_comm
     return eligible_selection;
 }
 
+[[nodiscard]] std::optional<ShieldedAddress> ResolveAddressLifecycleChain(
+    const std::map<ShieldedAddress, ShieldedAddressLifecycle>& address_lifecycles,
+    const ShieldedAddress& addr,
+    int32_t validation_height,
+    std::string* error = nullptr)
+{
+    if (!UseShieldedPrivacyRedesignAtHeight(validation_height)) {
+        return addr;
+    }
+
+    ShieldedAddress current = addr;
+    std::set<ShieldedAddress> visited;
+    while (true) {
+        if (!visited.insert(current).second) {
+            if (error != nullptr) *error = "rotated address chain contains a cycle";
+            return std::nullopt;
+        }
+        const auto lifecycle_it = address_lifecycles.find(current);
+        if (lifecycle_it == address_lifecycles.end()) {
+            return current;
+        }
+        const auto& lifecycle = lifecycle_it->second;
+        if (!lifecycle.IsValid()) {
+            if (error != nullptr) *error = "address lifecycle metadata is invalid";
+            return std::nullopt;
+        }
+        switch (lifecycle.state) {
+        case ShieldedAddressLifecycleState::ACTIVE:
+            return current;
+        case ShieldedAddressLifecycleState::ROTATED:
+            if (!lifecycle.has_successor) {
+                if (error != nullptr) *error = "rotated address is missing successor";
+                return std::nullopt;
+            }
+            current = lifecycle.successor;
+            break;
+        case ShieldedAddressLifecycleState::REVOKED:
+            if (error != nullptr) *error = "destination shielded address has been revoked locally";
+            return std::nullopt;
+        default:
+            if (error != nullptr) *error = "invalid address lifecycle state";
+            return std::nullopt;
+        }
+    }
+}
+
 [[nodiscard]] std::optional<ResolvedV2ShieldedRecipient> ResolveV2ShieldedRecipient(
     const std::map<ShieldedAddress, ShieldedKeySet>& key_sets,
     const std::map<ShieldedAddress, ShieldedAddressLifecycle>& address_lifecycles,
@@ -1072,37 +1118,17 @@ void RegisterAccountLeafCommitment(std::map<uint256, uint256>& account_leaf_comm
 {
     ResolvedV2ShieldedRecipient resolved;
 
-    ShieldedAddress effective_addr = addr;
-    if (UseShieldedPrivacyRedesignAtHeight(validation_height)) {
-        const auto lifecycle_it = address_lifecycles.find(addr);
-        if (lifecycle_it != address_lifecycles.end()) {
-            const auto& lifecycle = lifecycle_it->second;
-            if (!lifecycle.IsValid()) {
-                LogDebug(BCLog::WALLETDB, "%s failed: invalid lifecycle metadata for %s\n",
-                         context,
-                         addr.Encode());
-                return std::nullopt;
-            }
-            switch (lifecycle.state) {
-            case ShieldedAddressLifecycleState::ACTIVE:
-                break;
-            case ShieldedAddressLifecycleState::ROTATED:
-                if (!lifecycle.has_successor) {
-                    LogDebug(BCLog::WALLETDB, "%s failed: rotated destination missing successor for %s\n",
-                             context,
-                             addr.Encode());
-                    return std::nullopt;
-                }
-                effective_addr = lifecycle.successor;
-                break;
-            case ShieldedAddressLifecycleState::REVOKED:
-                LogDebug(BCLog::WALLETDB, "%s failed: destination revoked for %s\n",
-                         context,
-                         addr.Encode());
-                return std::nullopt;
-            }
-        }
+    std::string lifecycle_error;
+    const auto resolved_addr = ResolveAddressLifecycleChain(
+        address_lifecycles, addr, validation_height, &lifecycle_error);
+    if (!resolved_addr.has_value()) {
+        LogDebug(BCLog::WALLETDB, "%s failed: %s for %s\n",
+                 context,
+                 lifecycle_error,
+                 addr.Encode());
+        return std::nullopt;
     }
+    const ShieldedAddress effective_addr = *resolved_addr;
 
     const auto key_it = key_sets.find(effective_addr);
     if (key_it != key_sets.end()) {
@@ -2112,6 +2138,10 @@ bool CShieldedWallet::ApplyCommittedAddressRotation(const ShieldedAddress& addr,
                                                     std::string* error)
 {
     AssertLockHeld(cs_shielded);
+    if (addr == successor) {
+        if (error != nullptr) *error = "successor address must differ from rotated address";
+        return false;
+    }
     const auto key_it = m_key_sets.find(addr);
     if (key_it == m_key_sets.end()) {
         if (error != nullptr) *error = "address not found";
@@ -2268,34 +2298,7 @@ std::optional<ShieldedAddress> CShieldedWallet::ResolveLifecycleDestination(
     std::string* error) const
 {
     AssertLockHeld(cs_shielded);
-    if (!UseShieldedPrivacyRedesignAtHeight(validation_height)) {
-        return addr;
-    }
-
-    const auto lifecycle_it = m_address_lifecycles.find(addr);
-    if (lifecycle_it == m_address_lifecycles.end()) {
-        return addr;
-    }
-    const auto& lifecycle = lifecycle_it->second;
-    if (!lifecycle.IsValid()) {
-        if (error != nullptr) *error = "address lifecycle metadata is invalid";
-        return std::nullopt;
-    }
-    switch (lifecycle.state) {
-    case ShieldedAddressLifecycleState::ACTIVE:
-        return addr;
-    case ShieldedAddressLifecycleState::ROTATED:
-        if (!lifecycle.has_successor) {
-            if (error != nullptr) *error = "rotated address is missing successor";
-            return std::nullopt;
-        }
-        return lifecycle.successor;
-    case ShieldedAddressLifecycleState::REVOKED:
-        if (error != nullptr) *error = "destination shielded address has been revoked locally";
-        return std::nullopt;
-    }
-    if (error != nullptr) *error = "invalid address lifecycle state";
-    return std::nullopt;
+    return ResolveAddressLifecycleChain(m_address_lifecycles, addr, validation_height, error);
 }
 
 void CShieldedWallet::RecordScannedOutput(const CBlock& block,
@@ -3847,9 +3850,9 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Send(
             const auto note_it = m_notes.find(coin.nullifier);
             const auto mempool_it = m_mempool_notes.find(coin.nullifier);
             const bool confirmed_collision =
-                m_notes.count(*smile_nullifier) != 0 && note_it == m_notes.end();
+                note_it != m_notes.end() && m_notes.count(*smile_nullifier) != 0;
             const bool mempool_collision =
-                m_mempool_notes.count(*smile_nullifier) != 0 && mempool_it == m_mempool_notes.end();
+                mempool_it != m_mempool_notes.end() && m_mempool_notes.count(*smile_nullifier) != 0;
             if (confirmed_collision || mempool_collision) {
                 LogDebug(BCLog::WALLETDB, "CShieldedWallet::CreateV2Send failed: SMILE nullifier migration collision for commitment=%s\n",
                          coin.commitment.ToString());
@@ -3866,12 +3869,20 @@ std::optional<CMutableTransaction> CShieldedWallet::CreateV2Send(
                 migrated.nullifier = *smile_nullifier;
                 m_mempool_notes.erase(mempool_it);
                 m_mempool_notes.emplace(*smile_nullifier, std::move(migrated));
+                for (auto& [_, indexed_nullifiers] : m_mempool_note_index) {
+                    if (indexed_nullifiers.erase(coin.nullifier) > 0) {
+                        indexed_nullifiers.insert(*smile_nullifier);
+                    }
+                }
             }
             if (m_spent_nullifiers.erase(coin.nullifier) > 0) {
                 m_spent_nullifiers.insert(*smile_nullifier);
             }
             if (m_pending_spends.erase(coin.nullifier) > 0) {
                 m_pending_spends.insert(*smile_nullifier);
+            }
+            if (m_inflight_spends.erase(coin.nullifier) > 0) {
+                m_inflight_spends.insert(*smile_nullifier);
             }
             coin.nullifier = *smile_nullifier;
         }
@@ -7152,11 +7163,21 @@ size_t CShieldedWallet::RepairOwnedNoteSpendMetadataForMap(
             auto erase_it = it++;
             note_map.erase(erase_it);
             note_map.emplace(*expected_nullifier, std::move(repaired_coin));
+            if (&note_map == &m_mempool_notes) {
+                for (auto& [_, indexed_nullifiers] : m_mempool_note_index) {
+                    if (indexed_nullifiers.erase(old_nullifier) > 0) {
+                        indexed_nullifiers.insert(*expected_nullifier);
+                    }
+                }
+            }
             if (m_spent_nullifiers.erase(old_nullifier) > 0) {
                 m_spent_nullifiers.insert(*expected_nullifier);
             }
             if (m_pending_spends.erase(old_nullifier) > 0) {
                 m_pending_spends.insert(*expected_nullifier);
+            }
+            if (m_inflight_spends.erase(old_nullifier) > 0) {
+                m_inflight_spends.insert(*expected_nullifier);
             }
         }
         ++repaired_count;
