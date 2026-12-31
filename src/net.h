@@ -699,6 +699,8 @@ private:
     std::vector<uint8_t> m_recv_decode_buffer GUARDED_BY(m_recv_mutex);
     /** Current receiver state. */
     RecvState m_recv_state GUARDED_BY(m_recv_mutex);
+    /** Whether the responder sent a v1 version message in place of its key. */
+    bool m_received_v1_version GUARDED_BY(m_recv_mutex) {false};
 
     /** Lock for sending-side fields. If both sending and receiving fields are accessed,
      *  m_recv_mutex must be acquired before m_send_mutex. */
