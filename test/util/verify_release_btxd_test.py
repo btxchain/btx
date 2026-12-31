@@ -458,7 +458,7 @@ class VerifyReleaseBtxdTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"x")
             floors = {
-                "btxd": {"GLIBC": "2.38"},
+                "btxd": {"GLIBC": "2.35"},
                 "btx-qt": {"GLIBC": "2.43"},
                 "libgnutls.so.30": {"GLIBC": "2.43"},
             }
@@ -514,7 +514,7 @@ class ArchiveContentGateTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)
 
-    def _btxd(self, runpath=None, openssl="OPENSSL_3.2.0", glibc="GLIBC_2.38"):
+    def _btxd(self, runpath=None, openssl="OPENSSL_3.2.0", glibc="GLIBC_2.35"):
         return make_elf(["libssl.so.3", "libzmq.so.5", "libc.so.6"], runpath=runpath,
                         verneed={"libssl.so.3": [openssl], "libc.so.6": [glibc]}, extra=ZMQ_HELP)
 
@@ -633,7 +633,7 @@ class ArchiveContentGateTest(unittest.TestCase):
     def _versioned_archive(self, cli_versions=(b"v0.35.0",)) -> dict[str, bytes]:
         root = "btx-0.35.0"
         btxd = make_elf(["libssl.so.3", "libzmq.so.5", "libc.so.6"], runpath="$ORIGIN/../lib",
-                        verneed={"libssl.so.3": ["OPENSSL_3.2.0"], "libc.so.6": ["GLIBC_2.38"]},
+                        verneed={"libssl.so.3": ["OPENSSL_3.2.0"], "libc.so.6": ["GLIBC_2.35"]},
                         extra=ZMQ_HELP + b"\x00v0.34.17\x00v0.35.0\x00")
         return {f"{root}/bin/btxd": btxd, f"{root}/lib/libssl.so.3": self._libssl(),
                 f"{root}/libexec/btx-cli.real": self._versioned(*cli_versions)}
@@ -718,10 +718,10 @@ class ArchiveContentGateTest(unittest.TestCase):
 
     def test_host_library_floor_other_than_glibc(self) -> None:
         btxd = make_elf(["libzmq.so.5", "libstdc++.so.6"], extra=ZMQ_HELP,
-                        verneed={"libstdc++.so.6": ["GLIBCXX_3.4.33", "CXXABI_1.3.15"]})
+                        verneed={"libstdc++.so.6": ["GLIBCXX_3.4.33", "CXXABI_1.3.13"]})
         files = {"btx-0.35.0/bin/btxd": btxd, "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"])}
         text = self._problems(files)
-        self.assertIn("bin/btxd: needs GLIBCXX_3.4.33 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.32)", text)
+        self.assertIn("bin/btxd: needs GLIBCXX_3.4.33 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.30)", text)
         self.assertNotIn("CXXABI", text)
         self._gate(files, floor=dict(self.mod.DEFAULT_ABI_FLOOR, GLIBCXX="3.4.33"))
         # A copy the archive ships and RUNPATH reaches is gated as its own ELF instead.
@@ -734,13 +734,54 @@ class ArchiveContentGateTest(unittest.TestCase):
         self.assertEqual(self.mod.main(["--no-launch", "--archive", str(archive)]), 1)
         self.assertEqual(self.mod.main(["--no-launch", "--floor", "GLIBCXX=3.4.33", "--archive", str(archive)]), 0)
 
+    def test_ubuntu_2204_floor_refuses_published_cpu_nodes(self) -> None:
+        # The published v0.34.20 CPU archive needs GLIBC_2.38 / GLIBCXX_3.4.32.
+        # Ubuntu 22.04 provides glibc 2.35 and GLIBCXX_3.4.30.
+        self.assertEqual(self.mod.GLIBC_CEILING, "2.35")
+        self.assertEqual(self.mod.DEFAULT_ABI_FLOOR["GLIBCXX"], "3.4.30")
+        self.assertEqual(self.mod.DEFAULT_ABI_FLOOR["CXXABI"], "1.3.13")
+        btxd = make_elf(["libzmq.so.5", "libstdc++.so.6", "libc.so.6"], extra=ZMQ_HELP,
+                        verneed={"libc.so.6": ["GLIBC_2.38"],
+                                 "libstdc++.so.6": ["GLIBCXX_3.4.32", "CXXABI_1.3.15"]})
+        cli = make_elf(["libstdc++.so.6", "libc.so.6"],
+                       verneed={"libc.so.6": ["GLIBC_2.38"],
+                                "libstdc++.so.6": ["GLIBCXX_3.4.32", "CXXABI_1.3.15"]})
+        files = {"btx-0.35.0/bin/btxd": btxd, "btx-0.35.0/bin/btx-cli": cli}
+        real_run = subprocess.run
+
+        def no_binutils(command, *args, **kwargs):
+            if command[0] in ("objdump", "readelf"):
+                raise FileNotFoundError(command[0])
+            return real_run(command, *args, **kwargs)
+
+        # objdump -T lists no dynamic symbols for these fixtures.
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=no_binutils):
+            text = self._problems(files)
+            self.assertIn("bin/btxd needs GLIBC_2.38", text)
+            self.assertIn("bin/btx-cli needs GLIBC_2.38", text)
+            self.assertIn("GLIBCXX_3.4.32 from the host's libstdc++.so.6 (floor GLIBCXX_3.4.30)", text)
+            self.assertIn("CXXABI_1.3.15 from the host's libstdc++.so.6 (floor CXXABI_1.3.13)", text)
+            # Raising the documented floor is the intentional override.
+            with mock.patch.dict(os.environ, {
+                "BTX_RELEASE_GLIBC_CEILING": "2.38",
+                "BTX_RELEASE_GLIBCXX_FLOOR": "3.4.32",
+                "BTX_RELEASE_CXXABI_FLOOR": "1.3.15",
+            }):
+                self._gate(files)
+        jammy = make_elf(["libzmq.so.5", "libstdc++.so.6", "libc.so.6"], extra=ZMQ_HELP,
+                         verneed={"libc.so.6": ["GLIBC_2.34"],
+                                  "libstdc++.so.6": ["GLIBCXX_3.4.30", "CXXABI_1.3.13"]})
+        self._gate({"btx-0.35.0/bin/btxd": jammy,
+                    "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"],
+                                                       verneed={"libc.so.6": ["GLIBC_2.34"]})})
+
     def test_glibc_ceiling_is_reported_with_the_rest_and_blocks_launch(self) -> None:
         files = {"btx-0.35.0/bin/btxd": self._btxd(openssl="OPENSSL_3.0.0"),
                  "btx-0.35.0/bin/btx-cli": make_elf(["libc.so.6"]),
                  "btx-0.35.0/lib/libgnutls.so.30": make_elf(["libc.so.6"], executable=False)}
         archive = self.root / "btx-0.35.0-x86_64-linux-gnu.tar.gz"
         write_tar(archive, files, uid=1000, uname="administrator")
-        versions = {"btxd": {"GLIBC": "2.38"}, "libgnutls.so.30": {"GLIBC": "2.43"}}
+        versions = {"btxd": {"GLIBC": "2.35"}, "libgnutls.so.30": {"GLIBC": "2.43"}}
         with mock.patch.object(self.mod, "elf_required_versions",
                                side_effect=lambda p: versions.get(p.name, {})), \
                 mock.patch.object(self.mod, "verify_launch") as launch:
@@ -774,7 +815,7 @@ class ArchiveContentGateTest(unittest.TestCase):
         # used to walk only bin/, libexec/ and lib/, so this plugin passed.
         files = {"btx-0.35.0/bin/btxd": self._btxd(openssl="OPENSSL_3.0.0"),
                  "btx-0.35.0/plugins/platforms/libqxcb.so": make_elf(["libc.so.6"], executable=False)}
-        versions = {"btxd": {"GLIBC": "2.38"}, "libqxcb.so": {"GLIBC": "2.43"}}
+        versions = {"btxd": {"GLIBC": "2.35"}, "libqxcb.so": {"GLIBC": "2.43"}}
         with mock.patch.object(self.mod, "elf_required_versions",
                                side_effect=lambda p: versions.get(p.name, {})):
             text = self._problems(files)

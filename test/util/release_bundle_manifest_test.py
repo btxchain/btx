@@ -693,12 +693,12 @@ class ReleaseBundleManifestTest(unittest.TestCase):
             write_tar(archive, {
                 "btx-29.2/bin/btxd": make_elf(
                     ["libzmq.so.5", "libc.so.6"],
-                    verneed={"libc.so.6": ["GLIBC_2.38"]},
+                    verneed={"libc.so.6": ["GLIBC_2.35"]},
                     extra=ZMQ_HELP,
                 ),
                 "btx-29.2/bin/btx-cli": make_elf(
                     ["libc.so.6"],
-                    verneed={"libc.so.6": ["GLIBC_2.38"]},
+                    verneed={"libc.so.6": ["GLIBC_2.35"]},
                 ),
             })
             verifier = self.module._load_verify_release_btxd()

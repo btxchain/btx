@@ -1063,23 +1063,45 @@ def run_wallet_check(path: Path, *, clean_env: bool = True) -> str:
 # an empty metal/ and no model helpers (#237, #235). verify_glibc_ceiling and
 # verify_macos_signature cover the GLIBC_2.43 files and the re-signed btxd.
 
-# The host libraries other than libc. GLIBCXX/CXXABI: the floor recorded in
-# doc/release/0.35.0-rc1-checklist.md, as GLIBC_CEILING is. GCC: the highest
-# version node Ubuntu 24.04's libgcc_s defines. "<soname>:<family>" sets the
-# floor for the version nodes needed from that one library: OPENSSL nodes
-# are per library, and 24.04's libssl.so.3 defines only OPENSSL_3.0.0 while
-# its libcrypto.so.3 goes to OPENSSL_3.0.9 (readelf -V, libssl3t64 3.0.13).
-# A need for OPENSSL_3.0.3 from the host libssl.so.3 does not load there
-# (bs1812, #247). The family entry covers any other library.
+# The host libraries other than libc. GLIBCXX/CXXABI: Ubuntu 22.04's
+# libstdc++.so.6 (GLIBCXX_3.4.30, CXXABI_1.3.13), matching the source-build
+# baseline. GCC: the highest version node Ubuntu 24.04's libgcc_s defines.
+# "<soname>:<family>" sets the floor for the version nodes needed from that
+# one library: OPENSSL nodes are per library, and 24.04's libssl.so.3
+# defines only OPENSSL_3.0.0 while its libcrypto.so.3 goes to OPENSSL_3.0.9
+# (readelf -V, libssl3t64 3.0.13). A need for OPENSSL_3.0.3 from the host
+# libssl.so.3 does not load there (bs1812, #247). The family entry covers
+# any other library. Raise GLIBCXX/CXXABI with --floor or
+# BTX_RELEASE_GLIBCXX_FLOOR / BTX_RELEASE_CXXABI_FLOOR.
 ABI_FAMILIES = ("GLIBCXX", "CXXABI", "GCC", "OPENSSL")
 DEFAULT_ABI_FLOOR = {
-    "GLIBCXX": "3.4.32",
-    "CXXABI": "1.3.15",
+    "GLIBCXX": "3.4.30",
+    "CXXABI": "1.3.13",
     "GCC": "14.0.0",
     "OPENSSL": "3.0.9",
     "libssl.so.3:OPENSSL": "3.0.0",
     "libcrypto.so.3:OPENSSL": "3.0.9",
 }
+_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
+
+
+def documented_abi_floor() -> dict[str, str]:
+    """Default host-library floor, with optional libstdc++ raises from the environment."""
+    floor = dict(DEFAULT_ABI_FLOOR)
+    for family, env_name in (
+        ("GLIBCXX", "BTX_RELEASE_GLIBCXX_FLOOR"),
+        ("CXXABI", "BTX_RELEASE_CXXABI_FLOOR"),
+    ):
+        raw = os.environ.get(env_name)
+        if raw is None or not raw.strip():
+            continue
+        value = raw.strip()
+        if not _VERSION_RE.fullmatch(value):
+            raise VerifyError(f"{env_name}={raw!r} is not a version")
+        floor[family] = value
+    return floor
+
+
 ABI_NODE_RE = re.compile(r"^(GLIBCXX|CXXABI|GCC|OPENSSL)_([0-9]+(?:\.[0-9]+)*)$")
 FLOOR_NAME_RE = re.compile(r"^(?:([A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*):)?(" + "|".join(ABI_FAMILIES) + r")$")
 # Same names as package_release_archive.MODEL_HELPER_BINARIES (a test pins it).
@@ -1603,20 +1625,29 @@ def find_packaged_cli(root: Path) -> Path:
     return _prefer_bin_then_any(found)
 
 
-GLIBC_CEILING = "2.38"
+# Ubuntu 22.04 provides glibc 2.35. A Linux CPU archive whose btxd or
+# btx-cli needs a newer libc is refused unless this ceiling is raised.
+GLIBC_CEILING = "2.35"
+
+
+def documented_glibc_ceiling() -> str:
+    raw = os.environ.get("BTX_RELEASE_GLIBC_CEILING", GLIBC_CEILING)
+    value = raw.strip() if raw else GLIBC_CEILING
+    if not _VERSION_RE.fullmatch(value):
+        raise VerifyError(f"BTX_RELEASE_GLIBC_CEILING={raw!r} is not a version")
+    return value
 
 
 def verify_glibc_ceiling(root: Path, ceiling: str | None = None) -> None:
     """Fail when any packaged ELF needs a newer GLIBC than the documented floor.
 
-    verify_launch only runs btxd. rc1 shipped btx-qt and a bundled libgnutls
-    that needed GLIBC_2.43 against a documented 2.38 (issue 237), so the GUI
-    could not start on Ubuntu 24.04 and the bundled lib/ broke host tools
-    when put on LD_LIBRARY_PATH. Read every ELF in the tree, as the
-    GLIBCXX/OPENSSL floor does: a Qt plugins/ directory beside lib/ (Qt's own
-    deployment layout) is shipped as much as lib/ is.
+    The default ceiling is Ubuntu 22.04's glibc 2.35. verify_launch only
+    runs btxd. A published CPU archive built on a newer host can need
+    GLIBC_2.38 while every soname is present on 22.04. Read every ELF in
+    the tree, as the GLIBCXX/OPENSSL floor does: a Qt plugins/ directory
+    beside lib/ (Qt's own deployment layout) is shipped as much as lib/ is.
     """
-    ceiling = ceiling or os.environ.get("BTX_RELEASE_GLIBC_CEILING", GLIBC_CEILING)
+    ceiling = ceiling or documented_glibc_ceiling()
     limit = version_key(ceiling)
     offenders: list[str] = []
     for path in sorted(root.rglob("*")):
@@ -1651,7 +1682,7 @@ def verify_archive(archive: Path, *, floor: dict[str, str] | None = None,
         dest = Path(tmpdir)
         extract_release_archive(archive, dest)
         problems += archive_content_problems(
-            dest, floor=dict(DEFAULT_ABI_FLOOR if floor is None else floor),
+            dest, floor=dict(documented_abi_floor() if floor is None else floor),
             require_model_helpers=require_model_helpers)
         try:
             verify_glibc_ceiling(dest)
@@ -1718,7 +1749,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="[SONAME:]NAME=VERSION",
         help="Override one floor entry: " + ", ".join(f"{k}={v}" for k, v in DEFAULT_ABI_FLOOR.items())
         + ". NAME alone also replaces that NAME's per-library entries. GLIBC is the separate "
-        "ceiling (BTX_RELEASE_GLIBC_CEILING).",
+        "ceiling (BTX_RELEASE_GLIBC_CEILING). GLIBCXX and CXXABI can also be raised with "
+        "BTX_RELEASE_GLIBCXX_FLOOR and BTX_RELEASE_CXXABI_FLOOR.",
     )
     parser.add_argument(
         "--require-model-helpers",
@@ -1748,7 +1780,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("pass at least one binary or --archive")
     if args.run_wallet_check and args.no_launch:
         parser.error("--run-wallet-check runs btxd; drop --no-launch")
-    floor = dict(DEFAULT_ABI_FLOOR)
+    floor = documented_abi_floor()
     overrides: dict[str, str] = {}
     for item in args.floor:
         name, _, version = item.partition("=")
