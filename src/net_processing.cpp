@@ -16771,6 +16771,35 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                         rollback_body_ticket();
                     }
                     release_admission_marker();
+                    if (matmul_admission.state ==
+                            MatMulBlockAdmission::State::RECOMPUTE_RESERVED &&
+                        !is_retained_retry &&
+                        m_chainman.GetMatMulValidationMode() ==
+                            kernel::MatMulValidationMode::ECONOMIC) {
+                        // Same reasoning as the economic slot-miss fallback in
+                        // AdmitMatMulBlockVerification. Regtest leaves the RC
+                        // pending cap open, so bodies this node requested can
+                        // fill one netgroup's share of the store while the
+                        // worker connects a long run of blocks. Accept this
+                        // body on the ordinary path and keep the peer. The
+                        // source pin stays held until acceptance returns.
+                        LogDebug(BCLog::NET,
+                                 "Economic mode continuing acceptance of block "
+                                 "hash=%s height=%d from peer=%d with the "
+                                 "retained-body store full\n",
+                                 hash.ToString(),
+                                 matmul_admission.reference_height,
+                                 node.GetId());
+                        matmul_slot.reset();
+                        ProcessBlockSync(node.GetId(), &node, block,
+                                         force_processing ||
+                                             matmul_admission.retain_as_requested,
+                                         min_pow_checked, post_process);
+                        source_pin->Release();
+                        release_verdict_pin();
+                        release_assumevalid_trust_pin();
+                        return;
+                    }
                     node.fDisconnect = true;
                     if (post_process) post_process();
                     return;

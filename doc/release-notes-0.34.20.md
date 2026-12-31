@@ -14,6 +14,8 @@ When the heaviest claimed header chain lies beside the chain the node follows, b
 
 When the node cancels its own request for a later block while an earlier one is being verified, and that block arrives anyway, the body is dropped as before. The node no longer waits 60 seconds before it asks the same peer again once the earlier block is connected. The block is admitted and verified as any other.
 
+With `-matmulvalidation=economic`, which mainnet refuses, a node that has no room left to queue another block for verification accepts that block directly and keeps the peer. Before, a node syncing over several local connections could disconnect all of them. Consensus and trusted mode are unchanged.
+
 ## Wallet
 
 Automatic coin selection leaves out a P2MR coin while the timelock of the leaf the wallet would sign with is not met in the next block. This covers CLTV and CSV, by height and by median time past. Before, `sendtoaddress` could return a txid for a non-final transaction that was never broadcast. `listunspent` shows `spendable: false` for that coin until the lock is met. `getbalance` still counts it. Inputs that the caller selects are handled as before. When the wallet would sign with a locked leaf and another leaf is open, select the open leaf with `p2mr_leaf`.

@@ -5447,6 +5447,149 @@ BOOST_AUTO_TEST_CASE(rc_pending_cap_release_readmits_without_budget_wait)
     peerman.ResetMatMulVerifyAdmissionForTest();
 }
 
+// A reserved body that finds its netgroup's share of the retained store full
+// disconnects the peer in consensus mode. Economic mode accepts it on the
+// ordinary path, as it does when no pending slot is free.
+static void CheckFullRetainedStore(node::NodeContext& m_node, bool economic)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ResetGlobalMatMulRCBudgetForTest();
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    auto& mode = const_cast<kernel::MatMulValidationMode&>(
+        m_node.chainman->m_options.matmul_validation_mode);
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        kernel::MatMulValidationMode& mode;
+        kernel::MatMulValidationMode saved;
+        ~Cleanup()
+        {
+            SetMatMulExactReplayUnderReleasedCsMainHookForTest(nullptr);
+            peerman.InstallMatMulVerifyOverrideForTest({});
+            mode = saved;
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+            ResetGlobalMatMulRCBudgetForTest();
+        }
+    } cleanup{m_node, peerman, mode, mode};
+    mode = economic ? kernel::MatMulValidationMode::ECONOMIC
+                    : kernel::MatMulValidationMode::CONSENSUS;
+
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [](const CBlock&, int32_t, std::optional<int64_t>) { return true; });
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        []() -> std::optional<bool> { return true; });
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+    ActivateRcAtTip(consensus, *tip);
+    // Keep header-first replay off until the header and ticket are in.
+    consensus.nMatMulRCMaxPendingVerifications = 0;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 16;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 16;
+
+    CBlock child{MineTipChild(m_node, *tip, /*extra_time=*/economic ? 1 : 0)};
+    const uint256 child_hash{child.GetHash()};
+
+    const ServiceFlags services{ServiceFlags(
+        NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer{/*id=*/economic ? 231391 : 231390,
+               /*sock=*/nullptr,
+               CAddress{LookupNumeric(economic ? "203.0.113.91" : "203.0.113.90",
+                                      Params().GetDefaultPort()),
+                        NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/economic ? 0x231391u : 0x231390u,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"full-store-source",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.ResetMatMulVerifyAdmissionForTest();
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, peer};
+
+    const auto deliver = [&](CSerializedNetMsg&& msg)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        connman.FlushSendBuffer(peer);
+        peer.fPauseSend = false;
+    };
+
+    std::vector<CBlock> headers{CBlock{child.GetBlockHeader()}};
+    deliver(NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers)));
+    CBlockIndex* const idx{WITH_LOCK(::cs_main, {
+        return m_node.chainman->m_blockman.LookupBlockIndex(child_hash);
+    })};
+    BOOST_REQUIRE(idx != nullptr);
+    peerman.SetConfiguredClaimedTipChildForTest(child_hash);
+    deliver(NetMsg::Make(NetMsgType::RCADMIT,
+                         GrindTicket(child.GetBlockHeader(), consensus.powLimit)));
+
+    consensus.nMatMulRCMaxPendingVerifications = 8;
+
+    // Fill the netgroup's 16 places with bodies that cannot be evicted.
+    for (uint32_t i = 0; i < 16; ++i) {
+        CBlock filler;
+        filler.nTime = 1000 + i;
+        BOOST_REQUIRE(peerman.RetainMatMulBodyForTest(
+            std::make_shared<const CBlock>(filler), /*pin_progress=*/true,
+            peer.GetId()));
+    }
+
+    if (economic) {
+        ASSERT_DEBUG_LOG("with the retained-body store full");
+        deliver(NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(child)));
+        BOOST_CHECK(!peer.fDisconnect);
+        BOOST_CHECK(WITH_LOCK(::cs_main,
+                              return m_node.chainman->ActiveChain().Contains(idx)));
+        BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(child_hash));
+        BlockValidationState invalidate_state;
+        (void)m_node.chainman->ActiveChainstate().InvalidateBlock(
+            invalidate_state, idx);
+    } else {
+        deliver(NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(child)));
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return idx->nStatus & BLOCK_HAVE_DATA), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(full_retained_store_disconnects_in_consensus_mode)
+{
+    CheckFullRetainedStore(m_node, /*economic=*/false);
+}
+
+BOOST_AUTO_TEST_CASE(full_retained_store_accepts_body_in_economic_mode)
+{
+    CheckFullRetainedStore(m_node, /*economic=*/true);
+}
+
 // A followed tip-child whose ExactReplay missed the per-minute RC verify
 // window must be re-admitted when that window refills, not after the flat
 // MATMUL_BUDGET_DEFER_COOLDOWN. ProcessBlock's budget-miss path retains the
