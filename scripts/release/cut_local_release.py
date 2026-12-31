@@ -318,11 +318,11 @@ def build_publish_command(
         command.append("--prerelease")
     if args.draft:
         command.append("--draft")
-    if args.publish and not dry_run:
+    elif args.publish and not dry_run:
         command.append("--publish")
     if dry_run:
         command.append("--dry-run")
-        if args.publish:
+        if args.publish and not args.draft:
             command.append("--validate-public-release")
     return command
 

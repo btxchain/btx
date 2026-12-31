@@ -397,6 +397,49 @@ class CutLocalReleaseTest(unittest.TestCase):
                     f"linux-x86_64-cpu;{cpu_d};{cpu_c}",
                 ])
 
+    def test_build_publish_command_draft_excludes_publish_and_public_validation(self):
+        repo_root = pathlib.Path("/tmp/btx-node")
+        draft_args = self.module.parse_args(
+            [
+                "--tag",
+                "v0.34.18",
+                "--bundle-dir",
+                "/tmp/bundle",
+                "--publish",
+                "--draft",
+            ]
+        )
+        live_draft_cmd = self.module.build_publish_command(draft_args, repo_root, dry_run=False)
+        self.assertIn("--draft", live_draft_cmd)
+        self.assertNotIn("--publish", live_draft_cmd)
+        self.assertNotIn("--dry-run", live_draft_cmd)
+        self.assertNotIn("--validate-public-release", live_draft_cmd)
+
+        dry_draft_cmd = self.module.build_publish_command(draft_args, repo_root, dry_run=True)
+        self.assertIn("--draft", dry_draft_cmd)
+        self.assertIn("--dry-run", dry_draft_cmd)
+        self.assertNotIn("--publish", dry_draft_cmd)
+        self.assertNotIn("--validate-public-release", dry_draft_cmd)
+
+        public_args = self.module.parse_args(
+            [
+                "--tag",
+                "v0.34.18",
+                "--bundle-dir",
+                "/tmp/bundle",
+                "--publish",
+            ]
+        )
+        live_public_cmd = self.module.build_publish_command(public_args, repo_root, dry_run=False)
+        self.assertIn("--publish", live_public_cmd)
+        self.assertNotIn("--draft", live_public_cmd)
+
+        dry_public_cmd = self.module.build_publish_command(public_args, repo_root, dry_run=True)
+        self.assertIn("--dry-run", dry_public_cmd)
+        self.assertIn("--validate-public-release", dry_public_cmd)
+        self.assertNotIn("--draft", dry_public_cmd)
+        self.assertNotIn("--publish", dry_public_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
