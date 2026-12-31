@@ -403,7 +403,8 @@ int EvictPriority(const EvictItem& item)
     if (item.incomplete) return -40;
     if (item.expired_ciphertext) return -30;
     if (item.failed_unqualified) return -20;
-    if (item.recently_protected) return 90;
+    // Among recent downloads a model that many nodes have goes first too.
+    if (item.recently_protected) return item.observed_sources > 2 ? 85 : 90;
     if (item.observed_sources > 0 && item.observed_sources <= 2) return 80;
     if (item.seeded) return 40;
     if (item.giveback_complete) return -10;

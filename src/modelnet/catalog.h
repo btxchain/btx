@@ -104,6 +104,10 @@ public:
     ModelStore& Store() { return m_store; }
     const ModelStore& Store() const { return m_store; }
 
+    /** How many other nodes were seen offering each model. A seeded copy here
+     *  counts as one more source. Quota eviction removes the models with many
+     *  sources first. Held in memory; the next catalog save stores it. */
+    void SetObservedSources(const std::map<std::string, int>& others);
     void SetPolicy(PreservationPolicy p);
     PreservationPolicy Policy() const;
     bool ApplyDemandSeed(const Digest48& model_id, std::string& err);

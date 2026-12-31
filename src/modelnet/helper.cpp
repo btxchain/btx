@@ -14313,6 +14313,23 @@ static void GossipSearchOnSession(Pq1Session& sess, ModelCatalog& cat, const std
     offsets[endpoint] = NextGossipSearchOffset(offset, reply["records"].size(), more);
 }
 
+// Tell the catalog how many nodes offer each model, for quota eviction.
+static void CountObservedSources(ModelCatalog& cat)
+{
+    std::map<std::string, std::set<std::string>> pins;
+    {
+        const int64_t now = ConnNowMs();
+        std::lock_guard<std::mutex> lock(g_native_peers_mu);
+        for (const auto& [endpoint, observation] : g_native_peers) {
+            if (!NativePeerObservationFresh(observation, now)) continue;
+            for (const auto& model : observation.advertised_models) pins[model].insert(observation.transport_pin);
+        }
+    }
+    std::map<std::string, int> others;
+    for (const auto& [model, nodes] : pins) others[model] = static_cast<int>(nodes.size());
+    cat.SetObservedSources(others);
+}
+
 static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::path& pinfile, std::atomic<bool>* stop)
 {
     const auto pol = cat.Policy();
@@ -14347,7 +14364,7 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     std::map<std::string, PreserveCandidate> seen;
     std::vector<std::string> peers = cat.Peers();
     AppendPexGossipEndpoints(peers, /*self=*/{});
-    if (peers.empty()) { PersistNativeParticipation(cat); return; }
+    if (peers.empty()) { CountObservedSources(cat); PersistNativeParticipation(cat); return; }
     static std::atomic<size_t> peer_cursor{0};
     const size_t n = peers.size();
     const size_t visit = std::min<size_t>(4, n);
@@ -14435,6 +14452,7 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
             if (!inserted) ++found->second.observed_sources;
         }
     }
+    CountObservedSources(cat);
     PersistNativeParticipation(cat);
     if (!AutomaticAcquisitionAllowed(pol, preservation_permitted) || spare == 0) return;
     std::vector<PreserveCandidate> observed;
