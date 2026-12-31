@@ -149,8 +149,8 @@ Wrapper verbs `cloud`, `follow`, `events`, `mirror`,
 Local generate is `generatemodel` ([generate.md](generate.md)).
 Pickle / `.pt` are refused. User ids parse `share.copy_text` (first `btx://`
 token) and **aliases**. The URI has no query string (`dn=` stays on
-`copy_text`). v0.34.19 is the shipped release. `v0.34.18` is the previous
-shipped release. Published archives are **v0.34.19**.
+`copy_text`). v0.34.20 is the shipped release. `v0.34.19` is the previous
+shipped release. Published archives are **v0.34.20**.
 
 ### checkmodelsetup
 

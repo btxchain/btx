@@ -1,7 +1,7 @@
 # Hosted Control Plane (0.34.8 surface)
 
 **Status:** HCP/1 shipped in 0.34.8. This working tree is **0.34.20**.
-The shipped release is **v0.34.19**. Not a live CEX IdP. The process
+The shipped release is **v0.34.20**. Not a live CEX IdP. The process
 map is [../modelnet/swarm/00_THIS_TREE.md](../modelnet/swarm/00_THIS_TREE.md).
 
 The Hosted Control Plane (HCP/1) is a **third plane**. It is not consensus,
@@ -84,7 +84,7 @@ ledger): [../../contrib/modelnet/crf-sdk/](../../contrib/modelnet/crf-sdk/).
 | Extension ops | 50, only when `ReserveExtensionProfileV1_1` is advertised |
 | `automatic_spend_atoms` | **0** |
 | Production attestor | **not replaced** |
-| `CLIENT_VERSION` | **0.34.20** (`IS_RELEASE` true, `RC` 0, `BUILD` 20). The shipped release is **v0.34.19**. `btxd -version` prints `v0.34.20` |
+| `CLIENT_VERSION` | **0.34.20** (`IS_RELEASE` true, `RC` 0, `BUILD` 20). The shipped release is **v0.34.20**. `btxd -version` prints `v0.34.20` |
 
 Lab topology is still two independently configured `btx-hcpd` instances
 (`127.0.0.1:18780` walletless, optional `:18781` `-finance=1`). The

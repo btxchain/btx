@@ -1,6 +1,6 @@
 # Architecture, ownership and compatibility
 
-v0.34.19 is the shipped release. ComputeNet is already in this tree. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+v0.34.20 is the shipped release. ComputeNet is already in this tree. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 ## Authority remains explicit
 

@@ -1,6 +1,6 @@
 # Recovery walkthrough (B0 DOC-03)
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 This is an operator walkthrough for **this tree**. It is not a packaged
 `acceptance-matrix.csv` PASS and not a rewrite of B0.
 

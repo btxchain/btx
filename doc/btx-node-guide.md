@@ -29,8 +29,8 @@ showing no missing `.so` names covers neither. Build from source on the older
 LTS, or see [doc/linux-release-builds.md](linux-release-builds.md) and
 [doc/btx-download-and-go.md](btx-download-and-go.md).
 
-Published archives are **v0.34.19**. `v0.34.18` is the previous shipped
-release. The v0.34.19 page has the Linux x86-64 CPU archive, a CUDA 13
+Published archives are **v0.34.20**. `v0.34.19` is the previous shipped
+release. The v0.34.20 page has the Linux x86-64 CPU archive, a CUDA 13
 archive, and an Apple Silicon archive. The published CUDA 13 archive is
 a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
 `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`) starts
@@ -653,7 +653,7 @@ To verify that the local CUDA backend is compiled and runtime-ready:
 ./build/bin/btx-matmul-backend-info --backend cuda
 ```
 
-v0.34.19 publishes a Linux CPU archive and a CUDA 13 archive. The
+v0.34.20 publishes a Linux CPU archive and a CUDA 13 archive. The
 published CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe
 lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. An RTX
 20-series card (`sm_75`) starts and falls back to CPU. Ampere and Ada

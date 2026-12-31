@@ -7,7 +7,7 @@ confirmation, file access and the bounded local-model session. `btxd` remains th
 monetary, ModelNet and swarm authority.
 
 Atlas in this source tree is the 0.34.20 source.
-v0.34.19 is the shipped release. The node refuses a serialized block
+v0.34.20 is the shipped release. The node refuses a serialized block
 above 24,000,000 bytes. Atlas talks to that node. Atlas itself does not
 change consensus. A consensus node with only its own attestation key can
 follow a strictly heavier deep fork under `-deepforkautoresolve`. After

@@ -9,7 +9,7 @@ Payload shapes:
 `btxd` with `-DWITH_MODELNET=ON` proxies model-plane methods to `btx-modeld`
 when `-modelrpcsocket` is set; wallet-side methods execute in the wallet.
 If the helper is down, proxied calls **fail closed**. This source tree is
-**0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous
+**0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous
 shipped release. `CLIENT_VERSION_IS_RELEASE` is **true**. Evidence rows live in
 [contrib/modelnet/bounty/tests/acceptance-matrix.csv](../contrib/modelnet/bounty/tests/acceptance-matrix.csv).
 

@@ -1,6 +1,6 @@
 # Native test and evidence guide
 
-v0.34.19 is the shipped release. ComputeNet is already in this tree. The receipts below keep the version and commit they measured.
+v0.34.20 is the shipped release. ComputeNet is already in this tree. The receipts below keep the version and commit they measured.
 
 ## Evidence levels
 

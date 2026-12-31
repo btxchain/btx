@@ -1,8 +1,8 @@
 # Use BTX for models — host, search, run, bounty
 
-**Status:** this tree is **0.34.20**. The shipped release is **v0.34.19**.
-`v0.34.18` is the previous shipped release. Published archives are
-**v0.34.19**. This is the **people** copy-paste path.
+**Status:** this tree is **0.34.20**. The shipped release is **v0.34.20**.
+`v0.34.19` is the previous shipped release. Published archives are
+**v0.34.20**. This is the **people** copy-paste path.
 Agents:
 [agent-recipes.md](agent-recipes.md). Generate contract: [generate.md](generate.md).
 Bounties: [../bounties.md](../bounties.md). Tests: [howto.md](howto.md).
@@ -271,7 +271,7 @@ doctor
 - Do not start a network inference server. `inference=false`.
 - Do not `SIGKILL` production `btxd`. `unloadmodel` SIGTERMs the helper-spawned
   CUDA loader child only.
-- Do not recut `v0.34.8` or `v0.34.9-dev.pr198*`. This tree is 0.34.20. The shipped release is v0.34.19. `v0.34.18` is the previous shipped release.
+- Do not recut `v0.34.8` or `v0.34.9-dev.pr198*`. This tree is 0.34.20. The shipped release is v0.34.20. `v0.34.19` is the previous shipped release.
 
 ## Later releases
 

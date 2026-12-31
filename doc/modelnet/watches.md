@@ -1,9 +1,9 @@
 # Watches (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 **Status:** this tree is **0.34.20**. The shipped release is
-**v0.34.19**. `v0.34.18` is the previous shipped release. Publisher / collection / query /
+**v0.34.20**. `v0.34.19` is the previous shipped release. Publisher / collection / query /
 model watch RPCs exist in this helper (unit-tested). The CLI wrapper **fails
 closed** if an older helper lacks the method. GUI watches are 0.34.8-dev
 **source** (`BUILD_GUI=OFF`; do not claim `bitcoin-qt` was built). This page

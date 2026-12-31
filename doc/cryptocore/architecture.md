@@ -2,7 +2,7 @@
 
 ## Scope and result
 
-This source tree is 0.34.20. The shipped release is v0.34.19.
+This source tree is 0.34.20. The shipped release is v0.34.20.
 This package extends BTX 0.34.18 at PR #990 commit
 `6baa4fdd1493fcebb4b835882c20a92fc576871f`. It includes the original CryptoCore
 services and the production bindings and corrections from package 2. The

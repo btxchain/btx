@@ -1,9 +1,9 @@
 # First run — host, seed, search, share
 
 See [ModelNet release and evidence](README.md#release-and-evidence) for the
-build version, downloads and scope of the linked evidence. v0.34.19 is the
-shipped release. `v0.34.18` is the previous shipped release. Published
-archives are **v0.34.19**. This source is **0.34.20**.
+build version, downloads and scope of the linked evidence. v0.34.20 is the
+shipped release. `v0.34.19` is the previous shipped release. Published
+archives are **v0.34.20**. This source is **0.34.20**.
 
 This is the **people** walkthrough. You do not need a wallet, coins, mining,
 or a chain sync to host a local model and share its `btx://` URI. Inference

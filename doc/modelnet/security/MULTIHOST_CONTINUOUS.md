@@ -1,6 +1,6 @@
 # BTX model security v2: enrolled multi-host continuous protection
 
-This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 This document describes **new code supplied in this PR descendant**, not a claim
 that existing PR #245 is production-ready. The in-process `btxd` observer retains

@@ -1,6 +1,6 @@
 # Baseline comparison, migration and rollback
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 ComputeNet is already in this tree. Build this checkout. Do not apply a
 changeset onto `92c2a3dee5506cc10908a860c32967eec6884a00`. Consensus is
 unchanged. `automatic_spend_atoms` stays `"0"`.

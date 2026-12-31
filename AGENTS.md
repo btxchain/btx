@@ -5,7 +5,7 @@ Humans: read [HUMANS.md](HUMANS.md), then ignore this file. Product overview:
 research agents, and automation on this branch, BTX **0.34.20**
 (`CLIENT_VERSION_MINOR=34`, `CLIENT_VERSION_BUILD=20`, `CLIENT_VERSION_RC=0`,
 `IS_RELEASE=true`). `btxd -version` prints `v0.34.20`. The shipped release is
-**v0.34.19**. `v0.34.18` is the previous shipped release. `v0.34.17` was a prerelease. Structure:
+**v0.34.20**. `v0.34.19` is the previous shipped release. `v0.34.17` was a prerelease. Structure:
 [doc/modelnet/swarm/00_THIS_TREE.md](doc/modelnet/swarm/00_THIS_TREE.md).
 
 Default posture is **read-only**. Do not compile, commit, push, spend, evaluate,
@@ -40,7 +40,7 @@ Fetching the first model onto an empty store is still open.
 
 ### HCP plane (`btx-hcpd` / `btx-hosted`)
 
-This tree is **0.34.20**. The shipped release is **v0.34.19**. The HCP plane was introduced on the 0.34.9 line.
+This tree is **0.34.20**. The shipped release is **v0.34.20**. The HCP plane was introduced on the 0.34.9 line.
 Operator index: [doc/hosted/README.md](doc/hosted/README.md).
 Spec: [doc/modelnet/hcp/](doc/modelnet/hcp/). Authority:
 [audit/hcp-authority-matrix.md](audit/hcp-authority-matrix.md).
@@ -268,7 +268,7 @@ refuses a timeout outside 1..600000.
 
 This tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`,
 `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=20`). `btxd -version` prints
-`v0.34.20`. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. Do not recut `v0.34.18` or earlier
+`v0.34.20`. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. Do not recut `v0.34.19` or earlier
 final tags. `automatic_spend_atoms` stays `"0"`. The shielded pool stays closed. Stage-3 stays off. New SwapNet BTX locks stay ML-DSA-44. `production_qualified`, `gpu_qualified`, and `physical_two_host_qualified` stay false.
 
 - No unapproved git push, merge, or `CLIENT_VERSION` bump.

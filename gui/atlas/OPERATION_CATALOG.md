@@ -1,6 +1,6 @@
 # Operation templates
 
-Atlas in this source tree is the 0.34.20 source. v0.34.19 is the shipped release.
+Atlas in this source tree is the 0.34.20 source. v0.34.20 is the shipped release.
 All entries are UI templates, not proof of native availability or successful execution.
 The connected node help is checked; unsupported methods remain unavailable.
 Specialized financial workflows have stronger checks than generic reviewed RPC forms.

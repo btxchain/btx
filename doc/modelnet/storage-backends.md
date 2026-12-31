@@ -1,9 +1,9 @@
 # Storage backends (0.34.8 surface)
 
-**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.19**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`). The shipped release is **v0.34.20**. A release-build flag is not native qualification. See [native participation and release evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 **Status:** this tree is **0.34.20**. The shipped release is
-**v0.34.19**. Cloud RPCs shipped in 0.34.8. Live R2 WAN remains **HONEST_NOT_RUN**. This page describes
+**v0.34.20**. Cloud RPCs shipped in 0.34.8. Live R2 WAN remains **HONEST_NOT_RUN**. This page describes
 the intended layout. Helper MinIO / cloud RPCs **exist** in this tree
 (`setcloudstorage` / `testcloudstorage` / `getcloudstorageinfo`). FakeS3 is
 **unit-tested**. Live R2 WAN is **HONEST_NOT_RUN**. CLI verbs still fail

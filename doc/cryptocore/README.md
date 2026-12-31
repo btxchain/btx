@@ -1,8 +1,8 @@
 # BTX CryptoCore integrated source documentation
 
 This directory contains the cumulative package-2 specifications for the optional
-CryptoCore services on BTX 0.34.20. The shipped release is v0.34.19.
-`v0.34.18` is the previous shipped release. CryptoCore originally landed against
+CryptoCore services on BTX 0.34.20. The shipped release is v0.34.20.
+`v0.34.19` is the previous shipped release. CryptoCore originally landed against
 BTX 0.34.18 PR #990. Public monetary validation, mining,
 seed derivation and historical signature semantics remain authoritative.
 Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.

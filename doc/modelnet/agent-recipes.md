@@ -12,8 +12,8 @@ and generate locally when the operator asked. They do **not** spend, mine,
 evaluate-execute, or start a **network** inference server.
 
 See [ModelNet release and evidence](README.md#release-and-evidence) for the
-build version, downloads and scope of the linked evidence. v0.34.19 is the
-shipped release. `v0.34.18` is the previous shipped release.
+build version, downloads and scope of the linked evidence. v0.34.20 is the
+shipped release. `v0.34.19` is the previous shipped release.
 
 ## Hard stop
 

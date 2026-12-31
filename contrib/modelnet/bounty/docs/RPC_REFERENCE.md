@@ -1,6 +1,6 @@
 # RPC reference
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 `automatic_spend_atoms` stays `"0"`. Consensus is unchanged.
 
 All write actions require caller authentication and caller-scoped idempotency. Public bridge routes are read-only allowlisted views. New monetary amounts are canonical decimal strings. `prepare`, `approve`, `sign` and `submit` are distinct authorities/actions.

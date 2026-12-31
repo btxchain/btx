@@ -19,7 +19,7 @@ If you are standing up a service-admission or agent-gating node, start with
 helpers in this directory. Those docs cover the profile-based challenge catalog
 and the `issuematmulservicechallengeprofile` issuance path.
 
-The v0.34.19 Linux x86-64 CPU archive includes these four shell helpers:
+The v0.34.20 Linux x86-64 CPU archive includes these four shell helpers:
 - `start-live-mining.sh`: starts the health-aware local mining supervisor in the background after preflighting `jq`, and now auto-creates / loads the mining wallet plus address file when you do not pass `--address` or `--address-file`. Use `--foreground` when a service manager such as launchd, systemd, or tmux should supervise the loop process directly.
 - `live-mining-loop.sh`: continuously mines to a configured address while logging `getmininginfo.chain_guard` warnings and using those warnings to refresh peers instead of stopping nonce production. The optional local idleness gate can still be used when the operator explicitly wants workstation-idle mining only.
 - `stop-live-mining.sh`: stops the supervisor and any lingering `generatetoaddress` worker.
@@ -42,15 +42,15 @@ Best practices:
 - Keep the mining reward wallet backed up with descriptors, not just the SQLite wallet file.
 - Prefer `btxd` / `btx-cli` in automation and service files.
 - For production-scale mining, use `getblocktemplate` / `submitblock` and external workers. The scripts here are mainly for solo mining and operator automation.
-- For a first-run install of the v0.34.19 release, extract the release
+- For a first-run install of the v0.34.20 release, extract the release
   CPU archive and follow the shell supervisor quick start below. `--preset miner` stops on
-  that release: the preset requires `snapshot_manifest`, and v0.34.19 does
-  not publish one. The published v0.34.19 CUDA 13 archive is a
+  that release: the preset requires `snapshot_manifest`, and v0.34.20 does
+  not publish one. The published v0.34.20 CUDA 13 archive is a
   Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
   `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`)
   starts and falls back to CPU. Ampere and Ada have no matching image
   in that published archive. `gpu_qualified` stays false. The archives
-  include ZeroMQ. `SHA256SUMS` is unsigned. `v0.34.18` is the previous
+  include ZeroMQ. `SHA256SUMS` is unsigned. `v0.34.19` is the previous
   shipped release. See
   [doc/linux-release-builds.md](../../doc/linux-release-builds.md).
 - For idle-time mining on workstations, use the supervisor scripts so the
@@ -122,7 +122,7 @@ Best practices:
 
 Quick start:
 
-For the v0.34.19 Linux CPU archive, install `jq` and start your node normally.
+For the v0.34.20 Linux CPU archive, install `jq` and start your node normally.
 Once it is synced and answering RPC, run the following from the extracted
 archive root, using the same datadir as your node. This starts mining and can
 create or load the `miner` wallet and generate its payout address.
@@ -133,7 +133,7 @@ contrib/mining/start-live-mining.sh \
   --datadir="$HOME/.btx" --wallet=miner
 ```
 
-The v0.34.19 release does not publish `snapshot_manifest`, so the
+The v0.34.20 release does not publish `snapshot_manifest`, so the
 `--preset miner` examples below apply to other releases supplying one.
 
 For a release that does publish `snapshot_manifest`, the verified install,

@@ -1,6 +1,6 @@
 # ComputeNet threat model
 
-v0.34.19 is the shipped release. ComputeNet is already in this tree. `production_qualified` stays false.
+v0.34.20 is the shipped release. ComputeNet is already in this tree. `production_qualified` stays false.
 
 ## Protected assets and assumptions
 

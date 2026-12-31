@@ -1,6 +1,6 @@
 # Build and packaging
 
-Atlas in this source tree is the 0.34.20 source. v0.34.19 is the shipped release.
+Atlas in this source tree is the 0.34.20 source. v0.34.20 is the shipped release.
 Atlas remains a source candidate and is not a qualified Qt replacement.
 
 ## Dependency and compiler prerequisites

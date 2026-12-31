@@ -2,7 +2,7 @@
 
 Document: **BTX-SWARM-SPEC-01**, revision **0.1.0**, 19 October 2026.
 
-**Implementation scope:** This tree is **0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. With ModelNet on, `btxd` runs the swarm as a thread in the monetary process. The thread records observers. It does not spend, and it does not admit a second host. The candidate is not release-qualified. The process map is [00_THIS_TREE.md](00_THIS_TREE.md).
+**Implementation scope:** This tree is **0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. With ModelNet on, `btxd` runs the swarm as a thread in the monetary process. The thread records observers. It does not spend, and it does not admit a second host. The candidate is not release-qualified. The process map is [00_THIS_TREE.md](00_THIS_TREE.md).
 
 ## Mission and boundaries
 

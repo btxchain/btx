@@ -1,6 +1,6 @@
 # Whole-system journeys — v1.1
 
-This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 Use isolated native test networks and actual registered services. Each journey records the full candidate and separate finance, package and local-runtime outcomes.
 

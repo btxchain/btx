@@ -1,9 +1,9 @@
 # HCP operator notes (0.34.19; original HCP/1 surface)
 
-**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=20`); the shipped release is **v0.34.19**. `btxd -version` prints `v0.34.20`. A release-build flag is not native qualification. See [native participation and release evidence](../modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
+**Candidate and evidence:** this source tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_RC=0`, `CLIENT_VERSION_BUILD=20`); the shipped release is **v0.34.20**. `btxd -version` prints `v0.34.20`. A release-build flag is not native qualification. See [native participation and release evidence](../modelnet/swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md) for the current defaults, RPC observations, complete helper build, and remaining hardware/deployment gates. Older version-labelled sections below describe their historical surface introduction.
 
 **Status:** development notes for the Hosted Control Plane (`btx-hcpd` /
-`btx-hosted`). The shipped release is **v0.34.19**. This file is not a
+`btx-hosted`). The shipped release is **v0.34.20**. This file is not a
 go-live certificate.
 
 HCP is a **third plane**. It is not consensus, not ExactReplay, and not a
@@ -186,7 +186,7 @@ Operator approval / date: ____
 ## Cognitive Reserve v1.1 (append — 0.34.8-dev)
 
 **Status:** negotiated HCP/1 extension notes. **Not a fifth plane.** The shipped
-release is **v0.34.19**. The candidate is **0.34.20**
+release is **v0.34.20**. The candidate is **0.34.20**
 with `CLIENT_VERSION_IS_RELEASE=true` and `CLIENT_VERSION_BUILD=20`; that build flag is not a go-live certificate. `automatic_spend_atoms` stays **0**. This section is not a go-live
 certificate.
 
@@ -296,7 +296,7 @@ filled.
 - [ ] Live CEX IdP / live HSM / live CUDA — until then **NOT_RUN**
 - [ ] Production `btxd.real` left in place (`production_binary_replaced:
       false`)
-- [ ] Candidate is 0.34.20 (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=20`); the shipped release is v0.34.19; independent native evidence is attached
+- [ ] Candidate is 0.34.20 (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=20`); the shipped release is v0.34.20; independent native evidence is attached
 
 ### Failure posture (CR11)
 

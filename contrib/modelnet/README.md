@@ -1,8 +1,8 @@
 # contrib/modelnet — reference codecs, schemas, helper smokes
 
 A BTX node already has compute. This directory is **not** an inference
-service. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
-release. Published archives are **v0.34.19**. This source is **0.34.20**.
+service. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped
+release. Published archives are **v0.34.20**. This source is **0.34.20**.
 Copy-paste host / search / retrieve / generate / bounty:
 [doc/modelnet/end-to-end.md](../../doc/modelnet/end-to-end.md). It holds:
 

@@ -1,6 +1,6 @@
 # Swarm integration in this tree
 
-This tree is **0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The process map, the public contract, and the in-process records are in [00_THIS_TREE.md](00_THIS_TREE.md).
+This tree is **0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. The process map, the public contract, and the in-process records are in [00_THIS_TREE.md](00_THIS_TREE.md).
 
 The swarm is the default. With Modelnet compiled, `-modelnet` is on and `btxd` starts the helper and the observer thread. Participation is that thread, not a second daemon.
 

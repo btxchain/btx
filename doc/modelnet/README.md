@@ -3,13 +3,13 @@
 ## Release and evidence
 
 This source is **0.34.20**. Use `btxd -version` to check your installed build.
-v0.34.19 is the shipped release. Published archives are **v0.34.19**.
+v0.34.20 is the shipped release. Published archives are **v0.34.20**.
 See [Download-and-Go](../btx-download-and-go.md) for release links and archive
 verification. A release-build flag does not establish native qualification.
 
 The [process map](swarm/00_THIS_TREE.md) and
 [native execution evidence](swarm/16_NATIVE_EXECUTION_AND_RELEASE_EVIDENCE.md)
-describe this 0.34.20 tree. The shipped release is **v0.34.19**. `v0.34.18`
+describe this 0.34.20 tree. The shipped release is **v0.34.20**. `v0.34.19`
 is the previous shipped release. The Native Model Network shipped
 in 0.34.7. Older version labels below record when features were introduced,
 including 0.34.8 first-run and HCP, and 0.34.9 host, load, generate and

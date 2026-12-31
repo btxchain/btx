@@ -1,6 +1,6 @@
 # Integration coordinator instructions
 
-Atlas in this source tree is the 0.34.20 source. v0.34.19 is the shipped release.
+Atlas in this source tree is the 0.34.20 source. v0.34.20 is the shipped release.
 Atlas remains a source candidate. Atlas itself does not change consensus.
 
 ## Objective

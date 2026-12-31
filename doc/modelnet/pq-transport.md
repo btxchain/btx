@@ -1,6 +1,6 @@
 # Strict PQ1 model transport
 
-This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 New model-subsystem security uses **strict post-quantum** cryptography.
 Monetary BTX (0.34.6) is unchanged: it is not “fully PQ” because the model

@@ -1,6 +1,6 @@
 # BTX resource governor
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 BTX uses spare capacity, not user capacity.
 
 Foreground AI, ExactReplay validation, and user-requested model retrieval

@@ -1,6 +1,6 @@
 # BTX 0.35 private gates — historical snapshot (2026-10-13)
 
-This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 Status: PRIVATE DEVELOPMENT / NOT RELEASE QUALIFIED. This document is not an announcement and not a production signature.
 

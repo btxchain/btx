@@ -1,7 +1,7 @@
 # Release history
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
-Do not recut `v0.34.18` or earlier tags. These sections describe earlier BTX
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
+Do not recut `v0.34.19` or earlier tags. These sections describe earlier BTX
 release lines. They were moved from [README.md](../README.md), which describes
 the current tree. Each section below keeps the version that line measured.
 

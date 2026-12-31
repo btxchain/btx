@@ -129,7 +129,7 @@ _FORBIDDEN_SOCKET_MARKERS = (
 USAGE = """\
 usage: btx-model [--socket PATH] [--json] [SOCKET] <verb> [args...]
 
-This source is 0.34.20. v0.34.19 is the shipped release. Published archives are v0.34.19.
+This source is 0.34.20. v0.34.20 is the shipped release. Published archives are v0.34.20.
 A held-back release is not demand-seeded on re-import.
 
 Socket (fail closed; never a live packaged helper):

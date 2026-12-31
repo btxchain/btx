@@ -1,6 +1,6 @@
 # ComputeNet native CPU worker
 
-v0.34.19 is the shipped release. ComputeNet is already in this tree. `gpu_qualified` stays false.
+v0.34.20 is the shipped release. ComputeNet is already in this tree. `gpu_qualified` stays false.
 
 ## Implemented boundary
 

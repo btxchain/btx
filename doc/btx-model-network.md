@@ -1,6 +1,6 @@
 # Native Model Network
 
-Moved from [README.md](../README.md). This tree is **0.34.20**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release.
+Moved from [README.md](../README.md). This tree is **0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release.
 
 When Modelnet is compiled, `-modelnet` defaults on. `btxd` starts a
 supervised `btx-modeld` and the swarm observer thread in the same process.
@@ -271,7 +271,7 @@ Escrow reuses existing P2MR templates only — no new opcode:
 - Contributor lot: `mr(cltv_multi_pq(locktime,m,keys…),refund(height,refund_key))`
 - Staged winner payout: `mr(htlc_sha256(hash,claimant),refund(height,original_refund_key))`
 
-This tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=20`). The shipped release is **v0.34.19**. `btxd -version` prints `v0.34.20`. Bounty
+This tree is **0.34.20** (`CLIENT_VERSION_IS_RELEASE=true`, `CLIENT_VERSION_BUILD=20`). The shipped release is **v0.34.20**. `btxd -version` prints `v0.34.20`. Bounty
 coordination shipped in **v0.34.7** and continues here on the isolated
 helper; the wallet still signs every spend. See
 [doc/bounties.md](bounties.md) and

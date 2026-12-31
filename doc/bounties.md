@@ -5,8 +5,8 @@ a model that matches published requirements **before** a winning `model_id`
 exists. Release campaigns (supply-side: disclose an already-encrypted model)
 remain a separate product path — see [modelnet/model-economy.md](modelnet/model-economy.md).
 
-This source tree is **0.34.20**. The shipped release is **v0.34.19**.
-`v0.34.18` is the previous shipped release. `CLIENT_VERSION_IS_RELEASE` is
+This source tree is **0.34.20**. The shipped release is **v0.34.20**.
+`v0.34.19` is the previous shipped release. `CLIENT_VERSION_IS_RELEASE` is
 **true**. Schemas and RPC
 names document the product contract; implementation gates and evidence rows in
 [contrib/modelnet/bounty/tests/acceptance-matrix.csv](../contrib/modelnet/bounty/tests/acceptance-matrix.csv)

@@ -1,6 +1,6 @@
 # Compact BTX Resource URI (v1.1)
 
-This source is **0.34.20**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 Normative: root addendum §3 (`BTX-SPEC-0347-MODELNET-ROOT-1.1`). B0
 §5 / Appendix A remain for object identity; this page does not rewrite B0.

@@ -1,6 +1,6 @@
 # BTX auto-update: release & bootstrap plan
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped
 release. Auto-update finishes a download from a server that sends
 `Content-Length`. Consensus is unchanged. `automatic_spend_atoms` stays
 `"0"`.
