@@ -1,7 +1,7 @@
 # BTX Atlas
 
-The new standalone application lives in `gui/atlas` in this 0.34.19 source tree.
-v0.34.19 is the shipped release.
+The new standalone application lives in `gui/atlas` in this 0.34.20 source tree.
+v0.34.20 is the shipped release.
 Start with its README, AGENT_HANDOFF, BUILD, FEATURE_PARITY, ARCHITECTURE and
 SECURITY_ASSURANCE documents. It is a source candidate and is not a qualified
 Qt replacement. Qt retirement depends on full native/functional parity
@@ -37,12 +37,25 @@ a clean RPC rejection as `REJECTED` and an unknown outcome as `UNKNOWN`. An
 interrupted RPC read is retried. Atlas web views ignore a stale wallet,
 SwapNet, or network reply after the operator has moved on.
 
-On this 0.34.19 tree, a ModelNet file with a field of the wrong type is kept
+On this 0.34.20 tree, a ModelNet file with a field of the wrong type is kept
 at helper start. Restored bounty chain facts reload. Whole-file retrieve
 progress counts streamed bytes. A restored retrieve job reports `running`
 once its worker starts. `getmodeljob` reports `bytes_committed`. Atlas
 Downloads shows native `getmodeltransfers` `percent` from those streamed
 bytes. `automatic_spend_atoms` stays `"0"`.
+
+From 0.34.20, `listunspent` shows `spendable: false` for a P2MR coin whose
+timelock is not met. `adjust_timelocks` refuses to replace a lock set in the
+other unit (block height or time). `removemodel` answers `IO` and keeps the
+model bytes while `catalog.json` cannot be read.
+
+Also from 0.34.20, Atlas sends requests of up to 2 MiB, so a payment with many
+inputs can be signed. A ninth transaction plan replaces the oldest sent or
+never-signed one. Wallet > Coins lists up to 4000 coins. The overview shows
+the balance on reused addresses, the history CSV keeps sent amounts numeric,
+and Models > Peers lists the node's model peers. Clearing a setting removes it
+from `btx.conf`. One malformed SwapNet offer, quote, or swap does not hide
+the others.
 
 Atlas asks the operator to choose a verified, complete local model before a
 question is sent to that model. The choice is local. It does not spend, and it

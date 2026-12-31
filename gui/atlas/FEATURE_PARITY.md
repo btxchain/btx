@@ -6,7 +6,7 @@ tree until the machine gates below have been run. A generic RPC template is not
 a finished dialog, and this matrix is not a retirement certificate.
 
 Atlas remains a source candidate and is not a qualified Qt replacement.
-v0.34.19 is the shipped release. Atlas itself does not change consensus.
+v0.34.20 is the shipped release. Atlas itself does not change consensus.
 The node refuses a serialized block above 24,000,000 bytes.
 `automatic_spend_atoms` stays `"0"`.
 

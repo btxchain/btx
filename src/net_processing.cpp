@@ -694,6 +694,10 @@ static constexpr auto BLOCK_INFLIGHT_HARD_RECLAIM_AFTER{BLOCK_REREQUEST_STALE_AF
 
 /** Minimum interval between hard-reclaim sweeps (anti-thrash). */
 static constexpr auto BLOCK_INFLIGHT_RECLAIM_COOLDOWN{15s};
+/** How long a catch-up successor request this node cancelled stays eligible
+ *  to skip the competing-sibling HEADER_ONLY cooldown if the body arrives. */
+static constexpr auto CATCHUP_SELF_CANCELLED_REQUEST_TTL{60s};
+static constexpr size_t CATCHUP_SELF_CANCELLED_REQUEST_MAX{1024};
 
 /** Depth behind the best known header past which a node is treated as
  *  catching up / racing a competing branch for MatMul RC verify budgeting. */
@@ -1628,12 +1632,20 @@ public:
         m_matmul_rc_speculative_pending.store(0, std::memory_order_relaxed);
         m_matmul_rc_pending_verifications.store(0, std::memory_order_relaxed);
         m_followed_tip_child_replay_at.store(0, std::memory_order_relaxed);
+        m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
         g_configured_claimed_tip_child.SetNull();
         m_matmul_block_lifecycle.ClearForTest();
         {
             LOCK(cs_main);
+            if (const CBlockIndex* const tip{m_chainman.ActiveTip()}) {
+                m_matmul_last_tip_hash = tip->GetBlockHash();
+            } else {
+                m_matmul_last_tip_hash.SetNull();
+            }
             m_header_only_competing.clear();
             m_header_only_followed_skip.clear();
+            m_catchup_self_cancelled_requests.clear();
+            m_last_catchup_successor_reclaim = 0us;
             m_structural_download_skip.clear();
             m_background_headers_pending.clear();
             m_background_headers_last_peer = -1;
@@ -1766,6 +1778,11 @@ public:
     {
         m_initial_sync_anchor_override_for_test = height;
     }
+    int32_t EffectivePhase1CatchUpHeaderHeightForTest() const override
+    {
+        LOCK(cs_main);
+        return EffectivePhase1CatchUpHeaderHeightLocked(m_chainman.ActiveChain().Tip());
+    }
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv,
                         const std::chrono::microseconds time_received, const std::atomic<bool>& interruptMsgProc) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_most_recent_block_mutex, !m_headers_presync_mutex, g_msgproc_mutex, !m_tx_download_mutex);
@@ -1839,6 +1856,8 @@ private:
      *   accounting. Catch-up may enlarge that global allowance; complete-block
      *   verification must leave this false and retain the bounded global cap.
      */
+    [[nodiscard]] int32_t EffectivePhase1CatchUpHeaderHeightLocked(
+        const CBlockIndex* tip) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     bool ConsumeMatMulVerificationBudgetForPeer(
         const CNetAddr& address,
         uint64_t keyed_netgroup,
@@ -1851,7 +1870,14 @@ private:
         bool rc_recompute = false,
         bool header_batch = false,
         std::chrono::steady_clock::duration* retry_delay = nullptr,
-        bool authenticated_chain_progress = false);
+        bool authenticated_chain_progress = false,
+        int32_t unfollowed_catchup_behind = 0);
+    /** Return the extending claimed-header backlog behind tip when sequential
+     *  ExactReplay progress has already been verified above
+     *  nMatMulPhase1HeaderNotMostWorkHeight (0 otherwise). */
+    [[nodiscard]] int32_t VerifiedUnfollowedCatchupBehindLocked(
+        const CBlockIndex* tip, const CBlockIndex* child) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void ResetMatMulVerifiedTipStreakIfTipChild(const CBlock& block, const uint256& hash);
     /** Charge only the retained source's RC budget for a bounded handoff.
      *  The inherited paid attempt already owns the one global debit. */
     bool ConsumeMatMulRCPeerBudgetForHandoff(
@@ -2124,6 +2150,11 @@ private:
     std::atomic<int> m_best_height{-1};
     /** The time of the best chain tip block */
     std::atomic<std::chrono::seconds> m_best_block_time{0s};
+    /** Consecutive +1 ExactReplay-verified ActiveTip advances (reset on reorg,
+     *  invalidation, or failed tip-child ExactReplay). Gates the bounded RC
+     *  catch-up budget lift above nMatMulPhase1HeaderNotMostWorkHeight. */
+    std::atomic<uint32_t> m_matmul_verified_tip_streak{0};
+    uint256 m_matmul_last_tip_hash GUARDED_BY(cs_main){};
 
     /** Next time to check for stale tip */
     std::chrono::seconds m_stale_tip_check_time GUARDED_BY(cs_main){0s};
@@ -3267,6 +3298,16 @@ private:
     bool m_need_activate_best_chain GUARDED_BY(cs_main){false};
     std::chrono::microseconds m_last_unconnected_abc_kick GUARDED_BY(cs_main){0us};
     std::chrono::microseconds m_last_catchup_successor_reclaim GUARDED_BY(cs_main){0us};
+    /** Hashes whose in-flight request this node cancelled during catch-up
+     *  successor reclaim. A late followed-chain body stays HEADER_ONLY until
+     *  its parent connects, but it must not take the competing-sibling 60s
+     *  cooldown: this node asked for that body. */
+    std::map<uint256, std::chrono::steady_clock::time_point>
+        m_catchup_self_cancelled_requests GUARDED_BY(cs_main);
+    void NoteCatchupSelfCancelledRequest(const uint256& hash)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    [[nodiscard]] bool IsCatchupSelfCancelledFollowedSuccessor(
+        const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /** Reconcile mapBlocksInFlight ↔ per-peer vBlocksInFlight and
      *  m_peers_downloading_from; clear orphaned MatMul async-verify markers
@@ -3668,10 +3709,28 @@ static uint256 MatMulRootFirstLowestMissing(const ChainstateManager& chainman)
     return root_first.lowest_missing->GetBlockHash();
 }
 
-/** Keep pin_progress only for the followed tip-child or the root-first
- *  lowest missing body. hashPrevBlock == tip at queue time is not enough:
- *  that pin is what a no-verdict replay used to hold until the 45-minute
- *  age prune. */
+/** Single claimed direct tip-child while m_best_header does not lead above
+ *  ActiveTip (e.g. above nMatMulPhase1HeaderNotMostWorkHeight). Bounded to the
+ *  one hash recorded by ClaimConfiguredUnattestedTipChildBody and cleared on
+ *  ActiveTipChange before ClearStaleMatMulProgressPins runs. */
+static bool IsClaimedUnfollowedTipChild(
+    const ChainstateManager& chainman,
+    const CBlockIndex* tip,
+    const CBlockIndex* idx) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    AssertLockHeld(cs_main);
+    if (tip == nullptr || idx == nullptr) return false;
+    if (idx->pprev != tip || (idx->nStatus & BLOCK_FAILED_MASK) != 0) return false;
+    const CBlockIndex* const best{chainman.m_best_header};
+    if (best != nullptr && best->nHeight > tip->nHeight) return false;
+    return !g_configured_claimed_tip_child.IsNull() &&
+           g_configured_claimed_tip_child == idx->GetBlockHash();
+}
+
+/** Keep pin_progress only for the followed tip-child, the single claimed
+ *  unfollowed tip-child when no header leads, or the root-first lowest missing
+ *  body. hashPrevBlock == tip at queue time is not enough: that pin is what a
+ *  no-verdict replay used to hold until the 45-minute age prune. */
 static bool MatMulRetainedBodyStillPinsProgress(
     const ChainstateManager& chainman, const uint256& hash,
     const uint256& root_first_hole) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
@@ -3680,7 +3739,8 @@ static bool MatMulRetainedBodyStillPinsProgress(
     const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
     const CBlockIndex* const idx{chainman.m_blockman.LookupBlockIndex(hash)};
     if (tip != nullptr && idx != nullptr &&
-        chainman.IndexIsFollowedTipChild(tip, idx)) {
+        (chainman.IndexIsFollowedTipChild(tip, idx) ||
+         IsClaimedUnfollowedTipChild(chainman, tip, idx))) {
         return true;
     }
     return !root_first_hole.IsNull() && hash == root_first_hole;
@@ -3811,7 +3871,8 @@ bool PeerManagerImpl::StoreMatMulDeferredBody(const uint256& hash,
         const CBlockIndex* const idx{
             m_chainman.m_blockman.LookupBlockIndex(hash)};
         if (tip != nullptr && idx != nullptr) {
-            pin_progress = m_chainman.IndexIsFollowedTipChild(tip, idx);
+            pin_progress = m_chainman.IndexIsFollowedTipChild(tip, idx) ||
+                           IsClaimedUnfollowedTipChild(m_chainman, tip, idx);
             if (!pin_progress && m_chainman.m_best_header != nullptr) {
                 const LastCommonRootFirstResult root_first{
                     ClampLastCommonToRootFirst(
@@ -4298,12 +4359,24 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
     }
     std::optional<ChainstateManager::MatMulEncDrClassifyResult> encdr;
     bool progress_lane{false};
+    int32_t unfollowed_catchup_behind{0};
     {
         LOCK(cs_main);
         encdr = m_chainman.ClassifyMatMulEncDrRecompute(*candidate.block);
         const CBlockIndex* tip{m_chainman.ActiveTip()};
         progress_lane = tip != nullptr &&
                         candidate.block->hashPrevBlock == tip->GetBlockHash();
+        if (progress_lane) {
+            const CBlockIndex* const bidx{
+                m_chainman.m_blockman.LookupBlockIndex(hash)};
+            if (bidx != nullptr &&
+                (bidx->nStatus & BLOCK_FAILED_MASK) == 0 &&
+                (g_configured_claimed_tip_child.IsNull() ||
+                 g_configured_claimed_tip_child == hash)) {
+                unfollowed_catchup_behind =
+                    VerifiedUnfollowedCatchupBehindLocked(tip, bidx);
+            }
+        }
     }
     if (!encdr) {
         // For example the ExactReplay verdict is already known (a header-first
@@ -4350,7 +4423,8 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
             candidate.source_address, candidate.source_netgroup, params, work,
             charged_at, candidate.is_ibd, height, global_exhausted,
             /*rc_recompute=*/rc, /*header_batch=*/false, &retry_delay,
-            /*authenticated_chain_progress=*/progress_lane && rc)) {
+            /*authenticated_chain_progress=*/progress_lane && rc,
+            /*unfollowed_catchup_behind=*/rc ? unfollowed_catchup_behind : 0)) {
         held.reset();
         RefreshMatMulDeferredBodyRetry(
             hash, "disconnected source verification budget unavailable");
@@ -4418,6 +4492,8 @@ void PeerManagerImpl::DispatchDisconnectedRetainedMatMulBody(
                     }
                     RelayLocalExactReplayAttestation(std::move(produced));
                     RelayLocalExactReplayPqAttestation(std::move(produced_pq));
+                } else {
+                    ResetMatMulVerifiedTipStreakIfTipChild(*block, hash);
                 }
                 PinMatMulEncDrVerdict(hash, encdr_ok);
                 // Worker thread: the pending slot and budgets were taken
@@ -4998,6 +5074,59 @@ void PeerManagerImpl::ClearMatMulRCBodyDeferred(const uint256& hash)
     m_matmul_rc_deferred_bodies.Erase(hash);
 }
 
+void PeerManagerImpl::NoteCatchupSelfCancelledRequest(const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    const auto now{std::chrono::steady_clock::now()};
+    for (auto it = m_catchup_self_cancelled_requests.begin();
+         it != m_catchup_self_cancelled_requests.end();) {
+        if (now - it->second > CATCHUP_SELF_CANCELLED_REQUEST_TTL) {
+            it = m_catchup_self_cancelled_requests.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (m_catchup_self_cancelled_requests.size() >=
+            CATCHUP_SELF_CANCELLED_REQUEST_MAX &&
+        !m_catchup_self_cancelled_requests.contains(hash)) {
+        auto oldest{m_catchup_self_cancelled_requests.begin()};
+        for (auto it = m_catchup_self_cancelled_requests.begin();
+             it != m_catchup_self_cancelled_requests.end(); ++it) {
+            if (it->second < oldest->second) oldest = it;
+        }
+        m_catchup_self_cancelled_requests.erase(oldest);
+    }
+    m_catchup_self_cancelled_requests[hash] = now;
+}
+
+bool PeerManagerImpl::IsCatchupSelfCancelledFollowedSuccessor(
+    const uint256& hash)
+{
+    AssertLockHeld(cs_main);
+    const auto now{std::chrono::steady_clock::now()};
+    const auto it{m_catchup_self_cancelled_requests.find(hash)};
+    if (it == m_catchup_self_cancelled_requests.end()) return false;
+    if (now - it->second > CATCHUP_SELF_CANCELLED_REQUEST_TTL) {
+        m_catchup_self_cancelled_requests.erase(it);
+        return false;
+    }
+    const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
+    const CBlockIndex* const indexed{
+        m_chainman.m_blockman.LookupBlockIndex(hash)};
+    if (tip == nullptr || indexed == nullptr || indexed->pprev == nullptr) {
+        return false;
+    }
+    // Followed-chain successor whose parent is not yet connected. Competing
+    // siblings and already-connectable tip-children keep the usual policy.
+    if (indexed->nHeight <= tip->nHeight ||
+        indexed->GetAncestor(tip->nHeight) != tip ||
+        m_chainman.ActiveChain().Contains(indexed->pprev)) {
+        return false;
+    }
+    // Keep the mark for a duplicate delivery. The next request clears it.
+    return true;
+}
+
 void PeerManagerImpl::PinMatMulBlockSource(const uint256& hash)
 {
     AssertLockHeld(cs_main);
@@ -5160,6 +5289,7 @@ bool PeerManagerImpl::BlockRequested(NodeId nodeid, const CBlockIndex& block, st
         m_peers_downloading_from++;
     }
     auto itInFlight = mapBlocksInFlight.insert(std::make_pair(hash, std::make_pair(nodeid, it)));
+    m_catchup_self_cancelled_requests.erase(hash);
     if (pit) {
         *pit = &itInFlight->second.second;
     }
@@ -5793,6 +5923,7 @@ int PeerManagerImpl::ReclaimCatchupSuccessorRequests(int keep_through_height, co
     m_last_catchup_successor_reclaim = now;
     for (const auto& [nodeid, hash] : extra) {
         RemoveBlockRequest(hash, nodeid);
+        NoteCatchupSelfCancelledRequest(hash);
     }
     LogInfo("Block download slot reclaim (%s): released %d successor request(s) "
             "above height %d, remaining_in_flight=%d\n",
@@ -6960,6 +7091,18 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
         m_chainman.m_best_header->GetAncestor(
             state->pindexBestKnownBlock->nHeight) ==
             state->pindexBestKnownBlock};
+    const int32_t effective_catchup_header_height{
+        EffectivePhase1CatchUpHeaderHeightLocked(tip)};
+    const bool stalled_behind_catchup_headers{
+        stalled_behind_header_tower ||
+        node::HeaderSyncMustDriveFetchWhileStalled(
+            mapBlocksInFlight.empty(),
+            tip != nullptr ? tip->nHeight : -1,
+            effective_catchup_header_height,
+            starting_for_stall,
+            state->pindexBestKnownBlock != nullptr
+                ? state->pindexBestKnownBlock->nHeight
+                : -1)};
     const int blocks_in_flight_global{static_cast<int>(mapBlocksInFlight.size())};
     const auto now_for_diag{GetTime<std::chrono::microseconds>()};
     const int oldest_inflight_age_s{static_cast<int>(count_seconds(
@@ -7053,9 +7196,10 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     // MAX_BLOCKS_IN_TRANSIT_PER_PEER / BLOCK_DOWNLOAD_WINDOW; bodies are
     // self-validating and still fully ExactReplay'd + M-of-N before ConnectTip.
     const bool catch_up_spread{
-        tip != nullptr && m_chainman.m_best_header != nullptr &&
+        tip != nullptr &&
+        effective_catchup_header_height >= 0 &&
         node::HeaderSyncMaySpreadCatchUpFetch(
-            m_chainman.m_best_header->nHeight - tip->nHeight >=
+            effective_catchup_header_height - tip->nHeight >=
                 BLOCK_FETCH_STALL_HEADERS_AHEAD,
             node::matmul_trusted::StalledTowerFetchPeerMayServeBodies(
                 this_peer_gpu, CanServeBlocks(peer),
@@ -7101,7 +7245,7 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
     const bool any_capable_preferred{
         CountCapableSignedFrontierBodySources(/*exclude_body_silent=*/true) > 0};
     const bool prefer_active{
-        (!stalled_behind_header_tower && !catch_up_spread) || any_capable_preferred};
+        (!stalled_behind_catchup_headers && !catch_up_spread) || any_capable_preferred};
     if (prefer_active &&
         node::matmul_trusted::SkipNonPreferredSignedFrontierBodyPeer(
             IsSignedFrontierBodyCatchUp(), this_peer_frontier_source,
@@ -7679,7 +7823,7 @@ void PeerManagerImpl::FindNextBlocksToDownload(const Peer& peer, unsigned int co
             // replaying retained bodies. FindNextBlocks skips the retained
             // hash and GETDATA the next missing tower block (live 2026-08-29:
             // two retained connects, then inflight=0 at 199389 / 412 behind).
-            if (!stalled_behind_header_tower) {
+            if (!stalled_behind_catchup_headers) {
                 log_skip("root_retained_body");
                 return;
             }
@@ -9077,6 +9221,101 @@ void PeerManagerImpl::MaybeExpireMatMulSourceBudgets(std::chrono::steady_clock::
     }
 }
 
+int32_t PeerManagerImpl::VerifiedUnfollowedCatchupBehindLocked(
+    const CBlockIndex* tip, const CBlockIndex* child) const
+{
+    AssertLockHeld(cs_main);
+    if (tip == nullptr || child == nullptr || child->pprev != tip) return 0;
+    const CBlockIndex* const best{m_chainman.m_best_header};
+    if (best != nullptr && best->nHeight > tip->nHeight) return 0;
+    // Cheap gates first: a live tip without verified progress cannot lift,
+    // so do not scan peers for a followed claimed backlog.
+    const uint32_t streak{
+        m_matmul_verified_tip_streak.load(std::memory_order_relaxed)};
+    if (streak == 0) return 0;
+    const int64_t stale_age{
+        static_cast<int64_t>(MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) *
+        m_chainparams.GetConsensus().nPowTargetSpacing};
+    const bool tip_stale{
+        m_chainman.IsInitialBlockDownload() ||
+        tip->GetBlockTime() + stale_age <= GetTime()};
+    if (streak < 2 && !tip_stale) return 0;
+    const auto extends_child = [&](const CBlockIndex* header)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        return header != nullptr && (header->nStatus & BLOCK_FAILED_MASK) == 0 &&
+               !m_chainman.IsOnParkedReorgBranch(header) &&
+               header->GetAncestor(child->nHeight) == child;
+    };
+    const CBlockIndex* claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr) return 0;
+    if (claimed->GetAncestor(child->nHeight) != child) {
+        // A heavier claimed header beside this chain must not hide the backlog.
+        claimed = nullptr;
+        for (const auto& [id, state] : m_node_states) {
+            const CBlockIndex* const best_known{state.pindexBestKnownBlock};
+            if (extends_child(best_known) &&
+                (claimed == nullptr || best_known->nHeight > claimed->nHeight)) {
+                claimed = best_known;
+            }
+        }
+    }
+    if (!extends_child(claimed) ||
+        claimed->nHeight < tip->nHeight + MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+        return 0;
+    }
+    return claimed->nHeight - tip->nHeight;
+}
+
+void PeerManagerImpl::ResetMatMulVerifiedTipStreakIfTipChild(
+    const CBlock& block, const uint256& hash)
+{
+    LOCK(cs_main);
+    const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
+    if (hash == g_configured_claimed_tip_child ||
+        (tip != nullptr && block.hashPrevBlock == tip->GetBlockHash())) {
+        m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
+    }
+}
+
+int32_t PeerManagerImpl::EffectivePhase1CatchUpHeaderHeightLocked(
+    const CBlockIndex* tip) const
+{
+    AssertLockHeld(cs_main);
+    const int32_t best_h{
+        m_chainman.m_best_header != nullptr ? m_chainman.m_best_header->nHeight : -1};
+    if (tip == nullptr || best_h > tip->nHeight) return best_h;
+    // Cheap IBD/stale gate before any claimed-header or peer scan. A fresh
+    // live tip must not pay for a followed-backlog lookup.
+    const int64_t stale_age{
+        static_cast<int64_t>(MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) *
+        m_chainparams.GetConsensus().nPowTargetSpacing};
+    const bool catchup_eligible{
+        m_chainman.IsInitialBlockDownload() ||
+        tip->GetBlockTime() + stale_age <= GetTime()};
+    if (!catchup_eligible) return best_h;
+    const auto extends_tip = [&](const CBlockIndex* header) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        return header != nullptr && header->nHeight > tip->nHeight &&
+               (header->nStatus & BLOCK_FAILED_MASK) == 0 &&
+               header->GetAncestor(tip->nHeight) == tip &&
+               !m_chainman.IsOnParkedReorgBranch(header);
+    };
+    const CBlockIndex* claimed{m_chainman.m_best_claimed_header};
+    if (claimed == nullptr) return best_h;
+    if (claimed->GetAncestor(tip->nHeight) != tip) {
+        // A heavier claimed header beside this chain must not hide the backlog.
+        claimed = nullptr;
+        for (const auto& [id, state] : m_node_states) {
+            const CBlockIndex* const best_known{state.pindexBestKnownBlock};
+            if (extends_tip(best_known) &&
+                (claimed == nullptr || best_known->nHeight > claimed->nHeight)) {
+                claimed = best_known;
+            }
+        }
+    }
+    if (!extends_tip(claimed)) return best_h;
+    return claimed->nHeight;
+}
+
 bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
     const CNetAddr& address,
     uint64_t keyed_netgroup,
@@ -9089,7 +9328,8 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
     bool rc_recompute,
     bool header_batch,
     std::chrono::steady_clock::duration* retry_delay,
-    bool authenticated_chain_progress)
+    bool authenticated_chain_progress,
+    int32_t unfollowed_catchup_behind)
 {
     global_exhausted = false;
     if (retry_delay != nullptr) {
@@ -9113,7 +9353,9 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
             std::max(0, m_best_height.load(std::memory_order_relaxed))};
         const int best_followed_height{
             m_chainman.BestFollowedHeaderHeight()};
-        const int behind{std::max(0, best_followed_height - active_height)};
+        const int behind{std::max(
+            {0, best_followed_height - active_height,
+             static_cast<int>(unfollowed_catchup_behind)})};
         progress_scale = 1;
         // adv5/E-4: best_followed_height is a HEADER height, inflatable by cheap
         // forged extending headers. Only lift the catch-up ExactReplay budget
@@ -9216,8 +9458,10 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
                 // reorg, so the expensive-verify budget cannot remain stale.
                 const int best_followed_height{
                     m_chainman.BestFollowedHeaderHeight()};
-                if (best_followed_height - active_height >=
-                    MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+                const int behind{std::max(
+                    {0, best_followed_height - active_height,
+                     static_cast<int>(unfollowed_catchup_behind)})};
+                if (behind >= MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
                     // Scale with the size of the backlog we are actually
                     // following, not a flat factor: a node 200 blocks behind
                     // needs proportionally more verification headroom than one
@@ -9229,7 +9473,6 @@ bool PeerManagerImpl::ConsumeMatMulVerificationBudgetForPeer(
                     // scheduler's current waiter capacity so a catch-up lift
                     // cannot overfill the fixed RC queue and turn into
                     // retryable local scheduler failures.
-                    const int behind{best_followed_height - active_height};
                     const uint32_t raw_scale{std::clamp<uint32_t>(
                         static_cast<uint32_t>(behind /
                                               MATMUL_RC_CATCHUP_DEPTH_THRESHOLD),
@@ -9734,6 +9977,12 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
                               CappedAuthorityAttestedFrontier(m_chainman)));
             }
         }
+        {
+            LOCK(cs_main);
+            if (const CBlockIndex* const tip{m_chainman.ActiveTip()}) {
+                m_matmul_last_tip_hash = tip->GetBlockHash();
+            }
+        }
     }
 }
 
@@ -9957,6 +10206,25 @@ void PeerManagerImpl::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
     // Both paths update the same chain-dependent caches below. Take the
     // recursive lock here instead of requiring an undocumented caller lock.
     LOCK(::cs_main);
+    const uint256 new_tip_hash{new_tip.GetBlockHash()};
+    if (new_tip_hash != m_matmul_last_tip_hash) {
+        const bool direct_child{
+            !m_matmul_last_tip_hash.IsNull() &&
+            new_tip.pprev != nullptr &&
+            new_tip.pprev->GetBlockHash() == m_matmul_last_tip_hash};
+        m_matmul_last_tip_hash = new_tip_hash;
+        if (direct_child &&
+            (new_tip.nStatus & BLOCK_EXACT_REPLAY_VERIFIED) != 0) {
+            const uint32_t cur{
+                m_matmul_verified_tip_streak.load(std::memory_order_relaxed)};
+            if (cur < 1024U) {
+                m_matmul_verified_tip_streak.store(
+                    cur + 1U, std::memory_order_relaxed);
+            }
+        } else {
+            m_matmul_verified_tip_streak.store(0, std::memory_order_relaxed);
+        }
+    }
     ReleaseHeaderOnlySkipOnTipMove(m_header_only_competing, m_chainman, new_tip);
     m_header_only_followed_skip.clear();
     g_configured_claimed_tip_child.SetNull();
@@ -11651,6 +11919,48 @@ static const CBlockIndex* HeaderSyncGetHeadersAskIndex(ChainstateManager& chainm
     }
     if (start->pprev) return start->pprev;
     return start;
+}
+
+static std::optional<std::pair<CBlockLocator, int>> HeaderSyncGetHeadersLocator(
+    ChainstateManager& chainman)
+    EXCLUSIVE_LOCKS_REQUIRED(cs_main)
+{
+    const CBlockIndex* const tip{chainman.ActiveChain().Tip()};
+    const CBlockIndex* const best{chainman.m_best_header};
+    const CBlockIndex* const claimed{chainman.m_best_claimed_header};
+    if (tip != nullptr && (best == nullptr || best->nHeight <= tip->nHeight) &&
+        claimed != nullptr && claimed->nHeight > tip->nHeight &&
+        (claimed->nStatus & BLOCK_FAILED_MASK) == 0 &&
+        !chainman.IsOnParkedReorgBranch(claimed) &&
+        claimed->GetAncestor(tip->nHeight) == tip) {
+        const CBlockIndex* const start{
+            claimed->pprev != nullptr ? claimed->pprev : claimed};
+        CBlockLocator locator{GetLocator(start)};
+        const auto splice_anchor = [&](const CBlockIndex* anchor) {
+            if (anchor == nullptr) return;
+            const uint256 anchor_hash{anchor->GetBlockHash()};
+            if (std::find(locator.vHave.begin(), locator.vHave.end(),
+                          anchor_hash) != locator.vHave.end()) {
+                return;
+            }
+            auto pos{locator.vHave.end()};
+            for (auto it = locator.vHave.begin(); it != locator.vHave.end(); ++it) {
+                const CBlockIndex* const entry{
+                    chainman.m_blockman.LookupBlockIndex(*it)};
+                if (entry != nullptr && entry->nHeight < anchor->nHeight) {
+                    pos = it;
+                    break;
+                }
+            }
+            locator.vHave.insert(pos, anchor_hash);
+        };
+        splice_anchor(tip);
+        splice_anchor(tip->pprev);
+        return std::make_pair(std::move(locator), start->nHeight);
+    }
+    const CBlockIndex* const start{HeaderSyncGetHeadersAskIndex(chainman)};
+    if (start == nullptr) return std::nullopt;
+    return std::make_pair(GetLocator(start), start->nHeight);
 }
 
 /**
@@ -13912,11 +14222,20 @@ void PeerManagerImpl::RequestMatMulTrustedAttestations(
             // stays at MATMUL_ATTESTATION_REQUEST_TTL (60s). Do not flip
             // signed_frontier_catch_up: PreferGetMmAttestPeer(catch_up=1)
             // would skip the #154 consensus peers.
+            const bool best_extends_tip{
+                tip != nullptr && m_chainman.m_best_header != nullptr &&
+                m_chainman.m_best_header->nHeight > tip->nHeight &&
+                m_chainman.m_best_header->GetAncestor(tip->nHeight) == tip};
+            const int32_t effective_headers_height{
+                EffectivePhase1CatchUpHeaderHeightLocked(tip)};
+            const bool claimed_extends_tip{
+                tip != nullptr &&
+                (m_chainman.m_best_header == nullptr ||
+                 m_chainman.m_best_header->nHeight <= tip->nHeight) &&
+                effective_headers_height > tip->nHeight};
             const int headers_ahead{
-                (tip != nullptr && m_chainman.m_best_header != nullptr &&
-                 m_chainman.m_best_header->nHeight > tip->nHeight &&
-                 m_chainman.m_best_header->GetAncestor(tip->nHeight) == tip)
-                    ? (m_chainman.m_best_header->nHeight - tip->nHeight)
+                (best_extends_tip || claimed_extends_tip)
+                    ? (effective_headers_height - tip->nHeight)
                     : 0};
             const bool body_local{
                 followed_body_awaiting ||
@@ -15870,6 +16189,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
             MATMUL_BUDGET_DEFER_COOLDOWN}};
         bool progress_lane{false};
         bool unfollowed_tip_child{false};
+        int32_t unfollowed_catchup_behind{0};
         if (matmul_admission.rc_profile) {
             LOCK(cs_main);
             progress_lane = IsAuthenticatedChainProgressCandidate(
@@ -15899,10 +16219,12 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
             // so while a consensus node catches up its best header sits at
             // the tip and no child of the tip is the followed tip-child
             // above. Such a child is what extends the chain (a consensus node
-            // claims one per tip for ExactReplay). It keeps its budget lane;
-            // only its retry deadline changes (see the early release below).
-            // When m_best_header does lead, a competing child of the followed
-            // one keeps the 60s retry.
+            // claims one per tip for ExactReplay). When sequential ExactReplay
+            // progress has already been verified against an extending claimed
+            // header backlog (>= 8), restore the same bounded progress-lane
+            // and global catch-up lift used below the Phase-1 gate (issue
+            // #1150); otherwise it keeps the default 1/min budget and only
+            // its retry deadline uses the window refill.
             if (!progress_lane) {
                 const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
                 const CBlockIndex* const best{m_chainman.m_best_header};
@@ -15914,6 +16236,16 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                     unfollowed_tip_child =
                         bidx != nullptr &&
                         (bidx->nStatus & BLOCK_FAILED_MASK) == 0;
+                    if (unfollowed_tip_child &&
+                        (g_configured_claimed_tip_child.IsNull() ||
+                         g_configured_claimed_tip_child == hash)) {
+                        unfollowed_catchup_behind =
+                            VerifiedUnfollowedCatchupBehindLocked(tip, bidx);
+                        if (unfollowed_catchup_behind >=
+                            MATMUL_RC_CATCHUP_DEPTH_THRESHOLD) {
+                            progress_lane = true;
+                        }
+                    }
                 }
             }
         }
@@ -15923,7 +16255,7 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                 charged_at, matmul_admission.is_ibd,
                 matmul_admission.reference_height, global_exhausted,
                 matmul_admission.rc_profile, /*header_batch=*/false,
-                &retry_delay, progress_lane)) {
+                &retry_delay, progress_lane, unfollowed_catchup_behind)) {
             if (matmul_admission.rc_profile) {
                 body_budget_debit = {
                     .verification_count = matmul_admission.work_units,
@@ -16439,6 +16771,35 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                         rollback_body_ticket();
                     }
                     release_admission_marker();
+                    if (matmul_admission.state ==
+                            MatMulBlockAdmission::State::RECOMPUTE_RESERVED &&
+                        !is_retained_retry &&
+                        m_chainman.GetMatMulValidationMode() ==
+                            kernel::MatMulValidationMode::ECONOMIC) {
+                        // Same reasoning as the economic slot-miss fallback in
+                        // AdmitMatMulBlockVerification. Regtest leaves the RC
+                        // pending cap open, so bodies this node requested can
+                        // fill one netgroup's share of the store while the
+                        // worker connects a long run of blocks. Accept this
+                        // body on the ordinary path and keep the peer. The
+                        // source pin stays held until acceptance returns.
+                        LogDebug(BCLog::NET,
+                                 "Economic mode continuing acceptance of block "
+                                 "hash=%s height=%d from peer=%d with the "
+                                 "retained-body store full\n",
+                                 hash.ToString(),
+                                 matmul_admission.reference_height,
+                                 node.GetId());
+                        matmul_slot.reset();
+                        ProcessBlockSync(node.GetId(), &node, block,
+                                         force_processing ||
+                                             matmul_admission.retain_as_requested,
+                                         min_pow_checked, post_process);
+                        source_pin->Release();
+                        release_verdict_pin();
+                        release_assumevalid_trust_pin();
+                        return;
+                    }
                     node.fDisconnect = true;
                     if (post_process) post_process();
                     return;
@@ -16577,6 +16938,8 @@ void PeerManagerImpl::ProcessBlock(CNode& node, const std::shared_ptr<const CBlo
                             // if ProcessBlockSync later skips site A.
                             RelayLocalExactReplayAttestation(std::move(produced));
                             RelayLocalExactReplayPqAttestation(std::move(produced_pq));
+                        } else {
+                            ResetMatMulVerifiedTipStreakIfTipChild(*block, hash);
                         }
                         PinMatMulEncDrVerdict(hash, encdr_ok);
                         ProcessBlockSync(nodeid, /*node=*/nullptr, block,
@@ -17244,6 +17607,18 @@ bool PeerManagerImpl::AdmitMatMulBlockVerification(
         }
         const auto gate_action{node::ClassifyTicketlessRCBody(
             persist_followed_hole, tip_child, persist_without_gpu)};
+        if (gate_action == node::TicketlessRCBodyAction::HeaderOnlyPerPeerCooldown &&
+            WITH_LOCK(cs_main, return IsCatchupSelfCancelledFollowedSuccessor(block_hash))) {
+            // This node requested the followed successor, then cancelled that
+            // request for root-first catch-up. HEADER_ONLY until the parent
+            // connects; do not install the competing-sibling 60s cooldown.
+            LogDebug(BCLog::NET,
+                     "HEADER_ONLY self-cancelled followed successor %s hash=%s "
+                     "from peer=%d until parent connects\n",
+                     source, block_hash.ToString(), node.GetId());
+            admission.state = MatMulBlockAdmission::State::HEADER_ONLY;
+            return true;
+        }
         if (gate_action == node::TicketlessRCBodyAction::PersistWithoutGpu) {
             LogDebug(BCLog::NET,
                      "Persisting ticketless followed-chain %s hash=%s from "
@@ -17527,6 +17902,18 @@ bool PeerManagerImpl::AdmitMatMulBlockVerification(
             }
             const auto action{node::ClassifyTicketlessRCBody(
                 followed_historical_hole, tip_child, persist_without_gpu)};
+            if (action == node::TicketlessRCBodyAction::HeaderOnlyPerPeerCooldown &&
+                WITH_LOCK(cs_main, return IsCatchupSelfCancelledFollowedSuccessor(block_hash))) {
+                // Requested, then cancelled by catch-up reclaim. Keep HEADER_ONLY
+                // (no unbudgeted ExactReplay) and skip the competing 60s cooldown
+                // so the same peer can be asked once the parent connects.
+                LogDebug(BCLog::NET,
+                         "HEADER_ONLY self-cancelled followed successor %s hash=%s "
+                         "from peer=%d until parent connects\n",
+                         source, block_hash.ToString(), node.GetId());
+                admission.state = MatMulBlockAdmission::State::HEADER_ONLY;
+                return true;
+            }
             if (action == node::TicketlessRCBodyAction::PersistWithoutGpu) {
                 // The unique followed tip-child, or a followed historical
                 // hole. Persist it so AcceptBlock can ExactReplay. Holding
@@ -24815,10 +25202,14 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // never asked the connected peer holding 201758; sfo3 with all 172
         // peers at synced_headers=-1). Preference/sync-slot gating must never
         // be able to shut this off; pacing stays BEST_KNOWN_PROBE_INTERVAL.
-        const int32_t best_header_height_for_probe{
+        int32_t best_header_height_for_probe{
             m_chainman.m_best_header != nullptr
                 ? m_chainman.m_best_header->nHeight
                 : -1};
+        if (state.pindexBestKnownBlock != nullptr &&
+            state.pindexBestKnownBlock->nHeight > best_header_height_for_probe) {
+            best_header_height_for_probe = state.pindexBestKnownBlock->nHeight;
+        }
         const bool peer_beyond_best_header{node::HeaderSyncPeerBeyondBestHeader(
             best_header_height_for_probe,
             peer->m_starting_height.load(),
@@ -24862,12 +25253,12 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // Computed once for this SendMessages pass. GETDATA for this
         // predicate is hoisted below (like must_probe in 8b0b0425) so it
         // does not sit inside CanServeBlocks / should_request / fSyncStarted.
+        const int32_t effective_catchup_header_height{
+            EffectivePhase1CatchUpHeaderHeightLocked(tip_for_headers)};
         const bool stalled_behind_header_tower{node::HeaderSyncMustDriveFetchWhileStalled(
             mapBlocksInFlight.empty(),
             tip_for_headers != nullptr ? tip_for_headers->nHeight : -1,
-            m_chainman.m_best_header != nullptr
-                ? m_chainman.m_best_header->nHeight
-                : -1,
+            effective_catchup_header_height,
             state.m_starting_height >= 0
                 ? state.m_starting_height
                 : peer->m_starting_height.load(),
@@ -25014,9 +25405,13 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             }
             if (may_claim_initial_sync_slot || near_tip_headers) {
                 const CBlockIndex* const competing_discovery{competing_discovery_index()};
-                const CBlockIndex* pindexStart = competing_discovery != nullptr
-                    ? competing_discovery
-                    : HeaderSyncGetHeadersAskIndex(m_chainman);
+                std::optional<std::pair<CBlockLocator, int>> locator_info;
+                if (competing_discovery != nullptr) {
+                    locator_info.emplace(GetLocator(competing_discovery),
+                                         competing_discovery->nHeight);
+                } else {
+                    locator_info = HeaderSyncGetHeadersLocator(m_chainman);
+                }
                 /* If possible, start at the block preceding the currently
                    best known header.  This ensures that we always get a
                    non-empty list of headers back as long as the peer
@@ -25027,8 +25422,8 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                    Exception: a long competing HEADER_ONLY tower already
                    snapped the locator to the connected tip; walking to pprev
                    would let the peer answer from the fork LCA. */
-                if (pindexStart != nullptr &&
-                    MaybeSendGetHeaders(*pto, GetLocator(pindexStart), *peer)) {
+                if (locator_info &&
+                    MaybeSendGetHeaders(*pto, locator_info->first, *peer)) {
                     if (competing_discovery != nullptr) {
                         peer->m_competing_header_discovery_anchor =
                             competing_discovery->GetBlockHash();
@@ -25041,10 +25436,10 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                             ++state.m_beyond_best_header_probes;
                         }
                         LogInfo("initial getheaders (%d) to peer=%d (startheight:%d)\n",
-                                pindexStart->nHeight, pto->GetId(),
+                                locator_info->second, pto->GetId(),
                                 peer->m_starting_height.load());
                     } else {
-                        LogDebug(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", pindexStart->nHeight, pto->GetId(), peer->m_starting_height);
+                        LogDebug(BCLog::NET, "initial getheaders (%d) to peer=%d (startheight:%d)\n", locator_info->second, pto->GetId(), peer->m_starting_height);
                     }
 
                     if (may_claim_initial_sync_slot || near_tip_headers) {
@@ -25132,12 +25527,16 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                     log_probe_declined("probe_interval");
                 } else {
                     const CBlockIndex* const competing_discovery{competing_discovery_index()};
-                    const CBlockIndex* start{competing_discovery != nullptr
-                        ? competing_discovery
-                        : HeaderSyncGetHeadersAskIndex(m_chainman)};
-                    if (start == nullptr) {
+                    std::optional<std::pair<CBlockLocator, int>> locator_info;
+                    if (competing_discovery != nullptr) {
+                        locator_info.emplace(GetLocator(competing_discovery),
+                                             competing_discovery->nHeight);
+                    } else {
+                        locator_info = HeaderSyncGetHeadersLocator(m_chainman);
+                    }
+                    if (!locator_info) {
                         log_probe_declined("no_locator_start");
-                    } else if (MaybeSendGetHeaders(*pto, GetLocator(start), *peer)) {
+                    } else if (MaybeSendGetHeaders(*pto, locator_info->first, *peer)) {
                         if (competing_discovery != nullptr) {
                             peer->m_competing_header_discovery_anchor =
                                 competing_discovery->GetBlockHash();
@@ -25824,8 +26223,8 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         // behind the followed header tower, the peer can serve bodies, and it
         // has spare per-peer capacity, bounded by BLOCK_DOWNLOAD_WINDOW.
         const bool behind_header_tower{
-            tip_for_headers != nullptr && m_chainman.m_best_header != nullptr &&
-            m_chainman.m_best_header->nHeight - tip_for_headers->nHeight >=
+            tip_for_headers != nullptr &&
+            effective_catchup_header_height - tip_for_headers->nHeight >=
                 BLOCK_FETCH_STALL_HEADERS_AHEAD};
         const bool spread_catchup_fetch{
             can_request_blocks_from_peer &&
@@ -25972,12 +26371,13 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             // at 199300/199303), but cap background's share of the inflight
             // window while the active chain is behind. Active-chain
             // FindNextBlocksToDownload already ran first.
+            const int bg_best_header_height{
+                EffectivePhase1CatchUpHeaderHeightLocked(
+                    m_chainman.ActiveChain().Tip())};
             if (ShouldFetchBackgroundSnapshotBlocks(
                     m_chainman.BackgroundSyncInProgress(), IsLimitedPeer(*peer),
                     m_chainman.IsInitialBlockDownload(), m_chainman.ActiveHeight(),
-                    m_chainman.m_best_header != nullptr
-                        ? m_chainman.m_best_header->nHeight
-                        : -1)) {
+                    bg_best_header_height)) {
                 const int remaining{get_inflight_budget()};
                 const CBlockIndex* const snapshot_base{Assert(m_chainman.GetSnapshotBaseBlock())};
                 const int snapshot_base_height{snapshot_base->nHeight};
@@ -25991,9 +26391,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 }
                 const int existing_global_bg{CountInFlightBelowHeight(snapshot_base_height)};
                 const int active_height{m_chainman.ActiveHeight()};
-                const int best_header_height{m_chainman.m_best_header != nullptr
-                                                 ? m_chainman.m_best_header->nHeight
-                                                 : -1};
+                const int best_header_height{bg_best_header_height};
                 const int active_queued{static_cast<int>(std::min(
                     vToDownload.size(), static_cast<size_t>(std::numeric_limits<int>::max())))};
                 const int bg_slots{BackgroundSnapshotAdditionalSlots(

@@ -47,6 +47,7 @@ LOCAL_PREFIX = "btx://local/"
 RECORD_PREFIX = "btx::"
 JOURNAL_NAME = "btx-ref-journal"
 HEX_ID = re.compile(r"[0-9a-f]{1,128}")
+HEX_SHA = re.compile(r"[0-9a-f]{40}")
 U64 = re.compile(r"0|[1-9][0-9]{0,19}")
 U64_MAX = (1 << 64) - 1
 REF_BAD = re.compile(r"[;|&$`<>]")
@@ -205,7 +206,10 @@ def load_tips(directory: Path) -> dict[str, tuple[int, str]]:
         return {}
     if not path.is_file():
         raise StateError("BTX035_STATE")
-    lines = path.read_text(encoding="utf-8").splitlines()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise StateError("BTX035_STATE")
     if not lines or lines[0] != "v1":
         raise StateError("BTX035_STATE")
     tips: dict[str, tuple[int, str]] = {}
@@ -229,9 +233,19 @@ def load_shas(directory: Path) -> dict[str, str]:
     path = sha_path(directory)
     if not path.exists():
         return {}
+    if not path.is_file():
+        raise StateError("BTX035_STATE")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise StateError("BTX035_STATE")
     out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
+        if "\t" not in line:
+            raise StateError("BTX035_STATE")
         ref, sha = line.split("\t", 1)
+        if not valid_ref(ref) or not HEX_SHA.fullmatch(sha):
+            raise StateError("BTX035_STATE")
         out[ref] = sha
     return out
 
@@ -381,11 +395,11 @@ def capabilities() -> None:
 def list_refs(directory: Path) -> None:
     try:
         tips = load_tips(directory)
+        shas = load_shas(directory)
     except StateError as exc:
         sys.stderr.write(f"error: {exc.code}\n")
         write_block("\n")
         return
-    shas = load_shas(directory)
     lines = []
     branches = [ref for ref in tips if ref.startswith("refs/heads/") and shas.get(ref)]
     head_ref = next((ref for ref in ("refs/heads/main", "refs/heads/master") if ref in branches), None)
@@ -596,7 +610,11 @@ def _apply_admitted(directory: Path, parsed: list[tuple[str, PushLine | None, st
         write_block("\n".join(status_line(dst, None) for dst, _code in outcomes) + "\n\n")
         return
 
-    shas = load_shas(directory)
+    try:
+        shas = load_shas(directory)
+    except StateError as exc:
+        refuse_batch(parsed, exc.code)
+        return
     for _line, item, _code in parsed:
         assert item is not None
         if not item.git_sha:

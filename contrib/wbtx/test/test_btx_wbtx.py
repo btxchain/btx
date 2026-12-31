@@ -90,6 +90,57 @@ class BtxWbtxSafetyTests(unittest.TestCase):
             ],
         )
 
+    def _stock_node(self, preimage, depth):
+        """A node without -txindex whose claim was confirmed `depth` blocks below the tip."""
+        class RpcError(Exception):
+            def __init__(self, code, message):
+                super().__init__(message)
+                self.error = {"code": code, "message": message}
+
+        calls = []
+
+        def rpc(method, *args):
+            calls.append(method)
+            if method == "getrawtransaction":
+                if len(args) == 2:
+                    raise RpcError(-5, "No such mempool transaction. Use -txindex or provide a block hash")
+                self.assertEqual(args[2], f"block{depth}")
+                return {"vin": [{"txinwitness": ["00", preimage.hex()]}]}
+            if method == "getbestblockhash":
+                return "block0"
+            if method == "getblock":
+                n = int(args[0][len("block"):])
+                block = {"tx": ["claim"] if n == depth else ["other"]}
+                if n < 20:
+                    block["previousblockhash"] = f"block{n + 1}"
+                return block
+            raise AssertionError(f"unexpected rpc: {method} {args}")
+        return rpc, calls, RpcError
+
+    def test_extract_preimage_finds_confirmed_claim_without_txindex(self):
+        preimage = b"\x42" * 32
+        want = btx_wbtx.btx_sha256_hex(preimage)
+        for depth in (0, 7, 20):
+            with self.subTest(depth=depth):
+                rpc, _, _ = self._stock_node(preimage, depth)
+                self.assertEqual(btx_wbtx.extract_preimage(rpc, "claim", want), preimage)
+
+    def test_extract_preimage_reports_unknown_claim(self):
+        rpc, calls, RpcError = self._stock_node(b"\x42" * 32, 7)
+        want = "00" * 32
+        with self.assertRaises(RpcError):
+            btx_wbtx.extract_preimage(rpc, "unknown", want)
+        with self.assertRaises(RpcError):
+            btx_wbtx.extract_preimage(rpc, "claim", want, max_blocks=7)
+        self.assertEqual(calls.count("getblock"), 21 + 7)
+
+    def test_extract_preimage_passes_other_errors_on(self):
+        def rpc(method, *args):
+            self.assertEqual(method, "getrawtransaction")
+            raise ConnectionError("node is down")
+        with self.assertRaises(ConnectionError):
+            btx_wbtx.extract_preimage(rpc, "claim", "00" * 32)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

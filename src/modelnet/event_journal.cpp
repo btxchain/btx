@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
@@ -39,7 +40,13 @@ std::string JsonStr(const UniValue& o, const char* k)
 int64_t JsonI64(const UniValue& o, const char* k, int64_t def = 0)
 {
     if (!o.exists(k)) return def;
-    if (o[k].isNum()) return o[k].getInt<int64_t>();
+    if (o[k].isNum()) {
+        try {
+            return o[k].getInt<int64_t>();
+        } catch (const std::exception&) {
+            return def;
+        }
+    }
     if (o[k].isStr() && !o[k].get_str().empty()) {
         try {
             return std::stoll(o[k].get_str());

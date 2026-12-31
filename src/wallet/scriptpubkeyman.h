@@ -737,6 +737,10 @@ public:
     // signed by this wallet. This never derives or materializes a private PQ key.
     std::unique_ptr<FlatSigningProvider> GetP2MRSizingProvider(const CScript& script) const;
 
+    // Return whether this descriptor manager holds cached seed/signing-key availability
+    // for the given PQ pubkey without deriving any private PQ keys.
+    bool HasCachedPQSigningKey(PQAlgorithm algo, Span<const unsigned char> pq_pubkey) const;
+
     // Fetch the SigningProvider for the given pubkey and always include private keys. This should only be called by signing code.
     std::unique_ptr<FlatSigningProvider> GetSigningProvider(const CPubKey& pubkey) const;
     // Fetch the SigningProvider for the given PQ pubkey and always include private keys. This should only be called by signing code.
@@ -760,6 +764,9 @@ public:
     void WriteDescriptor();
 
     WalletDescriptor GetWalletDescriptor() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    //! The descriptor alone. GetWalletDescriptor() also copies the cache, which holds the
+    //! public keys of every address derived so far.
+    std::shared_ptr<const Descriptor> GetDescriptor() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     std::unordered_set<CScript, SaltedSipHasher> GetScriptPubKeys() const override;
     std::unordered_set<CScript, SaltedSipHasher> GetScriptPubKeys(int32_t minimum_index) const;
     int32_t GetEndRange() const;

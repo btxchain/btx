@@ -71,6 +71,7 @@
 #include <netaddress.h>
 #include <netbase.h>
 #include <util/fs.h>
+#include <util/fs_helpers.h>
 #include <util/readwritefile.h>
 #include <util/strencodings.h>
 #include <util/time.h>
@@ -2851,18 +2852,24 @@ static bool SearchIndexWritable(std::string& err_code, std::string& err)
     return false;
 }
 
-// g_search_mu must be held: Save() walks the index that Put() rewrites on
-// the other unix worker. The campaign lock is taken second, as elsewhere.
-static void PersistEconomyLocked(ModelCatalog& cat)
+static void PersistFeedAndCampaigns(ModelCatalog& cat)
 {
     std::string err;
-    (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", err);
     (void)g_feed.Save(err);
     // Save under g_campaign_mu, as the RPCs that change a campaign do. A copy
     // saved after letting go could replace a change saved in between.
     std::lock_guard<std::recursive_mutex> lock(g_campaign_mu);
     if (!CampaignFileWritable(err)) return;
     (void)SaveCampaigns(HelperDir(cat), g_campaigns.List(), err);
+}
+
+// g_search_mu must be held: Save() walks the index that Put() rewrites on
+// the other unix worker. The campaign lock is taken second, as elsewhere.
+static void PersistEconomyLocked(ModelCatalog& cat)
+{
+    std::string err;
+    (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", err);
+    PersistFeedAndCampaigns(cat);
 }
 
 void PersistEconomy(ModelCatalog& cat)
@@ -3089,13 +3096,13 @@ void AfterIndexPut(const ModelSearchRecord& rec, int64_t now_ms, bool new_observ
     }
 }
 
-// Save the proposed index before exposing the alias or its derived events.
-static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
-                            std::string& err_code, std::string& err)
+// Put `rec` in the index only once the file has it, so a call never reports a
+// record that is gone after a restart. g_search_mu must be held.
+static bool SaveSearchRecordLocked(ModelCatalog& cat, const ModelSearchRecord& rec, bool hosted,
+                                   std::string& err_code, std::string& err)
 {
-    std::lock_guard<std::mutex> lock(g_search_mu);
     SearchIndex staged = g_search_idx;
-    if (!staged.Put(rec, ConnNowMs(), err)) {
+    if (!staged.Put(rec, ConnNowMs(), err, {}, hosted)) {
         err_code = "REJECTED";
         if (err.empty()) err = "search put rejected";
         return false;
@@ -3105,6 +3112,15 @@ static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
         return false;
     }
     g_search_idx = std::move(staged);
+    return true;
+}
+
+// Save the proposed index before exposing the alias or its derived events.
+static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
+                            std::string& err_code, std::string& err)
+{
+    std::lock_guard<std::mutex> lock(g_search_mu);
+    if (!SaveSearchRecordLocked(cat, rec, /*hosted=*/false, err_code, err)) return false;
     AfterIndexPut(rec, ConnNowMs());
     return true;
 }
@@ -3119,6 +3135,67 @@ std::vector<ModelEconomyEntry> EconomyHits(std::vector<SearchHit> hits, const Se
     }
     SortEconomyEntries(out, q.sort);
     return out;
+}
+
+//! SearchIndex::Search filters, orders and cuts by what a search record holds. Provider counts,
+//! the local copy and the release campaign are known to this helper only; a query that filters or
+//! orders by those needs every match before it is cut to one page.
+bool NeedsHelperState(const SearchQuery& q)
+{
+    const SearchFilters& f = q.filters;
+    if (f.min_provider_count > 0 || f.min_ciphertext_provider_count > 0 || f.locally_available || f.pinned || f.seeded ||
+        f.public_only || f.funding_only || f.released_only || f.unreleased_only || !f.lifecycle_state.empty() ||
+        f.fundable_only || f.refund_available || f.ciphertext_available || !f.modalities.empty() ||
+        f.min_funded_percent >= 0 || f.max_funded_percent >= 0 || f.max_remaining_atoms >= 0 ||
+        f.release_created_after >= 0 || f.release_created_before >= 0 || f.unlocked_after >= 0) {
+        return true;
+    }
+    switch (q.sort) {
+    case SearchSort::RELEVANCE:
+    case SearchSort::NEWEST:
+    case SearchSort::OLDEST:
+    case SearchSort::SIZE_ASC:
+    case SearchSort::SIZE_DESC:
+    case SearchSort::PUBLISHER:
+    case SearchSort::NAME:
+        return false;
+    case SearchSort::AVAILABILITY:
+    case SearchSort::PROVIDERS:
+    case SearchSort::RARITY:
+    case SearchSort::NEWEST_RELEASES:
+    case SearchSort::RECENTLY_UNLOCKED:
+    case SearchSort::NEARLY_FUNDED:
+    case SearchSort::MOST_FUNDED:
+    case SearchSort::MOST_FUNDING_NEEDED:
+    case SearchSort::RAREST_AVAILABLE:
+    case SearchSort::TRENDING:
+        return true;
+    }
+    return true;
+}
+
+//! g_search_mu must be held. Every match when the query needs helper state, else its page.
+std::vector<SearchHit> SearchForPage(const SearchQuery& q)
+{
+    if (!NeedsHelperState(q)) return g_search_idx.Search(q, ConnNowMs());
+    SearchQuery all = q;
+    all.offset = 0;
+    all.limit = std::numeric_limits<int>::max();
+    return g_search_idx.Search(all, ConnNowMs());
+}
+
+//! g_search_mu must be held. Cuts the matches of SearchForPage to the page of the query.
+void CutToPage(ModelCatalog& cat, std::vector<SearchHit>& hits, const SearchQuery& q, bool include_wallet_observation)
+{
+    if (!NeedsHelperState(q)) return;
+    for (auto& h : hits) {
+        h.health = ComputeSwarmHealth(0, 0, CurrentProviderObservations(cat, h.rec.model_id));
+    }
+    auto entries = EconomyHits(std::move(hits), q, &cat, include_wallet_observation);
+    hits.clear();
+    const size_t begin = std::min(entries.size(), static_cast<size_t>(std::max(q.offset, 0)));
+    const size_t end = std::min(entries.size(), begin + static_cast<size_t>(std::max(q.limit, 0)));
+    for (size_t i = begin; i < end; ++i) hits.push_back(std::move(entries[i].hit));
 }
 
 void IngestCatalogIntoSearch(ModelCatalog& cat)
@@ -7626,7 +7703,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (q.exists("scope")) ParseSearchScope(q["scope"].get_str(), scope);
             result.pushKV("global_complete", false);
             if (scope != SearchScope::LOCAL) {
-                EnsureSearchBound();
+                EnsureEconomy(cat); // read the saved index peers
                 std::vector<std::string> index_peers;
                 std::vector<std::string> fanout;
                 auto add_ep = [&](const std::string& ep) {
@@ -8417,7 +8494,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         Digest48 artifact;
         if (!cat.RemoveModel(id, artifact, err)) {
-            err_code = err == "unknown model" ? "NOT_FOUND" : "IN_USE";
+            // A transfer or a loaded model is IN_USE. A catalog or a piece that
+            // cannot be written is IO.
+            err_code = err == "unknown model" ? "NOT_FOUND" : err.starts_with("model is in use") ? "IN_USE" : "IO";
             return false;
         }
         std::error_code ec;
@@ -8751,7 +8830,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (g_search_idx.Put(rec, ConnNowMs(), ierr, item.first)) AfterIndexPut(rec, ConnNowMs());
         }
         MergeRemoteSearchHits(job, std::move(remote_hits));
-        job.hits = g_search_idx.Search(q, ConnNowMs());
+        job.hits = SearchForPage(q);
         // Keep the search lock through the cache snapshot and observation merge:
         // a concurrent search must not restore an older provider snapshot.
         int routing_known = 0;
@@ -8806,6 +8885,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 if (!dup) obs.push_back(o);
             }
         }
+        CutToPage(cat, job.hits, q, include_wallet_observation);
         result.pushKV("schema_version", ECONOMY_SCHEMA_VERSION);
         result.pushKV("query_id", job.query_id);
         result.pushKV("text", q.text);
@@ -8871,18 +8951,33 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
     if (method == "publishmodelsearchrecord" || method == "updatemodelsearchrecord") {
         EnsureSearchBound();
         EnsureEconomy(cat);
+        const Digest48 id = IdFromUser(Arg(0).isStr() ? Arg(0).get_str() : "", err);
+        if (id.IsNull()) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
+        UniValue fields{Arg(1)};
+        if (method == "updatemodelsearchrecord") {
+            // The argument is a patch: start from this node's live record, so
+            // that the fields it does not name keep their value.
+            std::lock_guard<std::mutex> lock(g_search_mu);
+            const auto* prev = g_search_idx.Get(id);
+            if (prev && prev->signed_ok && prev->local_catalog && !prev->tombstone) {
+                fields = SearchRecordToJson(*prev);
+                fields.pushKV("publisher_identity", ""); // set to the signer below
+                if (Arg(1).isObject()) {
+                    for (const auto& key : Arg(1).getKeys()) fields.pushKV(key, Arg(1)[key]);
+                }
+            }
+        }
         ModelSearchRecord rec;
-        if (Arg(1).isObject()) {
-            if (!SearchRecordFromJson(Arg(1), rec, err)) {
+        if (fields.isObject()) {
+            if (!SearchRecordFromJson(fields, rec, err)) {
                 err_code = "INVALID_PARAMETER";
                 return false;
             }
         }
-        rec.model_id = IdFromUser(Arg(0).isStr() ? Arg(0).get_str() : "", err);
-        if (rec.model_id.IsNull()) {
-            err_code = "INVALID_PARAMETER";
-            return false;
-        }
+        rec.model_id = id;
         {
             std::string admission_code;
             if (!LivePathAllowed(rec.model_id.Hex(), false, admission_code)) {
@@ -8917,12 +9012,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         MarkOwnSearchRecord(rec);
         std::lock_guard<std::mutex> lock(g_search_mu);
-        if (!g_search_idx.Put(rec, ConnNowMs(), err, {}, hosted_model)) {
-            err_code = "REJECTED";
-            return false;
-        }
+        if (!SaveSearchRecordLocked(cat, rec, hosted_model, err_code, err)) return false;
         AfterIndexPut(rec, ConnNowMs());
-        PersistEconomyLocked(cat);
+        PersistFeedAndCampaigns(cat);
         const auto* stored = g_search_idx.Get(rec.model_id);
         result.pushKV("schema_version", 2);
         result.pushKV("model_id", rec.model_id.Hex());
@@ -8949,10 +9041,14 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         if (!existing->signed_ok) {
+            const bool was_hidden{g_search_idx.Hidden(id)};
             g_search_idx.Hide(id, true);
             // Saved as hidesearchmodel does, or the record comes back after a restart.
-            std::string save_err;
-            (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+            if (!g_search_idx.Save(HelperDir(cat) / "search-index.json", err)) {
+                g_search_idx.Hide(id, was_hidden);
+                err_code = "INTERNAL";
+                return false;
+            }
             result.pushKV("schema_version", 2);
             result.pushKV("tombstone", false);
             result.pushKV("hidden_local", true);
@@ -8979,12 +9075,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             return false;
         }
         MarkOwnSearchRecord(t);
-        if (!g_search_idx.Put(t, ConnNowMs(), err, {}, replace_peer && hosted_model)) {
-            err_code = "REJECTED";
-            return false;
-        }
-        std::string save_err;
-        (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+        if (!SaveSearchRecordLocked(cat, t, replace_peer && hosted_model, err_code, err)) return false;
         result.pushKV("schema_version", 2);
         result.pushKV("tombstone", true);
         result.pushKV("guaranteed_global_delete", false);
@@ -8995,14 +9086,27 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         std::lock_guard<std::mutex> lock(g_search_mu);
         int limit = 100;
         int64_t after = 0;
+        std::string cursor;
         if (Arg(0).isObject()) {
             if (Arg(0).exists("limit")) limit = Arg(0)["limit"].getInt<int>();
             if (Arg(0).exists("updated_after")) after = Arg(0)["updated_after"].getInt<int64_t>();
+            if (Arg(0).exists("cursor")) cursor = Arg(0)["cursor"].get_str();
         }
-        if (limit > 100) limit = 100;
-        result = g_search_idx.ExportSince(0, limit);
+        limit = std::clamp(limit, 1, 100);
+        // One record more than the page tells whether another page follows.
+        auto page = g_search_idx.List(after, cursor, limit + 1);
+        std::string next_cursor;
+        if (static_cast<int>(page.size()) > limit) {
+            page.pop_back();
+            next_cursor = page.back().model_id.Hex();
+        }
+        UniValue records(UniValue::VARR);
+        for (const auto& rec : page) records.push_back(SearchRecordToJson(rec));
+        result.pushKV("schema_version", 2);
+        result.pushKV("sequence", static_cast<int64_t>(g_search_idx.Sequence()));
+        result.pushKV("records", records);
         result.pushKV("updated_after", after);
-        result.pushKV("next_cursor", "");
+        result.pushKV("next_cursor", next_cursor);
         return true;
     }
     if (method == "importmodelindex") {
@@ -9015,20 +9119,26 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         }
         int ok = 0, bad = 0;
         std::lock_guard<std::mutex> lock(g_search_mu);
+        SearchIndex staged = g_search_idx;
+        std::vector<ModelSearchRecord> imported;
         for (const auto& recj : Arg(0)["records"].getValues()) {
             ModelSearchRecord rec;
             std::string ierr;
             if (!SearchRecordFromJson(recj, rec, ierr) || !VerifySearchRecord(rec, ConnNowMs(), ierr) ||
-                !g_search_idx.Put(rec, ConnNowMs(), err)) {
+                !staged.Put(rec, ConnNowMs(), err)) {
                 ++bad;
             } else {
-                AfterIndexPut(rec, ConnNowMs());
+                imported.push_back(std::move(rec));
                 ++ok;
             }
         }
         if (ok > 0) {
-            std::string save_err;
-            (void)g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err);
+            if (!staged.Save(HelperDir(cat) / "search-index.json", err)) {
+                err_code = "INTERNAL";
+                return false;
+            }
+            g_search_idx = std::move(staged);
+            for (const auto& rec : imported) AfterIndexPut(rec, ConnNowMs());
         }
         result.pushKV("schema_version", 2);
         result.pushKV("imported", ok);
@@ -9048,7 +9158,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
             q.scope = SearchScope::ALL;
-            auto hits = g_search_idx.Search(q, ConnNowMs());
+            auto hits = SearchForPage(q);
+            CutToPage(cat, hits, q, include_wallet_observation);
             for (auto& h : hits) {
                 h.health = ObservedHealth(cat, h.rec.model_id, CurrentProviderObservations(cat, h.rec.model_id));
             }
@@ -9186,14 +9297,21 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 return false;
             }
         } else if (method == "searchpublishers" && Arg(0).isStr()) q.text = Arg(0).get_str();
-        const auto hits = g_search_idx.Search(q, ConnNowMs());
+        // limit and offset page the publishers; each count covers all of its models.
+        SearchQuery every_model = q;
+        every_model.offset = 0;
+        every_model.limit = std::numeric_limits<int>::max();
+        const auto hits = g_search_idx.Search(every_model, ConnNowMs());
         std::map<std::string, int> pubs;
         for (const auto& h : hits) {
             const std::string pid = h.rec.publisher_identity.Hex();
             if (pid.empty() || pid == std::string(96, '0')) continue;
             pubs[pid] += 1;
         }
+        int skip = q.offset;
         for (const auto& kv : pubs) {
+            if (skip-- > 0) continue;
+            if (static_cast<int>(arr.size()) >= q.limit) break;
             UniValue o(UniValue::VOBJ);
             o.pushKV("id", kv.first);
             o.pushKV("model_count_observed", kv.second);
@@ -9353,7 +9471,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         if (method == "getsimilarmodels" && Arg(0).isObject()) {
             if (Arg(0).exists("family")) q.filters.family = Arg(0)["family"].get_str();
         }
-        auto hits = g_search_idx.Search(q, ConnNowMs());
+        auto hits = SearchForPage(q);
+        CutToPage(cat, hits, q, include_wallet_observation);
         for (auto& h : hits) {
             h.health = ObservedHealth(cat, h.rec.model_id, CurrentProviderObservations(cat, h.rec.model_id));
         }
@@ -9430,7 +9549,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         return true;
     }
     if (method == "getsearchpeers") {
-        EnsureSearchBound();
+        EnsureEconomy(cat); // read the saved index peers
         std::lock_guard<std::mutex> lock(g_search_mu);
         UniValue arr(UniValue::VARR);
         for (const auto& p : g_search_idx.IndexPeers()) {
@@ -9445,28 +9564,34 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         return true;
     }
     if (method == "addmodelindex" || method == "removemodelindex") {
-        EnsureSearchBound();
+        EnsureEconomy(cat); // read search-index.json before it is saved
+        if (!SearchIndexWritable(err_code, err)) return false;
+        const std::string endpoint = Arg(0).get_str();
         std::lock_guard<std::mutex> lock(g_search_mu);
-        // Every search copies the list and queries at most SEARCH_FANOUT_MAX
-        // endpoints from it: the list and each endpoint are bounded.
-        constexpr size_t INDEX_PEERS_MAX{32};
-        constexpr size_t INDEX_ENDPOINT_MAX{256};
+        const std::vector<std::string> peers = g_search_idx.IndexPeers();
+        const bool known{std::find(peers.begin(), peers.end(), endpoint) != peers.end()};
         if (method == "addmodelindex") {
-            const std::string endpoint = Arg(0).get_str();
             if (endpoint.size() > INDEX_ENDPOINT_MAX) {
                 err_code = "INVALID_PARAMETER";
                 err = "index endpoint too long";
                 return false;
             }
-            const std::vector<std::string> peers = g_search_idx.IndexPeers();
-            if (std::find(peers.begin(), peers.end(), endpoint) == peers.end() && peers.size() >= INDEX_PEERS_MAX) {
+            if (!known && peers.size() >= INDEX_PEERS_MAX) {
                 err_code = "REJECTED";
                 err = "too many index peers; remove one with removemodelindex";
                 return false;
             }
             g_search_idx.AddIndexPeer(endpoint);
         } else {
-            g_search_idx.RemoveIndexPeer(Arg(0).get_str());
+            g_search_idx.RemoveIndexPeer(endpoint);
+        }
+        std::string save_err;
+        if (g_search_idx.IndexPeers() != peers && !g_search_idx.Save(HelperDir(cat) / "search-index.json", save_err)) {
+            if (known) g_search_idx.AddIndexPeer(endpoint);
+            else g_search_idx.RemoveIndexPeer(endpoint);
+            err_code = "INTERNAL";
+            err = save_err;
+            return false;
         }
         result.pushKV("schema_version", 2);
         result.pushKV("index_peers", static_cast<int>(g_search_idx.IndexPeers().size()));
@@ -14392,6 +14517,18 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     (void)clear_seed_pace;
     g_seed_pace_stop = stop;
     fs::create_directories(cfg.modeldir);
+    // Two helpers here would each keep their own copy of the catalog, the
+    // search index and the job list, and the last one to save would drop what
+    // the other one added. It happens when two btxd share one -modeldir.
+    if (util::LockDirectory(cfg.modeldir, "modeld.lock", /*probe_only=*/false) != util::LockResult::Success) {
+        std::cerr << "btx-modeld: cannot lock " << fs::PathToString(cfg.modeldir)
+                  << "; another btx-modeld is probably using it\n";
+        return 2;
+    }
+    struct UnlockModelDir {
+        const fs::path dir;
+        ~UnlockModelDir() { UnlockDirectory(dir, "modeld.lock"); }
+    } unlock_modeldir{cfg.modeldir};
     if (cfg.rpc_socket.empty()) cfg.rpc_socket = cfg.modeldir / "modeld.sock";
     if (cfg.tls_cert.empty()) cfg.tls_cert = cfg.modeldir / "tls" / "cert.pem";
     if (cfg.tls_key.empty()) cfg.tls_key = cfg.modeldir / "tls" / "key.pem";
@@ -14452,6 +14589,10 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
         Digest48 publisher_id;
         (void)EnsureDefaultPublisherIdentity(cfg.modeldir, pk, sk, publisher_id, perr);
     }
+    // Load the search index, aliases, feed and campaigns before anyone can ask.
+    // The calls that only read them do not load them, and would answer as if
+    // this node had none until some other call did.
+    EnsureEconomy(cat);
     const int unix_fd = ListenUnix(cfg.rpc_socket, err);
     if (unix_fd < 0) {
         std::cerr << err << "\n";

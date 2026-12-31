@@ -293,6 +293,25 @@ BOOST_AUTO_TEST_CASE(store2_04_restart_residency)
     }
 }
 
+BOOST_AUTO_TEST_CASE(store2_residency_float_or_overflow_entry_is_skipped)
+{
+    const fs::path tmp = m_path_root / "store2-bad-residency";
+    fs::create_directories(tmp);
+    modelnet::Digest48 art{};
+    art.data[0] = 0xB5;
+    {
+        std::ofstream out(tmp / "residency.json", std::ios::binary | std::ios::trunc);
+        out << "{\"version\":1,\"pieces\":["
+               "{\"artifact\":\"" << art.Hex() << "\",\"file\":1.5,\"piece\":0,\"residency\":\"LOCAL\"},"
+               "{\"artifact\":\"" << art.Hex() << "\",\"file\":0,\"piece\":999999999999999999999999999999,\"residency\":\"CLOUD\"},"
+               "{\"artifact\":\"" << art.Hex() << "\",\"file\":0,\"piece\":0,\"residency\":\"CLOUD\"}"
+               "]}";
+    }
+    modelnet::LocalPieceStore local{tmp, /*quota*/ 4096};
+    BOOST_CHECK(local.Residency(art, 0, 0) == modelnet::PieceResidency::CLOUD);
+    BOOST_CHECK(local.Residency(art, 1, 0) == modelnet::PieceResidency::ABSENT);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 #if defined(_WIN32)

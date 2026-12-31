@@ -94,6 +94,9 @@ public:
     /** Retrieve all cached derived PQ pubkeys for the specified algorithm. */
     PQPubKeyExprMap GetCachedDerivedPQPubKeys(PQAlgorithm algo) const;
 
+    /** Find the derivation index of a cached derived PQ pubkey, if it is cached. */
+    std::optional<uint32_t> FindDerivedPQPubKeyIndex(PQAlgorithm algo, Span<const unsigned char> pubkey) const;
+
     /** Combine another DescriptorCache into this one.
      * Returns a cache containing the items from the other cache unknown to current cache
      */

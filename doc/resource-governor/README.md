@@ -1,6 +1,6 @@
 # BTX resource governor
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 BTX uses spare capacity, not user capacity.
 
 Foreground AI, ExactReplay validation, and user-requested model retrieval
@@ -46,6 +46,11 @@ checkbox). It does not silently turn a wallet into a miner.
 `-modeluploadlimit=auto|<size>`
 
 Precedence: CLI > conf > GUI > mode defaults > platform.
+
+A mode set with `setresourcegovernormode` is saved as `resourcegovernor` in
+`settings.json` and used after a restart. As every option in that file, it
+replaces the value in `btx.conf` (see [btx-conf.md](../btx-conf.md)), and
+`-resourcegovernor` on the command line replaces it.
 
 See `policy.md`, `gpu.md`, `network.md`, `power.md`, `platforms.md`,
 `reference-audit.md`.

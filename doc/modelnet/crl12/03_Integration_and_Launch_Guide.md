@@ -1,6 +1,6 @@
 # Connect to the Cognitive Reserve Layer
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 ## A neutral integration and launch guide
 ### BTX 0.34.8 · Framework v1.2

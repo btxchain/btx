@@ -8,6 +8,7 @@
 #include <core_io.h>
 #include <crypto/sha256.h>
 #include <key_io.h>
+#include <modelnet/canonical_codec.h>
 #include <modelnet/crypto.h>
 #include <modelnet/release.h>
 #include <modelnet/transfer.h>
@@ -38,6 +39,19 @@ const UniValue* FindField(const UniValue& o, std::initializer_list<const char*> 
         if (o.exists(name) && !o[name].isNull()) return &o[name];
     }
     return nullptr;
+}
+
+/** A canonical decimal string or a legacy integer, as the RPC help says. */
+bool ReadAtoms(const UniValue& v, const char* name, int64_t& atoms, std::string& err)
+{
+    if (v.isNum()) {
+        atoms = v.getInt<int64_t>();
+        return true;
+    }
+    std::string why;
+    if (v.isStr() && CanonicalAtoms(v.get_str(), atoms, why)) return true;
+    err = strprintf("%s must be a canonical decimal string or an integer", name);
+    return false;
 }
 
 bool ContainsForbiddenHtlcToken(const std::string& s)
@@ -209,8 +223,11 @@ bool ParseInputs(const UniValue& inputs, CMutableTransaction& mtx, int64_t& in_s
             sequence = in["sequence"].getInt<uint32_t>();
         }
         mtx.vin.emplace_back(COutPoint(*txid, vout), CScript(), sequence);
-        if (in.exists("amount_atoms") && in["amount_atoms"].isNum()) {
-            const int64_t a = in["amount_atoms"].getInt<int64_t>();
+        if (in.exists("amount_atoms") && !in["amount_atoms"].isNull()) {
+            int64_t a = 0;
+            if (!ReadAtoms(in["amount_atoms"], "amount_atoms", a, err)) {
+                return false;
+            }
             if (a < 0 || !MoneyRange(a)) {
                 err = "input amount_atoms out of range";
                 return false;
@@ -256,7 +273,9 @@ bool MatchFrozen(const UniValue& options, const CMutableTransaction& tx, std::st
     }
     int64_t amount = 0;
     if (const UniValue* v = FindField(options, {"amount_atoms", "max_atoms"})) {
-        if (v->isNum()) amount = v->getInt<int64_t>();
+        if (!ReadAtoms(*v, "amount_atoms", amount, err)) {
+            return false;
+        }
     }
     if (!frozen_script.empty()) {
         bool found = false;
@@ -427,15 +446,16 @@ bool Prepare(ModelCatalog& cat, const UniValue& params, UniValue& result, std::s
         in.refund_height = static_cast<uint32_t>(h);
     }
     if (const UniValue* v = FindField(options, {"amount_atoms", "max_atoms"})) {
-        if (!v->isNum()) {
+        if (!ReadAtoms(*v, "amount_atoms", in.amount_atoms, err)) {
             err_code = "INVALID_PARAMETER";
-            err = "amount_atoms must be an integer";
             return false;
         }
-        in.amount_atoms = v->getInt<int64_t>();
     }
     if (const UniValue* v = FindField(options, {"max_atoms"})) {
-        if (v->isNum()) in.max_atoms = v->getInt<int64_t>();
+        if (!ReadAtoms(*v, "max_atoms", in.max_atoms, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
     }
     if (in.max_atoms == 0) in.max_atoms = in.amount_atoms;
 
@@ -468,7 +488,10 @@ bool Prepare(ModelCatalog& cat, const UniValue& params, UniValue& result, std::s
     int64_t fee_atoms = 0;
     int64_t fee_cap = 0;
     if (const UniValue* v = FindField(options, {"fee_cap_atoms"})) {
-        if (v->isNum()) fee_cap = v->getInt<int64_t>();
+        if (!ReadAtoms(*v, "fee_cap_atoms", fee_cap, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
         if (fee_cap < 0) {
             err_code = "INVALID_PARAMETER";
             err = "fee_cap_atoms must not be negative";
@@ -498,7 +521,10 @@ bool Prepare(ModelCatalog& cat, const UniValue& params, UniValue& result, std::s
             }
             fee_atoms = change;
             if (const UniValue* v = FindField(options, {"fee_atoms"})) {
-                if (v->isNum()) fee_atoms = v->getInt<int64_t>();
+                if (!ReadAtoms(*v, "fee_atoms", fee_atoms, err)) {
+                    err_code = "INVALID_PARAMETER";
+                    return false;
+                }
             }
             if (fee_atoms < 0 || fee_atoms > change) {
                 err_code = "INVALID_PARAMETER";
@@ -841,12 +867,10 @@ bool BuildClaimOrRefund(const std::string& method, const UniValue& params, UniVa
     }
     int64_t amount = 0;
     if (const UniValue* v = FindField(options, {"amount_atoms", "amount"})) {
-        if (!v->isNum()) {
+        if (!ReadAtoms(*v, "amount_atoms", amount, err)) {
             err_code = "INVALID_PARAMETER";
-            err = "amount_atoms must be an integer";
             return false;
         }
-        amount = v->getInt<int64_t>();
     }
     if (amount <= 0) {
         err_code = "INVALID_PARAMETER";
@@ -855,7 +879,10 @@ bool BuildClaimOrRefund(const std::string& method, const UniValue& params, UniVa
     }
     int64_t fee = 0;
     if (const UniValue* v = FindField(options, {"fee", "fee_atoms"})) {
-        if (v->isNum()) fee = v->getInt<int64_t>();
+        if (!ReadAtoms(*v, "fee_atoms", fee, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
+        }
     }
     if (fee < 0 || fee >= amount) {
         err_code = "INVALID_PARAMETER";

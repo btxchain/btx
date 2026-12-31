@@ -222,6 +222,11 @@ public:
     //! (ignoring unconfirmed mempool spends). Defaults to findCoins for mocks.
     virtual void findConfirmedCoins(std::map<COutPoint, Coin>& coins) { findCoins(coins); }
 
+    //! Return whether an unconfirmed mempool transaction spends this outpoint.
+    //! findCoins still returns such a coin, because CCoinsViewMemPool falls
+    //! back to the chain UTXO set. Defaults to false for mocks with no mempool.
+    virtual bool isSpentInMempool(const COutPoint& outpoint) { return false; }
+
     //! Estimate fraction of total transactions verified if blocks up to
     //! the specified block hash are verified.
     virtual double guessVerificationProgress(const uint256& block_hash) = 0;

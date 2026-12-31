@@ -1777,6 +1777,11 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
     auto ret = mapWallet.emplace(std::piecewise_construct, std::forward_as_tuple(hash), std::forward_as_tuple(tx, state));
     CWalletTx& wtx = (*ret.first).second;
     bool fInsertedNew = ret.second;
+    if (std::holds_alternative<TxStateConfirmed>(state)) {
+        wtx.m_maybe_confirmed_before = true;
+    } else if (fInsertedNew) {
+        wtx.m_maybe_confirmed_before = false;
+    }
     bool fUpdated = update_wtx && update_wtx(wtx, fInsertedNew);
     if (fInsertedNew) {
         wtx.nTimeReceived = GetTime();
@@ -5763,13 +5768,13 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
     return nullptr;
 }
 
-std::vector<WalletDescriptor> CWallet::GetWalletDescriptors(const CScript& script) const
+std::vector<std::shared_ptr<const Descriptor>> CWallet::GetParentDescriptors(const CScript& script) const
 {
-    std::vector<WalletDescriptor> descs;
+    std::vector<std::shared_ptr<const Descriptor>> descs;
     for (const auto spk_man: GetScriptPubKeyMans(script)) {
         if (const auto desc_spk_man = dynamic_cast<DescriptorScriptPubKeyMan*>(spk_man)) {
             LOCK(desc_spk_man->cs_desc_man);
-            descs.push_back(desc_spk_man->GetWalletDescriptor());
+            descs.push_back(desc_spk_man->GetDescriptor());
         }
     }
     return descs;

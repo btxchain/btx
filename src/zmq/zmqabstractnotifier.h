@@ -36,6 +36,8 @@ public:
     std::string GetAddress() const { return address; }
     void SetAddress(const std::string &a) { address = a; }
     const std::string& GetFatalError() const { return m_fatal_error; }
+    //! Why Initialize() failed.
+    const std::string& GetError() const { return m_error; }
     int GetOutboundMessageHighWaterMark() const { return outbound_message_high_water_mark; }
     void SetOutboundMessageHighWaterMark(const int sndhwm) {
         if (sndhwm >= 0) {
@@ -65,6 +67,7 @@ protected:
     std::string type;
     std::string address;
     std::string m_fatal_error;
+    std::string m_error;
     int outbound_message_high_water_mark; // aka SNDHWM
 };
 

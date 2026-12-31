@@ -184,3 +184,97 @@ def test_bump_withdraw_deducts_prior_reverted_gas_and_propagates_retry_metadata(
     with pytest.raises(SwapError) as cm2:
         bump(coord, {}, 'sid1', 'withdraw', '3000000000000001')
     assert cm2.value.code == 'FEE_CAP'
+
+
+def _retry_rbf_driver(*, pending_nonce, latest_nonce, finalized_nonce, sibling_in_mempool,
+                      retry_fee_atoms='2000000000000000', burned=2_000_000_000_000_000):
+    agr = _agreement()
+    orig_tx = '0x' + '10' * 32
+    retry_1_tx = '0x' + '20' * 32
+    retry_2_tx = '0x' + '30' * 32
+    ops = [
+        {
+            'id': 'op-orig', 'asset': ETH_ASSET, 'kind': 'withdraw', 'txid': orig_tx, 'raw': '0x0201',
+            'state': 'broadcast', 'metadata': {'nonce': 7, 'fee_atoms': '2500000000000000'},
+        },
+        {
+            'id': 'op-retry-1', 'asset': ETH_ASSET, 'kind': 'withdraw', 'txid': retry_1_tx, 'raw': '0x0202',
+            'state': 'broadcast',
+            'metadata': {
+                'nonce': 8, 'fee_atoms': '1000000000000000',
+                'retry_of': orig_tx, 'retry_reference': REF,
+            },
+        },
+        {
+            'id': 'op-retry-2', 'asset': ETH_ASSET, 'kind': 'withdraw', 'txid': retry_2_tx, 'raw': '0x0203',
+            'state': 'prepared',
+            'metadata': {
+                'nonce': 8, 'fee_atoms': retry_fee_atoms,
+                'retry_of': orig_tx, 'retry_reference': REF,
+                'replacement_of': retry_1_tx,
+            },
+        },
+    ]
+    broadcasts = []
+    driver = EVMDriver.__new__(EVMDriver)
+    driver.asset = SimpleNamespace(id=ETH_ASSET)
+    driver.contract = CONTRACT
+    driver.adapter = SimpleNamespace(check_chain=lambda force=False: None)
+    driver._account = lambda: ('h', 'k', BENEFICIARY)
+    driver._retry_fee = lambda op, txid, fin, sender, data, cap: burned
+    driver._verify_retry_credit = lambda sid, t, ref, beneficiary, fin, lat, refund: None
+    driver.has_transaction = lambda txid: sibling_in_mempool and txid == retry_1_tx
+    driver.journal = SimpleNamespace(
+        operations=lambda sid, private=False: list(ops),
+        broadcast=lambda oid, drv: broadcasts.append(oid),
+    )
+
+    def rpc(method, *args):
+        if method == 'eth_getBlockByNumber':
+            tag = args[0]
+            if tag == 'finalized':
+                return {'number': '0x20', 'hash': '0x' + 'f1' * 32}
+            if tag == 'latest':
+                return {'number': '0x24', 'hash': '0x' + 'f2' * 32}
+            raise AssertionError(f'unexpected block {tag}')
+        if method == 'eth_call':
+            return hex(10**18)
+        if method == 'eth_getTransactionReceipt':
+            return None
+        if method == 'eth_getTransactionCount':
+            tag = args[1]
+            if tag == 'pending':
+                return hex(pending_nonce)
+            if tag == '0x20':
+                return hex(finalized_nonce)
+            if tag == '0x24':
+                return hex(latest_nonce)
+            raise AssertionError(f'unexpected nonce tag {tag}')
+        raise AssertionError(method)
+
+    driver.rpc = rpc
+    return agr, driver, broadcasts
+
+
+def test_ensure_withdrawal_replays_prepared_retry_rbf_while_earlier_sibling_in_mempool():
+    agr, driver, broadcasts = _retry_rbf_driver(
+        pending_nonce=9, latest_nonce=8, finalized_nonce=8, sibling_in_mempool=True,
+    )
+    assert driver.ensure_withdrawal('sid1', agr.short_leg, {'public': BENEFICIARY, 'handle': 'h'}, refund=False) is False
+    assert broadcasts == ['op-retry-2']
+
+
+@pytest.mark.parametrize('kwargs,expected_code', [
+    ({'pending_nonce': 9, 'latest_nonce': 8, 'finalized_nonce': 8, 'sibling_in_mempool': False}, 'NONCE_HELD'),
+    ({'pending_nonce': 10, 'latest_nonce': 8, 'finalized_nonce': 8, 'sibling_in_mempool': True}, 'NONCE_HELD'),
+    ({'pending_nonce': 9, 'latest_nonce': 9, 'finalized_nonce': 8, 'sibling_in_mempool': True}, 'NONCE_HELD'),
+    ({'pending_nonce': 9, 'latest_nonce': 8, 'finalized_nonce': 8, 'sibling_in_mempool': True,
+      'retry_fee_atoms': '3000000000000001'}, 'WITHDRAW_SCOPE'),
+])
+def test_ensure_withdrawal_retry_rbf_enforces_nonce_and_budget_fences(kwargs, expected_code):
+    agr, driver, broadcasts = _retry_rbf_driver(**kwargs)
+    with pytest.raises(SwapError) as cm:
+        driver.ensure_withdrawal('sid1', agr.short_leg, {'public': BENEFICIARY, 'handle': 'h'}, refund=False)
+    assert cm.value.code == expected_code
+    assert broadcasts == []
+

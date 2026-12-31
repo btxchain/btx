@@ -9,6 +9,7 @@ import {atomsPerVbyteFromKvb,feeDecimal,txSummary} from '../core/network.js';
 import {txExplorerTemplate} from '../core/qt-surface.js';
 import {createWalletDraft,coinSelectionSummary,receivingAddressArgs,historyWalk,historyActions,nextHistorySkip,coinTree,psbtWithinLimit,addressFacts,walletFacts} from '../core/wallet-qt.js';
 const walletLabel=name=>name===''?'Unnamed wallet (empty name)':JSON.stringify(name);
+const COIN_LIST_CAP=4000;
 export function walletView(app,{tab}={}){
  const root=el('div',{class:'page wallet-page'},heading('Wallet','Self-custody remains in btxd. Signing and broadcasting have independent native reviews.'));
  const wallet=el('select',{'aria-label':'Select wallet'}),summary=el('div',{class:'metrics'}),content=el('div'),selected=app.state.state.wallet??null;
@@ -41,7 +42,8 @@ export function walletView(app,{tab}={}){
     summary.replaceChildren(
       metric('Trusted balance',mask(denomination(balances.mine?.trusted)),signingDetail),
       metric('Pending',mask(denomination(balances.mine?.untrusted_pending)),'Not confirmed'),
-      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'));
+      metric('Immature',mask(denomination(balances.mine?.immature)),'Not yet spendable'),
+      ...usedBalance(balances));
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target||walletLabel(target)),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,target));
@@ -58,6 +60,12 @@ export function walletView(app,{tab}={}){
    else if(current==='PSBT')content.append(psbtForm());
    else content.append(manageSection(),el('details',{},el('summary',{},'More wallet administration'),operationWorkbench(app,{groups:['Wallet','Economy'],title:'Wallet administration and financial operations'})));
   }catch(e){if(isCurrent())content.append(note(e.message,'danger'));}
+ }
+ // A wallet created with Avoid reuse reports coins at an address it already spent from as `used`,
+ // and leaves them out of the trusted balance. They are still the owner's and can be spent.
+ function usedBalance(balances){
+  const used=balances.mine?.used;
+  return Number(used)>0?[metric('On reused addresses',mask(denomination(used)),'Spendable, not in the trusted balance')]:[];
  }
  function receiveForm(){
   const amount=el('input',{placeholder:'Optional',inputmode:'decimal',autocomplete:'off',spellcheck:false}),label=el('input',{placeholder:'Optional receiving label',autocomplete:'off'}),message=el('input',{placeholder:'Optional message',autocomplete:'off'}),addressType=el('select',{'aria-label':'Address type'},...[['', 'Node default'],['p2mr','p2mr']].map(([value,text])=>el('option',{value},text))),out=el('div');
@@ -155,9 +163,10 @@ export function walletView(app,{tab}={}){
  async function coinsTab(pane,target){
   if(app.preferences.coinControl===false){pane.append(note('Coin control is off in Settings.'));return;}
   const epoch=app.bridge.epoch;
-  const listed=await read('listunspent',[0,9999999,[],true]);
+  // One coin takes about 900 bytes of the reply; the whole list of a large wallet is over the response budget.
+  const listed=await read('listunspent',[0,9999999,[],true,{maximumCount:COIN_LIST_CAP+1}]);
   if(pane.parentNode!==content||app.bridge.epoch!==epoch)return;
-  const coins=Array.isArray(listed)?listed:[];
+  const coins=Array.isArray(listed)?listed.slice(0,COIN_LIST_CAP):[];
   const chosen=new Set();const total=el('strong',{},'0 selected'),exact=el('p');
   const pickedCoins=()=>coins.filter((_,i)=>chosen.has(i));
   const selectionSummary=()=>coinSelectionSummary(pickedCoins().map(c=>({amount:String(c.amount)})));
@@ -169,6 +178,7 @@ export function walletView(app,{tab}={}){
   const indexed=coins.map((c,i)=>({...c,index:i}));
   const tree=coinTree(indexed);
   pane.append(note('Coin selection is a local draft. Locking coins or signing still requires native review.'),total,exact,note('Fee, bytes, and change are known only after the unsigned transaction is prepared.'));
+  if(Array.isArray(listed)&&listed.length>COIN_LIST_CAP)pane.append(note(`This wallet has more than ${COIN_LIST_CAP} coins. Only ${COIN_LIST_CAP} of them are listed here.`,'warning'));
   if(!indexed.length)pane.append(table([],columns,{empty:'No observed records.'}));
   for(const group of tree){
    pane.append(el('h3',{},group.label?group.label:'—'));

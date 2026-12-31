@@ -201,7 +201,8 @@ one chain). No proxy ⇒ no initializer/storage-gap concerns.
   The contract enforces only sanity bounds (`MIN/MAX_TIMEOUT`); the integrator/SDK enforces the gap.
 - After the EVM `claim` (or the BTX `buildhtlcclaim` broadcast), extract the revealed preimage from the
   witness/event to claim the opposite leg. `contrib/wbtx/btx_wbtx.py`'s `extract_preimage` recovers it
-  from a confirmed BTX claim's witness stack.
+  from a BTX claim's witness stack, in the mempool or confirmed. The node does not need `-txindex` for a
+  claim in the last 5000 blocks.
 
 ### 5.4 Relayers / watchtowers
 - Run the **backing-invariant watcher** and event monitors above; alert + auto-pause on anomaly.

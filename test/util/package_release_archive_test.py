@@ -981,6 +981,137 @@ class BundleQtGuiTest(unittest.TestCase):
     def test_macos_deployer_may_remove_temporary_rpath(self):
         self._plugin_dependency_recovery_fixture(True)
 
+    @staticmethod
+    def _make_macho_image(commands, *, filetype=2):
+        payload = bytearray()
+        for cmd, name in commands:
+            raw = name.encode("utf-8") + b"\x00"
+            offset = 12 if (cmd & ~0x80000000) == 0x1C else 24
+            size = (offset + len(raw) + 7) & ~7
+            load = struct.pack("<III", cmd, size, offset).ljust(offset, b"\x00")
+            payload.extend(load + raw.ljust(size - offset, b"\x00"))
+        header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, filetype, len(commands), len(payload), 0, 0)
+        return header + bytes(payload)
+
+    @staticmethod
+    def _make_universal_macho(first, second):
+        first = first[:4] + struct.pack("<II", 0x01000007, 3) + first[12:]
+        start = 48
+        return (
+            struct.pack(
+                ">12I",
+                0xCAFEBABE,
+                2,
+                0x01000007,
+                3,
+                start,
+                len(first),
+                0,
+                0x0100000C,
+                0,
+                start + len(first),
+                len(second),
+                0,
+            )
+            + first
+            + second
+        )
+
+    def test_macho_homebrew_loads_catches_first_mh_execute_dependency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hb_qt = "/opt/homebrew/opt/qt/lib/QtCore.framework/Versions/A/QtCore"
+            bad_exec = root / "btx-qt"
+            bad_exec.write_bytes(
+                self._make_macho_image(
+                    [(0xC, hb_qt), (0xC, "/usr/lib/libSystem.B.dylib")],
+                    filetype=2,
+                )
+            )
+            self.assertEqual(self.module._macho_homebrew_loads(bad_exec), [hb_qt])
+
+            clean_exec = root / "btx-qt-clean"
+            clean_exec.write_bytes(
+                self._make_macho_image(
+                    [
+                        (0xC, "@rpath/QtCore.framework/Versions/A/QtCore"),
+                        (0xC, "/usr/lib/libSystem.B.dylib"),
+                    ],
+                    filetype=2,
+                )
+            )
+            self.assertEqual(self.module._macho_homebrew_loads(clean_exec), [])
+
+            clean_dylib = root / "libclean.dylib"
+            clean_dylib.write_bytes(
+                self._make_macho_image(
+                    [
+                        (0xD, "/opt/homebrew/opt/qt/lib/libclean.dylib"),
+                        (0xC, "/usr/lib/libSystem.B.dylib"),
+                    ],
+                    filetype=6,
+                )
+            )
+            self.assertEqual(self.module._macho_homebrew_loads(clean_dylib), [])
+
+            hb_ssl = "/usr/local/opt/openssl@3/lib/libssl.3.dylib"
+            bad_dylib = root / "libbad.dylib"
+            bad_dylib.write_bytes(
+                self._make_macho_image(
+                    [(0xD, "@rpath/libbad.dylib"), (0xC, hb_ssl)],
+                    filetype=6,
+                )
+            )
+            self.assertEqual(self.module._macho_homebrew_loads(bad_dylib), [hb_ssl])
+
+            plist = root / "Info.plist"
+            plist.write_text("<plist/>\n", encoding="utf-8")
+            self.assertEqual(self.module._macho_homebrew_loads(plist), [])
+
+    def test_macho_homebrew_loads_catches_universal_macho_dependency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            clean_slice = self._make_macho_image([(0xC, "/usr/lib/libSystem.B.dylib")], filetype=2)
+            hb_png = "/opt/homebrew/Cellar/libpng/1.6.43/lib/libpng16.16.dylib"
+            bad_slice = self._make_macho_image([(0xC, hb_png)], filetype=2)
+
+            bad_fat = root / "btx-qt-universal"
+            bad_fat.write_bytes(self._make_universal_macho(clean_slice, bad_slice))
+            self.assertEqual(self.module._macho_homebrew_loads(bad_fat), [hb_png])
+
+            clean_fat = root / "btx-qt-universal-clean"
+            clean_fat.write_bytes(self._make_universal_macho(clean_slice, clean_slice))
+            self.assertEqual(self.module._macho_homebrew_loads(clean_fat), [])
+
+    def test_rewrite_homebrew_ids_rewrites_universal_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = pathlib.Path(tmp)
+            plugin = app / "libqtplugin.dylib"
+            thin = self._make_macho_image(
+                [(0xD, "/opt/homebrew/opt/qt/lib/libqtplugin.dylib")],
+                filetype=6,
+            )
+            plugin.write_bytes(self._make_universal_macho(thin, thin))
+            rewritten = []
+
+            def otool(args, **kwargs):
+                self.assertEqual(args[:2], ["otool", "-D"])
+                return (
+                    f"{plugin} (architecture x86_64):\n"
+                    "/opt/homebrew/opt/qt/lib/libqtplugin.dylib\n"
+                    f"{plugin} (architecture arm64):\n"
+                    "/opt/homebrew/opt/qt/lib/libqtplugin.dylib\n"
+                )
+
+            with mock.patch.object(self.module.subprocess, "check_output", side_effect=otool), \
+                 mock.patch.object(self.module.subprocess, "check_call", side_effect=lambda args: rewritten.append(args)):
+                self.module._rewrite_homebrew_ids(app)
+
+            self.assertEqual(
+                rewritten,
+                [["install_name_tool", "-id", "@rpath/libqtplugin.dylib", str(plugin)]],
+            )
+
     def test_direct_private_dependency_survives_host_branch_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

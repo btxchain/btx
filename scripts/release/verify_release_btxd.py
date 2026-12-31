@@ -64,10 +64,12 @@ v0.34.15 macOS btxd linked libsodium's randombytes into ML-DSA keygen and
 failed this (#253); `test_btx` is a separate link and cannot show it. It
 needs a gate host that can run the binary.
 
-A macOS archive also fails when a Mach-O minos is 27.0 or newer, or when a
-`libexec/metal` library is Metal 4.1 or carries a deployment target newer
-than the library's floor. Those libraries were refused on macOS 26, and a
-daemon then fell back to runtime compilation.
+A macOS archive also fails when a Mach-O minos is 27.0 or newer, when a
+BTX program in `libexec` is not minos 13.0.0, when a required
+`libexec/metal` library is missing, or when a `libexec/metal` library is
+Metal 4.1 or carries a deployment target newer than the library's floor.
+Those libraries were refused on macOS 26, and a daemon then fell back to
+runtime compilation. Bundled Homebrew Python may still carry minos 26.
 """
 
 from __future__ import annotations
@@ -280,6 +282,25 @@ def macho_minos_problems(path: Path, label: str) -> list[str]:
     return problems
 
 
+def macho_btx_minos_problems(path: Path, label: str) -> list[str]:
+    """Refuse a BTX libexec binary whose minos is not the published macOS 13 floor."""
+    try:
+        versions = macho_minos_versions(path)
+    except (VerifyError, struct.error) as exc:
+        return [f"{label}: unreadable Mach-O minos: {exc}"]
+    problems = []
+    if not versions:
+        problems.append(f"{label}: Mach-O minos is missing; rebuild with CMAKE_OSX_DEPLOYMENT_TARGET=13.0")
+    for version in versions:
+        if version != MACHO_BTX_MINOS:
+            rendered = ".".join(str(part) for part in version)
+            problems.append(
+                f"{label}: Mach-O minos {rendered} is not 13.0.0; "
+                "rebuild with CMAKE_OSX_DEPLOYMENT_TARGET=13.0"
+            )
+    return problems
+
+
 def _metallib_versions(data: bytes) -> tuple[tuple[int, int], list[tuple[int, int]]]:
     if len(data) < 88 or data[:4] != b"MTLB":
         raise VerifyError("not a Metal library")
@@ -369,6 +390,21 @@ METAL4_METALLIB_NAMES = {
     "matmul_v4_lt_tensor_gemm.metallib",
 }
 MACHO_MINOS_CEILING = (27, 0, 0)
+# BTX programs in libexec are built with CMAKE_OSX_DEPLOYMENT_TARGET=13.0.
+# Bundled Homebrew Python may still carry minos 26; that is not a BTX binary.
+MACHO_BTX_MINOS = (13, 0, 0)
+MACOS_METALLIB_NAMES = (
+    "btx_metal_basic_probe.metallib",
+    "matmul_accel_kernels.metallib",
+    "matmul_v4_accel_kernels.metallib",
+    "matmul_v4_accel_kernels_metal4.metallib",
+    "matmul_v4_bmx4_accel_kernels.metallib",
+    "matmul_v4_bmx4_accel_kernels_metal4.metallib",
+    "matmul_v4_lt_tensor_gemm.metallib",
+    "matmul_v4_rc_fp3_lde_gpu.metallib",
+    "matmul_v4_rc_rowleaf_gpu_kernels.metallib",
+    "oracle_accel_kernels.metallib",
+)
 PORTABLE_METALLIB_DEPLOY_MAX = (13, 0)
 PORTABLE_METALLIB_LANGUAGE_MAX = (3, 0)
 METAL4_METALLIB_DEPLOY_MAX = (26, 4)
@@ -381,28 +417,22 @@ MLDSA_KEYGEN_SYMBOL = "_ml_dsa_44_keygen"
 MLDSA_RANDOMBYTES_SYMBOL = "_btx_mldsa_randombytes"
 
 
-def macho_defined_symbols(path: Path) -> set[str]:
-    """Names a thin 64-bit Mach-O defines in a section, from LC_SYMTAB.
-
-    The same names `nm -m` lists with a (__SEGMENT,__section), external or
-    not. Read in Python so a Linux host gating the macOS archive gets the
-    same answer. A fully stripped image gives an empty set.
-    """
-    data = path.read_bytes()
+def _macho_defined_symbols_thin(data: bytes, label: str) -> set[str]:
+    """Defined section names from one thin little-endian 64-bit Mach-O image."""
     if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] != MACHO_MAGIC_64LE:
-        raise VerifyError(f"{path}: not a little-endian 64-bit Mach-O")
+        raise VerifyError(f"{label}: not a little-endian 64-bit Mach-O")
     ncmds = struct.unpack_from("<I", data, 16)[0]
     off = 32
     for _ in range(ncmds):
         if off + 8 > len(data):
-            raise VerifyError(f"{path}: truncated Mach-O load commands")
+            raise VerifyError(f"{label}: truncated Mach-O load commands")
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         if cmd == LC_SYMTAB:
             if off + 24 > len(data):
-                raise VerifyError(f"{path}: truncated LC_SYMTAB")
+                raise VerifyError(f"{label}: truncated LC_SYMTAB")
             symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, off + 8)
             if symoff + 16 * nsyms > len(data) or stroff + strsize > len(data):
-                raise VerifyError(f"{path}: symbol table past the end of the file")
+                raise VerifyError(f"{label}: symbol table past the end of the file")
             strings = data[stroff:stroff + strsize]
             names = set()
             for n_strx, n_type in struct.iter_unpack("<IB11x", data[symoff:symoff + 16 * nsyms]):
@@ -412,19 +442,38 @@ def macho_defined_symbols(path: Path) -> set[str]:
                 names.add(strings[n_strx:end if end >= 0 else len(strings)].decode("utf-8", "replace"))
             return names
         if cmdsize < 8:
-            raise VerifyError(f"{path}: Mach-O load command of size {cmdsize}")
+            raise VerifyError(f"{label}: Mach-O load command of size {cmdsize}")
         off += cmdsize
     return set()
 
 
-def macho_randombytes_problem(path: Path, label: str) -> str:
-    """'' unless the Mach-O links ML-DSA keygen without btx_mldsa_randombytes."""
-    symbols = macho_defined_symbols(path)
-    if MLDSA_KEYGEN_SYMBOL in symbols and MLDSA_RANDOMBYTES_SYMBOL not in symbols:
-        return (f"{label}: has ML-DSA keygen but no {MLDSA_RANDOMBYTES_SYMBOL}, so keygen calls "
-                "whichever randombytes the linker kept (libsodium's in the v0.34.15 macOS btxd: keys "
-                "did not follow from the seed, #253); build with the 17c2da89 rename in "
-                "src/libbitcoinpqc/CMakeLists.txt")
+def macho_defined_symbols(path: Path) -> set[str]:
+    """Names a thin or universal 64-bit Mach-O defines in a section, from LC_SYMTAB.
+
+    The same names `nm -m` lists with a (__SEGMENT,__section), external or
+    not. Read in Python so a Linux host gating the macOS archive gets the
+    same answer. A fully stripped image gives an empty set.
+    """
+    names: set[str] = set()
+    for data in macho_slices(path.read_bytes()):
+        names |= _macho_defined_symbols_thin(data, str(path))
+    return names
+
+
+def macho_randombytes_problem(path: Path, label: str, *, skip_unsupported: bool = False) -> str:
+    """'' unless any slice links ML-DSA keygen without btx_mldsa_randombytes.
+
+    With skip_unsupported, 32-bit and big-endian slices are not read.
+    """
+    for data in macho_slices(path.read_bytes()):
+        if skip_unsupported and data[:4] != b"\xcf\xfa\xed\xfe":
+            continue
+        symbols = _macho_defined_symbols_thin(data, str(path))
+        if MLDSA_KEYGEN_SYMBOL in symbols and MLDSA_RANDOMBYTES_SYMBOL not in symbols:
+            return (f"{label}: has ML-DSA keygen but no {MLDSA_RANDOMBYTES_SYMBOL}, so keygen calls "
+                    "whichever randombytes the linker kept (libsodium's in the v0.34.15 macOS btxd: keys "
+                    "did not follow from the seed, #253); build with the 17c2da89 rename in "
+                    "src/libbitcoinpqc/CMakeLists.txt")
     return ""
 
 
@@ -1469,10 +1518,10 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
         load_problems = macos_archive_load_problems(path, label)
         problems.extend(load_problems)
         problems.extend(macho_minos_problems(path, label))
-        if read_prefix(path, 4) != b"\xcf\xfa\xed\xfe":
-            continue  # the separate PQ symbol reader supports thin 64-bit images
+        if path.parent.name == "libexec" and path.name.endswith(".real"):
+            problems.extend(macho_btx_minos_problems(path, label))
         try:
-            problem = macho_randombytes_problem(path, str(path.relative_to(root)))
+            problem = macho_randombytes_problem(path, str(path.relative_to(root)), skip_unsupported=True)
         except (VerifyError, struct.error) as exc:
             problem = f"{path.relative_to(root)}: unreadable Mach-O: {str(exc).replace(f'{path}: ', '')}"
         if problem:
@@ -1487,6 +1536,17 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
                    if not {name, f"{name}.real", f"{name}.exe"} & present]
         if missing:
             problems.append(f"model helpers missing: {', '.join(missing)}")
+        if machos:
+            # A shippable tarball extracts as btx-<version>/libexec/metal.
+            # An unpacked tree used by the unit fixture keeps libexec/metal
+            # at the root. Either layout must satisfy the required names.
+            metal_dirs = [path for path in root.rglob("metal")
+                          if path.is_dir() and path.parent.name == "libexec"]
+            missing_metal = [name for name in MACOS_METALLIB_NAMES
+                             if not any((directory / name).is_file()
+                                        for directory in metal_dirs)]
+            if missing_metal:
+                problems.append("macOS Metal libraries missing: " + ", ".join(missing_metal))
     problems += release_version_problems(root, elves + pes + machos)
     return problems
 

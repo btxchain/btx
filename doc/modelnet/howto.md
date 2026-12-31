@@ -1,8 +1,8 @@
-# How to test and use model hosting in this tree (0.34.19)
+# How to test and use model hosting in this tree (0.34.20)
 
 This is the operator/researcher guide for **using** and **proving** the
-Native Model Network in this tree. This source tree is **0.34.19**. The
-shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release.
+Native Model Network in this tree. This source tree is **0.34.20**. The
+shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release.
 Packaged `planning/acceptance-matrix.csv`
 is the production bar (PASS only where this tree has a Boost test or e2e
 script). Re-run the scripts; do not treat a capabilities bit as PASS.

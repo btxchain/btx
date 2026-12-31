@@ -10,6 +10,16 @@ namespace modelnet::security {
             local["execution_policy"]["allow_evaluation"].get_bool();
         }
     }
+    void CheckLocalConfig(const Json& c) {
+        Fields(c, {
+            "schema","workspaces","packages","host"
+        }, {
+            "evaluation_plans","runtimes","identity","peer_identity","execution_policy","continuous_security","remote_work"
+        });
+        Require(Text(c,"schema")=="BTX/SecurityLocal/v1"&&c["workspaces"].isObject()&&c["packages"].isObject(),
+        "SEC_LOCAL_CONFIG");
+        Text(c,"host",128);
+    }
     Json ReadLocalConfig(Database& db) {
         auto c=Parse(ReadFile(db.Root()/"local.json",MAX_RECORD,true));
         Fields(c, {

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -76,11 +77,37 @@ UniValue ObjArg(const UniValue& params, size_t i)
     return UniValue(UniValue::VOBJ);
 }
 
+template <typename T>
+bool SafeInt(const UniValue& v, T& out)
+{
+    if (!v.isNum()) return false;
+    try {
+        out = v.getInt<T>();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool SafeBool(const UniValue& v, bool& out)
+{
+    if (!v.isBool()) return false;
+    out = v.get_bool();
+    return true;
+}
+
+bool SafeStr(const UniValue& v, std::string& out)
+{
+    if (!v.isStr()) return false;
+    out = v.get_str();
+    return true;
+}
+
 std::string StrArg(const UniValue& params, size_t i, const std::string& key = {})
 {
     const UniValue& a = ArgN(params, i);
     if (a.isStr()) return a.get_str();
-    if (a.isNum()) return std::to_string(a.getInt<int64_t>());
+    if (int64_t n = 0; SafeInt<int64_t>(a, n)) return std::to_string(n);
     if (a.isObject() && !key.empty() && a.exists(key) && a[key].isStr()) return a[key].get_str();
     return {};
 }
@@ -88,7 +115,10 @@ std::string StrArg(const UniValue& params, size_t i, const std::string& key = {}
 int64_t IntArg(const UniValue& params, size_t i, const std::string& key, int64_t def = 0)
 {
     const UniValue& a = ArgN(params, i);
-    if (a.isNum()) return a.getInt<int64_t>();
+    if (a.isNum()) {
+        int64_t n = 0;
+        return SafeInt<int64_t>(a, n) ? n : def;
+    }
     if (a.isStr()) {
         try {
             return std::stoll(a.get_str());
@@ -97,7 +127,10 @@ int64_t IntArg(const UniValue& params, size_t i, const std::string& key, int64_t
         }
     }
     if (a.isObject() && !key.empty() && a.exists(key)) {
-        if (a[key].isNum()) return a[key].getInt<int64_t>();
+        if (a[key].isNum()) {
+            int64_t n = 0;
+            return SafeInt<int64_t>(a[key], n) ? n : def;
+        }
         if (a[key].isStr()) {
             try {
                 return std::stoll(a[key].get_str());
@@ -109,16 +142,23 @@ int64_t IntArg(const UniValue& params, size_t i, const std::string& key, int64_t
     return def;
 }
 
-uint64_t CursorField(const UniValue& o, const char* k, uint64_t def = 0)
+bool CursorField(const UniValue& o, const char* k, uint64_t def, uint64_t& out)
 {
-    if (!o.exists(k)) return def;
-    try {
-        if (o[k].isStr() && !o[k].get_str().empty()) return std::stoull(o[k].get_str());
-        if (o[k].isNum()) return static_cast<uint64_t>(o[k].getInt<int64_t>());
-    } catch (...) {
-        return def;
+    out = def;
+    if (!o.exists(k) || o[k].isNull()) return true;
+    if (o[k].isStr()) {
+        if (o[k].get_str().empty()) return true;
+        try {
+            out = std::stoull(o[k].get_str());
+            return true;
+        } catch (...) {
+            return false;
+        }
     }
-    return def;
+    int64_t n = 0;
+    if (!SafeInt<int64_t>(o[k], n) || n < 0) return false;
+    out = static_cast<uint64_t>(n);
+    return true;
 }
 
 bool WriteJson(const fs::path& p, const UniValue& o, std::string& err)
@@ -1045,7 +1085,9 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         ModelWatch w;
         w.kind = WatchKind::COLLECTION;
         w.collection_id = a.exists("collection_id") ? JsonStr(a, "collection_id") : StrArg(params, 0, "collection_id");
-        if (a.exists("keep_n")) w.keep_n = a["keep_n"].getInt<int>();
+        if (a.exists("keep_n") && !SafeInt<int>(a["keep_n"], w.keep_n)) {
+            return fail("INVALID_PARAMETER", "keep_n");
+        }
         if (!parse_action(w.action)) return false;
         parse_mandate(w);
         if (!watches.PutWatch(w, err)) return fail("INVALID_PARAMETER", err);
@@ -1117,12 +1159,21 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         return true;
     }
     if (method == "getmodelevents") {
-        uint64_t cursor = CursorField(a, "cursor", 0);
+        uint64_t cursor = 0;
+        if (!CursorField(a, "cursor", 0, cursor)) {
+            return fail("INVALID_PARAMETER", "cursor");
+        }
         if (!a.exists("cursor") && params.isArray() && params.size() > 0 && ArgN(params, 0).isNum()) {
-            cursor = static_cast<uint64_t>(ArgN(params, 0).getInt<int64_t>());
+            int64_t raw_cursor = 0;
+            if (!SafeInt<int64_t>(ArgN(params, 0), raw_cursor)) {
+                return fail("INVALID_PARAMETER", "cursor");
+            }
+            cursor = static_cast<uint64_t>(raw_cursor);
         }
         int limit = static_cast<int>(MODEL_EVENT_PAGE_MAX);
-        if (a.exists("limit") && a["limit"].isNum()) limit = a["limit"].getInt<int>();
+        if (a.exists("limit") && !SafeInt<int>(a["limit"], limit)) {
+            return fail("INVALID_PARAMETER", "limit");
+        }
         if (limit <= 0) limit = static_cast<int>(MODEL_EVENT_PAGE_MAX);
         if (limit > static_cast<int>(MODEL_EVENT_PAGE_MAX)) limit = static_cast<int>(MODEL_EVENT_PAGE_MAX);
         const auto items = journal.ReplayAfter(cursor, static_cast<size_t>(limit));
@@ -1136,17 +1187,29 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         return true;
     }
     if (method == "waitformodelevent") {
-        uint64_t cursor = CursorField(a, "cursor", 0);
+        uint64_t cursor = 0;
+        if (!CursorField(a, "cursor", 0, cursor)) {
+            return fail("INVALID_PARAMETER", "cursor");
+        }
         if (!a.exists("cursor")) cursor = static_cast<uint64_t>(IntArg(params, 0, "cursor", 0));
         int timeout_ms = 0;
-        if (a.exists("timeout_ms") && a["timeout_ms"].isNum()) timeout_ms = a["timeout_ms"].getInt<int>();
-        else if (a.exists("timeout_ms") && a["timeout_ms"].isStr()) {
-            try {
-                timeout_ms = static_cast<int>(std::stoll(a["timeout_ms"].get_str()));
-            } catch (...) {
-                timeout_ms = 0;
+        if (a.exists("timeout_ms")) {
+            if (a["timeout_ms"].isNum()) {
+                if (!SafeInt<int>(a["timeout_ms"], timeout_ms)) {
+                    return fail("INVALID_PARAMETER", "timeout_ms");
+                }
+            } else if (a["timeout_ms"].isStr()) {
+                try {
+                    timeout_ms = static_cast<int>(std::stoll(a["timeout_ms"].get_str()));
+                } catch (...) {
+                    timeout_ms = 0;
+                }
+            } else {
+                return fail("INVALID_PARAMETER", "timeout_ms");
             }
-        } else if (params.isArray() && params.size() > 1) timeout_ms = static_cast<int>(IntArg(params, 1, "timeout_ms", 0));
+        } else if (params.isArray() && params.size() > 1) {
+            timeout_ms = static_cast<int>(IntArg(params, 1, "timeout_ms", 0));
+        }
         std::vector<ModelEvent> items;
         bool interrupted = false;
         if (!journal.WaitAfter(cursor, timeout_ms, stop, items, interrupted, err)) {
@@ -1163,7 +1226,10 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         return true;
     }
     if (method == "getmodelwatchactions") {
-        const bool drain = !a.exists("drain") || a["drain"].get_bool();
+        bool drain = true;
+        if (a.exists("drain") && !SafeBool(a["drain"], drain)) {
+            return fail("INVALID_PARAMETER", "drain");
+        }
         const auto acts = drain ? watches.DrainActions() : watches.PeekActions();
         UniValue arr(UniValue::VARR);
         for (const auto& act : acts) arr.push_back(WatchActionToJson(act));
@@ -1180,10 +1246,30 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         ch.name = JsonStr(a, "name");
         ch.channel = JsonStr(a, "channel");
         ch.target_uri = JsonStr(a, "target_uri");
-        if (a.exists("sequence")) ch.sequence = static_cast<uint64_t>(a["sequence"].getInt<int64_t>());
-        if (a.exists("expiry")) ch.expiry = a["expiry"].getInt<int64_t>();
-        if (a.exists("pubkey")) ch.pubkey = ParseHex(a["pubkey"].get_str());
-        if (a.exists("signature")) ch.sig = ParseHex(a["signature"].get_str());
+        if (a.exists("sequence")) {
+            int64_t seq = 0;
+            if (!SafeInt<int64_t>(a["sequence"], seq)) {
+                return fail("INVALID_PARAMETER", "sequence");
+            }
+            ch.sequence = static_cast<uint64_t>(seq);
+        }
+        if (a.exists("expiry") && !SafeInt<int64_t>(a["expiry"], ch.expiry)) {
+            return fail("INVALID_PARAMETER", "expiry");
+        }
+        if (a.exists("pubkey")) {
+            std::string pubkey_hex;
+            if (!SafeStr(a["pubkey"], pubkey_hex)) {
+                return fail("INVALID_PARAMETER", "pubkey");
+            }
+            ch.pubkey = ParseHex(pubkey_hex);
+        }
+        if (a.exists("signature")) {
+            std::string sig_hex;
+            if (!SafeStr(a["signature"], sig_hex)) {
+                return fail("INVALID_PARAMETER", "signature");
+            }
+            ch.sig = ParseHex(sig_hex);
+        }
         if (!watches.ApplySignedChannel(ch, err)) return fail("REJECTED", err);
         SignedChannel stored;
         watches.GetChannel(ch.publisher_id, ch.name, ch.channel, stored);

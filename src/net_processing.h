@@ -474,6 +474,9 @@ public:
      *  checkpoint is 0, which would otherwise make height preference a
      *  no-op. Cleared by ResetMatMulVerifyAdmissionForTest. */
     virtual void SetInitialHeadersSyncAnchorForTest(int32_t height) = 0;
+    /** Effective header height used for Phase-1 catch-up scheduling above
+     *  nMatMulPhase1HeaderNotMostWorkHeight (test accessor). */
+    [[nodiscard]] virtual int32_t EffectivePhase1CatchUpHeaderHeightForTest() const = 0;
 
     /**
      * Evict extra outbound peers. If we think our tip may be stale, connect to an extra outbound.

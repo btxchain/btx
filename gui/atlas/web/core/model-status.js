@@ -56,7 +56,7 @@ const ROW_LIST_KEYS = ['peers', 'identities', 'result'];
 const ROW_CAP = 200;
 
 function modelRecordRows(value) {
-  const list = Array.isArray(value) ? value : rowList(value);
+  const list = Array.isArray(value) ? value : modelContacts(value) || rowList(value);
   if (!list) return [];
   const rows = [];
   for (const item of list) {
@@ -66,6 +66,21 @@ function modelRecordRows(value) {
     if (rows.length === ROW_CAP) break;
   }
   return rows;
+}
+
+// getmodelpeers names its contacts as plain endpoints, and lists the ones it has authenticated
+// under native_participation. One row per endpoint; a reply with peer records is left as it is.
+function modelContacts(value) {
+  const obj = plain(value);
+  if (!obj || !Array.isArray(obj.peers) || obj.peers.some(peer => typeof peer !== 'string')) return null;
+  const native = plain(obj.native_participation);
+  const observed = native && Array.isArray(native.peer_observations) ? native.peer_observations : [];
+  if (!obj.peers.length && !observed.length) return null;
+  const rows = new Map(obj.peers.map(endpoint => [endpoint, {endpoint, state: 'contact'}]));
+  for (const peer of observed) {
+    if (plain(peer) && typeof peer.endpoint === 'string') rows.set(peer.endpoint, {endpoint: peer.endpoint, state: 'authenticated'});
+  }
+  return [...rows.values()];
 }
 
 function rowList(value) {

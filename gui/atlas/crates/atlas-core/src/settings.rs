@@ -25,28 +25,50 @@ fn allowed(key: &str) -> bool {
         .and_then(|v| v.as_array().cloned())
         .is_some_and(|a| a.iter().any(|s| s["key"] == key))
 }
+const SECTIONS: [&str; 6] = ["", "main", "test", "testnet4", "signet", "regtest"];
 fn section(s: &str) -> Result<()> {
-    if !["", "main", "test", "testnet4", "signet", "regtest"].contains(&s) {
+    if !SECTIONS.contains(&s) {
         return Err(Error::new("SECTION", "Unrecognized network config section"));
     }
     Ok(())
+}
+/// One line as btxd reads it (GetConfigOptions in src/common/config.cpp): text
+/// after '#' is a comment, also after a section header, and `regtest.key=` above
+/// the first header is `key=` in [regtest].
+enum Line<'a> {
+    Section(&'a str),
+    Option(&'a str, &'a str, &'a str),
+    Other,
+}
+fn read_line<'a>(line: &'a str, current: &'a str) -> Line<'a> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return Line::Section(name);
+    }
+    let Some((key, value)) = line.split_once('=') else {
+        return Line::Other;
+    };
+    let (key, value) = (key.trim(), value.trim());
+    if current.is_empty() {
+        if let Some((prefix, name)) = key.split_once('.') {
+            if SECTIONS.contains(&prefix) {
+                return Line::Option(prefix, name, value);
+            }
+        }
+    }
+    Line::Option(current, key, value)
 }
 fn parse_values(text: &str, wanted: &str) -> BTreeMap<String, String> {
     let mut current = "";
     let mut values = BTreeMap::new();
     for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            current = &line[1..line.len() - 1];
-            continue;
-        }
-        if current == wanted && !line.starts_with('#') {
-            if let Some((k, v)) = line.split_once('=') {
-                let k = k.trim();
-                if allowed(k) {
-                    values.insert(k.into(), v.trim().into());
-                }
+        match read_line(line, current) {
+            Line::Section(name) => current = name,
+            // btxd uses the first value of an option that is given twice.
+            Line::Option(at, key, value) if at == wanted && allowed(key) => {
+                values.entry(key.into()).or_insert_with(|| value.into());
             }
+            _ => {}
         }
     }
     values
@@ -75,27 +97,30 @@ pub fn render(text: &str, edit: &Edit) -> Result<String> {
             ));
         }
     }
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut emitted = false;
+    // An empty value removes the setting. `key=` is not "not set" for btxd: it is
+    // 0 or on for some options, and stops the start for others.
+    let set: Vec<String> = edit
+        .values
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut current = "";
+    let mut emitted = set.is_empty();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if current == edit.section && !emitted {
-                for (k, v) in &edit.values {
-                    out.push(format!("{k}={v}"));
+        match read_line(line, current) {
+            Line::Section(name) => {
+                if current == edit.section && !emitted {
+                    out.extend(set.iter().cloned());
+                    emitted = true;
                 }
-                emitted = true;
+                current = name;
             }
-            current = trimmed[1..trimmed.len() - 1].into();
-        }
-        if current == edit.section
-            && !trimmed.starts_with('#')
-            && trimmed
-                .split_once('=')
-                .is_some_and(|(k, _)| edit.values.contains_key(k.trim()))
-        {
-            continue;
+            Line::Option(at, key, _) if at == edit.section && edit.values.contains_key(key) => {
+                continue;
+            }
+            _ => {}
         }
         out.push(line.to_owned());
     }
@@ -103,9 +128,7 @@ pub fn render(text: &str, edit: &Edit) -> Result<String> {
         if current != edit.section {
             out.push(format!("[{}]", edit.section));
         }
-        for (k, v) in &edit.values {
-            out.push(format!("{k}={v}"));
-        }
+        out.extend(set);
     }
     let result = out.join("\n") + "\n";
     if result.len() > 1_048_576 {
@@ -173,6 +196,63 @@ mod tests {
         let s = render("# user\n[main]\ndbcache=200\n[regtest]\ndbcache=100\n", &e).unwrap();
         assert!(s.contains("dbcache=512\n[regtest]\ndbcache=100"));
         assert!(!s.contains("dbcache=200"));
+    }
+    fn edit(section: &str, values: &[(&str, &str)]) -> Edit {
+        Edit {
+            expected_hash: "".into(),
+            section: section.into(),
+            values: values
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+    #[test]
+    fn an_empty_value_removes_the_setting() {
+        let text = "server=1\n[regtest]\nmaxmempool=500\ndbcache=300\n";
+        assert_eq!(
+            render(text, &edit("regtest", &[("maxmempool", "")])).unwrap(),
+            "server=1\n[regtest]\ndbcache=300\n"
+        );
+        assert_eq!(
+            render(
+                text,
+                &edit("regtest", &[("maxmempool", " "), ("dbcache", "450")])
+            )
+            .unwrap(),
+            "server=1\n[regtest]\ndbcache=450\n"
+        );
+        // Nothing to add: no section is created for it.
+        assert_eq!(render(text, &edit("main", &[("par", "")])).unwrap(), text);
+    }
+    #[test]
+    fn a_section_header_may_have_a_comment() {
+        let text = "dbcache=300\n[regtest] # lab\ndbcache=200 # small\n";
+        assert_eq!(parse_values(text, "")["dbcache"], "300");
+        assert_eq!(parse_values(text, "regtest")["dbcache"], "200");
+        assert_eq!(
+            render(text, &edit("", &[("dbcache", "450")])).unwrap(),
+            "dbcache=450\n[regtest] # lab\ndbcache=200 # small\n"
+        );
+        assert_eq!(
+            render(text, &edit("regtest", &[("dbcache", "450")])).unwrap(),
+            "dbcache=300\n[regtest] # lab\ndbcache=450\n"
+        );
+    }
+    #[test]
+    fn a_section_prefix_names_the_section() {
+        let text = "regtest.dbcache=200\ndbcache=300\n";
+        assert_eq!(parse_values(text, "")["dbcache"], "300");
+        assert_eq!(parse_values(text, "regtest")["dbcache"], "200");
+        assert_eq!(
+            render(text, &edit("regtest", &[("dbcache", "450")])).unwrap(),
+            "dbcache=300\n[regtest]\ndbcache=450\n"
+        );
+    }
+    #[test]
+    fn the_first_of_two_values_is_shown() {
+        let text = "[main]\ndbcache=200\ndbcache=300\n";
+        assert_eq!(parse_values(text, "main")["dbcache"], "200");
     }
     #[test]
     fn reject_injection() {

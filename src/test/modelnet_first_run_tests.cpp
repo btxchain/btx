@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1578,6 +1579,96 @@ BOOST_AUTO_TEST_CASE(remaining_identity_policy_circle_release_ops)
     }
 }
 
+// The search cut its matches to one page before it knew who provides a model or
+// what the local copy is: from the 51st known model on, the only one with a
+// provider was left out of gettrendingmodels, and out of a search for it.
+BOOST_AUTO_TEST_CASE(search_page_is_cut_after_providers_and_local_state_are_known)
+{
+    using namespace modelnet;
+    const fs::path root = m_path_root / "rank-before-cut";
+    fs::create_directories(root / "m");
+    {
+        const auto st = MinimalSafeTensors();
+        std::ofstream out(root / "m" / "ranked.safetensors", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    ModelCatalog cat{root, 8 << 20};
+    UniValue hp(UniValue::VARR);
+    hp.push_back(fs::PathToString(root / "m"));
+    const std::string hosted = Dispatch(cat, Rpc("hostmodel", hp))["model_id"].get_str();
+
+    // 120 models nobody provides, all before the hosted one in model id order.
+    std::vector<unsigned char> pk, sk;
+    std::string err;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+    UniValue recs(UniValue::VARR);
+    for (int i = 0; i < 120; ++i) {
+        // One key may add 64 records.
+        if (i % 60 == 0) BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+        ModelSearchRecord r;
+        r.model_id.data[2] = static_cast<unsigned char>(i + 1);
+        r.artifact_id.data[0] = 1;
+        r.canonical_name = r.display_name = "unprovided" + std::to_string(i);
+        r.expires_at = now_ms + 3'600'000;
+        r.pubkey = pk;
+        BOOST_REQUIRE_MESSAGE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err), err);
+        recs.push_back(SearchRecordToJson(r));
+    }
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("records", recs);
+    const auto call = [&](const char* method, const UniValue& arg) {
+        UniValue params(UniValue::VARR);
+        params.push_back(arg);
+        return Dispatch(cat, Rpc(method, params));
+    };
+    BOOST_REQUIRE_EQUAL(call("importmodelindex", body)["imported"].getInt<int>(), 120);
+
+    const auto lists_hosted = [&](const char* method, const std::string& query) {
+        UniValue q;
+        BOOST_REQUIRE(q.read(query));
+        const UniValue reply = call(method, q);
+        for (const auto& card : reply["results"].getValues()) {
+            if (card["model_id"].get_str() == hosted) return true;
+        }
+        return false;
+    };
+    BOOST_CHECK(lists_hosted("gettrendingmodels", "{}"));
+    BOOST_CHECK(lists_hosted("browsemodels", "{}"));
+    BOOST_CHECK(lists_hosted("getmodeldirectory", R"({"sort":"PROVIDERS"})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","sort":"PROVIDERS"})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","filters":{"seeded":true}})"));
+    BOOST_CHECK(lists_hosted("searchmodels", R"({"scope":"LOCAL","filters":{"min_provider_count":1}})"));
+
+    // Publishers are counted over all their models: 60 records for each of the two keys.
+    UniValue all(UniValue::VOBJ);
+    all.pushKV("limit", 100);
+    int publishers{0};
+    for (int i = 0; i < 2; ++i) {
+        const std::string id = recs[i * 60]["publisher_identity"].get_str();
+        const UniValue reply = call("searchpublishers", all);
+        for (const auto& p : reply["publishers"].getValues()) {
+            if (p["id"].get_str() != id) continue;
+            BOOST_CHECK_EQUAL(p["model_count_observed"].getInt<int>(), 60);
+            ++publishers;
+        }
+    }
+    BOOST_CHECK_EQUAL(publishers, 2);
+
+    // Pages stay disjoint and keep their size.
+    std::set<std::string> seen;
+    for (const int offset : {0, 40, 80}) {
+        UniValue q(UniValue::VOBJ);
+        q.pushKV("scope", "LOCAL");
+        q.pushKV("sort", "PROVIDERS");
+        q.pushKV("limit", 40);
+        q.pushKV("offset", offset);
+        const UniValue reply = call("searchmodels", q);
+        BOOST_CHECK_EQUAL(reply["results"].size(), 40U);
+        for (const auto& card : reply["results"].getValues()) BOOST_CHECK(seen.insert(card["model_id"].get_str()).second);
+    }
+}
+
 // importmodelindex, like the alias and tombstone RPCs, saves search-index.json.
 // When it was the first RPC to touch the index after a helper start, it saved
 // the index in memory, which had not read this directory's file, over it.
@@ -1640,6 +1731,68 @@ BOOST_AUTO_TEST_CASE(import_into_a_fresh_helper_keeps_the_saved_policy)
     std::ifstream in(cut_index, std::ios::binary);
     const std::string left((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     BOOST_CHECK(left == cut);
+}
+
+// exportmodelindex answered every call with the first 100 records and an empty
+// next_cursor: an indexer never got the rest, and could not see that it was missing.
+BOOST_AUTO_TEST_CASE(index_export_pages_through_every_record)
+{
+    using namespace modelnet;
+    ModelCatalog cat{m_path_root / "export-pages", 8 << 20};
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+    std::string err;
+    UniValue recs(UniValue::VARR);
+    std::vector<unsigned char> pk, sk;
+    for (int i = 0; i < 230; ++i) {
+        // One key may add 64 records.
+        if (i % 60 == 0) BOOST_REQUIRE(GenerateMlDsa44(pk, sk, err));
+        ModelSearchRecord r;
+        r.model_id.data[0] = static_cast<unsigned char>(i);
+        r.model_id.data[1] = 0xe7;
+        r.artifact_id.data[0] = 1;
+        r.canonical_name = r.display_name = "page" + std::to_string(i);
+        r.updated_at = 1000 + i;
+        r.expires_at = now_ms + 3'600'000;
+        r.pubkey = pk;
+        BOOST_REQUIRE_MESSAGE(SignSearchRecord(r, Span<const unsigned char>{sk.data(), sk.size()}, err), err);
+        recs.push_back(SearchRecordToJson(r));
+    }
+    const auto call = [&](const char* method, const UniValue& arg) {
+        UniValue params(UniValue::VARR);
+        params.push_back(arg);
+        return Dispatch(cat, Rpc(method, params));
+    };
+    UniValue body(UniValue::VOBJ);
+    body.pushKV("records", recs);
+    BOOST_REQUIRE_EQUAL(call("importmodelindex", body)["imported"].getInt<int>(), 230);
+
+    // The index is shared by all tests of this binary; count the records of this one.
+    const auto walk = [&](const char* method, int64_t updated_after, int limit) {
+        std::set<std::string> names;
+        std::string cursor;
+        size_t pages{0};
+        do {
+            UniValue q(UniValue::VOBJ);
+            q.pushKV("limit", limit);
+            q.pushKV("updated_after", updated_after);
+            q.pushKV("cursor", cursor);
+            const UniValue page = call(method, q);
+            BOOST_REQUIRE_LE(page["records"].size(), static_cast<size_t>(limit));
+            for (const auto& rec : page["records"].getValues()) {
+                const std::string name = rec["canonical_name"].get_str();
+                if (name.rfind("page", 0) == 0) BOOST_CHECK_MESSAGE(names.insert(name).second, name << " twice");
+            }
+            cursor = page["next_cursor"].get_str();
+        } while (!cursor.empty() && ++pages < 1000);
+        BOOST_CHECK(cursor.empty());
+        return names;
+    };
+    BOOST_CHECK_EQUAL(walk("exportmodelindex", 0, 100).size(), 230U);
+    BOOST_CHECK_EQUAL(walk("listmodelsearchrecords", 0, 7).size(), 230U);
+    const auto newer = walk("exportmodelindex", 1200, 100);
+    BOOST_CHECK_EQUAL(newer.size(), 30U);
+    BOOST_CHECK(newer.count("page200") == 1 && newer.count("page199") == 0);
 }
 
 // setmodelalias, removemodelalias, removemodelsearchrecord and importmodelindex
@@ -1720,6 +1873,65 @@ BOOST_AUTO_TEST_CASE(search_index_changes_are_saved)
     const UniValue imported = Dispatch(cat_a, Rpc("importmodelindex", ip));
     BOOST_REQUIRE_GE(imported["imported"].getInt<int>(), 1);
     BOOST_CHECK_MESSAGE(has_alias(saved_record(dir_a, model_id), "r16-saved-alias"), "importmodelindex not saved");
+}
+
+// When search-index.json cannot be written (a full disk), a call that changes a
+// search record must fail and leave the record as the file has it.
+BOOST_AUTO_TEST_CASE(search_record_calls_report_a_failed_save)
+{
+    const fs::path root = m_path_root / "search-save-fails";
+    fs::create_directories(root / "m");
+    {
+        const auto st = MinimalSafeTensors();
+        std::ofstream out(root / "m" / "toy.safetensors", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
+    }
+    modelnet::ModelCatalog cat{root, 8 << 20};
+    UniValue hp(UniValue::VARR);
+    hp.push_back(fs::PathToString(root / "m"));
+    const std::string model_id = Dispatch(cat, Rpc("hostmodel", hp))["model_id"].get_str();
+
+    const auto with_name = [&](const std::string& name) {
+        UniValue fields(UniValue::VOBJ);
+        fields.pushKV("canonical_name", name);
+        fields.pushKV("display_name", name);
+        UniValue params(UniValue::VARR);
+        params.push_back(model_id);
+        params.push_back(fields);
+        return params;
+    };
+    UniValue id_only(UniValue::VARR);
+    id_only.push_back(model_id);
+    Dispatch(cat, Rpc("publishmodelsearchrecord", with_name("before")));
+    const std::string record = Dispatch(cat, Rpc("getmodelsearchrecord", id_only)).write();
+    UniValue import_params(UniValue::VARR);
+    import_params.push_back(Dispatch(cat, Rpc("exportmodelindex")));
+    BOOST_REQUIRE_EQUAL(import_params[0]["records"].size(), 1U);
+
+    // Save() writes this file first. A directory that is not empty in its place
+    // fails every write and survives the cleanup.
+    const fs::path blocker = cat.Store().Root().parent_path() / "search-index.json.tmp";
+    fs::create_directories(blocker / "x");
+    const auto fails = [&](modelnet::ModelCatalog& in, const std::string& method, const UniValue& params) {
+        UniValue result;
+        std::string code, err;
+        BOOST_CHECK_MESSAGE(!modelnet::DispatchHelperRpc(in, Rpc(method, params), result, code, err),
+                            method << " answered " << result.write());
+        BOOST_CHECK_MESSAGE(code == "INTERNAL", method << ": " << code << " " << err);
+    };
+    for (const std::string method : {"publishmodelsearchrecord", "updatemodelsearchrecord", "removemodelsearchrecord"}) {
+        fails(cat, method, method == "removemodelsearchrecord" ? id_only : with_name("after"));
+        BOOST_CHECK_EQUAL(Dispatch(cat, Rpc("getmodelsearchrecord", id_only)).write(), record);
+    }
+    fs::remove_all(blocker);
+    Dispatch(cat, Rpc("publishmodelsearchrecord", with_name("after")));
+    BOOST_CHECK_EQUAL(Dispatch(cat, Rpc("getmodelsearchrecord", id_only))["canonical_name"].get_str(), "after");
+
+    const fs::path other_root = m_path_root / "search-import-fails";
+    modelnet::ModelCatalog other{other_root, 8 << 20};
+    fs::create_directories(other.Store().Root().parent_path() / "search-index.json.tmp" / "x");
+    fails(other, "importmodelindex", import_params);
+    BOOST_CHECK_EQUAL(Dispatch(other, Rpc("exportmodelindex"))["records"].size(), 0U);
 }
 
 

@@ -216,7 +216,13 @@ public:
     bool Charge(Service service,const std::string& id,std::uint64_t bytes,bool outbound,std::int64_t now=NowMs()) {
         std::lock_guard<std::mutex> l(mutex_);auto& m=metrics_[service];auto i=sessions_.find(id);
         if(!running_||!KnownService(service)||i==sessions_.end()||i->second.service!=service||bytes>32*1024*1024||
-           (service==Service::ComputeNet&&(!compute_enabled_||compute_storage_failed_||bytes>65536||!compute_peer_buckets_[id].Charge(bytes,now)))||!buckets_[service].Charge(bytes,now)) {++m.rejected;return false;}
+           (service==Service::ComputeNet&&(!compute_enabled_||compute_storage_failed_||bytes>65536))) {++m.rejected;return false;}
+        if(service==Service::ComputeNet) {
+            auto& peer_bucket=compute_peer_buckets_[id];
+            const auto saved=peer_bucket;
+            if(!peer_bucket.Charge(bytes,now)) {++m.rejected;return false;}
+            if(!buckets_[service].Charge(bytes,now)) {peer_bucket=saved;++m.rejected;return false;}
+        } else if(!buckets_[service].Charge(bytes,now)) {++m.rejected;return false;}
         i->second.touched_ms=std::max(i->second.touched_ms,now);
         if(outbound){m.egress_bytes+=bytes;i->second.egress+=bytes;}else{m.ingress_bytes+=bytes;i->second.ingress+=bytes;}
         return true;

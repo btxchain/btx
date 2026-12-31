@@ -5,6 +5,7 @@
 
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
+#include <chainparams.h>
 #include <chainparamsbase.h>
 #include <clientversion.h>
 #include <common/args.h>
@@ -1390,6 +1391,9 @@ static int LightWatchCommand(const std::vector<std::string>& args, std::string& 
         strPrint = result.isStr() ? result.get_str() : result.write(2);
         return EXIT_SUCCESS;
     }
+
+    // addr() descriptors read and write addresses of the selected chain.
+    SelectParams(gArgs.GetChainType());
 
     const fs::path file = LightWatchFile();
     if (command == "init" || command == "add" || command == "sync") {

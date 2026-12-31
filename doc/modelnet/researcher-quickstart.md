@@ -1,7 +1,7 @@
 # Researcher quickstart
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
-Published archives are **v0.34.19**. This source is **0.34.19**.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
+Published archives are **v0.34.20**. This source is **0.34.20**.
 Standalone entry for the zero-wallet path (root addendum §2, §11.4, §13.2).
 Inference is **local after acquisition**. This path needs **no wallet, no
 coins, no mining, and no chain sync** if you run `btx-modeld` alone.

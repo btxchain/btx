@@ -15,11 +15,6 @@ from test_framework.address import (
     ADDRESS_BCRT1_P2WSH_OP_TRUE,
     ADDRESS_BCRT1_UNSPENDABLE,
 )
-from test_framework.blocktools import (
-    add_witness_commitment,
-    create_block,
-    create_coinbase,
-)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.messages import (
@@ -176,7 +171,8 @@ class ZMQTest (BitcoinTestFramework):
                 socket.setsockopt(zmq.IPV6, 1)
             subscribers.append(ZMQSubscriber(socket, topic.encode()))
 
-        self.restart_node(0, [f"-zmqpub{topic}={address.replace('ipc://', 'unix:')}" for topic, address in services])
+        # The reorg tests expect first-seen ordering between equal-work blocks.
+        self.restart_node(0, ["-randomtiebreak=0"] + [f"-zmqpub{topic}={address.replace('ipc://', 'unix:')}" for topic, address in services])
 
         for i, sub in enumerate(subscribers):
             sub.socket.connect(services[i][1])
@@ -221,6 +217,9 @@ class ZMQTest (BitcoinTestFramework):
 
         # Invalid zmq arguments don't take down the node, see #17185.
         self.restart_node(0, ["-zmqpubrawtx=foo", "-zmqpubhashtx=bar"])
+        self.stop_node(0, expected_stderr=(
+            "Warning: -zmqpubhashtx: nothing is published on bar: Failed to bind address: Invalid argument\n"
+            "Warning: -zmqpubrawtx: nothing is published on foo: Failed to bind address: Invalid argument"))
 
         address = f"tcp://127.0.0.1:{self.zmq_port_base}"
 
@@ -362,7 +361,11 @@ class ZMQTest (BitcoinTestFramework):
         # Generate 2 blocks in nodes[1] to a different address to ensure split
         connect_blocks = self.generatetoaddress(self.nodes[1], 2, ADDRESS_BCRT1_P2WSH_OP_TRUE, sync_fun=self.no_op)
 
-        # nodes[0] will reorg chain after connecting back nodes[1]
+        # Hand nodes[0] both blocks in order, so the reorg runs in one step
+        # however p2p would have delivered them.
+        assert_equal(self.nodes[0].submitblock(self.nodes[1].getblock(connect_blocks[0], 0)), "inconclusive")
+        assert_equal(self.nodes[0].getbestblockhash(), disconnect_block)
+        assert_equal(self.nodes[0].submitblock(self.nodes[1].getblock(connect_blocks[1], 0)), None)
         self.connect_nodes(0, 1)
         self.sync_blocks() # tx in mempool valid but not advertised
 
@@ -494,16 +497,27 @@ class ZMQTest (BitcoinTestFramework):
         for _ in range(5):
             more_tx.append(self.wallet.send_self_transfer(from_node=self.nodes[0]))
 
+        # Keep the pre-bump transactions on node 1. A replacement on node 0
+        # must not reach node 1, or generateblock would mine the bumped tx.
+        self.sync_mempools()
+        self.disconnect_nodes(0, 1)
         orig_tx['tx'].vout[0].nValue -= 1000
         bump_txid = self.nodes[0].sendrawtransaction(orig_tx['tx'].serialize().hex())
-        # Mine the pre-bump tx
+        # Mine the pre-bump tx on node 1. BTX rejects a Python-solved SHA256
+        # header, so submit the mined block to node 0 instead of block.solve().
         txs_to_add = [orig_tx['hex']] + [tx['hex'] for tx in more_tx]
-        block = create_block(int(self.nodes[0].getbestblockhash(), 16), create_coinbase(self.nodes[0].getblockcount()+1), txlist=txs_to_add)
-        add_witness_commitment(block)
-        block.solve()
-        assert_equal(self.nodes[0].submitblock(block.serialize().hex()), None)
+        mined = self.generateblock(
+            self.nodes[1],
+            ADDRESS_BCRT1_UNSPENDABLE,
+            txs_to_add,
+            sync_fun=self.no_op,
+        )
+        block_hex = self.nodes[1].getblock(mined['hash'], 0)
+        assert_equal(self.nodes[0].submitblock(block_hex), None)
         tip = self.nodes[0].getbestblockhash()
-        assert_equal(int(tip, 16), block.sha256)
+        assert_equal(tip, mined['hash'])
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
         orig_txid_2 = self.wallet.send_self_transfer(from_node=self.nodes[0])['txid']
 
         # Flush old notifications until evicted tx original entry

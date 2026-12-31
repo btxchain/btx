@@ -22,12 +22,14 @@
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <util/mempressure.h>
+#include <util/time.h>
 #include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/receive.h>
+#include <wallet/rpc/util.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/test/wallet_test_fixture.h>
@@ -1253,6 +1255,47 @@ BOOST_AUTO_TEST_CASE(competing_heavier_header_holds_settlement_without_disconnec
         LOCK(cs_main);
         chainman.SetBestHeader(original_best);
     }
+}
+
+// listunspent and listsinceblock name the parent descriptor of every coin. That copied the
+// descriptor with its cache of derived keys each time, so the cost of one coin grew with the
+// number of addresses in the wallet.
+BOOST_AUTO_TEST_CASE(parent_descriptor_does_not_depend_on_the_key_cache)
+{
+    const auto add_wallet = [&](CWallet& wallet, uint32_t cached_keys) {
+        LOCK(wallet.cs_wallet);
+        wallet.SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        CKey key;
+        key.MakeNewKey(/*fCompressed=*/true);
+        FlatSigningProvider provider;
+        std::string error;
+        auto descs = Parse("pkh(" + HexStr(key.GetPubKey()) + ")", provider, error, /*require_checksum=*/false);
+        BOOST_REQUIRE_MESSAGE(descs.size() == 1, error);
+        WalletDescriptor w_desc(std::move(descs.at(0)), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/1, /*next_index=*/1);
+        CExtPubKey xpub;
+        xpub.pubkey = key.GetPubKey();
+        for (uint32_t i{0}; i < cached_keys; ++i) w_desc.cache.CacheDerivedExtPubKey(/*key_exp_pos=*/1, i, xpub);
+        BOOST_REQUIRE(wallet.AddWalletDescriptor(w_desc, provider, "", /*internal=*/false));
+        return GetScriptForDestination(PKHash(key.GetPubKey()));
+    };
+    const auto time_calls = [](const CWallet& wallet, const CScript& script) {
+        LOCK(wallet.cs_wallet);
+        const auto start{SteadyClock::now()};
+        for (int i{0}; i < 200; ++i) {
+            UniValue entry(UniValue::VOBJ);
+            PushParentDescriptors(wallet, script, entry);
+            BOOST_REQUIRE_EQUAL(entry["parent_descs"].size(), 1U);
+        }
+        return SteadyClock::now() - start;
+    };
+    CWallet few(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CWallet many(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    const CScript few_script{add_wallet(few, 0)};
+    const CScript many_script{add_wallet(many, 20'000)};
+    const auto small{time_calls(few, few_script)};
+    const auto large{time_calls(many, many_script)};
+    BOOST_CHECK_MESSAGE(large < small * 20, "20000 cached keys: " << Ticks<std::chrono::microseconds>(large) << " us, none: "
+                                                                   << Ticks<std::chrono::microseconds>(small) << " us");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -4,8 +4,12 @@ const PREFIX: &str = "btx://swapnet/v1/";
 const MAX_LINK: usize = 32768;
 static INBOX: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
-fn admissible(value: &str) -> bool {
+pub fn is_invitation(value: &str) -> bool {
     value.starts_with(PREFIX)
+}
+
+fn admissible(value: &str) -> bool {
+    is_invitation(value)
         && value.len() <= MAX_LINK
         && value.len() > PREFIX.len()
         && value[PREFIX.len()..]

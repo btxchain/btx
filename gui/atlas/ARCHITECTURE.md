@@ -8,7 +8,7 @@ core makes bounded HTTP JSON-RPC calls to a literal loopback node. It neither
 schedules swarm work nor stores wallet keys. `btxd` and its existing helpers
 remain authoritative. Closing the app does not terminate the node.
 
-Atlas remains a source candidate on this 0.34.19 tree. v0.34.19 is the shipped
+Atlas remains a source candidate on this 0.34.20 tree. v0.34.20 is the shipped
 release. Atlas is not a qualified Qt replacement. Atlas itself does not change
 consensus. The node refuses a serialized block above 24,000,000 bytes.
 `automatic_spend_atoms` stays `"0"`. Atlas Models reads native `listmodels`
@@ -95,7 +95,7 @@ entities / 30,000 edges; excess is disclosed as sampling. Canvas fallback: 3,000
 points and a bounded edge subset. DPR at most 2. Event-driven frames only. Typed
 array worker transfer; old generations dropped; worker/event/GPU resources released.
 
-RPC: request at most 256 KiB, response at most 4 MiB; finite connect/read/write
+RPC: request at most 2 MiB, response at most 4 MiB; finite connect/read/write
 budgets. An interrupted RPC read is retried. Four concurrent read slots;
 serialized mutation path. Prepared operations at most sixteen, money plans at
 most eight. Generated surfaces at most 64 KiB, depth 12 and 256 nodes. Audit

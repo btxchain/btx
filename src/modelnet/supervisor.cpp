@@ -11,17 +11,21 @@
 #include <univalue.h>
 #include <util/fs.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
 
 #ifndef WIN32
+#include <fcntl.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -341,6 +345,74 @@ bool HelperSupervisor::WaitReady(int timeout_ms, std::string& err)
     return false;
 }
 
+void HelperSupervisor::LogHelperLine(std::string line)
+{
+    static constexpr size_t MAX_LINE{1000};
+    static constexpr size_t KEEP_LINES{3};
+    if (line.size() > MAX_LINE) line.resize(MAX_LINE);
+    if (line.empty()) return;
+    LogPrintf("model helper: %s\n", line);
+    std::cerr << line << std::endl;
+    std::lock_guard<std::mutex> lock(m_log_mu);
+    m_last_lines.push_back(std::move(line));
+    if (m_last_lines.size() > KEEP_LINES) m_last_lines.pop_front();
+}
+
+std::string HelperSupervisor::LastHelperLines()
+{
+    std::lock_guard<std::mutex> lock(m_log_mu);
+    return util::Join(m_last_lines, std::string{"; "});
+}
+
+void HelperSupervisor::StartHelperLog([[maybe_unused]] int fd)
+{
+#ifndef WIN32
+    {
+        std::lock_guard<std::mutex> lock(m_log_mu);
+        m_last_lines.clear();
+    }
+    m_log_stop.store(false);
+    m_log_thread = std::thread([this, fd] {
+        std::string pending;
+        char buf[1024];
+        while (true) {
+            // Do not wait for end of file alone: a process the helper started
+            // can hold the pipe open after the helper is gone.
+            const bool last_pass = m_log_stop.load();
+            pollfd p{fd, POLLIN, 0};
+            const int ready = ::poll(&p, 1, last_pass ? 0 : 100);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) break;
+            if (ready == 0) {
+                if (last_pass) break;
+                continue;
+            }
+            const ssize_t n = ::read(fd, buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            pending.append(buf, static_cast<size_t>(n));
+            size_t end;
+            while ((end = pending.find('\n')) != std::string::npos) {
+                LogHelperLine(pending.substr(0, end));
+                pending.erase(0, end + 1);
+            }
+            if (pending.size() > sizeof(buf)) {
+                LogHelperLine(std::move(pending));
+                pending.clear();
+            }
+        }
+        LogHelperLine(std::move(pending));
+        ::close(fd);
+    });
+#endif
+}
+
+void HelperSupervisor::FinishHelperLog()
+{
+    m_log_stop.store(true);
+    if (m_log_thread.joinable()) m_log_thread.join();
+}
+
 bool HelperSupervisor::SpawnLocked(std::string& err)
 {
 #ifndef WIN32
@@ -393,6 +465,26 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
         err = "posix_spawn_file_actions_init";
         return false;
     }
+    // The helper reports why it cannot start, or cannot listen, on stderr.
+    FinishHelperLog();
+    int log_pipe[2]{-1, -1};
+    if (::pipe(log_pipe) != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        err = std::string{"pipe: "} + std::strerror(errno);
+        return false;
+    }
+    ::fcntl(log_pipe[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(log_pipe[1], F_SETFD, FD_CLOEXEC);
+    const auto close_log_pipe = [&] {
+        ::close(log_pipe[0]);
+        ::close(log_pipe[1]);
+    };
+    if (posix_spawn_file_actions_adddup2(&actions, log_pipe[1], STDERR_FILENO) != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        close_log_pipe();
+        err = "posix_spawn_file_actions_adddup2";
+        return false;
+    }
     posix_spawnattr_t* attrp{nullptr};
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
     // Do not leak btxd's descriptors (P2P/RPC listen sockets, datadir locks,
@@ -401,6 +493,7 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
     // This file action closes descriptors in the child only.
     if (posix_spawn_file_actions_addclosefrom_np(&actions, 3) != 0) {
         posix_spawn_file_actions_destroy(&actions);
+        close_log_pipe();
         err = "posix_spawn_file_actions_addclosefrom_np";
         return false;
     }
@@ -408,20 +501,21 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
     // The macOS 26 SDK declares addinherit_np and does not declare
     // posix_spawn_file_actions_addclosefrom_np, so that call does not compile.
     // POSIX_SPAWN_CLOEXEC_DEFAULT closes every descriptor that no file action
-    // names, so name 0, 1 and 2.
+    // names, so name 0 and 1. The dup2 above names 2.
     posix_spawnattr_t attr;
     if (posix_spawnattr_init(&attr) != 0) {
         posix_spawn_file_actions_destroy(&actions);
+        close_log_pipe();
         err = "posix_spawnattr_init";
         return false;
     }
     attrp = &attr;
     if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) != 0 ||
         posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO) != 0 ||
-        posix_spawn_file_actions_addinherit_np(&actions, STDOUT_FILENO) != 0 ||
-        posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO) != 0) {
+        posix_spawn_file_actions_addinherit_np(&actions, STDOUT_FILENO) != 0) {
         posix_spawnattr_destroy(&attr);
         posix_spawn_file_actions_destroy(&actions);
+        close_log_pipe();
         err = "posix_spawn CLOEXEC_DEFAULT";
         return false;
     }
@@ -431,9 +525,12 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
     if (attrp) posix_spawnattr_destroy(attrp);
     posix_spawn_file_actions_destroy(&actions);
     if (rc != 0) {
+        close_log_pipe();
         err = std::strerror(rc);
         return false;
     }
+    ::close(log_pipe[1]);
+    StartHelperLog(log_pipe[0]);
 #if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
     // The supervisor is the child's sole waiter. Its PID cannot be reused
     // before that wait, including if the child exits during this call.
@@ -557,13 +654,18 @@ void HelperSupervisor::Loop()
             const pid_t w = waitpid(pid, &status, WNOHANG);
             if (w == pid || (w < 0 && errno == ECHILD)) {
                 bool died = false;
+                FinishHelperLog();
+                std::string reason = "helper exited";
+                if (w == pid && WIFEXITED(status)) reason += strprintf(" with code %d", WEXITSTATUS(status));
+                if (w == pid && WIFSIGNALED(status)) reason += strprintf(" on signal %d", WTERMSIG(status));
+                if (const std::string lines = LastHelperLines(); !lines.empty()) reason += ": " + lines;
                 {
                     std::lock_guard<std::mutex> lock(m_mu);
                     if (m_pid == pid) {
                         ClearChildLocked();
                         m_st.state = HelperState::FAILED_RETRYING;
                         ++m_st.restart_count;
-                        m_st.error = "helper exited";
+                        m_st.error = reason;
                         m_st.advertised_host = false;
                         m_st.public_host_reachable = false;
                         died = true;
@@ -702,6 +804,7 @@ bool HelperSupervisor::Start(std::string& err)
     m_thread = std::thread([this] { Loop(); });
     if (m_cfg.required) {
         if (!WaitReady(20000, err)) {
+            if (const std::string lines = LastHelperLines(); !lines.empty()) err += ": " + lines;
             std::lock_guard<std::mutex> lock(m_mu);
             m_st.state = HelperState::FAILED_RETRYING;
             m_st.error = err;
@@ -725,6 +828,7 @@ void HelperSupervisor::Stop()
     if (owned) {
         RequestStopOwned();
     }
+    FinishHelperLog();
     {
         std::lock_guard<std::mutex> lock(m_mu);
         m_st.state = HelperState::DISABLED;

@@ -1,6 +1,6 @@
 # Network policy
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 Spare capacity is not binary idle. A 100 Mbps link using 5 Mbps has spare
 capacity. AUTO seeding may use part of it without saturating a consumer
 uplink.

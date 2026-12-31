@@ -160,12 +160,14 @@ std::optional<int64_t> CalculateMaximumP2MRInputWeight(
  *  This mirrors SignP2MR's key-path priority without creating signatures.
  *  Message/preimage-dependent CSFS paths are deliberately not selected.
  *  If sigop_cost is set, it receives the witness sigop cost of the selected
- *  leaf, which policy turns into virtual size via -bytespersigop. */
+ *  leaf, which policy turns into virtual size via -bytespersigop. If
+ *  selected_leaf is set, it receives the script of that leaf. */
 std::optional<int64_t> CalculateSelectedP2MRInputWeight(
     const CScript& script_pubkey,
     const SigningProvider& provider,
     std::optional<PQAlgorithm> preferred_algo = std::nullopt,
-    int64_t* sigop_cost = nullptr);
+    int64_t* sigop_cost = nullptr,
+    std::vector<unsigned char>* selected_leaf = nullptr);
 
 /** Return the input weight and witness sigop cost of an explicitly selected
  *  P2MR leaf (by leaf index or leaf script). When allow_watch_only is false,
@@ -189,6 +191,13 @@ bool HasGenericP2MRSigningPath(
 /** Conservative standard-policy fallback for a P2MR input whose exact
  *  metadata is unavailable. */
 int64_t GetMaximumStandardP2MRInputWeight();
+
+/** The timelock a P2MR leaf script starts with, if any. */
+struct P2MRLeafTimelock {
+    std::optional<int64_t> cltv; //!< operand of OP_CHECKLOCKTIMEVERIFY
+    std::optional<int64_t> csv;  //!< operand of OP_CHECKSEQUENCEVERIFY
+};
+P2MRLeafTimelock GetP2MRLeafTimelock(Span<const unsigned char> leaf_script);
 
 struct P2MRTimelockedInput {
     unsigned int input_index;

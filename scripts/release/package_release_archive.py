@@ -685,6 +685,7 @@ def bundle_linux_runtime_closure(release_root: Path) -> list[str]:
     """
     lib_dir = release_root / "lib"
     libexec_dir = release_root / "libexec"
+    qt_private = lib_dir / "qt-private"
     lib_dir.mkdir(parents=True, exist_ok=True)
     pending: list[Path] = []
     if libexec_dir.is_dir():
@@ -697,6 +698,13 @@ def bundle_linux_runtime_closure(release_root: Path) -> list[str]:
         current = pending.pop()
         for soname, source in _ldd_shared_objects(current):
             if soname in _HOST_SYSTEM_SONAMES or _host_driver_soname(soname):
+                continue
+            # Qt and libraries only the GUI needs already live in lib/qt-private.
+            # Copying them into lib/ raises the glibc floor of every helper and
+            # puts a private soname where the node looks for shared libraries.
+            if qt_private.is_dir() and (
+                (qt_private / soname).is_file() or (qt_private / source.name).is_file()
+            ):
                 continue
             if source in seen:
                 continue

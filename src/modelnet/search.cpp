@@ -1249,11 +1249,12 @@ const ModelSearchRecord* SearchIndex::FindByAlias(const std::string& alias, int6
     // Any key may sign a record that names any alias, and the index is ordered
     // by model id, so the first match used to be whichever record sorted first.
     // This node's own records answer first (also one the operator hid), then
-    // a peer record search would show (live, not hidden, not muted). Two such
-    // peer records that name the alias resolve to neither: a peer can make a
-    // peer alias ambiguous, but not take it.
+    // a peer record search would show (live, not hidden, not muted). Two
+    // records of the same kind that name the alias resolve to neither: a peer
+    // can make a peer alias ambiguous, but not take it, and an own alias set
+    // on a second model must not keep loading the first one.
     const ModelSearchRecord* found[2][2]{}; // [own][exact]
-    bool clash[2]{false, false};            // peer records, [exact]
+    bool clash[2][2]{};                     // [own][exact]
     for (const auto& kv : m_by_model) {
         const ModelSearchRecord& r = kv.second;
         if (r.tombstone) continue;
@@ -1274,19 +1275,19 @@ const ModelSearchRecord* SearchIndex::FindByAlias(const std::string& alias, int6
         const int own = r.local_catalog ? 1 : 0;
         if (!found[own][exact]) {
             found[own][exact] = &r;
-        } else if (!own) {
-            clash[exact] = true;
+        } else {
+            clash[own][exact] = true;
         }
     }
-    if (found[1][1]) return found[1][1];
-    if (found[1][0]) return found[1][0];
-    for (const int exact : {1, 0}) {
-        if (!found[0][exact]) continue;
-        if (clash[exact]) {
-            if (ambiguous) *ambiguous = true;
-            return nullptr;
+    for (const int own : {1, 0}) {
+        for (const int exact : {1, 0}) {
+            if (!found[own][exact]) continue;
+            if (clash[own][exact]) {
+                if (ambiguous) *ambiguous = true;
+                return nullptr;
+            }
+            return found[own][exact];
         }
-        return found[0][exact];
     }
     return nullptr;
 }
@@ -1294,13 +1295,11 @@ const ModelSearchRecord* SearchIndex::FindByAlias(const std::string& alias, int6
 std::vector<ModelSearchRecord> SearchIndex::List(int64_t updated_after, const std::string& cursor, int limit) const
 {
     std::vector<ModelSearchRecord> out;
-    bool skip = !cursor.empty();
-    for (const auto& kv : m_by_model) {
+    // The record the cursor names may have expired since the last page; the
+    // walk continues behind its place.
+    for (auto it = m_by_model.upper_bound(cursor); it != m_by_model.end(); ++it) {
+        const auto& kv = *it;
         if (kv.second.updated_at < updated_after) continue;
-        if (skip) {
-            if (kv.first == cursor) skip = false;
-            continue;
-        }
         out.push_back(kv.second);
         if (static_cast<int>(out.size()) >= limit) break;
     }
@@ -1482,6 +1481,10 @@ bool SearchIndex::Save(const fs::path& path, std::string& err) const
     for (const auto& id : m_muted_publishers) muted.push_back(id);
     snap.pushKV("hidden", hidden);
     snap.pushKV("muted_publishers", muted);
+    // The index servers added with addmodelindex, as addmodelnode keeps its peers.
+    UniValue index_peers(UniValue::VARR);
+    for (const auto& endpoint : m_index_peers) index_peers.push_back(endpoint);
+    snap.pushKV("index_peers", index_peers);
     snap.pushKV("sequence", static_cast<int64_t>(m_seq));
     snap.pushKV("records", arr);
     UniValue floors(UniValue::VARR);
@@ -1602,6 +1605,14 @@ bool SearchIndex::Load(const fs::path& path, int64_t now_ms, std::string& err)
         };
         if (!load_ids("hidden", m_hidden)) return keep_unreadable("hidden type");
         if (!load_ids("muted_publishers", m_muted_publishers)) return keep_unreadable("muted_publishers type");
+        if (o.exists("index_peers")) {
+            if (!o["index_peers"].isArray()) return keep_unreadable("index_peers type");
+            for (const auto& v : o["index_peers"].getValues()) {
+                if (v.isStr() && m_index_peers.size() < INDEX_PEERS_MAX && v.get_str().size() <= INDEX_ENDPOINT_MAX) {
+                    AddIndexPeer(v.get_str());
+                }
+            }
+        }
         if (o.exists("sequence")) {
             if (!o["sequence"].isNum()) {
                 LogSkippedJson("sequence type");
@@ -1630,6 +1641,7 @@ void SearchIndex::Clear()
     m_by_model.clear();
     m_hidden.clear();
     m_muted_publishers.clear();
+    m_index_peers.clear();
     m_pub_window.clear();
     m_pub_charge.clear();
     m_seq_floor.clear();

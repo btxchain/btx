@@ -4740,6 +4740,164 @@ BOOST_AUTO_TEST_CASE(catchup_grandchild_persists_without_gpu_on_signer)
     peerman.ResetMatMulVerifyAdmissionForTest();
 }
 
+BOOST_AUTO_TEST_CASE(catchup_self_cancelled_successor_fetched_after_parent_connects)
+{
+    // feature_pq_multisig sync: the node requests tip+2 while tip+1 is in
+    // async verification, catch-up reclaim cancels that request, and the
+    // late body arrives unsolicited. HEADER_ONLY is correct until the
+    // parent connects; the competing-sibling 60s cooldown is not, because
+    // this node asked for the body. After the parent connects, the same
+    // peer must be asked promptly. Unsolicited grandchildren that were
+    // never requested keep the existing cooldown
+    // (catchup_grandchild_persists_without_gpu_on_signer).
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    ResetGlobalMatMulRCBudgetForTest();
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    // A fresh tip keeps headers direct fetch enabled.
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 5});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulRCMaxPendingVerifications = 1;
+
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        []() -> std::optional<bool> { return true; });
+    struct ClearExactReplayHook {
+        ~ClearExactReplayHook()
+        {
+            SetMatMulExactReplayUnderReleasedCsMainHookForTest(nullptr);
+        }
+    } clear_exact_replay_hook;
+
+    PeermanBlockingVerify gate;
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [&](const CBlock&, int32_t, std::optional<int64_t>) { return gate.Run(); });
+    struct ClearOverride {
+        PeerManager& peerman;
+        PeermanBlockingVerify& gate;
+        ~ClearOverride()
+        {
+            gate.Release();
+            peerman.InstallMatMulVerifyOverrideForTest({});
+        }
+    } clear_override{peerman, gate};
+
+    const ServiceFlags services{ServiceFlags(
+        NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer{/*id=*/2721,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x2101007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x2721,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"catchup-self-cancelled-successor",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 2);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, peer};
+
+    CBlock child{MineTipChild(m_node, *tip, /*extra_time=*/0)};
+    CBlock grandchild{MineBlockOnParent(
+        m_node, child.GetHash(), tip->nHeight + 2, child.nTime + 1,
+        child.GetBlockTime())};
+    const uint256 child_hash{child.GetHash()};
+    const uint256 grandchild_hash{grandchild.GetHash()};
+
+    const auto in_flight = [&](int height) {
+        CNodeStateStats stats;
+        BOOST_REQUIRE(peerman.GetNodeStateStats(peer.GetId(), stats));
+        return std::find(stats.vHeightInFlight.begin(), stats.vHeightInFlight.end(),
+                         height) != stats.vHeightInFlight.end();
+    };
+    const auto deliver = [&](CSerializedNetMsg&& msg) {
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        connman.FlushSendBuffer(peer);
+    };
+
+    deliver(NetMsg::Make(NetMsgType::HEADERS,
+                         TX_WITH_WITNESS(std::vector<CBlock>{CBlock{child.GetBlockHeader()}})));
+    BOOST_REQUIRE_MESSAGE(in_flight(tip->nHeight + 1), "expected GETDATA for the followed tip-child");
+    deliver(NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(child)));
+    BOOST_REQUIRE(PeermanWaitFor([&] { return gate.running.load() >= 1; }));
+
+    // Direct fetch asks for the successor; the next root-first pass cancels
+    // that request while the parent is still verifying.
+    deliver(NetMsg::Make(NetMsgType::HEADERS,
+                         TX_WITH_WITNESS(std::vector<CBlock>{CBlock{grandchild.GetBlockHeader()}})));
+    BOOST_REQUIRE_MESSAGE(in_flight(tip->nHeight + 2),
+                          "expected the node to request the followed successor before reclaim");
+    peer.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer));
+    BOOST_REQUIRE_MESSAGE(!in_flight(tip->nHeight + 2),
+        "catch-up reclaim must cancel the successor request while the parent verifies");
+    connman.FlushSendBuffer(peer);
+
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(grandchild))));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    BOOST_CHECK(!peer.fDisconnect);
+    {
+        LOCK(::cs_main);
+        const CBlockIndex* idx{
+            m_node.chainman->m_blockman.LookupBlockIndex(grandchild_hash)};
+        BOOST_REQUIRE(idx != nullptr);
+        BOOST_CHECK_EQUAL(idx->nStatus & BLOCK_HAVE_DATA, 0);
+    }
+    BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(grandchild_hash));
+
+    gate.Release();
+    m_node.validation_signals->SyncWithValidationInterfaceQueue();
+    BOOST_REQUIRE(PeermanWaitFor([&] {
+        {
+            BlockValidationState abc_state;
+            (void)m_node.chainman->ActiveChainstate().ActivateBestChain(
+                abc_state, nullptr);
+        }
+        LOCK(::cs_main);
+        const CBlockIndex* idx{
+            m_node.chainman->m_blockman.LookupBlockIndex(child_hash)};
+        return idx != nullptr && m_node.chainman->ActiveChain().Contains(idx);
+    }));
+
+    peer.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer));
+    BOOST_CHECK_MESSAGE(
+        in_flight(tip->nHeight + 2),
+        "self-cancelled followed successor must be fetched promptly after parent connects");
+    connman.FlushSendBuffer(peer);
+
+    NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
+    peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
 // A followed tip-child cannot miss the global 1/min RC window: that
 // window is bypassed when IsAuthenticatedChainProgressCandidate is true
 // (ConsumeMatMulVerificationBudgetForPeer, authenticated_chain_progress &&
@@ -5287,6 +5445,149 @@ BOOST_AUTO_TEST_CASE(rc_pending_cap_release_readmits_without_budget_wait)
     }
     NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
     peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
+// A reserved body that finds its netgroup's share of the retained store full
+// disconnects the peer in consensus mode. Economic mode accepts it on the
+// ordinary path, as it does when no pending slot is free.
+static void CheckFullRetainedStore(node::NodeContext& m_node, bool economic)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ResetGlobalMatMulRCBudgetForTest();
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    auto& mode = const_cast<kernel::MatMulValidationMode&>(
+        m_node.chainman->m_options.matmul_validation_mode);
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        kernel::MatMulValidationMode& mode;
+        kernel::MatMulValidationMode saved;
+        ~Cleanup()
+        {
+            SetMatMulExactReplayUnderReleasedCsMainHookForTest(nullptr);
+            peerman.InstallMatMulVerifyOverrideForTest({});
+            mode = saved;
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+            ResetGlobalMatMulRCBudgetForTest();
+        }
+    } cleanup{m_node, peerman, mode, mode};
+    mode = economic ? kernel::MatMulValidationMode::ECONOMIC
+                    : kernel::MatMulValidationMode::CONSENSUS;
+
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [](const CBlock&, int32_t, std::optional<int64_t>) { return true; });
+    SetMatMulExactReplayUnderReleasedCsMainHookForTest(
+        []() -> std::optional<bool> { return true; });
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 1});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+    ActivateRcAtTip(consensus, *tip);
+    // Keep header-first replay off until the header and ticket are in.
+    consensus.nMatMulRCMaxPendingVerifications = 0;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 16;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 16;
+
+    CBlock child{MineTipChild(m_node, *tip, /*extra_time=*/economic ? 1 : 0)};
+    const uint256 child_hash{child.GetHash()};
+
+    const ServiceFlags services{ServiceFlags(
+        NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer{/*id=*/economic ? 231391 : 231390,
+               /*sock=*/nullptr,
+               CAddress{LookupNumeric(economic ? "203.0.113.91" : "203.0.113.90",
+                                      Params().GetDefaultPort()),
+                        NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/economic ? 0x231391u : 0x231390u,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"full-store-source",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.ResetMatMulVerifyAdmissionForTest();
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, peer};
+
+    const auto deliver = [&](CSerializedNetMsg&& msg)
+        EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(peer, std::move(msg)));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        connman.FlushSendBuffer(peer);
+        peer.fPauseSend = false;
+    };
+
+    std::vector<CBlock> headers{CBlock{child.GetBlockHeader()}};
+    deliver(NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers)));
+    CBlockIndex* const idx{WITH_LOCK(::cs_main, {
+        return m_node.chainman->m_blockman.LookupBlockIndex(child_hash);
+    })};
+    BOOST_REQUIRE(idx != nullptr);
+    peerman.SetConfiguredClaimedTipChildForTest(child_hash);
+    deliver(NetMsg::Make(NetMsgType::RCADMIT,
+                         GrindTicket(child.GetBlockHeader(), consensus.powLimit)));
+
+    consensus.nMatMulRCMaxPendingVerifications = 8;
+
+    // Fill the netgroup's 16 places with bodies that cannot be evicted.
+    for (uint32_t i = 0; i < 16; ++i) {
+        CBlock filler;
+        filler.nTime = 1000 + i;
+        BOOST_REQUIRE(peerman.RetainMatMulBodyForTest(
+            std::make_shared<const CBlock>(filler), /*pin_progress=*/true,
+            peer.GetId()));
+    }
+
+    if (economic) {
+        ASSERT_DEBUG_LOG("with the retained-body store full");
+        deliver(NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(child)));
+        BOOST_CHECK(!peer.fDisconnect);
+        BOOST_CHECK(WITH_LOCK(::cs_main,
+                              return m_node.chainman->ActiveChain().Contains(idx)));
+        BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(child_hash));
+        BlockValidationState invalidate_state;
+        (void)m_node.chainman->ActiveChainstate().InvalidateBlock(
+            invalidate_state, idx);
+    } else {
+        deliver(NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(child)));
+        BOOST_CHECK(peer.fDisconnect);
+        BOOST_CHECK_EQUAL(WITH_LOCK(::cs_main, return idx->nStatus & BLOCK_HAVE_DATA), 0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(full_retained_store_disconnects_in_consensus_mode)
+{
+    CheckFullRetainedStore(m_node, /*economic=*/false);
+}
+
+BOOST_AUTO_TEST_CASE(full_retained_store_accepts_body_in_economic_mode)
+{
+    CheckFullRetainedStore(m_node, /*economic=*/true);
 }
 
 // A followed tip-child whose ExactReplay missed the per-minute RC verify
@@ -8902,6 +9203,642 @@ BOOST_AUTO_TEST_CASE(followed_tip_child_progress_lane_scales_with_catchup_backlo
     BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(first_hash));
     BOOST_CHECK(!peerman.HasMatMulRetainedBodyForTest(second_hash));
     BOOST_CHECK(!source.fDisconnect);
+
+    NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
+    peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
+BOOST_AUTO_TEST_CASE(unfollowed_phase1_catchup_scales_after_verified_tip_progress)
+{
+    // Issue #1150 liveness: above nMatMulPhase1HeaderNotMostWorkHeight,
+    // Phase1OnlyMatMulHeaderMustNotLead pins m_best_header to ActiveTip.
+    // Once a catching-up consensus node verifies sequential ExactReplay
+    // tip progress against an extending claimed-header backlog (>= 8),
+    // subsequent claimed tip-children must receive the bounded catch-up
+    // progress-lane and global lift instead of pacing at 1 block/min
+    // (while keeping nMatMulRCMaxPendingVerifications = 1).
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    ResetGlobalMatMulRCBudgetForTest();
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCMaxPendingVerifications = 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(28);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 28; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+
+    // Wall clock is 28 target-spacing intervals ahead of the tip, matching a
+    // catching-up consensus node behind an extending header backlog.
+    SetMockTime(std::chrono::seconds{
+        tip->GetBlockTime() + 28 * consensus.nPowTargetSpacing});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    // RegTestingSetup does not register PeerManager for validation signals;
+    // register here so ActiveTipChange reaches it as it does on a live node.
+    m_node.validation_signals->RegisterValidationInterface(&peerman);
+    struct UnregisterPeerman {
+        ValidationSignals& signals;
+        CValidationInterface* iface;
+        ~UnregisterPeerman() { signals.UnregisterValidationInterface(iface); }
+    } unregister{*m_node.validation_signals, &peerman};
+
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [&](const CBlock&, int32_t, std::optional<int64_t>) { return true; });
+    struct ClearOverride {
+        PeerManager& peerman;
+        ~ClearOverride() { peerman.InstallMatMulVerifyOverrideForTest({}); }
+    } clear_override{peerman};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode source{/*id=*/206,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanTestService(0x0600007f), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/0x56,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"phase1-catchup-peer",
+                 ConnectionType::OUTBOUND_FULL_RELAY,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    connman.Handshake(source, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(source);
+    connman.FlushSendBuffer(source);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, source};
+
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+    connman.FlushSendBuffer(source);
+    source.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        source, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    source.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(source);
+    connman.FlushSendBuffer(source);
+
+    // Phase-1 gate keeps m_best_header pinned at tip while m_best_claimed_header leads by 28.
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, {
+        const CBlockIndex* const best{m_node.chainman->m_best_header};
+        const CBlockIndex* const claimed{m_node.chainman->m_best_claimed_header};
+        return best != nullptr && best->nHeight == tip->nHeight &&
+               m_node.chainman->BestFollowedHeaderHeight() == tip->nHeight &&
+               claimed != nullptr && claimed->nHeight >= tip->nHeight + 28;
+    }));
+
+    const auto deliver_and_wait = [&](const CBlock& block) {
+        const uint256 hash{block.GetHash()};
+        source.fPauseSend = false;
+        peerman.SendMessages(&source);
+        connman.FlushSendBuffer(source);
+        source.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            source, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(block))));
+        source.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(source);
+        connman.FlushSendBuffer(source);
+        return PeermanWaitFor([&] {
+            {
+                LOCK(::cs_main);
+                const CBlockIndex* index{
+                    m_node.chainman->m_blockman.LookupBlockIndex(hash)};
+                if (index == nullptr ||
+                    !m_node.chainman->ActiveChain().Contains(index)) {
+                    return false;
+                }
+            }
+            m_node.validation_signals->SyncWithValidationInterfaceQueue();
+            return !peerman.HasMatMulRetainedBodyForTest(hash);
+        });
+    };
+
+    // Deliver 3 sequential blocks within the same 60-second window (no mocktime advance).
+    // With a 28-header backlog, scale=3 unlocks after lead[0] connects so lead[1]
+    // and lead[2] both verify immediately without stalling 60s each.
+    BOOST_REQUIRE(deliver_and_wait(lead[0]));
+    BOOST_REQUIRE(deliver_and_wait(lead[1]));
+    BOOST_REQUIRE(deliver_and_wait(lead[2]));
+    BOOST_CHECK(!source.fDisconnect);
+
+    NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
+    peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
+BOOST_AUTO_TEST_CASE(unfollowed_phase1_forged_headers_stay_capped_without_verified_progress)
+{
+    // Anti-DoS guard (adv5/E-4 & RB-6): above nMatMulPhase1HeaderNotMostWorkHeight,
+    // an attacker who sends extending Phase-1 headers must NOT lift the 1/min
+    // verification cap after a single live-tip block OR after a failed ExactReplay
+    // at a stale tip.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    ResetGlobalMatMulRCBudgetForTest();
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCMaxPendingVerifications = 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(28);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 28; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+
+    // Live (non-stale) tip time: 1 honest block must NOT unlock catch-up lift
+    // for a forged Phase-1 header tower at a synced tip.
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 2});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    m_node.validation_signals->RegisterValidationInterface(&peerman);
+    struct UnregisterPeerman {
+        ValidationSignals& signals;
+        CValidationInterface* iface;
+        ~UnregisterPeerman() { signals.UnregisterValidationInterface(iface); }
+    } unregister{*m_node.validation_signals, &peerman};
+
+    std::atomic<int> verify_calls{0};
+    const uint256 first_hash{lead[0].GetHash()};
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [&](const CBlock& blk, int32_t, std::optional<int64_t>) {
+            verify_calls.fetch_add(1, std::memory_order_relaxed);
+            return blk.GetHash() == first_hash;
+        });
+    struct ClearOverride {
+        PeerManager& peerman;
+        ~ClearOverride() { peerman.InstallMatMulVerifyOverrideForTest({}); }
+    } clear_override{peerman};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode source{/*id=*/207,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanTestService(0x0700007f), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/0x57,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"phase1-forge-peer",
+                 ConnectionType::OUTBOUND_FULL_RELAY,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    connman.Handshake(source, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(source);
+    connman.FlushSendBuffer(source);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, source};
+
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+    connman.FlushSendBuffer(source);
+    source.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        source, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    source.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(source);
+    connman.FlushSendBuffer(source);
+
+    // Part 1: Block 1 connects honestly at live tip (uses the 1/min budget).
+    source.fPauseSend = false;
+    peerman.SendMessages(&source);
+    connman.FlushSendBuffer(source);
+    source.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        source, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(lead[0]))));
+    source.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(source);
+    connman.FlushSendBuffer(source);
+    BOOST_REQUIRE(PeermanWaitFor([&] {
+        LOCK(::cs_main);
+        const CBlockIndex* index{
+            m_node.chainman->m_blockman.LookupBlockIndex(first_hash)};
+        return index != nullptr && m_node.chainman->ActiveChain().Contains(index);
+    }));
+    BOOST_REQUIRE_EQUAL(verify_calls.load(), 1);
+
+    // Immediately delivering requested lead[1] within the same minute at a
+    // non-stale live tip must hit the 1/min budget (retained/deferred, NOT
+    // immediately replayed).
+    const uint256 second_hash{lead[1].GetHash()};
+    source.fPauseSend = false;
+    peerman.SendMessages(&source);
+    connman.FlushSendBuffer(source);
+    source.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        source, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(lead[1]))));
+    source.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(source);
+    connman.FlushSendBuffer(source);
+    UninterruptibleSleep(std::chrono::milliseconds{100});
+    BOOST_CHECK_EQUAL(verify_calls.load(), 1);
+    BOOST_CHECK(peerman.HasMatMulRetainedBodyForTest(second_hash));
+
+    NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
+    peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
+BOOST_AUTO_TEST_CASE(unfollowed_phase1_stale_tip_failed_exactreplay_stays_capped)
+{
+    // Anti-DoS guard (adv5/E-4 & RB-6): even at a stale tip with 28 extending
+    // Phase-1 headers, if the claimed tip-child FAILS ExactReplay (streak == 0),
+    // a second peer presenting another 28-header forged tower in the same minute
+    // must remain strictly bounded by the global 1/min verification cap.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    ResetGlobalMatMulRCBudgetForTest();
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCMaxPendingVerifications = 1;
+
+    auto mine_tower = [&](int64_t extra_time) {
+        std::vector<CBlock> tower;
+        tower.reserve(28);
+        tower.push_back(MineTipChild(m_node, *tip, extra_time));
+        for (int i = 1; i < 28; ++i) {
+            const CBlock& parent{tower.back()};
+            tower.push_back(MineBlockOnParent(
+                m_node,
+                parent.GetHash(),
+                tip->nHeight + 1 + i,
+                parent.nTime + 1,
+                static_cast<int64_t>(parent.nTime)));
+        }
+        return tower;
+    };
+    const std::vector<CBlock> tower1{mine_tower(/*extra_time=*/0)};
+    const std::vector<CBlock> tower2{mine_tower(/*extra_time=*/10)};
+
+    SetMockTime(std::chrono::seconds{
+        tip->GetBlockTime() + 28 * consensus.nPowTargetSpacing});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    m_node.validation_signals->RegisterValidationInterface(&peerman);
+    struct UnregisterPeerman {
+        ValidationSignals& signals;
+        CValidationInterface* iface;
+        ~UnregisterPeerman() { signals.UnregisterValidationInterface(iface); }
+    } unregister{*m_node.validation_signals, &peerman};
+
+    std::atomic<int> verify_calls{0};
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [&](const CBlock&, int32_t, std::optional<int64_t>) {
+            verify_calls.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        });
+    struct ClearOverride {
+        PeerManager& peerman;
+        ~ClearOverride() { peerman.InstallMatMulVerifyOverrideForTest({}); }
+    } clear_override{peerman};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer1{/*id=*/208,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x0800007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x58,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-sybil-peer1",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    CNode peer2{/*id=*/209,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x0900007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x59,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-sybil-peer2",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    connman.Handshake(peer1, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.Handshake(peer2, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(peer1);
+    connman.AddTestNode(peer2);
+    connman.FlushSendBuffer(peer1);
+    connman.FlushSendBuffer(peer2);
+    struct FinalizePeers {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& n1;
+        CNode& n2;
+        ~FinalizePeers()
+        {
+            peerman.FinalizeNode(n1);
+            peerman.FinalizeNode(n2);
+            connman.RemoveTestNode(n1);
+            connman.RemoveTestNode(n2);
+        }
+    } finalize{connman, peerman, peer1, peer2};
+
+    auto send_headers = [&](CNode& peer, const std::vector<CBlock>& tower) {
+        std::vector<CBlock> hdrs;
+        hdrs.reserve(tower.size());
+        for (const auto& block : tower) hdrs.emplace_back(block.GetBlockHeader());
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            peer, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(hdrs))));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        connman.FlushSendBuffer(peer);
+    };
+
+    // peer1 presents a 28-header Phase-1 tower and delivers tower1[0], which fails ExactReplay.
+    send_headers(peer1, tower1);
+    peer1.fPauseSend = false;
+    peerman.SendMessages(&peer1);
+    connman.FlushSendBuffer(peer1);
+    peer1.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer1, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(tower1[0]))));
+    peer1.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer1);
+    connman.FlushSendBuffer(peer1);
+
+    const uint256 tower1_root{tower1[0].GetHash()};
+    BOOST_REQUIRE(PeermanWaitFor([&] {
+        return verify_calls.load() >= 1 &&
+               WITH_LOCK(::cs_main, {
+                   const CBlockIndex* idx{
+                       m_node.chainman->m_blockman.LookupBlockIndex(tower1_root)};
+                   return idx != nullptr && (idx->nStatus & BLOCK_FAILED_MASK) != 0;
+               });
+    }));
+    BOOST_REQUIRE_EQUAL(verify_calls.load(), 1);
+
+    // peer2 (fresh IP & netgroup) presents a second 28-header Phase-1 tower at the same
+    // stale tip within the same 60-second window. Because streak == 0, the global 1/min
+    // cap must NOT lift: tower2[0] is deferred instead of immediately verified.
+    send_headers(peer2, tower2);
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, {
+        const CBlockIndex* const claimed{m_node.chainman->m_best_claimed_header};
+        return claimed != nullptr && claimed->nHeight >= tip->nHeight + 28;
+    }));
+    peer2.fPauseSend = false;
+    peerman.SendMessages(&peer2);
+    connman.FlushSendBuffer(peer2);
+    peer2.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer2, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(tower2[0]))));
+    peer2.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer2);
+    connman.FlushSendBuffer(peer2);
+
+    const uint256 tower2_root{tower2[0].GetHash()};
+    UninterruptibleSleep(std::chrono::milliseconds{100});
+    BOOST_CHECK_EQUAL(verify_calls.load(), 1);
+    BOOST_CHECK(peerman.HasMatMulRetainedBodyForTest(tower2_root));
+
+    NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
+    peerman.ResetMatMulVerifyAdmissionForTest();
+}
+
+BOOST_AUTO_TEST_CASE(unfollowed_phase1_heavier_sibling_claimed_header_keeps_catchup_lift)
+{
+    // PR 1760 fallback: a heavier unverified sibling header chain must not
+    // switch off the catch-up lift. m_best_claimed_header then points at the
+    // sibling; the honest peer's pindexBestKnownBlock still extends the
+    // followed child.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+    ResetGlobalMatMulRCBudgetForTest();
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+    consensus.nMatMulRCGlobalVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCPeerVerifyBudgetPerMin = 1;
+    consensus.nMatMulRCMaxPendingVerifications = 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(28);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 28; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> sibling;
+    sibling.reserve(40);
+    sibling.push_back(MineTipChild(m_node, *tip, /*extra_time=*/10));
+    for (int i = 1; i < 40; ++i) {
+        const CBlock& parent{sibling.back()};
+        sibling.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+
+    SetMockTime(std::chrono::seconds{
+        tip->GetBlockTime() + 28 * consensus.nPowTargetSpacing});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    m_node.validation_signals->RegisterValidationInterface(&peerman);
+    struct UnregisterPeerman {
+        ValidationSignals& signals;
+        CValidationInterface* iface;
+        ~UnregisterPeerman() { signals.UnregisterValidationInterface(iface); }
+    } unregister{*m_node.validation_signals, &peerman};
+
+    peerman.InstallMatMulVerifyOverrideForTest(
+        [&](const CBlock&, int32_t, std::optional<int64_t>) { return true; });
+    struct ClearOverride {
+        PeerManager& peerman;
+        ~ClearOverride() { peerman.InstallMatMulVerifyOverrideForTest({}); }
+    } clear_override{peerman};
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode honest{/*id=*/2701,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanTestService(0x7100007f), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/0x2701,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"phase1-honest-catchup",
+                 ConnectionType::OUTBOUND_FULL_RELAY,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    CNode forger{/*id=*/2702,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanTestService(0x7200007f), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/0x2702,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"phase1-sibling-forger",
+                 ConnectionType::OUTBOUND_FULL_RELAY,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    connman.Handshake(honest, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.Handshake(forger, /*successfully_connected=*/true, services,
+                      services, PROTOCOL_VERSION, /*relay_txs=*/true);
+    connman.AddTestNode(honest);
+    connman.AddTestNode(forger);
+    connman.FlushSendBuffer(honest);
+    connman.FlushSendBuffer(forger);
+    struct FinalizePeers {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& honest;
+        CNode& forger;
+        ~FinalizePeers()
+        {
+            peerman.FinalizeNode(honest);
+            peerman.FinalizeNode(forger);
+            connman.RemoveTestNode(honest);
+            connman.RemoveTestNode(forger);
+        }
+    } finalize{connman, peerman, honest, forger};
+
+    auto send_headers = [&](CNode& peer, const std::vector<CBlock>& tower) {
+        std::vector<CBlock> headers;
+        headers.reserve(tower.size());
+        for (const auto& block : tower) headers.emplace_back(block.GetBlockHeader());
+        peer.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            peer, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+        peer.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(peer);
+        connman.FlushSendBuffer(peer);
+    };
+    send_headers(honest, lead);
+    send_headers(forger, sibling);
+
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, {
+        const CBlockIndex* const claimed{m_node.chainman->m_best_claimed_header};
+        return claimed != nullptr && claimed->nHeight >= tip->nHeight + 40 &&
+               claimed->GetAncestor(tip->nHeight) == tip &&
+               claimed->GetAncestor(tip->nHeight + 1) !=
+                   m_node.chainman->m_blockman.LookupBlockIndex(lead[0].GetHash());
+    }));
+
+    const auto deliver_and_wait = [&](const CBlock& block) {
+        const uint256 hash{block.GetHash()};
+        honest.fPauseSend = false;
+        peerman.SendMessages(&honest);
+        connman.FlushSendBuffer(honest);
+        honest.fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            honest, NetMsg::Make(NetMsgType::BLOCK, TX_WITH_WITNESS(block))));
+        honest.fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(honest);
+        connman.FlushSendBuffer(honest);
+        return PeermanWaitFor([&] {
+            {
+                LOCK(::cs_main);
+                const CBlockIndex* index{
+                    m_node.chainman->m_blockman.LookupBlockIndex(hash)};
+                if (index == nullptr ||
+                    !m_node.chainman->ActiveChain().Contains(index)) {
+                    return false;
+                }
+            }
+            m_node.validation_signals->SyncWithValidationInterfaceQueue();
+            return !peerman.HasMatMulRetainedBodyForTest(hash);
+        });
+    };
+
+    BOOST_REQUIRE(deliver_and_wait(lead[0]));
+    BOOST_REQUIRE(deliver_and_wait(lead[1]));
+    BOOST_REQUIRE(deliver_and_wait(lead[2]));
+    BOOST_CHECK(!honest.fDisconnect);
+    BOOST_CHECK(!forger.fDisconnect);
 
     NeutralizeUnconnectedHeaders(*Assert(m_node.chainman));
     peerman.ResetMatMulVerifyAdmissionForTest();
@@ -16917,6 +17854,769 @@ BOOST_AUTO_TEST_CASE(shielded_relay_verify_budget_is_one_per_second)
     BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::microseconds{500'000}));
     BOOST_CHECK(ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
     BOOST_CHECK(!ConsumeShieldedRelayVerify(bucket, start + std::chrono::seconds{1}));
+}
+
+BOOST_AUTO_TEST_CASE(phase1_multi_peer_probe_stops_after_best_known_and_locator_fast_joins)
+{
+    if (const CBlockIndex* cur_tip{WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+        cur_tip != nullptr && cur_tip->pprev == nullptr) {
+        mineBlock(m_node, std::chrono::seconds{cur_tip->GetBlockTime() + 1});
+    }
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    BOOST_REQUIRE(tip->pprev != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    struct RestorePhase1Height {
+        Consensus::Params& consensus;
+        int32_t saved;
+        ~RestorePhase1Height() { consensus.nMatMulPhase1HeaderNotMostWorkHeight = saved; }
+    } restore_phase1{consensus, consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        ~Cleanup()
+        {
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+        }
+    } cleanup{m_node, peerman};
+
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(25);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 25; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+
+    int64_t mock_now{tip->GetBlockTime() + 28 * consensus.nPowTargetSpacing};
+    SetMockTime(std::chrono::seconds{mock_now});
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer1{/*id=*/2611,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x1100007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x2611,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-locator-p1",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    connman.Handshake(peer1, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 25);
+    connman.AddTestNode(peer1);
+    connman.FlushSendBuffer(peer1);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } fin1{connman, peerman, peer1};
+
+    peer1.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer1, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    peer1.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer1);
+    connman.FlushSendBuffer(peer1);
+
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, {
+        const CBlockIndex* const best{m_node.chainman->m_best_header};
+        const CBlockIndex* const claimed{m_node.chainman->m_best_claimed_header};
+        return best != nullptr && best->nHeight == tip->nHeight &&
+               claimed != nullptr && claimed->nHeight == tip->nHeight + 25;
+    }));
+
+    CNode peer2{/*id=*/2612,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x1200007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x2612,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-locator-p2",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    connman.Handshake(peer2, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 25);
+    connman.AddTestNode(peer2);
+    FinalizePeer fin2{connman, peerman, peer2};
+
+    std::vector<uint256> locator{QueuedGetHeadersLocatorHashes(peer2)};
+    if (locator.empty()) {
+        peer2.fPauseSend = false;
+        BOOST_CHECK(peerman.SendMessages(&peer2));
+        locator = QueuedGetHeadersLocatorHashes(peer2);
+    }
+    BOOST_REQUIRE(!locator.empty());
+    BOOST_CHECK_EQUAL(locator.front(), lead[23].GetHash());
+    BOOST_CHECK(std::find(locator.begin(), locator.end(), tip->GetBlockHash()) != locator.end());
+    BOOST_CHECK(std::find(locator.begin(), locator.end(), tip->pprev->GetBlockHash()) != locator.end());
+    {
+        LOCK(::cs_main);
+        int prev_height{std::numeric_limits<int>::max()};
+        for (const uint256& h : locator) {
+            const CBlockIndex* const idx{m_node.chainman->m_blockman.LookupBlockIndex(h)};
+            BOOST_REQUIRE(idx != nullptr);
+            BOOST_CHECK_LT(idx->nHeight, prev_height);
+            prev_height = idx->nHeight;
+        }
+    }
+    connman.FlushSendBuffer(peer2);
+
+    // Feed peer2 the headers through tip+25 so its BestKnown matches its VERSION height.
+    peer2.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer2, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    peer2.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer2);
+    connman.FlushSendBuffer(peer2);
+
+    // Advance past BEST_KNOWN_PROBE_INTERVAL repeatedly: no redundant GETHEADERS probes.
+    for (int i = 0; i < 3; ++i) {
+        mock_now += 150;
+        SetMockTime(std::chrono::seconds{mock_now});
+        peer2.fPauseSend = false;
+        BOOST_CHECK(peerman.SendMessages(&peer2));
+        BOOST_CHECK_MESSAGE(!HasQueuedMessageType(peer2, NetMsgType::GETHEADERS),
+                            "redundant GETHEADERS probe sent after peer2 BestKnown reached advertised height");
+        connman.FlushSendBuffer(peer2);
+    }
+
+    // An unknown block INV must still trigger a probe (budget was not burned).
+    std::vector<CInv> unknown_inv{{MSG_BLOCK, uint256::FromHex("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef").value()}};
+    peer2.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(peer2, NetMsg::Make(NetMsgType::INV, unknown_inv)));
+    peer2.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer2);
+    connman.FlushSendBuffer(peer2);
+    mock_now += 150;
+    SetMockTime(std::chrono::seconds{mock_now});
+    peer2.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer2));
+    BOOST_CHECK(HasQueuedMessageType(peer2, NetMsgType::GETHEADERS));
+    connman.FlushSendBuffer(peer2);
+}
+
+BOOST_AUTO_TEST_CASE(phase1_ibd_spread_and_retained_root_prefetch)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    struct RestorePhase1Height {
+        Consensus::Params& consensus;
+        int32_t saved;
+        ~RestorePhase1Height() { consensus.nMatMulPhase1HeaderNotMostWorkHeight = saved; }
+    } restore_phase1{consensus, consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    const bool saved_ibd{m_node.chainman->m_cached_finished_ibd.load(std::memory_order_relaxed)};
+    struct RestoreIbd {
+        std::atomic<bool>& flag;
+        bool saved;
+        ~RestoreIbd() { flag.store(saved, std::memory_order_relaxed); }
+    } restore_ibd{m_node.chainman->m_cached_finished_ibd, saved_ibd};
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        ~Cleanup()
+        {
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+        }
+    } cleanup{m_node, peerman};
+
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(20);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 20; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+
+    // Place node in IBD with a tip older than DEFAULT_MAX_TIP_AGE (30d).
+    const int64_t mock_now{tip->GetBlockTime() + 31 * 24 * 3600};
+    SetMockTime(std::chrono::seconds{mock_now});
+    m_node.chainman->m_cached_finished_ibd.store(false, std::memory_order_relaxed);
+    BOOST_REQUIRE(m_node.chainman->IsInitialBlockDownload());
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    const ServiceFlags full_services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    const ServiceFlags limited_services{ServiceFlags(NODE_NETWORK_LIMITED | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer1{/*id=*/2621,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x2100007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x2621,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-spread-p1",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    CNode peer2{/*id=*/2622,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x2200007f), NODE_NETWORK_LIMITED},
+                /*nKeyedNetGroupIn=*/0x2622,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-spread-p2",
+                ConnectionType::INBOUND,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    connman.Handshake(peer1, /*successfully_connected=*/true, full_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.Handshake(peer2, /*successfully_connected=*/true, limited_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    BOOST_REQUIRE(!peer2.fDisconnect);
+    connman.AddTestNode(peer1);
+    connman.AddTestNode(peer2);
+    connman.FlushSendBuffer(peer1);
+    connman.FlushSendBuffer(peer2);
+    bool fin1_done{false};
+    bool fin2_done{false};
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        bool& done;
+        ~FinalizePeer()
+        {
+            if (done) return;
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } fin1{connman, peerman, peer1, fin1_done}, fin2{connman, peerman, peer2, fin2_done};
+
+    for (CNode* p : {&peer1, &peer2}) {
+        p->fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            *p, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+        p->fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(*p);
+        connman.FlushSendBuffer(*p);
+    }
+
+    // Part A: peer1 puts blocks in flight; limited inbound peer2 must still fetch via spread_catchup_fetch in IBD.
+    peer1.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer1));
+    BOOST_REQUIRE(HasQueuedMessageType(peer1, NetMsgType::GETDATA));
+    connman.FlushSendBuffer(peer1);
+
+    peer2.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer2));
+    BOOST_CHECK_MESSAGE(HasQueuedMessageType(peer2, NetMsgType::GETDATA),
+                        "expected spread_catchup_fetch GETDATA on second body-serving peer in IBD above Phase-1 gate");
+    connman.FlushSendBuffer(peer2);
+
+    // Part B: clear in-flight requests, retain tip+1 in lifecycle store, and verify tip+2+ prefetch.
+    peerman.FinalizeNode(peer1);
+    connman.RemoveTestNode(peer1);
+    fin1_done = true;
+    peerman.FinalizeNode(peer2);
+    connman.RemoveTestNode(peer2);
+    fin2_done = true;
+
+    CNode peer3{/*id=*/2623,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x2300007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x2623,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-prefetch-p3",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    connman.Handshake(peer3, /*successfully_connected=*/true, full_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.AddTestNode(peer3);
+    connman.FlushSendBuffer(peer3);
+    bool fin3_done{false};
+    FinalizePeer fin3{connman, peerman, peer3, fin3_done};
+
+    peer3.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer3, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    peer3.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer3);
+    connman.FlushSendBuffer(peer3);
+
+    BOOST_REQUIRE(peerman.RetainMatMulBodyForTest(
+        std::make_shared<const CBlock>(lead[0]), /*pin_progress=*/true,
+        peer3.GetId()));
+    BOOST_REQUIRE(peerman.HasMatMulRetainedBodyForTest(lead[0].GetHash()));
+
+    peer3.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer3));
+    const std::vector<uint256> fetched{QueuedGetDataHashes(peer3)};
+    BOOST_CHECK_MESSAGE(
+        std::find(fetched.begin(), fetched.end(), lead[1].GetHash()) != fetched.end(),
+        "expected tip+2 prefetch past retained tip+1 during stalled IBD catch-up above Phase-1 gate");
+    connman.FlushSendBuffer(peer3);
+}
+
+BOOST_AUTO_TEST_CASE(phase1_live_tip_forged_headers_cannot_trigger_spread_or_prefetch)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    struct RestorePhase1Height {
+        Consensus::Params& consensus;
+        int32_t saved;
+        ~RestorePhase1Height() { consensus.nMatMulPhase1HeaderNotMostWorkHeight = saved; }
+    } restore_phase1{consensus, consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        ~Cleanup()
+        {
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+        }
+    } cleanup{m_node, peerman};
+
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(20);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 20; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+
+    // Fresh non-IBD tip: age 60s (< 8 * nPowTargetSpacing).
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 60});
+    BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer{/*id=*/2631,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x3100007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x2631,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"phase1-live-tip-antidos",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, peer};
+
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    connman.FlushSendBuffer(peer);
+
+    BOOST_CHECK_EQUAL(peerman.EffectivePhase1CatchUpHeaderHeightForTest(), tip->nHeight);
+
+    // Retain tip+1: at a fresh live tip, forged Phase-1 headers must NOT bypass root_retained_body.
+    BOOST_REQUIRE(peerman.RetainMatMulBodyForTest(
+        std::make_shared<const CBlock>(lead[0]), /*pin_progress=*/true,
+        peer.GetId()));
+    peer.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer));
+    const std::vector<uint256> fetched{QueuedGetDataHashes(peer)};
+    BOOST_CHECK_MESSAGE(
+        std::find(fetched.begin(), fetched.end(), lead[1].GetHash()) == fetched.end(),
+        "forged Phase-1 headers bypassed root_retained_body at a fresh live tip");
+    connman.FlushSendBuffer(peer);
+}
+
+BOOST_AUTO_TEST_CASE(phase1_assumeutxo_background_slots_capped_during_stale_catchup_only)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    struct RestorePhase1Height {
+        Consensus::Params& consensus;
+        int32_t saved;
+        ~RestorePhase1Height() { consensus.nMatMulPhase1HeaderNotMostWorkHeight = saved; }
+    } restore_phase1{consensus, consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        ~Cleanup()
+        {
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+        }
+    } cleanup{m_node, peerman};
+
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(20);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 20; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+
+    const ServiceFlags services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer{/*id=*/2641,
+               /*sock=*/nullptr,
+               CAddress{PeermanTestService(0x4100007f), NODE_NETWORK},
+               /*nKeyedNetGroupIn=*/0x2641,
+               /*nLocalHostNonceIn=*/0,
+               CAddress{},
+               /*addrNameIn=*/"phase1-bg-slots",
+               ConnectionType::OUTBOUND_FULL_RELAY,
+               /*inbound_onion=*/false,
+               /*network_key=*/0};
+    connman.Handshake(peer, /*successfully_connected=*/true, services, services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.AddTestNode(peer);
+    connman.FlushSendBuffer(peer);
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        ~FinalizePeer()
+        {
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } finalize{connman, peerman, peer};
+
+    peer.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        peer, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+    peer.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(peer);
+    connman.FlushSendBuffer(peer);
+
+    // Stale tip (>= 8 * nPowTargetSpacing): effective height advances to tip+20, capping bg slots to 1.
+    SetMockTime(std::chrono::seconds{
+        tip->GetBlockTime() + 8 * consensus.nPowTargetSpacing});
+    const int32_t stale_effective_h{peerman.EffectivePhase1CatchUpHeaderHeightForTest()};
+    BOOST_CHECK_EQUAL(stale_effective_h, tip->nHeight + 20);
+    BOOST_CHECK_EQUAL(
+        BackgroundSnapshotAdditionalSlots(16, 0, 0, 0, tip->nHeight, stale_effective_h), 1);
+
+    // Fresh non-IBD tip (age 60s): forged headers must NOT throttle background validation.
+    SetMockTime(std::chrono::seconds{tip->GetBlockTime() + 60});
+    BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
+    const int32_t fresh_effective_h{peerman.EffectivePhase1CatchUpHeaderHeightForTest()};
+    BOOST_CHECK_EQUAL(fresh_effective_h, tip->nHeight);
+    BOOST_CHECK_EQUAL(
+        BackgroundSnapshotAdditionalSlots(16, 0, 0, 0, tip->nHeight, fresh_effective_h), 15);
+}
+
+BOOST_AUTO_TEST_CASE(phase1_ibd_heavier_sibling_claimed_header_keeps_spread_fetch)
+{
+    // PR 1765 fallback: a heavier unverified sibling header chain must not
+    // hide the honest claimed backlog. GETHEADERS locator stays on the
+    // existing tip fallback; this case only checks fetch spread.
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+
+    node::matmul_trusted::ResetForTest();
+    ResetSharedPeermanFixture(m_node);
+    ConnmanTestMsg& connman = static_cast<ConnmanTestMsg&>(*m_node.connman);
+    PeerManager& peerman = *m_node.peerman;
+
+    const CBlockIndex* tip{
+        WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    BOOST_REQUIRE(tip != nullptr);
+    if (tip->pprev == nullptr) {
+        // The competing branch forks below the tip.
+        mineBlock(m_node, std::chrono::seconds{tip->GetBlockTime() + 1});
+        ResetSharedPeermanFixture(m_node);
+        tip = WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip());
+    }
+
+    Consensus::Params& consensus = const_cast<Consensus::Params&>(
+        m_node.chainman->GetParams().GetConsensus());
+    auto restore_heights{SaveMatMulHeights(consensus)};
+    struct RestorePhase1Height {
+        Consensus::Params& consensus;
+        int32_t saved;
+        ~RestorePhase1Height() { consensus.nMatMulPhase1HeaderNotMostWorkHeight = saved; }
+    } restore_phase1{consensus, consensus.nMatMulPhase1HeaderNotMostWorkHeight};
+    const bool saved_ibd{m_node.chainman->m_cached_finished_ibd.load(std::memory_order_relaxed)};
+    struct RestoreIbd {
+        std::atomic<bool>& flag;
+        bool saved;
+        ~RestoreIbd() { flag.store(saved, std::memory_order_relaxed); }
+    } restore_ibd{m_node.chainman->m_cached_finished_ibd, saved_ibd};
+    struct Cleanup {
+        node::NodeContext& node;
+        PeerManager& peerman;
+        ~Cleanup()
+        {
+            NeutralizeUnconnectedHeaders(*Assert(node.chainman));
+            peerman.ResetMatMulVerifyAdmissionForTest();
+        }
+    } cleanup{m_node, peerman};
+
+    ActivateRcAtTip(consensus, *tip);
+    consensus.nMatMulPhase1HeaderNotMostWorkHeight = tip->nHeight + 1;
+
+    std::vector<CBlock> lead;
+    lead.reserve(20);
+    lead.push_back(MineTipChild(m_node, *tip, /*extra_time=*/0));
+    for (int i = 1; i < 20; ++i) {
+        const CBlock& parent{lead.back()};
+        lead.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + 1 + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    // Sibling of the current tip, then 21 descendants: 22 headers whose
+    // ancestor at tip height is not the followed tip. A sibling of the
+    // next block would still extend the tip and would not hide the backlog.
+    BOOST_REQUIRE(tip->pprev != nullptr);
+    const CBlockIndex& fork_parent{*tip->pprev};
+    std::vector<CBlock> sibling;
+    sibling.reserve(22);
+    sibling.push_back(MineBlockOnParent(
+        m_node, fork_parent.GetBlockHash(), tip->nHeight,
+        static_cast<uint32_t>(fork_parent.GetBlockTime() + 7),
+        fork_parent.GetMedianTimePast()));
+    BOOST_REQUIRE(sibling[0].GetHash() != tip->GetBlockHash());
+    for (int i = 1; i < 22; ++i) {
+        const CBlock& parent{sibling.back()};
+        sibling.push_back(MineBlockOnParent(
+            m_node,
+            parent.GetHash(),
+            tip->nHeight + i,
+            parent.nTime + 1,
+            static_cast<int64_t>(parent.nTime)));
+    }
+    std::vector<CBlock> headers;
+    headers.reserve(lead.size());
+    for (const auto& block : lead) {
+        headers.emplace_back(block.GetBlockHeader());
+    }
+    std::vector<CBlock> sibling_headers;
+    sibling_headers.reserve(sibling.size());
+    for (const auto& block : sibling) {
+        sibling_headers.emplace_back(block.GetBlockHeader());
+    }
+
+    const int64_t mock_now{tip->GetBlockTime() + 31 * 24 * 3600};
+    SetMockTime(std::chrono::seconds{mock_now});
+    m_node.chainman->m_cached_finished_ibd.store(false, std::memory_order_relaxed);
+    BOOST_REQUIRE(m_node.chainman->IsInitialBlockDownload());
+    peerman.SetBestBlock(tip->nHeight, std::chrono::seconds{tip->GetBlockTime()});
+
+    const ServiceFlags full_services{ServiceFlags(NODE_NETWORK | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    const ServiceFlags limited_services{ServiceFlags(NODE_NETWORK_LIMITED | NODE_WITNESS | NODE_MATMUL_CONSENSUS)};
+    CNode peer1{/*id=*/2711,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x1101007f), NODE_NETWORK},
+                /*nKeyedNetGroupIn=*/0x2711,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-sibling-spread-p1",
+                ConnectionType::OUTBOUND_FULL_RELAY,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    CNode peer2{/*id=*/2712,
+                /*sock=*/nullptr,
+                CAddress{PeermanTestService(0x1201007f), NODE_NETWORK_LIMITED},
+                /*nKeyedNetGroupIn=*/0x2712,
+                /*nLocalHostNonceIn=*/0,
+                CAddress{},
+                /*addrNameIn=*/"phase1-sibling-spread-p2",
+                ConnectionType::INBOUND,
+                /*inbound_onion=*/false,
+                /*network_key=*/0};
+    CNode forger{/*id=*/2713,
+                 /*sock=*/nullptr,
+                 CAddress{PeermanTestService(0x1301007f), NODE_NETWORK},
+                 /*nKeyedNetGroupIn=*/0x2713,
+                 /*nLocalHostNonceIn=*/0,
+                 CAddress{},
+                 /*addrNameIn=*/"phase1-sibling-spread-forger",
+                 ConnectionType::OUTBOUND_FULL_RELAY,
+                 /*inbound_onion=*/false,
+                 /*network_key=*/0};
+    connman.Handshake(peer1, /*successfully_connected=*/true, full_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.Handshake(peer2, /*successfully_connected=*/true, limited_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 20);
+    connman.Handshake(forger, /*successfully_connected=*/true, full_services, full_services,
+                      PROTOCOL_VERSION, /*relay_txs=*/true,
+                      /*starting_height=*/tip->nHeight + 22);
+    BOOST_REQUIRE(!peer2.fDisconnect);
+    connman.AddTestNode(peer1);
+    connman.AddTestNode(peer2);
+    connman.AddTestNode(forger);
+    connman.FlushSendBuffer(peer1);
+    connman.FlushSendBuffer(peer2);
+    connman.FlushSendBuffer(forger);
+    bool fin1_done{false};
+    bool fin2_done{false};
+    bool fin3_done{false};
+    struct FinalizePeer {
+        ConnmanTestMsg& connman;
+        PeerManager& peerman;
+        CNode& node;
+        bool& done;
+        ~FinalizePeer()
+        {
+            if (done) return;
+            peerman.FinalizeNode(node);
+            connman.RemoveTestNode(node);
+        }
+    } fin1{connman, peerman, peer1, fin1_done}, fin2{connman, peerman, peer2, fin2_done},
+      fin3{connman, peerman, forger, fin3_done};
+
+    for (CNode* p : {&peer1, &peer2}) {
+        p->fPauseSend = false;
+        BOOST_REQUIRE(connman.ReceiveMsgFrom(
+            *p, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(headers))));
+        p->fPauseSend = false;
+        (void)connman.ProcessMessagesOnce(*p);
+        connman.FlushSendBuffer(*p);
+    }
+    forger.fPauseSend = false;
+    BOOST_REQUIRE(connman.ReceiveMsgFrom(
+        forger, NetMsg::Make(NetMsgType::HEADERS, TX_WITH_WITNESS(sibling_headers))));
+    forger.fPauseSend = false;
+    (void)connman.ProcessMessagesOnce(forger);
+    connman.FlushSendBuffer(forger);
+
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, {
+        const CBlockIndex* const claimed{m_node.chainman->m_best_claimed_header};
+        return claimed != nullptr && claimed->nHeight >= tip->nHeight + 21 &&
+               claimed->GetAncestor(tip->nHeight) != tip;
+    }));
+    BOOST_CHECK_EQUAL(peerman.EffectivePhase1CatchUpHeaderHeightForTest(),
+                      tip->nHeight + 20);
+
+    peer1.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer1));
+    BOOST_REQUIRE(HasQueuedMessageType(peer1, NetMsgType::GETDATA));
+    connman.FlushSendBuffer(peer1);
+
+    peer2.fPauseSend = false;
+    BOOST_CHECK(peerman.SendMessages(&peer2));
+    BOOST_CHECK_MESSAGE(HasQueuedMessageType(peer2, NetMsgType::GETDATA),
+                        "heavier sibling claimed headers hid IBD spread GETDATA");
+    connman.FlushSendBuffer(peer2);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

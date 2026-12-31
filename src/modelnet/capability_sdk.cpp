@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/license/mit/.
 
 #include <clientversion.h>
+#include <modelnet/capability.h>
 #include <modelnet/capability_sdk.h>
 
 #include <util/fs.h>
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <string_view>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -338,7 +340,7 @@ std::string CapabilityCliUsage()
         }
     };
     line("ensure", "ensurebtxcapability", "<path.btx|--recipe json|--plan-id ID> [--policy personal] [--ready first-useful-result]");
-    line("prefetch", "prefetchbtxcapability", "[--lock <lock>] [--recipe <json>] [--deadline <duration>]");
+    line("prefetch", "prefetchbtxcapability", "[--lock <lock>] [--recipe <json|path.btx|id>] [--deadline <duration>]");
     line("status", "getbtxcapability", "JOB|LEASE [--json]");
     line("get", "getbtxcapability", "JOB|LEASE [--json]");
     line("sleep", "sleepbtxcapability", "LEASE");
@@ -726,28 +728,28 @@ int RunCapabilityCli(const std::vector<std::string>& args, std::string& out, std
     grant.pushKV("automatic_spend_atoms", 0);
     if (!policy.empty()) grant.pushKV("policy", policy);
 
+    // Reads --recipe or the first positional: inline JSON, or a file holding one.
+    // On failure emsg names the reason; callers must not go on without a recipe.
     auto load_recipe = [&](UniValue& recipe, std::string& emsg) -> bool {
         std::string src = recipe_arg;
         if (src.empty() && !positionals.empty()) src = positionals[0];
         if (src.empty()) {
-            emsg = "recipe or path.btx required";
+            emsg = "INVALID_PARAMETER: recipe or path.btx required";
             return false;
         }
-        if (!src.empty() && src[0] == '{') {
-            recipe = UniValue(UniValue::VOBJ);
-            if (!recipe.read(src) || !recipe.isObject()) {
-                emsg = "NONCANONICAL_PAYLOAD";
-                return false;
-            }
-            return true;
+        recipe = UniValue(UniValue::VOBJ);
+        if (src[0] == '{') {
+            if (recipe.read(src) && recipe.isObject()) return true;
+            emsg = "NONCANONICAL_PAYLOAD: recipe is not a JSON object";
+            return false;
         }
-        std::string file;
-        if (ReadBoundedFile(src, file, emsg)) {
-            recipe = UniValue(UniValue::VOBJ);
-            if (recipe.read(file) && recipe.isObject()) return true;
+        std::string file, ferr;
+        if (!ReadBoundedFile(src, file, ferr)) {
+            emsg = "INVALID_PARAMETER: " + ferr;
+            return false;
         }
-        emsg.clear();
-        recipe.setNull();
+        if (recipe.read(file) && recipe.isObject()) return true;
+        emsg = "NONCANONICAL_PAYLOAD: " + src + " is not a JSON recipe";
         return false;
     };
 
@@ -761,24 +763,14 @@ int RunCapabilityCli(const std::vector<std::string>& args, std::string& out, std
         if (plan_id.empty()) {
             UniValue recipe;
             std::string emsg;
-            const bool have_recipe = load_recipe(recipe, emsg);
+            if (!load_recipe(recipe, emsg)) {
+                err_out = emsg + "\n";
+                return 1;
+            }
             UniValue plan_res;
-            if (have_recipe) {
-                if (!ready.empty()) params.pushKV("readiness_target", ready);
-                if (!client.Plan(recipe, grant, plan_res, err)) {
-                    err_out = err.code + ": " + err.message + "\n";
-                    return 1;
-                }
-            } else {
-                UniValue q(UniValue::VOBJ);
-                const std::string path = positionals.empty() ? recipe_arg : positionals[0];
-                if (!path.empty()) q.pushKV("path", path);
-                q.pushKV("grant", grant);
-                ForceZeroSpend(q);
-                if (!client.Call("resolvebtxcapability", q, plan_res, err)) {
-                    err_out = err.code + ": " + err.message + "\n";
-                    return 1;
-                }
+            if (!client.Plan(recipe, grant, plan_res, err)) {
+                err_out = err.code + ": " + err.message + "\n";
+                return 1;
             }
             if (plan_res.isObject() && plan_res.exists("plan_id") && plan_res["plan_id"].isStr()) {
                 plan_id = plan_res["plan_id"].get_str();
@@ -815,10 +807,26 @@ int RunCapabilityCli(const std::vector<std::string>& args, std::string& out, std
     if (method == "prefetchbtxcapability") {
         params.pushKV("grant", grant);
         if (!recipe_arg.empty()) {
-            if (recipe_arg[0] == '{') {
-                UniValue r;
-                if (r.read(recipe_arg) && r.isObject()) params.pushKV("recipe", r);
-                else params.pushKV("recipe_id", recipe_arg);
+            // A recipe is inline JSON or a .btx/.json file. Anything else is an opaque id.
+            const auto ends_with = [&](std::string_view ext) {
+                return recipe_arg.size() > ext.size() &&
+                       recipe_arg.compare(recipe_arg.size() - ext.size(), ext.size(), ext) == 0;
+            };
+            if (recipe_arg[0] == '{' || ends_with(".btx") || ends_with(".json")) {
+                UniValue recipe;
+                std::string emsg;
+                if (!load_recipe(recipe, emsg)) {
+                    err_out = emsg + "\n";
+                    return 1;
+                }
+                CapabilityRecipe parsed;
+                std::string code, perr;
+                if (!ParseCapabilityRecipe(recipe, parsed, code, perr)) {
+                    err_out = code + ": " + perr + "\n";
+                    return 1;
+                }
+                if (recipe_arg[0] == '{') params.pushKV("recipe", recipe);
+                params.pushKV("recipe_id", parsed.recipe_id.Hex());
             } else {
                 params.pushKV("recipe_id", recipe_arg);
             }
@@ -881,20 +889,14 @@ int RunCapabilityCli(const std::vector<std::string>& args, std::string& out, std
     }
 
     if (method == "planbtxcapability" || method == "resolvebtxcapability") {
-        UniValue recipe;
-        std::string emsg;
-        if (!recipe_arg.empty() || (!positionals.empty() && !positionals[0].empty() && positionals[0][0] == '{')) {
-            if (!load_recipe(recipe, emsg) && recipe.isNull()) {
-                if (!positionals.empty() && positionals[0][0] == '{') {
-                    if (!recipe.read(positionals[0]) || !recipe.isObject()) {
-                        err_out = "NONCANONICAL_PAYLOAD\n";
-                        return 1;
-                    }
-                }
+        if (!recipe_arg.empty() || !positionals.empty()) {
+            UniValue recipe;
+            std::string emsg;
+            if (!load_recipe(recipe, emsg)) {
+                err_out = emsg + "\n";
+                return 1;
             }
-            if (recipe.isObject()) params.pushKV("recipe", recipe);
-        } else if (!positionals.empty()) {
-            params.pushKV("path", positionals[0]);
+            params.pushKV("recipe", recipe);
         }
         params.pushKV("grant", grant);
         if (!ready.empty()) params.pushKV("readiness_target", ready);

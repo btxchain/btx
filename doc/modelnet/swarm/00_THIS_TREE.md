@@ -1,8 +1,8 @@
-# This tree — 0.34.19
+# This tree — 0.34.20
 
-`CLIENT_VERSION_MAJOR` is 0, `CLIENT_VERSION_MINOR` is 34, `CLIENT_VERSION_BUILD` is 19, `CLIENT_VERSION_RC` is 0, and `CLIENT_VERSION_IS_RELEASE` is true. `btxd -version` prints `v0.34.19`. P2P subversion is `/BTX:0.34.19/`.
+`CLIENT_VERSION_MAJOR` is 0, `CLIENT_VERSION_MINOR` is 34, `CLIENT_VERSION_BUILD` is 20, `CLIENT_VERSION_RC` is 0, and `CLIENT_VERSION_IS_RELEASE` is true. `btxd -version` prints `v0.34.20`. P2P subversion is `/BTX:0.34.20/`.
 
-This source tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. Do not recut `v0.34.18` or earlier tags.
+This source tree is **0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. Do not recut `v0.34.19` or earlier tags.
 
 `automatic_spend_atoms` stays 0. `passed()`, `release_qualified()`, `gpu_passed()`, and `windows_passed()` stay false. A unit suite or a regtest script is not a native deployment.
 

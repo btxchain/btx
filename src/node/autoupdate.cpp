@@ -487,6 +487,7 @@ public:
         static const std::string fetch_script = R"PY(
 import base64
 import json
+import socket
 import sys
 import time
 import urllib.error
@@ -497,6 +498,31 @@ url = sys.argv[1]
 max_bytes = int(sys.argv[2])
 timeout = float(sys.argv[3])
 deadline = time.monotonic() + timeout
+
+# urllib gives every address of a host the whole timeout. Share what is left of
+# the deadline among the addresses not tried yet, so that one that does not
+# answer leaves time for the next.
+def connect(address, *args, **kwargs):
+    infos = socket.getaddrinfo(address[0], address[1], 0, socket.SOCK_STREAM)
+    error = OSError("no address")
+    for index, (family, kind, proto, _, addr) in enumerate(infos):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(max(0.1, remaining / (len(infos) - index)))
+            sock.connect(addr)
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            return sock
+        except OSError as exc:
+            error = exc
+            if sock is not None:
+                sock.close()
+    raise error
+
+socket.create_connection = connect
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):

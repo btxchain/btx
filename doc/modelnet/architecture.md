@@ -1,6 +1,6 @@
 # Architecture — isolated model helper
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 The model plane is a **separate process** from monetary validation. Consensus
 is unchanged.
 
@@ -29,7 +29,7 @@ insert artifact endpoints into AddrMan.
 
 | Flag | Meaning |
 |---|---|
-| `-modeldir=` | Catalog and piece store. Never wallet or chainstate. |
+| `-modeldir=` | Catalog and piece store. Never wallet or chainstate. One `btx-modeld` at a time: a second one on the same directory does not start. |
 | `-modelstorage=` / `-modelcache=` | Payload quota. Packaged default **auto** (bounded 10% of the model-store filesystem, 32 GiB–512 GiB, never below the free-space reserve). `0` is explicit no-payload. Explicit sizes (`80GiB`) are FIXED. |
 | `-modelseed=` | `auto` (default): demand-seed after intentional import/retrieve. `manual` / `off` disable auto-advertise. |
 | `-modelpreserverare` | Opt-in fetch of qualified under-replicated models into spare quota. |
@@ -42,6 +42,8 @@ insert artifact endpoints into AddrMan.
 | `-decode=` | Decode a URI and exit. |
 
 `btxd -modelrpcsocket=` defaults to `<datadir>/modelnet/modeld.sock`.
+A `btx-modeld` that `btxd` started also reports in `debug.log`, on lines that
+begin with `model helper:`: look there when it does not start or does not listen.
 Packaged 0.34.7 `btxd` **starts and supervises** `btx-modeld` (`-modelnet=1`)
 unless `-modelnet=0` or an explicit `-modelrpcsocket` already names an
 external helper. If the owned helper is down, model RPCs fail closed;

@@ -2,8 +2,8 @@ use crate::{hash, now_ms, strict_json, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    io::{Read, Write},
-    path::PathBuf,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
 };
 const MAX_LOG: usize = 16 * 1024 * 1024;
 #[derive(Serialize, Deserialize, Clone)]
@@ -113,10 +113,13 @@ impl Journal {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut f = options
+        let f = options
             .open(&self.path)
             .map_err(|_| Error::new("JOURNAL", "Cannot open audit log"))?;
-        f.write_all(&line).and_then(|_| f.sync_all()).map_err(|_| {
+        append_or_restore(&self.path, &f, |mut f| {
+            f.write_all(&line).and_then(|_| f.sync_all())
+        })
+        .map_err(|_| {
             Error::new(
                 "JOURNAL",
                 "Audit persistence failed; mutation is not authorized",
@@ -166,9 +169,46 @@ fn entry_hash(e: &Entry) -> String {
         .as_bytes(),
     )
 }
+/// A full disk can take part of a line. Left in the file, that part makes the
+/// next event unreadable and `open` refuse the journal, so cut it off again.
+/// Windows does not let a handle opened for appending shorten the file, so
+/// that is done with a second one.
+fn append_or_restore(
+    path: &Path,
+    f: &fs::File,
+    write: impl FnOnce(&fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let length = f.metadata()?.len();
+    write(f).inspect_err(|_| {
+        let _ = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_len(length).and_then(|_| f.sync_all()));
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_partly_written_line_is_cut_off_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("audit.jsonl");
+        let mut j = Journal::open(p.clone()).unwrap();
+        j.append("one", "walletlock", "SUCCEEDED").unwrap();
+
+        // What a full disk does: some bytes arrive, then the write fails.
+        let f = OpenOptions::new().append(true).open(&p).unwrap();
+        let failed = append_or_restore(&p, &f, |mut f| {
+            f.write_all(b"{\"sequence\":2,\"time_ms\":17")?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
+
+        j.append("two", "walletlock", "SUCCEEDED").unwrap();
+        let reopened = Journal::open(p).unwrap();
+        assert_eq!(reopened.checkpoint(), j.checkpoint());
+        assert_eq!(reopened.tail(8).len(), 2);
+    }
     #[test]
     fn reload() {
         let dir = tempfile::tempdir().unwrap();

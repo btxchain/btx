@@ -174,6 +174,11 @@ def create_fake_tools(root):
         ''', encoding="utf8")
             (bin_dir / "btxd").chmod(0o755)
             (bin_dir / "btx-cli").chmod(0o755)
+            for helper in ("btx-modeld", "btx-guardd"):
+                (bin_dir / helper).write_text("#!/bin/sh\nexit 0\n", encoding="utf8")
+                (bin_dir / helper).chmod(0o755)
+            (bin_dir / "test_btx").write_text("not part of a release", encoding="utf8")
+            (bin_dir / "test_btx").chmod(0o755)
             sys.exit(0)
 
         if os.environ.get("BTX_TEST_BUILD_FAIL") == "configure":
@@ -1261,6 +1266,22 @@ def test_prebuilt_falls_back_to_source_when_disabled():
             _kill_datadir_daemon(scenario.target_datadir)
 
 
+def test_source_build_installs_the_model_helpers():
+    # btxd starts btx-modeld and btx-guardd from its own directory. A release
+    # tree without them is a node without ModelNet after the update.
+    with Scenario("source-helpers", {"BTX_AUTO_RESTART": "1"}) as scenario:
+        try:
+            assert_success(scenario.run_installer())
+            bin_dir = scenario.tmp / "install" / "current" / "bin"
+            for tool in ("btxd", "btx-cli", "btx-modeld", "btx-guardd"):
+                if not os.access(bin_dir / tool, os.X_OK):
+                    raise AssertionError(f"{tool} is missing in {sorted(p.name for p in bin_dir.iterdir())}")
+            if (bin_dir / "test_btx").exists():
+                raise AssertionError("a test program was installed")
+        finally:
+            _kill_datadir_daemon(scenario.target_datadir)
+
+
 def _sha256_file(path):
     import hashlib
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1494,6 +1515,7 @@ def main():
         test_cuda13_prebuilt_is_preferred_over_generic_linux,
         test_cuda12_prebuilt_is_preferred_over_generic_linux,
         test_prebuilt_falls_back_to_source_when_disabled,
+        test_source_build_installs_the_model_helpers,
         test_unusable_prebuilt_falls_back_to_source_build,
         test_prebuilt_without_sha256_is_not_used,
         test_prebuilt_without_sha256_is_not_downloaded,

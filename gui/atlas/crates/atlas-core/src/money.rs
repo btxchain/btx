@@ -172,20 +172,39 @@ impl SendDraft {
         Ok(format!("Wallet: {}\n{}\n\nMaximum fee: {} BTX\nFee rate: {} atoms/vB\n{fee_note}\nExplicit inputs: {}\nReplaceable: {}\n{change}\n\nCreates an unsigned PSBT. No signing or broadcast.",crate::rpc::wallet_label(Some(&self.wallet)),self.recipients.iter().map(|r|format!("{} BTX → {}",r.amount,r.address)).collect::<Vec<_>>().join("\n"),self.maximum_fee,self.fee_rate,self.inputs.len(),self.replaceable))
     }
 }
+/// Plans kept at once.
+const MAX_PLANS: usize = 8;
 impl Money {
     pub fn clear(&mut self) {
         self.plans.clear();
+    }
+    /// The plan a new one may take the place of: the oldest the node has accepted, then the oldest
+    /// that was never signed. A signed plan, or one with an unknown result, is never dropped.
+    fn replaceable_plan(&self) -> Option<String> {
+        ["BROADCAST_SUBMITTED_NOT_CONFIRMED", "UNSIGNED"]
+            .iter()
+            .find_map(|state| {
+                self.plans
+                    .iter()
+                    .filter(|(_, plan)| plan.view.state == *state)
+                    .min_by_key(|(_, plan)| plan.created)
+                    .map(|(id, _)| id.clone())
+            })
     }
     pub fn create(&mut self, rpc: &Rpc, draft: SendDraft, epoch: u64) -> Result<PlanView> {
         draft.validate()?;
         self.plans
             .retain(|_, p| now_ms().saturating_sub(p.created) < 600_000);
-        if self.plans.len() >= 8 {
-            return Err(Error::new(
-                "QUEUE_FULL",
-                "At most eight unsigned transaction plans",
-            ));
-        }
+        let retired = if self.plans.len() < MAX_PLANS {
+            None
+        } else {
+            Some(self.replaceable_plan().ok_or_else(|| {
+                Error::new(
+                    "QUEUE_FULL",
+                    "Eight transaction plans are signed or have an unknown result; wait until one expires",
+                )
+            })?)
+        };
         let mut expected: BTreeMap<String, i64> = BTreeMap::new();
         let mut subtract_script = None;
         let mut outputs = Vec::new();
@@ -392,6 +411,9 @@ impl Money {
             change_address: draft.change_address.clone(),
             fee_taken_from_recipient: draft.subtract_fee,
         };
+        if let Some(old) = retired {
+            self.plans.remove(&old);
+        }
         self.plans.insert(
             id,
             Plan {
@@ -464,7 +486,7 @@ impl Money {
         let psbt = signed
             .get("psbt")
             .and_then(Value::as_str)
-            .filter(|x| x.len() <= 1_048_576)
+            .filter(|x| x.len() <= 2_000_000)
             .ok_or_else(|| Error::new("PSBT", "Signed PSBT missing"))?;
         let decoded = rpc.call("decodepsbt", &json!([psbt]), None, 20)?;
         if transaction_skeleton(&decoded["tx"])? != p.skeleton {
@@ -876,5 +898,70 @@ mod tests {
             .expect("mixed-case change collision must be rejected");
         let _ = std::fs::remove_file(&cookie);
         assert_eq!(chg_err.code, "CHANGE");
+    }
+    #[test]
+    fn a_ninth_payment_replaces_a_finished_or_unsigned_plan_only() {
+        let (rpc, cookie) = spawn_mock_rpc(|method, _params| match method {
+            "validateaddress" => {
+                json!({"isvalid": true, "scriptPubKey": "5120".to_owned() + &"11".repeat(32)})
+            }
+            "walletcreatefundedpsbt" => {
+                json!({"fee": "0.00001000", "changepos": -1, "psbt": "cHNidP8BAA=="})
+            }
+            "decodepsbt" => json!({"tx": {
+                "version": 2, "locktime": 0,
+                "vin": [{"txid": "a".repeat(64), "vout": 0, "sequence": 4294967293u64}],
+                "vout": [{"value": "1.00000000", "scriptPubKey": {"hex": "5120".to_owned() + &"11".repeat(32), "address": "btx1qrecv"}}]
+            }}),
+            _ => panic!("unexpected rpc {method}"),
+        });
+        let draft = || SendDraft {
+            wallet: "test".into(),
+            recipients: vec![Recipient {
+                address: "btx1qrecv".into(),
+                amount: "1.00000000".into(),
+            }],
+            inputs: vec![],
+            maximum_fee: "0.00100000".into(),
+            fee_rate: "2".into(),
+            replaceable: true,
+            change_address: String::new(),
+            subtract_fee: false,
+        };
+        let mut money = Money::default();
+        let ids: Vec<String> = (0..8)
+            .map(|_| money.create(&rpc, draft(), 1).unwrap().id)
+            .collect();
+        let set = |money: &mut Money, id: &str, state: &str, age: u64| {
+            let plan = money.plans.get_mut(id).unwrap();
+            plan.view.state = state.into();
+            plan.created = crate::now_ms() - age;
+        };
+        for (index, id) in ids.iter().enumerate() {
+            set(&mut money, id, "SIGNED_NOT_BROADCAST", 9_000 - index as u64);
+        }
+        set(&mut money, &ids[1], "UNSIGNED", 8_000);
+        set(&mut money, &ids[2], "BROADCAST_SUBMITTED_NOT_CONFIRMED", 1_000);
+        set(&mut money, &ids[3], "BROADCAST_UNKNOWN", 9_500);
+        set(&mut money, &ids[4], "SIGNING_UNKNOWN", 9_600);
+
+        // The payment the node accepted goes first, although the unsigned plan is older.
+        let ninth = money.create(&rpc, draft(), 1).unwrap().id;
+        assert_eq!(money.plans.len(), 8);
+        assert!(!money.plans.contains_key(&ids[2]));
+        assert!(money.plans.contains_key(&ids[1]));
+        set(&mut money, &ninth, "PARTIALLY_SIGNED", 0);
+
+        let tenth = money.create(&rpc, draft(), 1).unwrap().id;
+        assert!(!money.plans.contains_key(&ids[1]));
+        set(&mut money, &tenth, "SIGNED_NOT_BROADCAST", 0);
+
+        // Signed plans and unknown results are all kept.
+        let refused = money.create(&rpc, draft(), 1).err().unwrap();
+        let _ = std::fs::remove_file(&cookie);
+        assert_eq!(refused.code, "QUEUE_FULL");
+        for id in [&ids[0], &ids[3], &ids[4], &ids[5], &ids[6], &ids[7], &ninth, &tenth] {
+            assert!(money.plans.contains_key(id));
+        }
     }
 }

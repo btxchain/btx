@@ -1,7 +1,7 @@
 # BTX CUDA MatMul Mining Troubleshooting
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
-release. The published v0.34.19 CUDA 13 archive is a Blackwell-class
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped
+release. The published v0.34.20 CUDA 13 archive is a Blackwell-class
 build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`,
 and `sm_121`. An RTX 20-series card (`sm_75`) starts and falls back to
 CPU. Ampere and Ada have no matching image in that published archive.
@@ -146,7 +146,7 @@ The published v0.34.5 and v0.34.8-rc3 `*-cuda12.tar.gz` archives embed
 `sm_100a`, `sm_120`, and `sm_120a` SASS and `sm_120` PTX only (CUDA 12.9).
 They are not an Ampere image. Running that tarball on an RTX 30-series card
 starts DEGRADED (`no_rc_self_qualified_device_backend`) even when the runtime
-probe reports the device ready. The published v0.34.19 CUDA 13 archive is a
+probe reports the device ready. The published v0.34.20 CUDA 13 archive is a
 Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`,
 `sm_120`, and `sm_121`. Ampere and Ada have no matching image in that
 published archive. An RTX 20-series card (`sm_75`) starts and falls back to
@@ -300,7 +300,7 @@ affect which backend runs.
        `BTX_MATMUL_CUDA_DEVICES`, WSL2 GPU passthrough).
 3. **Did this start right after a version bump, on an `sm_86` card whose gate
    passes?** -> most likely the new build omits `86` from the arch list (the
-   published v0.34.19 CUDA 13 archive is Blackwell-class, and a historical
+   published v0.34.20 CUDA 13 archive is Blackwell-class, and a historical
    published `cuda12` tarball is Blackwell-only) or was built against a
    mismatched CUDA toolkit. Rebuild from source with CUDA **12.9+**
    (`cicc` on CUDA <= 12.8 SIGSEGV compiling `matmul_v4_rc_rowleaf_gpu.cu`

@@ -1,8 +1,8 @@
 # Local generate (host-profile match)
 
-**Status:** this tree is **0.34.19**. The shipped release is **v0.34.19**.
-`v0.34.18` is the previous shipped release. Published archives are
-**v0.34.19**. This page is the operator contract for
+**Status:** this tree is **0.34.20**. The shipped release is **v0.34.20**.
+`v0.34.19` is the previous shipped release. Published archives are
+**v0.34.20**. This page is the operator contract for
 **local one-shot generate** after a replica is complete. It is **not** a
 remote inference marketplace, not a network server, and not CUDA
 `--hold --smoke`. On helper start, a `catalog.json` or `watches.json` field

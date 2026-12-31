@@ -579,6 +579,110 @@ BOOST_AUTO_TEST_CASE(helper_prepare_sign_submit_claim_refund_implemented)
     BOOST_CHECK_EQUAL(exported["use_claim"].get_str(), "buildmodelhtlcclaim");
 }
 
+// Prepare, input amounts and MatchFrozen take the same canonical decimal
+// strings as claim/refund. A JSON null stays absent.
+BOOST_AUTO_TEST_CASE(helper_prepare_accepts_canonical_amount_strings)
+{
+    const fs::path tmp = m_args.GetDataDirBase() / "helper-funding-strings";
+    modelnet::ModelCatalog cat{tmp, 1 << 20};
+    modelnet::FrozenModelFunding sample = SampleFrozenFunding();
+    sample.claimant = HexStr(std::vector<unsigned char>(MLDSA44_PUBKEY_SIZE, 0x21));
+    sample.refund_pubkey = HexStr(std::vector<unsigned char>(MLDSA44_PUBKEY_SIZE, 0x31));
+    UniValue opts(UniValue::VOBJ);
+    opts.pushKV("key_hash", sample.key_hash_hex);
+    opts.pushKV("claimant", sample.claimant);
+    opts.pushKV("refund_pubkey", sample.refund_pubkey);
+    opts.pushKV("refund_height", static_cast<int>(sample.refund_height));
+    opts.pushKV("amount_atoms", std::to_string(sample.amount_atoms));
+    opts.pushKV("max_atoms", std::to_string(sample.max_atoms));
+    opts.pushKV("fee_cap_atoms", "1000");
+    opts.pushKV("fee_atoms", "100");
+    UniValue in0(UniValue::VOBJ);
+    in0.pushKV("txid", uint256::ONE.GetHex());
+    in0.pushKV("vout", 0);
+    in0.pushKV("amount_atoms", std::to_string(sample.amount_atoms + 1000));
+    UniValue inputs(UniValue::VARR);
+    inputs.push_back(in0);
+    opts.pushKV("inputs", inputs);
+    opts.pushKV("change_script", "51");
+    UniValue req(UniValue::VOBJ);
+    UniValue params(UniValue::VARR);
+    params.push_back(opts);
+    req.pushKV("method", "preparemodelfunding");
+    req.pushKV("params", params);
+    UniValue prepared;
+    std::string code, err;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, req, prepared, code, err), err);
+    BOOST_CHECK_EQUAL(prepared["amount_atoms"].getInt<int64_t>(), sample.amount_atoms);
+    BOOST_CHECK_EQUAL(prepared["fee_cap_atoms"].getInt<int64_t>(), 1000);
+    BOOST_CHECK_EQUAL(prepared["fee_atoms"].getInt<int64_t>(), 100);
+
+    UniValue as_int(opts);
+    as_int.pushKV("amount_atoms", sample.amount_atoms);
+    as_int.pushKV("max_atoms", sample.max_atoms);
+    as_int.pushKV("fee_cap_atoms", 1000);
+    as_int.pushKV("fee_atoms", 100);
+    UniValue in_int(in0);
+    in_int.pushKV("amount_atoms", sample.amount_atoms + 1000);
+    UniValue inputs_int(UniValue::VARR);
+    inputs_int.push_back(in_int);
+    as_int.pushKV("inputs", inputs_int);
+    UniValue ip(UniValue::VARR);
+    ip.push_back(as_int);
+    UniValue ireq(UniValue::VOBJ);
+    ireq.pushKV("method", "preparemodelfunding");
+    ireq.pushKV("params", ip);
+    UniValue prepared_int;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, ireq, prepared_int, code, err), err);
+    BOOST_CHECK_EQUAL(prepared["unsigned_hex"].get_str(), prepared_int["unsigned_hex"].get_str());
+
+    UniValue bad(opts);
+    bad.pushKV("amount_atoms", "05000");
+    UniValue bp(UniValue::VARR);
+    bp.push_back(bad);
+    UniValue breq(UniValue::VOBJ);
+    breq.pushKV("method", "preparemodelfunding");
+    breq.pushKV("params", bp);
+    UniValue badres;
+    BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, breq, badres, code, err));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+
+    UniValue nul(opts);
+    nul.pushKV("fee_atoms", NullUniValue);
+    nul.pushKV("fee_cap_atoms", NullUniValue);
+    UniValue np(UniValue::VARR);
+    np.push_back(nul);
+    UniValue nreq(UniValue::VOBJ);
+    nreq.pushKV("method", "preparemodelfunding");
+    nreq.pushKV("params", np);
+    UniValue nres;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, nreq, nres, code, err), err);
+
+    UniValue sign(UniValue::VOBJ);
+    UniValue sp(UniValue::VARR);
+    sp.push_back(prepared["unsigned_hex"].get_str());
+    UniValue sopt(UniValue::VOBJ);
+    sopt.pushKV("unsigned_txid", prepared["unsigned_txid"].get_str());
+    sopt.pushKV("output_script", prepared["output_script"].get_str());
+    sopt.pushKV("amount_atoms", std::to_string(sample.amount_atoms));
+    sp.push_back(sopt);
+    sign.pushKV("method", "signmodelfunding");
+    sign.pushKV("params", sp);
+    UniValue signed_res;
+    BOOST_REQUIRE_MESSAGE(modelnet::DispatchHelperRpc(cat, sign, signed_res, code, err), err);
+
+    UniValue mismatch(sopt);
+    mismatch.pushKV("amount_atoms", "1");
+    UniValue mp(UniValue::VARR);
+    mp.push_back(prepared["unsigned_hex"].get_str());
+    mp.push_back(mismatch);
+    UniValue mreq(UniValue::VOBJ);
+    mreq.pushKV("method", "signmodelfunding");
+    mreq.pushKV("params", mp);
+    BOOST_CHECK(!modelnet::DispatchHelperRpc(cat, mreq, badres, code, err));
+    BOOST_CHECK_EQUAL(code, "INVALID_PARAMETER");
+}
+
 #ifdef ENABLE_WALLET
 // With no prepare record in this process (restart, or a template built
 // elsewhere), CompareStoredSkeleton accepts and CheckFundingInputsAndFee is

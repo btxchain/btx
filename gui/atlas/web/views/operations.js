@@ -48,26 +48,30 @@ export function operationDialog(app,method,prefill=[],walletContext){
  if(prefill.length&&!takesSecret)raw.value=encodeJson(prefillWireParams(definition.args,prefill));
  body.append(el('div',{class:'row'},badge(method,'cyan'),badge(definition.risk,definition.risk==='read'?'':'warning')),note('The connected node is authoritative. The form is a template, not proof that the method or signature is supported.'),definition.notes&&note(definition.notes,'warning'),field('Wallet context (blank means node endpoint unless unnamed wallet is selected)',wallet),unnamed&&field('Use the unnamed wallet when the name is blank',unnamed),field('Use exact JSON array/object',useRaw,takesSecret?'Not offered for an operation that takes a passphrase, so the passphrase is never shown in clear text.':''),fields,raw,result);
  const helpButton=button('Read current native help',async()=>{try{helpButton.disabled=true;const text=await app.bridge.help(method);result.replaceChildren(jsonView(text,{open:true,title:'Connected node help'}));}catch(e){result.replaceChildren(note(e.message,'danger'));}finally{helpButton.disabled=false;}});
+ let closed=false;
  const run=button(definition.risk==='read'?'Read observation':'Prepare for native review',async()=>{
   run.disabled=true;let prepared;
   try{
    let params;if(useRaw.checked)params=parseJsonExact(raw.value);else if(definition.request_object){const request={};for(let i=0;i<controls.length;i++){const value=controls[i].value();if(value!==undefined)request[definition.args[i].name]=value;}params=[request];}else{params=controls.map(c=>c.value());while(params.length&&params.at(-1)===undefined)params.pop();params=params.map(x=>x===undefined?null:x);}
    const json=encodeJson(params),context=wallet.value||(unnamed?.checked?'':null);
-   if(definition.risk==='read'){try{const r=await app.bridge.read(method,json,context);result.replaceChildren(jsonView(r,{open:true}));return;}catch(e){if(e.code!=='READ_DENIED')throw e;}}
+   if(definition.risk==='read'){try{const r=await app.bridge.read(method,json,context);if(!closed)result.replaceChildren(jsonView(r,{open:true}));return;}catch(e){if(e.code!=='READ_DENIED')throw e;}}
+   if(closed)return;
+   const epoch=app.bridge.epoch;
    prepared=await app.bridge.prepare(method,json,context);
-   result.replaceChildren(note(`Prepared ${prepared.id.slice(0,12)}… · Native dialog will show the immutable request. This page cannot approve it.`));
+   if(closed||app.bridge.epoch!==epoch){await app.bridge.cancel?.(prepared.id)?.catch?.(()=>{});return;}
+   if(!closed)result.replaceChildren(note(`Prepared ${prepared.id.slice(0,12)}… · Native dialog will show the immutable request. This page cannot approve it.`));
    for(let i=0;i<controls.length;i++)if(definition.args[i].kind==='secret'){controls[i].input.value='';if(controls[i].repeat)controls[i].repeat.value='';}
    if(definition.risk!=='read')raw.value='[]';
    const response=await app.bridge.execute(prepared.id);
-   result.replaceChildren(jsonView(response,{open:true}));
+   if(!closed)result.replaceChildren(jsonView(response,{open:true}));
    if(WALLET_LIST_CHANGES.has(method)&&response.ok===true&&response.epoch===app.bridge.epoch)app.refreshLoadedWallets?.();
    app.refreshSoon();
-  }catch(e){result.replaceChildren(note(`${e.code||'REQUEST'} · ${e.message}${e.outcome_unknown?' · DO NOT RETRY. Reconcile with the native node and transaction/operation ID.':''}`,'danger'));}
+  }catch(e){if(!closed)result.replaceChildren(note(`${e.code||'REQUEST'} · ${e.message}${e.outcome_unknown?' · DO NOT RETRY. Reconcile with the native node and transaction/operation ID.':''}`,'danger'));}
   finally{run.disabled=false;}
  },definition.risk==='read'?'primary':'warning');
  if(app.bridge.supported(method)===false){run.disabled=true;body.prepend(note('This method is absent from the connected node’s help catalogue. It is disabled.','warning'));}
  body.append(el('div',{class:'actions'},helpButton,run));const d=dialog(definition.title,body);
- d.element.addEventListener('close',()=>{raw.value='';controls.forEach(c=>{c.input.value='';if(c.repeat)c.repeat.value='';});},{once:true});return d;
+ d.element.addEventListener('close',()=>{closed=true;raw.value='';controls.forEach(c=>{c.input.value='';if(c.repeat)c.repeat.value='';});},{once:true});return d;
 }
 export function operationWorkbench(app,{groups=null,title='Operation workbench'}={}){
  const root=el('section',{},el('h2',{},title)),search=el('input',{type:'search',placeholder:'Find a function or native RPC…','aria-label':'Find native operation'}),list=el('div',{class:'operation-grid'}),count=el('span',{class:'muted'});

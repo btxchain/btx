@@ -16731,20 +16731,27 @@ RPCHelpMan buildhtlcclaim()
                                       {"min_confirmations", UniValueType(UniValue::VNUM)},
                                       {"min_refund_margin", UniValueType(UniValue::VNUM)}},
                             /*fAllowNull=*/true, /*fStrict=*/true);
-            const bool allow_unconfirmed = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
-            const bool allow_late = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
-            const int64_t min_refund_margin = options.exists("min_refund_margin") ? options["min_refund_margin"].getInt<int64_t>() : 0;
+            const bool has_min_confirmations = options.exists("min_confirmations") && !options["min_confirmations"].isNull();
+            const bool allow_unconfirmed = options.exists("allow_unconfirmed_funding") &&
+                                           !options["allow_unconfirmed_funding"].isNull() &&
+                                           options["allow_unconfirmed_funding"].get_bool();
+            const bool allow_late = options.exists("allow_late_claim") &&
+                                    !options["allow_late_claim"].isNull() &&
+                                    options["allow_late_claim"].get_bool();
+            const int64_t min_refund_margin = (options.exists("min_refund_margin") && !options["min_refund_margin"].isNull())
+                                              ? options["min_refund_margin"].getInt<int64_t>()
+                                              : 0;
             if (min_refund_margin < 0) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "min_refund_margin must be non-negative");
             }
             if (min_refund_margin > 0 && allow_late) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "positive min_refund_margin cannot be combined with allow_late_claim");
             }
-            if (allow_unconfirmed && options.exists("min_confirmations")) {
+            if (allow_unconfirmed && has_min_confirmations) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding cannot be combined with min_confirmations");
             }
             int64_t min_confirmations{1};
-            if (options.exists("min_confirmations")) {
+            if (has_min_confirmations) {
                 min_confirmations = options["min_confirmations"].getInt<int64_t>();
                 if (min_confirmations < 1) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "min_confirmations must be at least 1");

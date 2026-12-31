@@ -840,20 +840,36 @@ bool ModelStore::MaterializeFile(const Digest48& artifact, uint32_t file_index, 
         return false;
     }
     if (FileBytesMatchSha384(dest, file_size, expected_sha384)) return true;
+    auto ensure_parent_dir = [](const fs::path& dir, std::error_code& dir_ec) {
+        dir_ec.clear();
+        if (dir.empty()) return;
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(dir, sym_ec) && !sym_ec &&
+            std::filesystem::is_directory(dir, sym_ec) && !sym_ec) {
+            return;
+        }
+        std::filesystem::create_directories(dir, dir_ec);
+    };
     if (!prefer_link.empty() && prefer_link != dest && FileBytesMatchSha384(prefer_link, file_size, expected_sha384)) {
-        if (fs::exists(dest)) {
+        ec.clear();
+        if (std::filesystem::exists(dest, ec) && !ec) {
             fs::remove(dest, ec);
         }
-        fs::create_directories(dest.parent_path());
+        ensure_parent_dir(dest.parent_path(), ec);
+        ec.clear();
         fs::create_hard_link(prefer_link, dest, ec);
         if (!ec && FileBytesMatchSha384(dest, file_size, expected_sha384)) return true;
         ec.clear();
-        if (fs::copy_file(prefer_link, dest, fs::copy_options::overwrite_existing) &&
-            FileBytesMatchSha384(dest, file_size, expected_sha384)) {
+        if (std::filesystem::copy_file(prefer_link, dest, std::filesystem::copy_options::overwrite_existing, ec) &&
+            !ec && FileBytesMatchSha384(dest, file_size, expected_sha384)) {
             return true;
         }
     }
-    fs::create_directories(dest.parent_path());
+    ensure_parent_dir(dest.parent_path(), ec);
+    if (ec) {
+        err = "create dest parent: " + ec.message();
+        return false;
+    }
     unsigned char rnd[8];
     {
         std::random_device rd;

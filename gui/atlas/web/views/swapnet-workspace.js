@@ -108,8 +108,8 @@ export function swapnetWorkspace(app){
      break;
     }
     if(!currentPanel())return;
-    records.push(...(page.offers||[]));
-    if(!page.next_cursor)break;cursor=page.next_cursor;
+    if(Array.isArray(page?.offers))records.push(...page.offers);
+    if(!page?.next_cursor)break;cursor=page.next_cursor;
     if(pages===31)panel.append(note('Display reached its bounded page limit. More records may exist.'));
    }
    if(!currentPanel())return;
@@ -124,9 +124,11 @@ export function swapnetWorkspace(app){
    for(const row of rows){
     const request=action('Request exact signed quote',()=>reviewed('requestpublicswapquote',
       {provider:row.provider,offer_id:row.offerId,tier:row.tier},async r=>{selectedRequest=r.request_id;await showQuotes();}));
+    const expiresDate=new Date(row.expiresAt*1000);
+    const expiresText=Number.isNaN(expiresDate.getTime())?String(row.expiresAt):expiresDate.toISOString();
     panel.append(box(`${row.kind==='firm'?'Reserved firm':'Indicative'} · ${row.sellAtoms} input atoms`,
       note(`${row.sellAsset} → ${row.buyAsset}`),note(`Minimum receive under the advertised fee caps: ${row.minimumReceiveAtoms} atoms.`),
-      note(`Provider: ${row.provider}`),note(row.assurance),note(`Expires: ${new Date(row.expiresAt*1000).toISOString()}`),request));
+      note(`Provider: ${row.provider}`),note(row.assurance),note(`Expires: ${expiresText}`),request));
    }
   }catch(e){if(e?.code!=='STALE_CONTEXT'&&currentPanel())panel.append(note(e.message,'warning'));}
  }
@@ -148,8 +150,10 @@ export function swapnetWorkspace(app){
    observedInput=requestId;selectedRequest=requestId;
    const currentRequest=()=>generation===quoteSequence&&requestId===value(rid.input)&&current(c);
    try{const data=await read('getswapquotes',{request_id:requestId},c);if(!currentRequest())return;results.replaceChildren();
-    if(!data.declined && !(data.quotes||[]).length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
-    for(const q of data.quotes||[]){
+    const quotes=Array.isArray(data?.quotes)?data.quotes:[];
+    if(!data?.declined && !quotes.length)results.append(note('No live executable quote yet. Refresh while this request is unexpired. A missing reply is not proof of wrongdoing.'));
+    for(const q of quotes){
+     if(!q||typeof q!=='object')continue;
      const fee=text('Maximum outgoing network fees (input-asset atoms)');
      const minimum=text('Minimum received (output-asset atoms)',q.minimum_receive_atoms||'0');
      const prepare=action('Preview this exact trade',()=>{
@@ -226,7 +230,8 @@ export function swapnetWorkspace(app){
   const inspect=action('Verify invitation without connecting',async()=>{
    try{parseInvitation(value(invitation.input));const r=await read('inspectswapinvite',{uri:value(invitation.input),allow_private:privateConsent.input.checked},{...c,review:reviewSequence});
     info.replaceChildren(jsonView(r,{open:true}),note('A signature binds the advertised endpoint to a provider key. The TCP peer is not authenticated by this link; trade quotes are verified independently.'));
-    index.replaceChildren(...r.endpoints.map((e,i)=>el('option',{value:String(i)},e.endpoint)));
+    const endpoints=Array.isArray(r?.endpoints)?r.endpoints:[];
+    index.replaceChildren(...endpoints.flatMap((e,i)=>typeof e?.endpoint==='string'?[el('option',{value:String(i)},e.endpoint)]:[]));
    }catch(e){failure(e);}
   });
   const connect=action('Review one-time peer connection',()=>reviewed('connectswapinvite',{uri:value(invitation.input),endpoint_index:Number(index.value||0),
@@ -279,11 +284,12 @@ export function swapnetWorkspace(app){
    try{
     const r=await read('listswaps',{limit:100},c);
     if(ticket!==activitySequence)return;
-    const rows=(r.swaps||[]).map(swap=>{
+    const rows=(Array.isArray(r?.swaps)?r.swaps:[]).flatMap(swap=>{
+     if(!swap||typeof swap!=='object')return [];
      const actions=el('div',{class:'actions'});
      for(const method of ['resumeswap','refundswap','cancelswap'])actions.append(action(method,()=>reviewed(method,{swap_id:swap.swap_id},loadActivity,c)));
      actions.append(action('exportswapreceipt',()=>reviewed('exportswapreceipt',{swap_id:swap.swap_id},null,c)));
-     return box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions);
+     return [box(`${swap.stage} · ${swap.swap_id}`,jsonView(swap,{open:false}),actions)];
     });
     activity.replaceChildren(...(rows.length?rows:[note('No local swaps.')]));
    }catch(e){

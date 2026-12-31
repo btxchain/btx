@@ -1,6 +1,6 @@
 # Cognitive Reserve v1.1 — individual native acceptance catalogue
 
-This source is **0.34.19**. v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
+This source is **0.34.20**. v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release. Consensus is unchanged. `automatic_spend_atoms` stays `"0"`.
 
 190 cases; the 120 base HCP cases remain additional regression requirements. Each case begins NOT_RUN. Native assertions must run against registered production paths. Reference tests prove only their stated offline invariants.
 

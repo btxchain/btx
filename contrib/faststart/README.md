@@ -1,7 +1,7 @@
 # BTX Fast-Start Validating Nodes
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
-Published archives are **v0.34.19**. Fast-start changes sync mechanics, not
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
+Published archives are **v0.34.20**. Fast-start changes sync mechanics, not
 consensus activation or verification authority. Use
 [Download-and-Go](../../doc/btx-download-and-go.md) for the current downloads
 and their manual installation steps. Historical `v0.34.8-rc4` and
@@ -13,6 +13,8 @@ still requires Profile 1 ExactReplay even when historical state was bootstrapped
 from a snapshot; checkpoint/assumeutxo trust must be disclosed rather than
 described as replay of all history. Profile 2 is reserved for a later
 proof-authoritative epoch. Shipping notes:
+[`doc/release-notes-0.34.20.md`](../../doc/release-notes-0.34.20.md).
+Previous shipped notes stay in
 [`doc/release-notes-0.34.19.md`](../../doc/release-notes-0.34.19.md).
 Historical 0.34.9 notes stay in
 [`doc/release-notes/release-notes-0.34.9.md`](../../doc/release-notes/release-notes-0.34.9.md).
@@ -248,7 +250,7 @@ FastStart drops `Authorization` when a redirect changes scheme, host, or port,
 or when the next URL is not https. `btx-agent-setup.py` does the same, and it
 refuses a download that has no SHA-256.
 
-The published download is v0.34.19.
+The published download is v0.34.20.
 
 Machine-readable install summary
 

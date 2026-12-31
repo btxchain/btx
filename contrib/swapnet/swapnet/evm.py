@@ -230,7 +230,7 @@ class EVMAdapter:
                and int.from_bytes(words[4],'big')==expected['amount'] and int.from_bytes(words[5],'big')==expected['refund_at'])
         # Read the block hash again: abort a snapshot assembled across a reorg.
         canonical=self.rpc('eth_getBlockByNumber',tag,False)['hash']==finalized['hash']
-        return LegObservation(state!=0,exact,canonical,1,True,state==2,state==3,False,now)
+        return LegObservation(state!=0,exact,canonical,1,True,state==2,state==3,state!=0 and not exact,now)
     def funding_data(self,swap_id,hash_hex,claim_to,refund_at,*,token=None,amount=0):
         self.check_chain();hex32(swap_id);hex32(hash_hex);integer(refund_at,lo=500000000,hi=(1<<53)-1)
         if token is None:return calldata('lockNative(bytes32,bytes32,address,uint64)',bytes.fromhex(swap_id),bytes.fromhex(hash_hex),address_bytes(claim_to),refund_at)

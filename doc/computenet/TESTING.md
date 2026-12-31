@@ -1,6 +1,6 @@
 # Native test and evidence guide
 
-v0.34.19 is the shipped release. ComputeNet is already in this tree. The receipts below keep the version and commit they measured.
+v0.34.20 is the shipped release. ComputeNet is already in this tree. The receipts below keep the version and commit they measured.
 
 ## Evidence levels
 
@@ -84,4 +84,4 @@ The package helpers also passed 21 isolated synthetic security tests covering ch
 python contrib/computenet/package_tools/tests/test_package_tools.py --receipt /absolute/evidence/package-helper-tests.json
 ```
 
-The evidence is `evidence/package_tools_hardened_review.json`. Exact tool hashes are included in that receipt. The original extracted archive documented `tools/verify_package.py`, `tools/apply_changeset.py`, `tools/rollback_changeset.py` and `tools/repack.py`. Those helpers are historical. This 0.34.19 tree is already a complete checkout; do not apply that changeset onto it. The apply and reverse helpers were read-only unless `--apply` was explicitly supplied.
+The evidence is `evidence/package_tools_hardened_review.json`. Exact tool hashes are included in that receipt. The original extracted archive documented `tools/verify_package.py`, `tools/apply_changeset.py`, `tools/rollback_changeset.py` and `tools/repack.py`. Those helpers are historical. This 0.34.20 tree is already a complete checkout; do not apply that changeset onto it. The apply and reverse helpers were read-only unless `--apply` was explicitly supplied.

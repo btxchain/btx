@@ -99,8 +99,10 @@ impl Host {
         let Some(preview) = atlas_core::links::preview_target(value) else {
             return;
         };
-        // Payment and file links fail the invitation predicate and stay out of that inbox.
-        let _ = crate::swapnet_invitation::enqueue(&preview);
+        if crate::swapnet_invitation::is_invitation(&preview) {
+            let _ = crate::swapnet_invitation::enqueue(&preview);
+            return;
+        }
         if let Ok(mut links) = self.links.lock() {
             if links.len() < 8 {
                 links.push(preview);

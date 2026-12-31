@@ -875,6 +875,71 @@ class PublishGitHubReleaseTest(unittest.TestCase):
         finally:
             self.module.subprocess.run = original_run
 
+    def test_curl_helpers_pass_api_version_as_header_flag(self):
+        expected_version_header = f"X-GitHub-Api-Version: {self.module.API_VERSION}"
+        expected_accept_header = "Accept: application/vnd.github+json"
+        cases = (
+            (
+                "get_release",
+                lambda: self.module.get_release("example/btx", "v29.2", "token"),
+                '{"id": 1}\n200',
+            ),
+            (
+                "resolve_repository_commit",
+                lambda: self.module.resolve_repository_commit("example/btx", "v29.2", "token"),
+                '{"sha": "' + ("a" * 40) + '"}\n200',
+            ),
+            (
+                "delete_asset",
+                lambda: self.module.delete_asset("example/btx", 7, "token"),
+                "",
+            ),
+            (
+                "curl_json",
+                lambda: self.module.curl_json("GET", "https://api.github.com/example", token="token"),
+                '{"ok": true}',
+            ),
+            (
+                "curl_binary",
+                lambda: self.module.curl_binary(
+                    "POST",
+                    "https://uploads.example/assets?name=asset.bin",
+                    pathlib.Path("/tmp/does-not-need-to-exist.bin"),
+                    token="token",
+                    content_type="application/octet-stream",
+                ),
+                "",
+            ),
+        )
+        for name, invoke, stdout_payload in cases:
+            with self.subTest(helper=name):
+                captured: list[list[str]] = []
+
+                def fake_run(cmd, capture_output, text, **kwargs):
+                    captured.append(list(cmd))
+
+                    class Result:
+                        returncode = 0
+                        stdout = stdout_payload
+                        stderr = ""
+
+                    return Result()
+
+                with mock.patch.object(self.module.subprocess, "run", side_effect=fake_run):
+                    invoke()
+
+                self.assertEqual(len(captured), 1)
+                cmd = captured[0]
+                for header in (expected_accept_header, expected_version_header):
+                    self.assertIn(header, cmd)
+                    idx = cmd.index(header)
+                    self.assertGreater(idx, 0)
+                    self.assertEqual(
+                        cmd[idx - 1],
+                        "-H",
+                        f"{name} missing -H before {header!r}: {cmd}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

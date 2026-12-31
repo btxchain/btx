@@ -175,9 +175,17 @@ class EVMDriver:
                     orig=next((o for o in ops if o['txid']==op['metadata']['retry_of']),None)
                     require(orig is not None,
                             'WITHDRAW_SCOPE','Original withdrawal record is unavailable')
+                    replacing_nonce=(
+                        op['metadata']['nonce']
+                        if 'replacement_of' in op['metadata'] and any(
+                            s['txid']!=op['txid']
+                            and s['metadata'].get('nonce')==op['metadata']['nonce']
+                            and self.has_transaction(s['txid'])
+                            for s in ops[:-1])
+                        else None)
                     remaining,nonce,finalized,latest=self._withdrawal_retry_budget(
                         sid,t,op['metadata']['retry_reference'],beneficiary,orig,
-                        refund=refund)
+                        refund=refund,replacing_nonce=replacing_nonce)
                     require(op['metadata']['nonce']==nonce and atoms(op['metadata']['fee_atoms'])<=remaining,
                             'WITHDRAW_SCOPE','Prepared withdrawal retry no longer fits')
                     self._require_withdrawal_snapshot(finalized,latest)
@@ -248,7 +256,7 @@ class EVMDriver:
             require(spends==[],'WITHDRAW_CREDIT_UNKNOWN','Beneficiary has withdrawals in the original lock history')
             start=stop+1
 
-    def _withdrawal_retry_budget(self,sid,t,ref,beneficiary,original,*,refund):
+    def _withdrawal_retry_budget(self,sid,t,ref,beneficiary,original,*,refund,replacing_nonce=None):
         self.adapter.check_chain(force=True)
         data=calldata('withdrawAmount(address,address,uint256)',address_bytes(ZERO),
                       address_bytes(beneficiary),atoms(t.amount_atoms))
@@ -260,10 +268,17 @@ class EVMDriver:
         remaining=cap-self._retry_fee(original,original['txid'],finalized,beneficiary,data,cap)
         require(remaining>0,'FEE_CAP','Finalized withdrawal exhausted its approved budget')
         self._verify_retry_credit(sid,t,ref,beneficiary,finalized,latest,refund=refund)
-        nonce=int(self.rpc('eth_getTransactionCount',beneficiary,'pending'),16)
-        require(nonce>original['metadata']['nonce'] and all(
-                int(self.rpc('eth_getTransactionCount',beneficiary,block['number']),16)==nonce
-                for block in (finalized,latest)),'NONCE_HELD','Withdrawal signer has unresolved transactions')
+        pending=int(self.rpc('eth_getTransactionCount',beneficiary,'pending'),16)
+        finalized_nonce=int(self.rpc('eth_getTransactionCount',beneficiary,finalized['number']),16)
+        latest_nonce=int(self.rpc('eth_getTransactionCount',beneficiary,latest['number']),16)
+        if (replacing_nonce is not None
+                and pending==replacing_nonce+1
+                and finalized_nonce==latest_nonce==replacing_nonce>original['metadata']['nonce']):
+            nonce=replacing_nonce
+        else:
+            nonce=pending
+            require(nonce>original['metadata']['nonce'] and finalized_nonce==nonce and latest_nonce==nonce,
+                    'NONCE_HELD','Withdrawal signer has unresolved transactions')
         return remaining,nonce,finalized,latest
 
     def withdrawal_retry_remaining_cap(self,t,original,*,refund):

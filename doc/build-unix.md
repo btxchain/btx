@@ -1,7 +1,7 @@
 UNIX BUILD NOTES
 ====================
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
-This source tree is **0.34.19**. Some notes on how to build Bitcoin Core in Unix.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
+This source tree is **0.34.20**. Some notes on how to build Bitcoin Core in Unix.
 
 (For BSD specific instructions, see `build-*bsd.md` in this directory.)
 

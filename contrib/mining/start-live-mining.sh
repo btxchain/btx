@@ -386,11 +386,29 @@ PIDFILE="${RESULTS_DIR}/live-mining-loop.pid"
 OUT="${RESULTS_DIR}/live-mining-agent.out"
 ERR="${RESULTS_DIR}/live-mining-agent.err"
 
+# Print the command line of a process, or nothing if it cannot be read.
+# Slim Linux images have no ps. A kernel thread has a name but no command line.
+pid_command() {
+  if [[ -r "/proc/$1/cmdline" ]]; then
+    { tr '\0' ' ' < "/proc/$1/cmdline" && cat "/proc/$1/comm"; } 2>/dev/null || true
+  else
+    ps -ww -p "$1" -o args= 2>/dev/null || true
+  fi
+}
+
 if [[ -f "${PIDFILE}" ]]; then
   existing_pid="$(cat "${PIDFILE}")"
   if [[ "${existing_pid}" =~ ^[0-9]+$ ]] && kill -0 "${existing_pid}" >/dev/null 2>&1; then
-    printf 'Live mining loop already running with PID %s\n' "${existing_pid}"
-    exit 0
+    # A reboot or crash leaves the PID file behind, and the system can give its
+    # PID to another process. Only a live mining loop counts as running.
+    existing_command="$(pid_command "${existing_pid}")"
+    case "${existing_command}" in
+      ""|*"sh "*live-mining-loop.sh*)
+        printf 'Live mining loop already running with PID %s\n' "${existing_pid}"
+        exit 0
+        ;;
+    esac
+    printf 'PID %s is not a live mining loop; replacing stale PID file %s\n' "${existing_pid}" "${PIDFILE}" >&2
   fi
   rm -f "${PIDFILE}"
 fi

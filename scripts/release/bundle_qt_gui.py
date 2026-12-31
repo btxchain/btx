@@ -70,12 +70,16 @@ def _host_soname(name: str) -> bool:
 
 
 @lru_cache(maxsize=1)
-def _elf_reader():
-    # Reuse the release gate's bounded ELF parser, including static executables.
+def _verify_release_module():
+    # Reuse the release gate's bounded ELF and Mach-O parsers.
     spec = importlib.util.spec_from_file_location("qt_bundle_elf_reader", Path(__file__).with_name("verify_release_btxd.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.elf_dynamic_info
+    return module
+
+
+def _elf_reader():
+    return _verify_release_module().elf_dynamic_info
 
 
 def _needed(path: Path) -> set[str]:
@@ -316,29 +320,39 @@ def _rewrite_homebrew_ids(app: Path) -> None:
     runtime search path. Rewrite it so the shipped image does not name
     Homebrew at all.
     """
+    verifier = _verify_release_module()
+    magics = verifier.MACHO_THIN_MAGICS | verifier.MACHO_FAT_MAGICS
     for path in app.rglob("*"):
         if not path.is_file() or path.stat().st_size < 4:
             continue
-        if path.read_bytes()[:4] != b"\xcf\xfa\xed\xfe":
+        with path.open("rb") as image:
+            magic = image.read(4)
+        if magic not in magics:
             continue
         try:
             output = subprocess.check_output(["otool", "-D", str(path)], text=True, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
             continue
-        lines = [line.strip() for line in output.splitlines() if line.strip()]
-        if len(lines) < 2 or not _is_homebrew(lines[1]):
+        ids = [
+            line.strip()
+            for line in output.splitlines()
+            if line.strip() and not line.strip().endswith(":")
+        ]
+        if not any(_is_homebrew(name) for name in ids):
             continue
         subprocess.check_call(["install_name_tool", "-id", f"@rpath/{path.name}", str(path)])
 
 
 def _remove_homebrew_rpaths(app: Path) -> None:
     """Drop builder-only search paths after deployment and before signing."""
+    verifier = _verify_release_module()
+    magics = verifier.MACHO_THIN_MAGICS | verifier.MACHO_FAT_MAGICS
     for path in app.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as image:
             magic = image.read(4)
-        if magic not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        if magic not in magics:
             continue
         loads = subprocess.check_output(["otool", "-l", str(path)], text=True)
         rpaths = re.findall(
@@ -351,22 +365,16 @@ def _remove_homebrew_rpaths(app: Path) -> None:
 
 
 def _macho_homebrew_loads(path: Path) -> list[str]:
-    if path.stat().st_size < 4 or path.read_bytes()[:4] != b"\xcf\xfa\xed\xfe":
+    with path.open("rb") as image:
+        magic = image.read(4)
+    verifier = _verify_release_module()
+    if magic not in verifier.MACHO_THIN_MAGICS and magic not in verifier.MACHO_FAT_MAGICS:
         return []
     try:
-        output = subprocess.check_output(["otool", "-L", str(path)], text=True, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError):
+        dylibs = verifier.macho_dylibs(path)
+    except verifier.VerifyError:
         return []
-    bad: list[str] = []
-    # The first dependency line is the install id, not a library the file loads.
-    for line in output.splitlines()[2:]:
-        token = line.strip().split()
-        if not token:
-            continue
-        name = token[0]
-        if _is_homebrew(name):
-            bad.append(name)
-    return bad
+    return [name for name in dict.fromkeys(dylibs) if _is_homebrew(name)]
 
 
 def deploy_macos_qt_app(source_binary: Path, release_root: Path, version: str) -> Path:

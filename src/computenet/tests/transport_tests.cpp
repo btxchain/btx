@@ -94,6 +94,32 @@ void CoreChecks(const std::string& directory, const cn::Id& genesis)
         Check(idle.Status(p2p::Service::ComputeNet).sessions == 0,
               "native connection close removes retained ComputeNet sessions");
     }
+    {
+        // A global ComputeNet bucket rejection must not leak the peer's own
+        // bucket, and a per-peer rejection must not leak the global bucket.
+        p2p::Core quota; quota.Start(cn::Hex(genesis));
+        Check(quota.EnableComputeNet(), "charge atomicity setup");
+        const auto t0 = p2p::NowMs() + 1000;
+        for (int i = 0; i < 8; ++i) {
+            const auto drainer = quota.Admit(p2p::Service::ComputeNet, "drainer-" + std::to_string(i),
+                                             "g" + std::to_string(i), "CRYPTOCORE_PRIVATE/MLDSA87/MLKEM1024", t0);
+            Check(!drainer.empty() && quota.Charge(p2p::Service::ComputeNet, drainer, 65536, false, t0),
+                  "drainer consumes global ComputeNet burst");
+        }
+        const auto victim = quota.Admit(p2p::Service::ComputeNet, "victim", "gv",
+                                        "CRYPTOCORE_PRIVATE/MLDSA87/MLKEM1024", t0);
+        const auto bystander = quota.Admit(p2p::Service::ComputeNet, "bystander", "gb",
+                                           "CRYPTOCORE_PRIVATE/MLDSA87/MLKEM1024", t0);
+        Check(!victim.empty() && !bystander.empty(), "victim and bystander sessions admitted");
+        Check(!quota.Charge(p2p::Service::ComputeNet, victim, 65536, false, t0),
+              "global bucket exhaustion rejects victim");
+        Check(quota.Charge(p2p::Service::ComputeNet, victim, 65536, false, t0 + 500),
+              "global reject preserves victim per-peer bucket for retry after global refill");
+        Check(!quota.Charge(p2p::Service::ComputeNet, victim, 65536, false, t0 + 1000),
+              "per-peer bucket still enforces 16 KiB/s limit on victim");
+        Check(quota.Charge(p2p::Service::ComputeNet, bystander, 65536, false, t0 + 1000),
+              "per-peer rejection preserves global bucket for other peers");
+    }
     // Fixtures below test storage namespaces; signature checks use real keys later.
     Check(core.PublishVerified(p2p::Service::SwapNet, {"legacy", "legacy-signed-bytes", 1, 150}, 100), "legacy SwapNet catalog saved");
     Check(core.PublishVerified(p2p::Service::ModelNet, {"model", "model-signed-bytes", 1, 150}, 100), "legacy ModelNet catalog saved");
@@ -230,6 +256,58 @@ int main()
         }, "exact private quote response was not emitted");
         Check(intended && !misdirected, "public offer relay cannot replace authenticated private route");
         {
+            // When a second authenticated connection for the same identity closes,
+            // PeerClosed must fail over m_routes to a surviving authenticated peer
+            // rather than erasing the route or routing to an unauthenticated peer.
+            transport.PeerReady(3, "backup");
+            cn::Id local_challenge3{};
+            bool got_hello3{false};
+            WaitFor([&] {
+                for (const auto& frame : transport.Drain(3)) if (frame.command == "cnhello") {
+                    const std::string hello(frame.payload.begin(), frame.payload.end());
+                    const auto prefix = "1:" + cn::Hex(genesis) + ":" + cn::Hex(local_id) + ":";
+                    Check(hello.starts_with(prefix) && hello.size() == prefix.size() + 64, "backup challenge greeting framing");
+                    local_challenge3 = cn::ParseId(hello.substr(prefix.size()));
+                    got_hello3 = true;
+                }
+                return got_hello3;
+            }, "backup connection challenge not emitted");
+            const auto remote_challenge3 = Id(0x79);
+            Check(transport.Receive(3, "cnhello", Text("1:" + cn::Hex(genesis) + ":" + cn::Hex(remote_id) + ":" + cn::Hex(remote_challenge3))),
+                  "backup public greeting queued");
+            bool got_get3{false};
+            WaitFor([&] { for (const auto& frame : transport.Drain(3)) if (frame.command == "cnget") got_get3 = true; return got_get3; },
+                    "backup greeting processing did not finish");
+            const auto auth_now = cn::EpochMs();
+            const auto challenge3 = Record(crypto, *remote_key, cn::Kind::ChannelHello, genesis, local_id,
+                {{"challenge", cn::Hex(local_challenge3)}, {"local_challenge", cn::Hex(remote_challenge3)}}, auth_now, 1);
+            Check(transport.Receive(3, "cnprivate", remote.Seal(challenge3, auth_now)), "backup encrypted challenge response queued");
+            WaitFor([&] { return core.Status(p2p::Service::ComputeNet).sessions == 2; }, "backup challenge proof did not authenticate peer");
+            // Close the newer authenticated connection (peer 3); route must fail over to peer 1.
+            transport.PeerClosed(3);
+            Check(core.Status(p2p::Service::ComputeNet).sessions == 1, "closing backup peer keeps surviving authenticated session");
+            auto failover_quote = quote;
+            failover_quote.sequence = 50;
+            failover_quote.nonce = Id(0x50);
+            failover_quote.created_ms = cn::EpochMs();
+            failover_quote.expires_ms = failover_quote.created_ms + 60'000;
+            crypto->Sign(failover_quote, *local_key);
+            transport.QueueRecord(failover_quote);
+            bool failover_delivered{false}, failover_misdirected{false};
+            WaitFor([&] {
+                for (int peer : {1, 2}) for (const auto& frame : transport.Drain(peer)) if (frame.command == "cnprivate") {
+                    remote.Receive(frame.payload, cn::EpochMs(), [&](const cn::Envelope& evidence, std::uint64_t) {
+                        if (evidence.kind == cn::Kind::Quote && crypto->RecordId(evidence) == crypto->RecordId(failover_quote)) {
+                            if (peer == 1) failover_delivered = true; else failover_misdirected = true;
+                        }
+                        return cn::ApplyResult{crypto->RecordId(evidence), {}, false};
+                    });
+                }
+                return failover_delivered || failover_misdirected;
+            }, "private quote did not fail over to surviving authenticated peer after PeerClosed");
+            Check(failover_delivered && !failover_misdirected, "PeerClosed fails over route to surviving authenticated peer");
+        }
+        {
             // Incoming provider records must answer this identity's own outbox:
             // a quote its QuoteRequest, a lease record its Reservation.
             const cn::Caller owner{true, {}};
@@ -327,7 +405,24 @@ int main()
             Check(std::any_of(listed.begin(), listed.end(), [&](const cn::Envelope& offer) { return offer.sender == fresh.sender; }),
                   "the new identity's offer is listed");
         }
-        transport.PeerClosed(1); transport.PeerClosed(2);
+        // Closing the last authenticated peer must erase the route and never fail over to unauthenticated peer 2.
+        while (!transport.Drain(2, 16).empty()) {}
+        transport.PeerClosed(1);
+        auto unauth_quote = quote;
+        unauth_quote.sequence = 51;
+        unauth_quote.nonce = Id(0x51);
+        unauth_quote.created_ms = cn::EpochMs();
+        unauth_quote.expires_ms = unauth_quote.created_ms + 60'000;
+        crypto->Sign(unauth_quote, *local_key);
+        transport.QueueRecord(unauth_quote);
+        bool leaked_unauth{false};
+        const auto no_failover_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        while (std::chrono::steady_clock::now() < no_failover_deadline && !leaked_unauth) {
+            for (const auto& frame : transport.Drain(2)) if (frame.command == "cnprivate") leaked_unauth = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        Check(!leaked_unauth, "PeerClosed must never fail over private route to unauthenticated peer");
+        transport.PeerClosed(2);
         Check(transport.Status()["observed_peers"].getInt<std::uint64_t>() == 0, "closed peers removed");
         transport.Stop(); service->Stop(); Check(!core.ComputeNetAvailable() && core.Running(), "transport shutdown preserves shared core");
         std::cout << "PASS native public/private transport checks=" << checks << " delivery=in-process CryptoCore=PublicTest physical_hosts=1 deployment_qualified=false\n";

@@ -93,6 +93,8 @@ class ModelCatalog {
     void DropPieceTreeCache(const Digest48& artifact, uint32_t file_index) const;
 
     bool EnforceQuotaLocked(uint64_t need_bytes, std::string& err, bool may_evict = true);
+    //! False, with the reason in err, while catalog.json is kept unreadable.
+    bool WritableLocked(std::string& err) const;
     bool PersistLocked(std::string& err);
     bool LoadLocked(std::string& err);
     void DemandSeedLocked(CatalogEntry& e);

@@ -241,18 +241,20 @@ void SyncUpWallet(const std::shared_ptr<CWallet>& wallet, interfaces::Node& node
     QVERIFY(result.last_failed_block.IsNull());
 }
 
-std::shared_ptr<CWallet> SetupLegacyWatchOnlyWallet(interfaces::Node& node, TestChain100Setup& test)
+std::shared_ptr<CWallet> SetupWatchOnlyWallet(interfaces::Node& node, TestChain100Setup& test)
 {
     std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(node.context()->chain.get(), "", CreateMockableWalletDatabase());
     wallet->LoadWallet();
     {
         LOCK(wallet->cs_wallet);
-        wallet->SetWalletFlag(WALLET_FLAG_DISABLE_PRIVATE_KEYS);
-        wallet->SetupLegacyScriptPubKeyMan();
-        // Add watched key
-        CPubKey pubKey = test.coinbaseKey.GetPubKey();
-        bool import_keys = wallet->ImportPubKeys({{pubKey.GetID(), false}}, {{pubKey.GetID(), pubKey}} , /*key_origins=*/{}, /*add_keypool=*/false, /*timestamp=*/1);
-        assert(import_keys);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+        // Watch the coinbase key
+        FlatSigningProvider provider;
+        std::string error;
+        auto descs = Parse("combo(" + HexStr(test.coinbaseKey.GetPubKey()) + ")", provider, error, /* require_checksum=*/ false);
+        assert(descs.size() == 1);
+        WalletDescriptor w_desc(std::move(descs.at(0)), 0, 0, 1, 1);
+        if (!wallet->AddWalletDescriptor(w_desc, provider, "", false)) assert(false);
         wallet->SetLastBlockProcessed(105, WITH_LOCK(node.context()->chainman->GetMutex(), return node.context()->chainman->ActiveChain().Tip()->GetBlockHash()));
     }
     SyncUpWallet(wallet, node);
@@ -610,7 +612,7 @@ void TestGUISendRefusesNonP2MR(interfaces::Node& node, const std::shared_ptr<CWa
 
 void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
 {
-    const std::shared_ptr<CWallet>& wallet = SetupLegacyWatchOnlyWallet(node, test);
+    const std::shared_ptr<CWallet>& wallet = SetupWatchOnlyWallet(node, test);
 
     // Create widgets and init models
     std::unique_ptr<const PlatformStyle> platformStyle(PlatformStyle::instantiate("other"));
@@ -622,12 +624,12 @@ void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
     // Update walletModel cached balance which will trigger an update for the 'labelBalance' QLabel.
     walletModel.pollBalanceChanged();
     // Check balance in send dialog
-    CompareBalance(walletModel, walletModel.wallet().getBalances().watch_only_balance,
-                   sendCoinsDialog.findChild<QLabel*>("labelBalance"));
+    QVERIFY(walletModel.wallet().getBalance() > 5 * COIN);
+    CompareBalance(walletModel, walletModel.wallet().getBalance(), sendCoinsDialog.findChild<QLabel*>("labelBalance"));
 
-    // Change is a new P2MR address unless the user picks one. Do not pin a
-    // leftover legacy secp change destination.
-    sendCoinsDialog.getCoinControl()->destChange = CNoDestination();
+    // This wallet has no change descriptor. Pick a P2MR change address, as
+    // the user would in coin control.
+    sendCoinsDialog.getCoinControl()->destChange = WitnessV2P2MR{uint256{2}};
 
     // Time to reject "save" PSBT dialog ('SendCoins' locks the main thread until the dialog receives the event).
     QTimer timer;
@@ -647,7 +649,10 @@ void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
     timer.start(500);
 
     // Send tx and verify PSBT copied to the clipboard.
+    QString error_text;
+    QObject::connect(&walletModel, &WalletModel::message, [&](const QString&, const QString& text, unsigned int) { error_text = text; });
     SendCoins(*wallet.get(), sendCoinsDialog, P2MRPayee(), 5 * COIN, /*rbf=*/false, QMessageBox::Save);
+    QVERIFY2(error_text.isEmpty(), qPrintable(error_text));
     auto find_psbt_dlg = []() -> PSBTOperationsDialog * {
         for (QWidget* widget : QApplication::topLevelWidgets()) {
             if (widget->inherits("PSBTOperationsDialog")) {
@@ -693,7 +698,7 @@ void TestGUI(interfaces::Node& node)
     // The Send tab refuses non-P2MR payees
     TestGUISendRefusesNonP2MR(node, desc_wallet);
 
-    // Legacy watch-only wallet test
+    // Watch-only wallet test
     // Verify PSBT creation.
     TestGUIWatchOnly(node, test);
 }

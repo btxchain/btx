@@ -903,6 +903,66 @@ BOOST_AUTO_TEST_CASE(search_creator_publish_rpc)
     BOOST_CHECK(hits.exists("results") || hits.exists("models"));
 }
 
+// updatemodelsearchrecord takes a patch. It used to build the next record from
+// the patch alone and publish it without the name, tags and release terms.
+BOOST_AUTO_TEST_CASE(search_update_keeps_the_other_fields)
+{
+    using namespace modelnet;
+    const fs::path tmp = m_path_root / "search-update";
+    fs::create_directories(tmp);
+    ModelCatalog cat{tmp, 1 << 20};
+    const std::string id(96, 'b');
+    const auto call = [&](const std::string& method, const std::string& json) {
+        UniValue params(UniValue::VARR);
+        params.push_back(id);
+        if (!json.empty()) {
+            UniValue arg;
+            BOOST_REQUIRE(arg.read(json));
+            params.push_back(arg);
+        }
+        UniValue req(UniValue::VOBJ);
+        req.pushKV("method", method);
+        req.pushKV("params", params);
+        UniValue result(UniValue::VOBJ);
+        std::string code, err;
+        BOOST_REQUIRE_MESSAGE(DispatchHelperRpc(cat, req, result, code, err, nullptr), method + ": " + code + " " + err);
+        return result;
+    };
+    const auto record = [&] {
+        UniValue r = call("getmodelsearchrecord", "");
+        // These change with every signature.
+        for (const char* key : {"metadata_sequence", "signature"}) r.pushKV(key, UniValue{});
+        return r;
+    };
+    call("publishmodelsearchrecord", R"({"display_name":"Patch Lab","canonical_name":"patch-lab","family":"llama",
+        "aliases":["pl"],"tags":["chat"],"languages":["en"],"short_description":"short","description":"long",
+        "parameter_count":7,"release_state":"FUNDING","release_target_atoms":5000,"refund_height":900,
+        "key_hash":"1111111111111111111111111111111111111111111111111111111111111111"})");
+    UniValue expected = record();
+    const int64_t sequence = call("getmodelsearchrecord", "")["metadata_sequence"].getInt<int64_t>();
+
+    // Only the named fields change, and an empty value clears a field.
+    BOOST_CHECK_EQUAL(call("updatemodelsearchrecord", R"({"quantization":"Q4","tags":["code"],"family":""})")["sequence"].getInt<int64_t>(), sequence + 1);
+    expected.pushKV("quantization", "Q4");
+    expected.pushKV("family", "");
+    UniValue tags(UniValue::VARR);
+    tags.push_back("code");
+    expected.pushKV("tags", tags);
+    BOOST_CHECK_EQUAL(record().write(), expected.write());
+    BOOST_CHECK(record()["signed_metadata"].get_bool());
+
+    // Publishing replaces the record as a whole.
+    call("publishmodelsearchrecord", R"({"display_name":"Other"})");
+    BOOST_CHECK_EQUAL(record()["short_description"].get_str(), "");
+    BOOST_CHECK_EQUAL(record()["release_target_atoms"].getInt<int64_t>(), 0);
+
+    // An update after a removal does not bring the removed fields back.
+    call("removemodelsearchrecord", "");
+    call("updatemodelsearchrecord", R"({"family":"llama"})");
+    BOOST_CHECK_EQUAL(record()["display_name"].get_str(), "");
+    BOOST_CHECK(!record()["tombstone"].get_bool());
+}
+
 BOOST_AUTO_TEST_CASE(search_exactreplay_isolation)
 {
     using namespace modelnet;
@@ -1350,6 +1410,20 @@ BOOST_AUTO_TEST_CASE(alias_resolves_own_records_first_and_refuses_a_clash)
     bool ambiguous = false;
     BOOST_CHECK(idx.FindByAlias("two-keys", 2, &ambiguous) == nullptr);
     BOOST_CHECK(ambiguous);
+
+    // The same alias on two own models: neither, instead of the lower model id.
+    put(0x34, "moved", own_pk, own_sk, true);
+    put(0x35, "moved", own_pk, own_sk, true);
+    put(0x36, "moved", a_pk, a_sk, false);
+    ambiguous = false;
+    BOOST_CHECK(idx.FindByAlias("moved", 2, &ambiguous) == nullptr);
+    BOOST_CHECK(ambiguous);
+    // The exact spelling still wins over one that differs in case.
+    put(0x37, "Moved", own_pk, own_sk, true);
+    hit = idx.FindByAlias("Moved", 2, &ambiguous);
+    BOOST_REQUIRE(hit != nullptr);
+    BOOST_CHECK_EQUAL(hit->model_id.data[0], 0x37);
+    BOOST_CHECK(!ambiguous);
 
     const auto solo = put(0x40, "solo", b_pk, b_sk, false);
     BOOST_REQUIRE(idx.FindByAlias("solo", 2) != nullptr);

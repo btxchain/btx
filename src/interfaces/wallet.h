@@ -198,8 +198,14 @@ public:
         CAmount& new_fee,
         CMutableTransaction& mtx) = 0;
 
-    //! Sign bump transaction.
-    virtual bool signBumpTransaction(CMutableTransaction& mtx) = 0;
+    //! Sign bump transaction, keeping the PQ leaf of the transaction it replaces.
+    virtual bool signBumpTransaction(const uint256& txid, CMutableTransaction& mtx) = 0;
+
+    //! Fill an unsigned bump PSBT, keeping the original SLH-DSA leaf when the
+    //! replaced transaction used one.
+    virtual std::optional<common::PSBTError> fillBumpPSBT(const uint256& txid,
+        PartiallySignedTransaction& psbtx,
+        bool& complete) = 0;
 
     //! Commit bump transaction.
     virtual bool commitBumpTransaction(const uint256& txid,

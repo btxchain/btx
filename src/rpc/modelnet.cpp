@@ -517,7 +517,8 @@ static RPCHelpMan publishmodelsearchrecord()
 }
 static RPCHelpMan updatemodelsearchrecord()
 {
-    return ProxyOrLocal("updatemodelsearchrecord", "Publish next sequence of ModelSearchRecord. Does not mutate in place.\n",
+    return ProxyOrLocal("updatemodelsearchrecord", "Publish next sequence of ModelSearchRecord. Does not mutate in place.\n"
+                        "Fields of this node's own record that are not in the patch keep their value.\n",
                         {{"id", RPCArg::Type::STR, RPCArg::Optional::NO, "model_id or btx://"},
                          {"patch", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "metadata patch object", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
 }
@@ -726,7 +727,7 @@ static RPCHelpMan removemodelindex()
 static RPCHelpMan exportmodelindex()
 {
     return ProxyOrLocal("exportmodelindex", "Export public signed search records. No secrets.\n",
-                        {{"query", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "since/limit", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
+                        {{"query", RPCArg::Type::OBJ, RPCArg::Optional::OMITTED, "cursor/limit/updated_after", std::vector<RPCArg>{}, RPCArgOptions{.skip_type_check = true}}});
 }
 static RPCHelpMan importmodelindex()
 {
@@ -2012,7 +2013,7 @@ static RPCHelpMan buildmodelhtlcclaim()
                                 {"destination", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Claim destination address"},
                                 {"destination_script", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Claim scriptPubKey hex"},
                                 {"amount_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "HTLC output value; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
-                                {"fee_atoms", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Absolute fee"},
+                                {"fee_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Absolute fee; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                             }},
                         });
 }
@@ -2032,7 +2033,7 @@ static RPCHelpMan buildmodelhtlcrefund()
                                 {"destination", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Refund destination address"},
                                 {"destination_script", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Refund scriptPubKey hex"},
                                 {"amount_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "HTLC output value; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
-                                {"fee_atoms", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Absolute fee"},
+                                {"fee_atoms", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Absolute fee; canonical decimal string or legacy integer", RPCArgOptions{.skip_type_check = true}},
                             }},
                         });
 }

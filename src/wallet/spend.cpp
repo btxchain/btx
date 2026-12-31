@@ -118,6 +118,39 @@ static std::unique_ptr<SigningProvider> GetP2MRSigningProvider(
     if (coin_control) {
         providers->AddProvider(std::make_unique<FlatSigningProvider>(coin_control->m_external_provider));
     }
+
+    // A descriptor made of fixed pubkeys does not know that another descriptor of
+    // this wallet holds the keys, while SignTransaction() and FillPSBT() use them.
+    // Report them only when the wallet holds every key the script commits to. An
+    // output another party can also spend (swap, escrow, shared multisig) is not
+    // for automatic selection. The 32-byte hash of an HTLC or CTV leaf has the size
+    // of an SLH-DSA pubkey and is held by nobody, so those outputs stay out too.
+    std::vector<std::vector<unsigned char>> solutions;
+    P2MRSpendData spenddata;
+    if (Solver(script_pubkey, solutions) != TxoutType::WITNESS_V2_P2MR ||
+        !providers->GetP2MRSpendData(WitnessV2P2MR{uint256{solutions[0]}}, spenddata)) {
+        return providers;
+    }
+    const auto spkmans{wallet->GetAllScriptPubKeyMans()};
+    auto other_keys{std::make_unique<FlatSigningProvider>()};
+    for (const auto& [leaf, _] : spenddata.scripts) {
+        const CScript script(leaf.begin(), leaf.end());
+        CScript::const_iterator pc{script.begin()};
+        opcodetype opcode;
+        std::vector<unsigned char> push;
+        while (script.GetOp(pc, opcode, push)) {
+            if (push.size() != MLDSA44_PUBKEY_SIZE && push.size() != SLHDSA128S_PUBKEY_SIZE) continue;
+            const PQAlgorithm algo{push.size() == MLDSA44_PUBKEY_SIZE ? PQAlgorithm::ML_DSA_44 : PQAlgorithm::SLH_DSA_128S};
+            if (providers->HavePQSigningKey(push, algo)) continue;
+            const bool held{std::any_of(spkmans.begin(), spkmans.end(), [&](const ScriptPubKeyMan* spkman) {
+                const auto* desc_spkman{dynamic_cast<const DescriptorScriptPubKeyMan*>(spkman)};
+                return desc_spkman && desc_spkman->HasCachedPQSigningKey(algo, push);
+            })};
+            if (!held) return providers;
+            other_keys->pq_signing_key_availability.insert(push);
+        }
+    }
+    if (!other_keys->pq_signing_key_availability.empty()) providers->AddProvider(std::move(other_keys));
     return providers;
 }
 
@@ -212,7 +245,10 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const CWallet* wallet, 
     return CalculateMaximumSignedInputSize(txout, COutPoint(), wallet, coin_control);
 }
 
-int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoint, const CWallet* wallet, const CCoinControl* coin_control)
+/** If selected_leaf is set, it receives the P2MR leaf the wallet would sign with.
+ *  It stays empty when no leaf was picked for the size. */
+static int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoint, const CWallet* wallet,
+                                           const CCoinControl* coin_control, std::vector<unsigned char>* selected_leaf)
 {
     if (IsP2MROutput(txout.scriptPubKey)) {
         const auto signing_provider{GetP2MRSigningProvider(wallet, coin_control, txout.scriptPubKey)};
@@ -232,7 +268,7 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoi
                 txout.scriptPubKey,
                 *signing_provider,
                 coin_control ? coin_control->m_preferred_pq_signing_algo : std::nullopt,
-                &sigop_cost)) {
+                &sigop_cost, selected_leaf)) {
             // Per input, max(weight, sigops * bytes_per_sigop) is an upper bound
             // on this input's share of the sigop-adjusted transaction vsize.
             return static_cast<int>(GetVirtualTransactionSize(*weight, sigop_cost, BytesPerSigOp(wallet)));
@@ -248,6 +284,52 @@ int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoi
     if (coin_control && coin_control->GetP2MRLeaf(outpoint)) return -1;
     const std::unique_ptr<SigningProvider> provider = GetSolvingProvider(wallet, coin_control, txout.scriptPubKey);
     return CalculateMaximumSignedInputSize(txout, COutPoint(), provider.get(), wallet->CanGrindR(), coin_control);
+}
+
+int CalculateMaximumSignedInputSize(const CTxOut& txout, const COutPoint& outpoint, const CWallet* wallet, const CCoinControl* coin_control)
+{
+    return CalculateMaximumSignedInputSize(txout, outpoint, wallet, coin_control, /*selected_leaf=*/nullptr);
+}
+
+/** Whether a transaction in the next block can spend this output through a leaf
+ *  with the given timelock. Follows IsFinalTx() and CalculateSequenceLocks(). */
+static bool IsP2MRTimelockMature(const CWallet& wallet, const CWalletTx& wtx, const P2MRLeafTimelock& timelock)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!timelock.cltv && !timelock.csv) return true;
+
+    const int tip_height{wallet.GetLastBlockHeight()};
+    const auto median_time_past = [&](int height) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) -> std::optional<int64_t> {
+        int64_t mtp{0};
+        if (!wallet.chain().findAncestorByHeight(wallet.GetLastBlockHash(), std::max(height, 0), interfaces::FoundBlock().mtpTime(mtp))) return std::nullopt;
+        return mtp;
+    };
+
+    if (timelock.cltv) {
+        if (*timelock.cltv < LOCKTIME_THRESHOLD) {
+            if (*timelock.cltv > tip_height) return false;
+        } else {
+            const auto tip_mtp{median_time_past(tip_height)};
+            if (!tip_mtp || *timelock.cltv >= *tip_mtp) return false;
+        }
+    }
+    if (timelock.csv) {
+        const uint32_t sequence{static_cast<uint32_t>(*timelock.csv)};
+        const int64_t value{sequence & CTxIn::SEQUENCE_LOCKTIME_MASK};
+        const auto* conf{wtx.state<TxStateConfirmed>()};
+        // An unconfirmed output counts as confirmed in the next block.
+        const int coin_height{conf ? conf->confirmed_block_height : tip_height + 1};
+        if (sequence & CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG) {
+            const auto tip_mtp{median_time_past(tip_height)};
+            const auto coin_mtp{median_time_past(coin_height - 1)};
+            if (!tip_mtp || !coin_mtp) return false;
+            if (*coin_mtp + (value << CTxIn::SEQUENCE_LOCKTIME_GRANULARITY) - 1 >= *tip_mtp) return false;
+        } else if (coin_height + value - 1 > tip_height) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /** Infer a descriptor for the given output script. */
@@ -539,7 +621,11 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
     // Reused destinations can have thousands of UTXOs. Cache the metadata-only
     // P2MR estimate per script so coin enumeration remains O(unique scripts)
     // rather than repeating descriptor/private-key expansion per output.
-    std::map<CScript, int> p2mr_input_size_cache;
+    struct P2MRInputEstimate {
+        int input_bytes{-1};
+        P2MRLeafTimelock timelock;
+    };
+    std::map<CScript, P2MRInputEstimate> p2mr_input_cache;
 
     std::set<uint256> trusted_parents;
     for (const auto& entry : wallet.mapWallet)
@@ -644,12 +730,16 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
             }
 
             int input_bytes{-1};
+            bool timelock_mature{true};
             if (is_p2mr) {
-                auto [it, inserted] = p2mr_input_size_cache.try_emplace(output.scriptPubKey, -1);
+                auto [it, inserted] = p2mr_input_cache.try_emplace(output.scriptPubKey);
                 if (inserted) {
-                    it->second = CalculateMaximumSignedInputSize(output, &wallet, coinControl);
+                    std::vector<unsigned char> leaf;
+                    it->second.input_bytes = CalculateMaximumSignedInputSize(output, COutPoint(), &wallet, coinControl, &leaf);
+                    it->second.timelock = GetP2MRLeafTimelock(leaf);
                 }
-                input_bytes = it->second;
+                input_bytes = it->second.input_bytes;
+                timelock_mature = IsP2MRTimelockMature(wallet, wtx, it->second.timelock);
             } else {
                 input_bytes = CalculateMaximumSignedInputSize(output, &wallet, coinControl);
             }
@@ -664,6 +754,10 @@ util::Result<CoinsResult> AvailableCoins(const CWallet& wallet,
             bool spendable = (((mine & ISMINE_SPENDABLE) != ISMINE_NO) && (!is_p2mr || solvable)) ||
                              (((mine & ISMINE_WATCH_ONLY) != ISMINE_NO) &&
                               (coinControl && coinControl->fAllowWatchOnly && solvable));
+            // The leaf the wallet would sign with can still be timelocked, for
+            // example the refund path of a running swap. A transaction spending it
+            // now would be non-final: stored in the wallet, but not broadcast.
+            if (!timelock_mature) spendable = false;
 
             // Filter by spendable outputs only
             if (!spendable && params.only_spendable) continue;

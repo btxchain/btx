@@ -52,7 +52,19 @@ bool Transport::ChargeLocked(Peer& peer, std::size_t bytes, bool outgoing) {
 void Transport::PeerClosed(std::int64_t peer) {
     std::lock_guard lock(m_mutex); auto found = m_peers.find(peer); if (found == m_peers.end()) return;
     m_core.Close(btx::p2p::Service::ComputeNet, found->second.session); m_total_inbound -= found->second.inbound_bytes;
-    m_peers.erase(found); for (auto it = m_routes.begin(); it != m_routes.end();) if (it->second == peer) it = m_routes.erase(it); else ++it;
+    m_peers.erase(found);
+    for (auto it = m_routes.begin(); it != m_routes.end();) {
+        if (it->second != peer) { ++it; continue; }
+        std::optional<std::int64_t> replacement;
+        for (const auto& [candidate_id, state] : m_peers) {
+            if (!state.session.empty() && state.authenticated_identity == it->first) {
+                replacement = candidate_id;
+                break;
+            }
+        }
+        if (replacement) { it->second = *replacement; ++it; }
+        else it = m_routes.erase(it);
+    }
 }
 bool Transport::Receive(std::int64_t peer, std::string command, Bytes bytes) {
     std::lock_guard lock(m_mutex); auto found = m_peers.find(peer);

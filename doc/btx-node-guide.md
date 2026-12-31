@@ -29,8 +29,8 @@ showing no missing `.so` names covers neither. Build from source on the older
 LTS, or see [doc/linux-release-builds.md](linux-release-builds.md) and
 [doc/btx-download-and-go.md](btx-download-and-go.md).
 
-Published archives are **v0.34.19**. `v0.34.18` is the previous shipped
-release. The v0.34.19 page has the Linux x86-64 CPU archive, a CUDA 13
+Published archives are **v0.34.20**. `v0.34.19` is the previous shipped
+release. The v0.34.20 page has the Linux x86-64 CPU archive, a CUDA 13
 archive, and an Apple Silicon archive. The published CUDA 13 archive is
 a Blackwell-class build. The CUDA 13 recipe lists `sm_100`, `sm_103`,
 `sm_110`, `sm_120`, and `sm_121`. An RTX 20-series card (`sm_75`) starts
@@ -358,6 +358,45 @@ The node refuses a serialized block above 24,000,000 bytes.
 `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000.
 `automatic_spend_atoms` stays `"0"`.
 
+### 0.34.20 startup and catch-up
+
+Above block 244000 a fully validating node uses the bounded catch-up budget
+again once it has verified progress and at least 8 headers lie ahead. Every
+block is still fully replayed. A longer unverified header chain beside the
+followed one does not turn this off.
+
+`btxd` does not start when it cannot read `-modelstorage`,
+`-modelstorageautocap`, `-modelfreespacereserve`, `-modeluploadlimit`,
+`-modelseed`, `-miningmaxintensity`, `-governoridleseconds`, or
+`-governorcooldownseconds`. The message names the option.
+
+A mode set with `setresourcegovernormode` is kept in `settings.json` and takes
+precedence over `btx.conf`. A relative `-modeldir` is taken from the network
+data directory. Only one model helper uses a directory at a time. When the
+helper fails, look for `model helper:` in `debug.log`.
+
+### 0.34.20 coin selection and timelocks
+
+Automatic coin selection leaves out a P2MR coin while the timelock of the
+leaf the wallet would sign with is not met. `listunspent` shows
+`spendable: false` for it until then. `getbalance` still counts it. An input
+you select yourself is handled as before.
+
+A coin on a descriptor of fixed pubkeys, such as `mr(K1)`, is selected when
+the wallet holds every key in the script in other descriptors.
+
+`adjust_timelocks` in `walletprocesspsbt` and `signrawtransactionwithwallet`,
+and `send`, `sendall`, and `walletcreatefundedpsbt`, refuse to replace a lock
+you set in the other unit (block height or time). For a PSBT from an older
+version that carries an anti-fee-sniping height and needs a time leaf, create
+the PSBT again with `locktime` 0.
+
+`bumpfee`, `psbtbumpfee`, and the Qt fee bump keep the SLH-DSA leaf when every
+own input of the original used it.
+
+`htlc_presign` refuses a funding output that an unconfirmed transaction already
+spends. Pass `allow_mempool_spent_funding` to presign a claim replacement.
+
 ### Backup
 
 ```bash
@@ -614,7 +653,7 @@ To verify that the local CUDA backend is compiled and runtime-ready:
 ./build/bin/btx-matmul-backend-info --backend cuda
 ```
 
-v0.34.19 publishes a Linux CPU archive and a CUDA 13 archive. The
+v0.34.20 publishes a Linux CPU archive and a CUDA 13 archive. The
 published CUDA 13 archive is a Blackwell-class build. The CUDA 13 recipe
 lists `sm_100`, `sm_103`, `sm_110`, `sm_120`, and `sm_121`. An RTX
 20-series card (`sm_75`) starts and falls back to CPU. Ampere and Ada

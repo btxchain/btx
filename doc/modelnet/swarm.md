@@ -1,6 +1,6 @@
 # Swarm
 
-This tree is **0.34.19**. The shipped release is **v0.34.19**. `v0.34.18` is the previous shipped release. The swarm is a thread inside `btxd`. `src/init.cpp` calls `modelnet::StartSwarmObserver` after the model helper when `-modelnet` defaults on. `-modelnet=0` turns the thread off. A failure is logged and the monetary node continues. `btxd` does not launch `btx-swarmd` or `btx-paynetd`. The reference Python package under `contrib/swarm` is not the running control plane.
+This tree is **0.34.20**. The shipped release is **v0.34.20**. `v0.34.19` is the previous shipped release. The swarm is a thread inside `btxd`. `src/init.cpp` calls `modelnet::StartSwarmObserver` after the model helper when `-modelnet` defaults on. `-modelnet=0` turns the thread off. A failure is logged and the monetary node continues. `btxd` does not launch `btx-swarmd` or `btx-paynetd`. The reference Python package under `contrib/swarm` is not the running control plane.
 
 ## Current behavior
 

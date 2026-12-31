@@ -1,6 +1,6 @@
 # BTX auto-update: release & bootstrap plan
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped
 release. Auto-update finishes a download from a server that sends
 `Content-Length`. Consensus is unchanged. `automatic_spend_atoms` stays
 `"0"`.
@@ -160,6 +160,8 @@ when none matches or verification fails.
 - **Fallback:** a missing/mismatched/unverifiable artifact (or a platform with no
   entry) logs a warning and the installer builds from source — availability is
   preserved without weakening trust. `BTX_PREFER_PREBUILT=0` forces source builds.
+  A source build installs the programs of a release archive that it built, with
+  `btx-modeld` and `btx-guardd` next to `btxd`, except the graphical ones.
 - The prebuilt tarball must contain `bin/btxd`, `bin/btx-cli`, and
   `bin/btx-util`; `bin/btx-wallet` is recommended when built. Shipping
   `btx-util` keeps the next cycle's PQ verifier present. Layout `bin/…`,
@@ -210,7 +212,9 @@ Startup checks run after `-autoupdateinitialdelay` plus at most
 `-autoupdateinitialjitter` seconds, so urgent releases are normally discovered
 within a short window after restart. Transient manifest/signature/script fetch
 failures retry from `-autoupdateretryinterval` with exponential backoff instead
-of waiting the full steady-state `-autoupdateinterval`.
+of waiting the full steady-state `-autoupdateinterval`. When the host has
+several addresses, each gets an equal share of what is left of the download
+deadline, so an address that does not answer leaves time for the next.
 
 ## Staged / canary rollout
 

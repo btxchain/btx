@@ -775,6 +775,12 @@ void Service::HarvestLocked() {
                     Sign(Kind::Fault, lease.requester, std::move(fields), MAX_ACTIVE_MS);
                 }
             } else if (event.kind == worker::EventKind::STOP && event.physical_stop_confirmed && lease.state != LeaseState::Closed) {
+                if (!event.fault_code.empty() && event.fault_code != "CANCELLED" &&
+                    lease.state != LeaseState::Interrupted && lease.state != LeaseState::StopAttested &&
+                    !PauseWallFault(m_pause_meters, job_id, lease, event.fault_code)) {
+                    auto fault = LeaseFields(lease); fault["fault_code"] = event.fault_code; fault["last_receipt_id"] = Hex(lease.last_receipt_id);
+                    Sign(Kind::Fault, lease.requester, std::move(fault), MAX_ACTIVE_MS);
+                }
                 auto fields = LeaseFields(lease); fields["final_active_ms"] = std::to_string(lease.active_ms); fields["last_receipt_id"] = Hex(lease.last_receipt_id);
                 fields["process_terminated"] = "true"; fields["sandbox_disposed"] = "true"; fields["reason"] = "SUPERVISOR_REAPED";
                 const auto stop = Sign(Kind::Stop, lease.requester, std::move(fields), MAX_ACTIVE_MS);

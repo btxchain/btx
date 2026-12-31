@@ -882,6 +882,37 @@ class ArchiveContentGateTest(unittest.TestCase):
         with self.assertRaises(self.mod.VerifyError):  # a zero-size load command is refused, not looped on
             self.mod.macho_defined_symbols(self._write("btxd", make_macho()[:32] + bytes(24)))
 
+    def test_universal_macho_slices_are_checked_for_randombytes(self) -> None:
+        def universal(first, second):
+            first = first[:4] + struct.pack("<II", 0x01000007, 3) + first[12:]
+            start = 48
+            return (struct.pack(">12I", 0xCAFEBABE, 2, 0x01000007, 3, start, len(first), 0,
+                                0x0100000C, 0, start + len(first), len(second), 0)
+                    + first + second)
+
+        good = make_macho(["_ml_dsa_44_keygen", "_btx_mldsa_randombytes"], extra=ZMQ_HELP)
+        bad = make_macho(["_ml_dsa_44_keygen", "_randombytes"], extra=ZMQ_HELP)
+        fat_bad = self._write("btxd", universal(good, bad))
+        self.assertEqual(
+            self.mod.macho_defined_symbols(fat_bad),
+            {"_ml_dsa_44_keygen", "_btx_mldsa_randombytes", "_randombytes"},
+        )
+        with mock.patch.object(self.mod, "verify_macos_signature"):
+            with self.assertRaises(self.mod.VerifyError) as caught:
+                self.mod.verify_macos(fat_bad, require_zmq=True)
+            self.assertIn("btxd: has ML-DSA keygen but no _btx_mldsa_randombytes", str(caught.exception))
+            self.mod.verify_macos(self._write("btxd-ok", universal(good, good)), require_zmq=True)
+
+        archive = self.root / "macos-universal.tar.gz"
+        with mock.patch.object(self.mod, "verify_macos_signature"):
+            write_tar(archive, {
+                "btx-0.35.0/bin/btxd": good,
+                "btx-0.35.0/bin/btx-cli": universal(good, bad),
+            })
+            with self.assertRaises(self.mod.VerifyError) as caught:
+                self.mod.verify_archive(archive, launch=False)
+        self.assertIn("bin/btx-cli: has ML-DSA keygen but no _btx_mldsa_randombytes", str(caught.exception))
+
     def test_archive_checks_every_macho_for_the_randombytes_rename(self) -> None:
         good = make_macho(["_ml_dsa_44_keygen", "_btx_mldsa_randombytes"], extra=ZMQ_HELP)
         bad = make_macho(["_ml_dsa_44_keygen", "_randombytes"], extra=ZMQ_HELP)
@@ -1044,6 +1075,10 @@ class ArchiveContentGateTest(unittest.TestCase):
 
         current = self._write("btxd-current", macho_minos(26))
         self.assertEqual(self.mod.macho_minos_problems(current, "btxd-current"), [])
+        self.assertTrue(any("minos 26.0.0" in item
+                            for item in self.mod.macho_btx_minos_problems(current, "libexec/btxd.real")))
+        portable_bin = self._write("btxd-portable", macho_minos(13))
+        self.assertEqual(self.mod.macho_btx_minos_problems(portable_bin, "libexec/btxd.real"), [])
         host = self._write("btxd-host", macho_minos(27))
         self.assertIn("minos 27.0.0", self.mod.macho_minos_problems(host, "btxd-host")[0])
 
@@ -1054,6 +1089,37 @@ class ArchiveContentGateTest(unittest.TestCase):
         found = " ".join(self.mod.archive_content_problems(gate, floor={}, require_model_helpers=False))
         self.assertIn("deployment target 27.2", found)
         self.assertIn("minos 27.0.0", found)
+        self.assertIn("is not 13.0.0", found)
+
+        portable_gate = self.root / "archive-portable"
+        (portable_gate / "libexec" / "metal").mkdir(parents=True)
+        (portable_gate / "libexec" / "btxd.real").write_bytes(macho_minos(13))
+        missing = " ".join(self.mod.archive_content_problems(
+            portable_gate, floor={}, require_model_helpers=True))
+        self.assertIn("macOS Metal libraries missing", missing)
+        for name in self.mod.MACOS_METALLIB_NAMES:
+            deploy = (26, 4) if name in self.mod.METAL4_METALLIB_NAMES else (13, 0)
+            language = (4, 0) if name in self.mod.METAL4_METALLIB_NAMES else (3, 0)
+            (portable_gate / "libexec" / "metal" / name).write_bytes(metallib(deploy, language))
+        present = " ".join(self.mod.archive_content_problems(
+            portable_gate, floor={}, require_model_helpers=True))
+        self.assertNotIn("macOS Metal libraries missing", present)
+        self.assertNotIn("is not 13.0.0", present)
+
+        prefixed = self.root / "archive-prefixed"
+        prefixed_metal = prefixed / "btx-0.34.20" / "libexec" / "metal"
+        prefixed_metal.mkdir(parents=True)
+        (prefixed / "btx-0.34.20" / "libexec" / "btxd.real").write_bytes(macho_minos(13))
+        missing_prefixed = " ".join(self.mod.archive_content_problems(
+            prefixed, floor={}, require_model_helpers=True))
+        self.assertIn("macOS Metal libraries missing", missing_prefixed)
+        for name in self.mod.MACOS_METALLIB_NAMES:
+            deploy = (26, 4) if name in self.mod.METAL4_METALLIB_NAMES else (13, 0)
+            language = (4, 0) if name in self.mod.METAL4_METALLIB_NAMES else (3, 0)
+            (prefixed_metal / name).write_bytes(metallib(deploy, language))
+        present_prefixed = " ".join(self.mod.archive_content_problems(
+            prefixed, floor={}, require_model_helpers=True))
+        self.assertNotIn("macOS Metal libraries missing", present_prefixed)
 
 
 # A stand-in btxd for --run-wallet-check: regtest-style cookie and JSON-RPC on

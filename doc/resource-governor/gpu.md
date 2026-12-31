@@ -1,6 +1,6 @@
 # GPU / accelerator policy
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped release.
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped release.
 `gpu_qualified` stays false.
 
 Mining never degrades ExactReplay. `CandidateMining` in `pow.cpp` asks

@@ -2,7 +2,7 @@
 
 ## Baseline and meaning of completion
 
-This source tree is 0.34.19. The shipped release is v0.34.19.
+This source tree is 0.34.20. The shipped release is v0.34.20.
 This matrix covers the complete CryptoCore package for BTX 0.34.18 PR #990 at
 `6baa4fdd1493fcebb4b835882c20a92fc576871f`. It retains the original C01–C12
 requirements and records the implementation response to audit findings A01–A08.

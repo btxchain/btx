@@ -140,9 +140,10 @@ int main(int argc,char** argv) {
             EnsurePrivateDirectory(root);
             auto local=Parse(ReadFile(NativePath(Arg(args,"--local")),MAX_RECORD,true));
             Require(Text(local,"schema")=="BTX/SecurityLocal/v1","SEC_LOCAL_VERSION");
-            WritePrivate(root/"local.json",Canonical(local)+"\n",true);
+            // Checked before the write: a rejected file must not replace the one in use.
+            CheckLocalConfig(local);
             Database db(root);
-            (void)ReadLocalConfig(db);
+            WritePrivate(root/"local.json",Canonical(local)+"\n",true);
             out.pushKV("configured",true);
         }
         else if(command=="install-policy"||command=="import") {

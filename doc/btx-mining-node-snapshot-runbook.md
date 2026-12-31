@@ -1,17 +1,17 @@
 # BTX Mining Node Snapshot Runbook
 
-v0.34.19 is the shipped release. `v0.34.18` is the previous shipped
+v0.34.20 is the shipped release. `v0.34.19` is the previous shipped
 release. This runbook sets up a new mainnet mining node. It assumes
 `btxd` and `btx-cli` already exist, either from a local build or a
 pre-packaged release archive.
 
-v0.34.19 publishes a Linux CPU archive, a CUDA 13 archive, and an Apple
+v0.34.20 publishes a Linux CPU archive, a CUDA 13 archive, and an Apple
 Silicon archive. The published CUDA 13 archive is a Blackwell-class
 build. The CUDA 13 recipe lists `sm_100`, `sm_103`, `sm_110`, `sm_120`,
 and `sm_121`. An RTX 20-series card (`sm_75`) starts and falls back to
 CPU. Ampere and Ada have no matching image in that published archive.
 `gpu_qualified` stays false. The archives include ZeroMQ. `SHA256SUMS`
-is unsigned. v0.34.19 does not publish a `snapshot_manifest`. For a
+is unsigned. v0.34.20 does not publish a `snapshot_manifest`. For a
 fresh mainnet chainstate, use the
 compiled [assumeutxo-228000](https://github.com/btxchain/btx/releases/tag/assumeutxo-228000)
 snapshot with `loadtxoutset`, as in
@@ -47,7 +47,7 @@ in `bin/` use the neighboring `libexec/` and `lib/` directories. Set the
 package root to the directory containing those directories:
 
 ```bash
-BTX_ROOT=/opt/btx-0.34.19
+BTX_ROOT=/opt/btx-0.34.20
 BTX_BIN_DIR="$BTX_ROOT/bin"
 BTX_MINING_DIR="$BTX_ROOT/contrib/mining"
 ```
@@ -83,7 +83,7 @@ daemon is running.
 
 ## 2. Stage And Verify The Snapshot
 
-For v0.34.19, download and verify the published 228000 snapshot. Keep
+For v0.34.20, download and verify the published 228000 snapshot. Keep
 the verified file's absolute path for `loadtxoutset`. The compiled base
 block is
 `0104909051a017c9045faf7382627e89c5b83c4bbd3c1270706d5d2ef2ab0c87`.
@@ -136,7 +136,7 @@ printf 'snapshot height=%s file_version=%s blockhash=%s\n' \
 ```
 
 Also verify `SHA256SUMS.asc` using the release signing key for a release
-that publishes that signature. v0.34.19 `SHA256SUMS` is unsigned. The
+that publishes that signature. v0.34.20 `SHA256SUMS` is unsigned. The
 checksum artifacts are the integrity source of truth; the JSON manifest
 is the machine-readable receipt used by fast-start tooling when a release
 publishes one.
@@ -195,13 +195,13 @@ base block does not need to be downloaded first.
 
 Poll the header chain for the snapshot base block hash. Use non-verbose
 `getblockheader ... false`; the full block does not need to be on disk.
-For v0.34.19 that hash is the compiled 228000 base
+For v0.34.20 that hash is the compiled 228000 base
 `0104909051a017c9045faf7382627e89c5b83c4bbd3c1270706d5d2ef2ab0c87`.
 For a release that publishes `snapshot.manifest.json`, read the hash from
 that manifest.
 
 ```bash
-# v0.34.19 compiled 228000 base:
+# v0.34.20 compiled 228000 base:
 SNAPSHOT_BLOCKHASH=0104909051a017c9045faf7382627e89c5b83c4bbd3c1270706d5d2ef2ab0c87
 # A release that publishes a snapshot manifest:
 # SNAPSHOT_BLOCKHASH="$(jq -r .blockhash "$SNAPSHOT_DIR/snapshot.manifest.json")"
@@ -222,12 +222,12 @@ snapshot failure when headers are still syncing.
 
 ## 6. Load The Snapshot
 
-Run `loadtxoutset` with an unlimited CLI timeout. For v0.34.19, pass the
+Run `loadtxoutset` with an unlimited CLI timeout. For v0.34.20, pass the
 verified `assumeutxo-228000.dat` path. For a release that publishes a
 snapshot bundle, pass `"$SNAPSHOT_DIR/snapshot.dat"`:
 
 ```bash
-# v0.34.19:
+# v0.34.20:
 sudo -u btx "$BTX_BIN_DIR/btx-cli" \
     -datadir=/var/btx/data \
     -rpcclienttimeout=0 \
