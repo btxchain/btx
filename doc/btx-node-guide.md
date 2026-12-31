@@ -358,6 +358,22 @@ The node refuses a serialized block above 24,000,000 bytes.
 `MAX_BLOCK_SERIALIZED_SIZE` and `MAX_BLOCK_WEIGHT` stay 24000000.
 `automatic_spend_atoms` stays `"0"`.
 
+### 0.34.20 startup and catch-up
+
+Above block 244000 a fully validating node uses the bounded catch-up budget
+again once it has verified progress and at least 8 headers lie ahead. Every
+block is still fully replayed.
+
+`btxd` does not start when it cannot read `-modelstorage`,
+`-modelstorageautocap`, `-modelfreespacereserve`, `-modeluploadlimit`,
+`-modelseed`, `-miningmaxintensity`, `-governoridleseconds`, or
+`-governorcooldownseconds`. The message names the option.
+
+A mode set with `setresourcegovernormode` is kept in `settings.json` and takes
+precedence over `btx.conf`. A relative `-modeldir` is taken from the network
+data directory. Only one model helper uses a directory at a time. When the
+helper fails, look for `model helper:` in `debug.log`.
+
 ### 0.34.20 coin selection and timelocks
 
 Automatic coin selection leaves out a P2MR coin while the timelock of the
@@ -373,6 +389,9 @@ and `send`, `sendall`, and `walletcreatefundedpsbt`, refuse to replace a lock
 you set in the other unit (block height or time). For a PSBT from an older
 version that carries an anti-fee-sniping height and needs a time leaf, create
 the PSBT again with `locktime` 0.
+
+`bumpfee` and `psbtbumpfee` keep the SLH-DSA leaf when every own input of the
+original used it.
 
 ### Backup
 

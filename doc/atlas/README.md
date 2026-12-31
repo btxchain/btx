@@ -49,6 +49,13 @@ timelock is not met. `adjust_timelocks` refuses to replace a lock set in the
 other unit (block height or time). `removemodel` answers `IO` and keeps the
 model bytes while `catalog.json` cannot be read.
 
+Also from 0.34.20, Atlas sends requests of up to 2 MiB, so a payment with many
+inputs can be signed. A ninth transaction plan replaces the oldest sent or
+never-signed one. Wallet > Coins lists up to 4000 coins. The overview shows
+the balance on reused addresses, the history CSV keeps sent amounts numeric,
+and Models > Peers lists the node's model peers. Clearing a setting removes it
+from `btx.conf`.
+
 Atlas asks the operator to choose a verified, complete local model before a
 question is sent to that model. The choice is local. It does not spend, and it
 is not remote inference.

@@ -136,7 +136,7 @@ Earlier releases: [doc/release-history.md](doc/release-history.md).
 
 ## What 0.34.20 adds
 
-Automatic wallet coin selection leaves out a P2MR coin whose timelock is not met, and selects coins on fixed-pubkey descriptors when the wallet holds every key. Signing and funding RPCs refuse to replace a caller's timelock with one in the other unit (block height or time). A replaced `bounty-store.json` keeps its chain facts, and `removemodel` and quota eviction delete no model bytes while `catalog.json` cannot be read. An auto-update download tries the next address of a host before its deadline. Consensus is unchanged. Details: [doc/release-notes-0.34.20.md](doc/release-notes-0.34.20.md).
+Automatic wallet coin selection leaves out a P2MR coin whose timelock is not met, and selects coins on fixed-pubkey descriptors when the wallet holds every key. Signing and funding RPCs refuse to replace a caller's timelock with one in the other unit (block height or time). A replaced `bounty-store.json` keeps its chain facts, and `removemodel` and quota eviction delete no model bytes while `catalog.json` cannot be read. `bumpfee` keeps the SLH-DSA leaf of the original. A fully validating node above block 244000 uses the bounded catch-up budget again. `btxd` refuses governor and model options it cannot read, keeps the mode set by `setresourcegovernormode`, and allows one model helper per directory. Model search pages over every match and keeps its index over a restart. Atlas signs payments with many inputs. ComputeNet records supervisor faults. An auto-update download tries the next address of a host before its deadline. Consensus is unchanged. Details: [doc/release-notes-0.34.20.md](doc/release-notes-0.34.20.md).
 
 ## What 0.34.19 added
 
