@@ -216,6 +216,10 @@ void ResetGlobalResourceGovernorForTest();
 int LoadAveragePercent(double load, int threads);
 /** Linux best-effort sample. Unknown metrics stay -1 / UNKNOWN. Never throws. */
 SystemSignals SampleHostSignals();
+/** Add what btx-modeld is doing for the user: running a local model, or
+ *  fetching one that was asked for. The helper refreshes the file every second
+ *  while that lasts, so an old one (a helper that was killed) does not count. */
+void ReadForegroundWork(const std::string& path, SystemSignals& s);
 
 } // namespace node
 

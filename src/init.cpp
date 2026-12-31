@@ -3334,9 +3334,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         // rest of startup, such as ComputeNet worker qualification, would
         // otherwise see no sample and be denied.
         gov.Observe(node::SampleHostSignals(), TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
-        scheduler.scheduleEvery([permit] {
+        scheduler.scheduleEvery([permit, foreground = fs::PathToString(permit_dir / "foreground-work.json")] {
             auto& g = node::GlobalResourceGovernor();
-            g.Observe(node::SampleHostSignals(),
+            node::SystemSignals signals = node::SampleHostSignals();
+            node::ReadForegroundWork(foreground, signals);
+            g.Observe(signals,
                       TicksSinceEpoch<std::chrono::milliseconds>(NodeClock::now()));
             (void)g.WritePermitFile(fs::PathToString(permit));
         }, std::chrono::seconds{2});

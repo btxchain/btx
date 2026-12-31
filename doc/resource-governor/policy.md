@@ -25,7 +25,11 @@ Mining hysteresis (AUTO, `-automining=1`):
 Intensity ramp: 0 → 25 → 50 → 75 → configured max. Unknown GPU telemetry
 stays at 25% (conservative), never fail-open at 100%.
 
-Validation and `BeginForegroundAiWork()` pause immediately.
+Validation pauses immediately. `generatemodel` and `loadmodel` pause mining
+within about two seconds, for as long as the call runs. A `getmodel` download
+lowers the upload for seeding to a quarter, and `getmodelbandwidthinfo` then
+shows `foreground_download`. `btx-modeld` reports both to `btxd` in
+`foreground-work.json` in the model directory.
 
 Battery: background mining off unless `-backgroundonbattery=1`.
 Metered: seeding/preservation reduced unless `-backgroundonmetered=1`.

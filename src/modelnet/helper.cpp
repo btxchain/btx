@@ -6404,6 +6404,45 @@ static bool ReadGovernorPermit(const ModelCatalog& cat, UniValue& permit)
     return true;
 }
 
+//! generatemodel and loadmodel calls that are running.
+static std::atomic<int> g_local_ai_calls{0};
+
+/** Tell btxd's resource governor what this helper does for the user, so that
+ *  mining and seeding make way. Called by the main loop. */
+static void WriteForegroundWork(const ModelCatalog& cat, bool stopping)
+{
+    static int64_t s_written_ms{0};
+    static bool s_ai{false}, s_download{false};
+    const bool ai = !stopping && g_local_ai_calls.load() > 0;
+    bool download = false;
+    if (!stopping) {
+        std::lock_guard<std::mutex> lock(g_retrieve_mu);
+        for (const auto& [id, job] : g_retrieve_jobs) {
+            if (job->automatic) continue;
+            std::lock_guard<std::mutex> job_lock(job->mu);
+            if (job->status == "running") download = true;
+        }
+    }
+    const int64_t now = NowEpochMs();
+    const bool changed = ai != s_ai || download != s_download;
+    if (!changed && (!(ai || download) || (now >= s_written_ms && now < s_written_ms + 1000))) return;
+    const fs::path path = HelperDir(cat) / "foreground-work.json";
+    if (ai || download) {
+        UniValue o(UniValue::VOBJ);
+        o.pushKV("local_ai", ai);
+        o.pushKV("user_download", download);
+        o.pushKV("time_ms", now);
+        std::string err;
+        if (!WriteJsonFile(path, o, err)) LogPrintf("btx-modeld: %s: %s\n", fs::PathToString(path), err);
+    } else {
+        std::error_code ec;
+        fs::remove(path, ec);
+    }
+    s_written_ms = now;
+    s_ai = ai;
+    s_download = download;
+}
+
 bool AllowModelSeedBytes(const ModelCatalog& cat, size_t n)
 {
     UniValue o;
@@ -13694,6 +13733,11 @@ void HandleUnixFd(int cfd, ModelCatalog& cat, std::atomic<bool>* stop)
             bool held;
             ~Release() { if (held) g_long_calls.fetch_sub(1); }
         } release{long_call && !busy};
+        struct LocalAi {
+            bool counted;
+            ~LocalAi() { if (counted) g_local_ai_calls.fetch_sub(1); }
+        } local_ai{!busy && (method == "generatemodel" || method == "loadmodel")};
+        if (local_ai.counted) g_local_ai_calls.fetch_add(1);
         if (!busy && DispatchHelperRpc(cat, req, result, code, emsg, stop)) {
             if (HelperUnixMethodIsPublicSurface(method) && JsonLeaksPrivateLocalState(result)) {
                 UniValue e(UniValue::VOBJ);
@@ -14917,6 +14961,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
             (void)FlushGossipSearchIndex(cat, ConnNowMs(), /*force=*/false);
             last_records_save = std::chrono::steady_clock::now();
         }
+        WriteForegroundWork(cat, /*stopping=*/false);
         if (pr <= 0) continue;
         if (fds[0].revents & POLLIN) {
             const int c = accept(unix_fd, nullptr, nullptr);
@@ -14978,6 +15023,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     g_native_lan.Close();
     g_native_lan_enabled.store(false);
     JoinRetrieveJobs();
+    WriteForegroundWork(cat, /*stopping=*/true);
     g_socks5_interrupt.reset();
     close(unix_fd);
     if (tcp_fd >= 0) close(tcp_fd);
