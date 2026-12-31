@@ -1106,6 +1106,21 @@ class ArchiveContentGateTest(unittest.TestCase):
         self.assertNotIn("macOS Metal libraries missing", present)
         self.assertNotIn("is not 13.0.0", present)
 
+        prefixed = self.root / "archive-prefixed"
+        prefixed_metal = prefixed / "btx-0.34.20" / "libexec" / "metal"
+        prefixed_metal.mkdir(parents=True)
+        (prefixed / "btx-0.34.20" / "libexec" / "btxd.real").write_bytes(macho_minos(13))
+        missing_prefixed = " ".join(self.mod.archive_content_problems(
+            prefixed, floor={}, require_model_helpers=True))
+        self.assertIn("macOS Metal libraries missing", missing_prefixed)
+        for name in self.mod.MACOS_METALLIB_NAMES:
+            deploy = (26, 4) if name in self.mod.METAL4_METALLIB_NAMES else (13, 0)
+            language = (4, 0) if name in self.mod.METAL4_METALLIB_NAMES else (3, 0)
+            (prefixed_metal / name).write_bytes(metallib(deploy, language))
+        present_prefixed = " ".join(self.mod.archive_content_problems(
+            prefixed, floor={}, require_model_helpers=True))
+        self.assertNotIn("macOS Metal libraries missing", present_prefixed)
+
 
 # A stand-in btxd for --run-wallet-check: regtest-style cookie and JSON-RPC on
 # -rpcport. FAKE_BTXD_MODE picks the behaviour; FAKE_BTXD_LOG records argv.

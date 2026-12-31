@@ -1537,9 +1537,14 @@ def archive_content_problems(root: Path, *, floor: dict[str, str],
         if missing:
             problems.append(f"model helpers missing: {', '.join(missing)}")
         if machos:
-            metal_dir = root / "libexec" / "metal"
+            # A shippable tarball extracts as btx-<version>/libexec/metal.
+            # An unpacked tree used by the unit fixture keeps libexec/metal
+            # at the root. Either layout must satisfy the required names.
+            metal_dirs = [path for path in root.rglob("metal")
+                          if path.is_dir() and path.parent.name == "libexec"]
             missing_metal = [name for name in MACOS_METALLIB_NAMES
-                             if not (metal_dir / name).is_file()]
+                             if not any((directory / name).is_file()
+                                        for directory in metal_dirs)]
             if missing_metal:
                 problems.append("macOS Metal libraries missing: " + ", ".join(missing_metal))
     problems += release_version_problems(root, elves + pes + machos)

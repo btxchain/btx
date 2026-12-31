@@ -114,7 +114,7 @@ An update built from source also installs `btx-modeld`, `btx-guardd`, and the ot
 
 `publish_github_release.py` passes its API version header to `curl` correctly. `cut_release.py --draft` and `cut_local_release.py --draft` create a draft. The macOS Qt bundle checks the first dependency of an executable and every slice of a universal binary for Homebrew paths. The archive check for the ML-DSA random source also reads every slice of a universal binary.
 
-A Linux archive that includes the GUI keeps Qt-only libraries in `lib/qt-private`. The later runtime copy no longer places those libraries in `lib/`. A macOS archive check refuses a BTX program whose Mach-O minos is not 13.0, and refuses an archive that is missing the Metal libraries. The macOS Python bundle must match the tested cffi pin as well as cryptography.
+A Linux archive that includes the GUI keeps Qt-only libraries in `lib/qt-private`. The later runtime copy no longer places those libraries in `lib/`. A macOS archive check refuses a BTX program whose Mach-O minos is not 13.0, and refuses an archive that is missing the Metal libraries under `btx-<version>/libexec/metal`. The macOS Python bundle must match the tested cffi pin as well as cryptography.
 
 ## Contributed tools
 
