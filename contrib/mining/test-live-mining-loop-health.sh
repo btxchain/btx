@@ -987,7 +987,9 @@ BTX_MINING_MAX_LOOPS=5 \
 
 grep -q "idle-gate-pause exit=1" "${RESULTS_DIR}/live-mining-health.log"
 grep -q "idle-gate-open" "${RESULTS_DIR}/live-mining-health.log"
-[[ "$(wc -l < "${STATE_DIR}/generate.log")" -eq 2 ]]
+# MAX_LOOPS counts every supervisor iteration, including the two idle-gate
+# pauses, so five loops leave three generatetoaddress calls.
+[[ "$(wc -l < "${STATE_DIR}/generate.log")" -eq 3 ]]
 
 NOJQ_BIN="${TMPDIR}/nojq-bin"
 mkdir -p "${NOJQ_BIN}"
