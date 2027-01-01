@@ -2940,6 +2940,9 @@ bool CipherCopyMissingPiece(ModelCatalog& cat, const CatalogEntry& local)
     return false;
 }
 
+//! Height of the active chain, as btxd last reported it with setchainheight; -1 before that.
+std::atomic<int64_t> g_chain_height{-1};
+
 /** include_wallet_observation=false leaves out g_chain_obs: those entries come from
  *  btxd's join against the local wallets (ObserveReleaseFunding reads mapWallet), so
  *  they must not reach a remote peer. */
@@ -2966,6 +2969,13 @@ FundingObservation ObservationFromHit(const SearchHit& h, const ReleaseCampaign*
                 f.ciphertext_providers_observed = std::max(f.ciphertext_providers_observed, 1);
             }
         }
+    }
+    // The height is public, not a wallet's. Without it an expired campaign
+    // stayed FUNDING, and fundable, for good.
+    const int64_t height = g_chain_height.load();
+    if (height >= 0) {
+        f.chain_height = static_cast<uint32_t>(height);
+        f.chain_height_known = true;
     }
     return f;
 }
@@ -7598,6 +7608,18 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         scoped.pushKV("params", params[1]);
         if (!DispatchHelperRpc(cat, scoped, result, err_code, err, stop, false)) return false;
         DropLocalFundingFields(result);
+        return true;
+    }
+    if (method == "setchainheight") {
+        // Sent by btxd ahead of the reads that show a release's state.
+        const int64_t height = Arg(0).isNum() ? Arg(0).getInt<int64_t>() : -1;
+        if (height < 0 || height > std::numeric_limits<uint32_t>::max()) {
+            err_code = "INVALID_PARAMETER";
+            err = "height";
+            return false;
+        }
+        g_chain_height = height;
+        result.pushKV("accepted", true);
         return true;
     }
     if (IsSubscriptionHelperMethod(method)) {

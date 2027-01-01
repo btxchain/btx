@@ -32,6 +32,11 @@ Lifecycle labels (`PUBLIC`, `FUNDING`, `FUNDED_AWAITING_RELEASE`,
 UI/API states**. They are not consensus, not fork choice, and not a global
 census.
 
+A campaign whose secret is not out is `RELEASE_EXPIRED` once this node's chain
+has reached its refund height: it is no longer listed as fundable, and
+`preparefundmodelrelease` refuses it. Reads through `btxd` pass the height on;
+`btx-modeld` does not follow the chain itself.
+
 ## Static vs dynamic
 
 **Publisher-signed (static):** model identity, description, `release_id`,
