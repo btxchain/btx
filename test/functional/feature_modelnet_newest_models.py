@@ -100,9 +100,12 @@ class ModelnetNewestModelsTest(BitcoinTestFramework):
             assert_equal(self.order(node, "NEWEST", object_kind="BOUNTY"), bounties[::-1])
 
         self.log.info("The order outlives a restart")
-        expected = self.order(publisher, "NEWEST")
+        # Bounties are left out: whether they are still listed after a restart
+        # is not decided by the order.
+        expected = [m for m in self.order(publisher, "NEWEST") if m not in bounties]
+        assert_equal([m for m in expected if m in hosted], [hosted[0], *hosted[4:0:-1], hosted[5]])
         self.restart_node(0)
-        assert_equal(self.order(publisher, "NEWEST"), expected)
+        assert_equal([m for m in self.order(publisher, "NEWEST") if m not in bounties], expected)
 
 
 if __name__ == '__main__':
