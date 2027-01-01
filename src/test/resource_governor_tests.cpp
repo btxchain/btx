@@ -41,6 +41,7 @@ using node::LoadAveragePercent;
 using node::PauseReasonName;
 using node::PressureState;
 using node::ResourceGovernor;
+using node::ReadPowerSupply;
 using node::SampleHostSignals;
 using node::SystemSignals;
 using node::ThermalState;
@@ -1201,6 +1202,61 @@ BOOST_AUTO_TEST_CASE(gov_helper_replacing_paused_permit_denies_positive_bytes)
 }
 #endif
 #endif
+
+BOOST_AUTO_TEST_CASE(gov_power_supply_is_found_by_type)
+{
+    struct Supply { std::string name, type, file, value, status{}, scope{}; };
+    const auto sample = [&](const std::vector<Supply>& supplies) {
+        const fs::path dir = m_path_root / "power_supply";
+        fs::remove_all(dir);
+        for (const auto& supply : supplies) {
+            fs::create_directories(dir / fs::PathFromString(supply.name));
+            const auto put = [&](const std::string& file, const std::string& value) {
+                if (!value.empty()) std::ofstream{dir / fs::PathFromString(supply.name) / fs::PathFromString(file)} << value << "\n";
+            };
+            put("type", supply.type);
+            put(supply.file, supply.value);
+            put("status", supply.status);
+            put("scope", supply.scope);
+        }
+        SystemSignals s = QuietDesktop();
+        s.battery_percent = -1;
+        ReadPowerSupply(fs::PathToString(dir), s);
+        return s;
+    };
+    const auto mines = [&](const SystemSignals& s) {
+        ResourceGovernor g;
+        g.SetMiningConsent(true);
+        IdleFor(g, s, 0, 30);
+        return g.MiningAllowed();
+    };
+
+    // A laptop: the firmware names the adapter and the battery.
+    for (const std::string adapter : {"AC", "ACAD", "ADP0", "ADP1", "AC0"}) {
+        for (const std::string battery : {"BAT0", "BAT1", "BATT"}) {
+            auto s = sample({{adapter, "Mains", "online", "0"}, {battery, "Battery", "capacity", "41", "Discharging"}});
+            BOOST_CHECK_MESSAGE(!s.on_ac, adapter);
+            BOOST_CHECK_EQUAL(s.battery_percent, 41);
+            BOOST_CHECK(!mines(s));
+            s = sample({{adapter, "Mains", "online", "1"}, {battery, "Battery", "capacity", "41", "Charging"}});
+            BOOST_CHECK_MESSAGE(s.on_ac, adapter);
+            BOOST_CHECK(mines(s));
+        }
+    }
+    // A laptop that charges over USB-C, with and without a charger.
+    BOOST_CHECK(!sample({{"ucsi-1", "USB", "online", "0"}, {"ucsi-2", "USB", "online", "0"}, {"BAT0", "Battery", "capacity", "80", "Discharging"}}).on_ac);
+    BOOST_CHECK(sample({{"ucsi-1", "USB", "online", "0"}, {"ucsi-2", "USB", "online", "1"}, {"BAT0", "Battery", "capacity", "80", "Charging"}}).on_ac);
+    BOOST_CHECK(sample({{"ADP1", "Mains", "online", "0"}, {"ucsi-1", "USB", "online", "1"}, {"BAT0", "Battery", "capacity", "80", "Charging"}}).on_ac);
+    // A laptop that lists only its battery.
+    BOOST_CHECK(!sample({{"BAT0", "Battery", "capacity", "80", "Discharging"}}).on_ac);
+    BOOST_CHECK(sample({{"BAT0", "Battery", "capacity", "80", "Full"}}).on_ac);
+    // A desktop: nothing at all, an unused USB port, a wireless mouse.
+    BOOST_CHECK(sample({}).on_ac);
+    BOOST_CHECK(sample({{"ucsi-1", "USB", "online", "0"}}).on_ac);
+    const auto mouse = sample({{"hidpp_battery_0", "Battery", "capacity", "20", "Discharging", "Device"}});
+    BOOST_CHECK(mouse.on_ac);
+    BOOST_CHECK_EQUAL(mouse.battery_percent, -1);
+}
 
 BOOST_AUTO_TEST_CASE(gov_sample_host_signals_tolerates_malformed_json)
 {

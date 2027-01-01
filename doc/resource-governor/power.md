@@ -11,7 +11,9 @@ Thermal states: UNKNOWN, NORMAL, WARM, HOT, CRITICAL.
 
 Desktop/server on AC: normal AUTO.
 
-Laptop on battery: background mining off (`-backgroundonbattery=0`).
+Laptop on battery: background mining off (`-backgroundonbattery=0`). On Linux
+the adapter and the battery are found by their `type` in
+`/sys/class/power_supply`, whatever the firmware calls them.
 Preservation strongly reduced. User-requested downloads still allowed.
 
 Metered networks: `-backgroundonmetered=0` pauses preservation and
