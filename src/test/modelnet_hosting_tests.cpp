@@ -354,7 +354,7 @@ BOOST_AUTO_TEST_CASE(pin_f_unpin_makes_eligible)
 
 BOOST_AUTO_TEST_CASE(evict_priority_order)
 {
-    modelnet::EvictItem stale, cipher, failed, giveback, common, seeded, rare, recent, pin;
+    modelnet::EvictItem stale, cipher, failed, giveback, common, seeded, rare, recent, recent_common, pin;
     stale.incomplete = true;
     cipher.expired_ciphertext = true;
     failed.failed_unqualified = true;
@@ -362,13 +362,16 @@ BOOST_AUTO_TEST_CASE(evict_priority_order)
     seeded.seeded = true;
     rare.observed_sources = 1;
     recent.recently_protected = true;
+    recent_common.recently_protected = true;
+    recent_common.observed_sources = 3;
     pin.pinned = true;
     BOOST_CHECK_LT(modelnet::EvictPriority(stale), modelnet::EvictPriority(cipher));
     BOOST_CHECK_LT(modelnet::EvictPriority(cipher), modelnet::EvictPriority(failed));
     BOOST_CHECK_LT(modelnet::EvictPriority(giveback), modelnet::EvictPriority(common));
     BOOST_CHECK_LT(modelnet::EvictPriority(common), modelnet::EvictPriority(seeded));
     BOOST_CHECK_LT(modelnet::EvictPriority(seeded), modelnet::EvictPriority(rare));
-    BOOST_CHECK_LT(modelnet::EvictPriority(rare), modelnet::EvictPriority(recent));
+    BOOST_CHECK_LT(modelnet::EvictPriority(rare), modelnet::EvictPriority(recent_common));
+    BOOST_CHECK_LT(modelnet::EvictPriority(recent_common), modelnet::EvictPriority(recent));
     BOOST_CHECK_LT(modelnet::EvictPriority(recent), modelnet::EvictPriority(pin));
     BOOST_CHECK_EQUAL(modelnet::EvictPriority(pin), 1000);
 }

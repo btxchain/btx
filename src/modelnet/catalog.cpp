@@ -573,6 +573,15 @@ PreservationPolicy ModelCatalog::Policy() const
     return m_policy;
 }
 
+void ModelCatalog::SetObservedSources(const std::map<std::string, int>& others)
+{
+    std::lock_guard<std::mutex> lock(m_mu);
+    for (auto& m : m_models) {
+        const auto it = others.find(m.model_id.Hex());
+        m.observed_sources = (it != others.end() ? it->second : 0) + (m.seeded ? 1 : 0);
+    }
+}
+
 bool ModelCatalog::ApplyDemandSeed(const Digest48& model_id, std::string& err)
 {
     std::lock_guard<std::mutex> lock(m_mu);

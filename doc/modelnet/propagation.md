@@ -76,6 +76,10 @@ aged temporary files and empty unpinned artifact directories, then recounts
 usage; it does not delete a non-empty artifact behind the catalog's quota
 and admission policy.
 
+Observed sources are the contacts this node saw offering the model during the
+last 90 seconds, plus its own seeded copy. A model with one or two sources is
+rare; with three or more it is common.
+
 ## GUI copy (first-run)
 
 The Qt Models page and first-run resource controls expose the same policy
