@@ -3,6 +3,7 @@
 // file COPYING or https://opensource.org/license/mit/.
 
 #include <modelnet/helper.h>
+#include <modelnet/import_coordinator.h>
 #include <modelnet/thread_join.h>
 #include <modelnet/security_v2/peer.h>
 #include <modelnet/security_v2/mesh.h>
@@ -14575,6 +14576,9 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     // capabilityd builds a ModelCatalog and must leave staging in place.
     if (const size_t removed{cat.RemoveLeftoverImportStaging()}) {
         LogPrintf("btx-modeld: removed the staging of %u import(s) that did not finish\n", static_cast<unsigned>(removed));
+    }
+    if (const size_t removed{RemoveLeftoverImportJobs(cat.Store().Root().parent_path() / fs::PathFromString("import-jobs"))}) {
+        LogPrintf("btx-modeld: removed the staging copies of %u earlier executemodelimport call(s)\n", static_cast<unsigned>(removed));
     }
     BindModelEventLayer(cfg.modeldir);
     EnsureCloudLoaded(cat);
