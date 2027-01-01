@@ -10500,6 +10500,24 @@ CBlockIndex* Chainstate::FindMostWorkChain()
                 m_chainman.IsAutomaticReorgRecoveryCandidate(pindexNew) ||
                 m_chainman.IsAttestedAbandonForkCandidate(pindexNew) ||
                 m_chainman.DeepForkAutoResolveMayAct(pindexNew)};
+            // Equal work is no reason to leave the tip for a branch that is
+            // deep enough to be parked. With -randomtiebreak the tie-break can
+            // select such a branch, and parking it here would also stop the
+            // download of its next blocks. Stay on the tip and decide when the
+            // branch has more work.
+            if (old_tip != nullptr &&
+                fork != nullptr &&
+                fork != old_tip &&
+                pindexNew->nChainWork <= old_tip->nChainWork &&
+                old_tip->nHeight >= consensus_params.nReorgProtectionStartHeight &&
+                kernel::DeepReorgShouldPark(cm_opts.deep_reorg_action, park_depth,
+                                            old_tip->nHeight - fork->nHeight,
+                                            recovery_escape)) {
+                setBlockIndexCandidates.erase(pindexNew);
+                hysteresis_deferred_candidates.push_back(pindexNew);
+                ++skipped_count;
+                continue;
+            }
             if (old_tip != nullptr &&
                 fork != nullptr &&
                 fork != old_tip &&
