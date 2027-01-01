@@ -7,7 +7,7 @@
 > descriptor wallets, watch-only coordinators, and signer separation instead of
 > treating legacy Bitcoin address types as the preferred BTX model.
 
-This tutorial will describe how to use two instances of Bitcoin Core, one online and one offline, to greatly increase security by not having private keys reside on a networked device.
+This tutorial will describe how to use two BTX nodes, one online and one offline, to greatly increase security by not having private keys reside on a networked device.
 
 Maintaining an air-gap between private keys and any network connections drastically reduces the opportunity for those keys to be exfiltrated from the user.
 
@@ -17,15 +17,15 @@ This workflow uses [Partially Signed Bitcoin Transactions](https://github.com/bi
 > While this tutorial demonstrates the process using `signet` network, you should omit the `-signet` flag in the provided commands when working with `mainnet`.
 
 ## Overview
-In this tutorial we have two hosts, both running Bitcoin v25.0
+In this tutorial we have two hosts, both running the same BTX release
 
 * `offline` host which is disconnected from all networks (internet, Tor, wifi, bluetooth etc.) and does not have, or need, a copy of the blockchain.
 * `online` host which is a regular online node with a synced blockchain.
 
-We are going to first create an `offline_wallet` on the offline host. We will then create a `watch_only_wallet` on the online host using public key descriptors exported from the `offline_wallet`. Next we will receive some coins into the wallet. In order to spend these coins we'll create an unsigned PSBT using the `watch_only_wallet`, sign the PSBT using the private keys in the `offline_wallet`, and finally broadcast the signed PSBT using the online host.
+We are going to first create an `offline_wallet` on the offline host. We will then create a `watch_only_wallet` on the online host and import the public descriptors of a batch of addresses from the `offline_wallet`. Next we will receive some coins into the wallet. In order to spend these coins we'll create an unsigned PSBT using the `watch_only_wallet`, sign the PSBT using the private keys in the `offline_wallet`, and finally broadcast the signed PSBT using the online host.
 
 ### Requirements
-- [jq](https://jqlang.github.io/jq/) installation - This tutorial uses jq to process certain fields from JSON RPC responses, but this convenience is optional.
+- [jq](https://jqlang.github.io/jq/) installation - This tutorial uses jq on both hosts to process certain fields from JSON RPC responses.
 
 ### Create and Prepare the `offline_wallet`
 
@@ -44,16 +44,26 @@ We are going to first create an `offline_wallet` on the offline host. We will th
 > [!NOTE]
 > The use of a passphrase is crucial to encrypt the wallet.dat file. This encryption ensures that even if an unauthorized individual gains access to the offline host, they won't be able to access the wallet's contents. Further details about securing your wallet can be found in  [Managing the Wallet](https://github.com/bitcoin/bitcoin/blob/master/doc/managing-wallets.md#12-encrypting-the-wallet)
 
-2. Export the public key-only descriptors from the offline host to a JSON file named `descriptors.json`. We use `jq` here to extract the `.descriptors` field from the full RPC response.
+2. Unlock the wallet and create a batch of addresses: five to receive coins, and five for the change of later payments. Write the public descriptor of each address to a JSON file named `descriptors.json`, and the addresses to `receive.txt` and `change.txt`.
 
 ```sh
-[offline]$ ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" listdescriptors \
-             | jq -r '.descriptors' \
-             >> /path/to/descriptors.json
+[offline]$ ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" walletpassphrase "** enter passphrase **" 60
+
+[offline]$ for i in 1 2 3 4 5; do ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" getnewaddress; done > /path/to/receive.txt
+
+[offline]$ for i in 1 2 3 4 5; do ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" getrawchangeaddress; done > /path/to/change.txt
+
+[offline]$ cat /path/to/receive.txt /path/to/change.txt | while read -r address; do \
+             ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" getaddressinfo "$address"; done \
+             | jq -s 'map({desc: .desc, timestamp: "now", internal: .ischange})' \
+             > /path/to/descriptors.json
 ```
 
 > [!NOTE]
-> The `descriptors.json` file will be transferred to the online machine (e.g. using a USB flash drive) where it can be imported to create a related watch-only wallet.
+> A BTX address commits to post-quantum public keys. Unlike the keys behind a Bitcoin `xpub`, these cannot be derived from a parent public key. The ranged descriptors that `listdescriptors` prints therefore only work in a wallet with the private keys, and `importdescriptors` refuses them in a watch-only wallet. The descriptor of a single address holds its public keys and can be imported.
+
+> [!NOTE]
+> The three files hold no private keys. They will be transferred to the online machine (e.g. using a USB flash drive), where the descriptors are imported to create a related watch-only wallet. Keep a copy of both address lists on the offline host.
 
 ### Create the online `watch_only_wallet`
 
@@ -75,7 +85,7 @@ The `watch_only_wallet` wallet will be used to track and validate incoming trans
 }
 ```
 
-2. Import the `offline_wallet`s public key descriptors to the online `watch_only_wallet` using the `descriptors.json` file created on the offline wallet.
+2. Import the public descriptors to the online `watch_only_wallet` using the `descriptors.json` file created on the offline host.
 
 ```sh
 [online]$ ./build/bin/btx-cli -signet -rpcwallet="watch_only_wallet" importdescriptors "$(cat /path/to/descriptors.json)"
@@ -84,45 +94,30 @@ The `watch_only_wallet` wallet will be used to track and validate incoming trans
   {
     "success": true
   },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  },
-  {
-    "success": true
-  }
+  ...
 ]
 ```
 > [!NOTE]
-> Multiple success values indicate that multiple descriptors, for different address types, have been successfully imported. This allows generating different address types on the `watch_only_wallet`.
+> The result has one entry per address. Every entry must show `"success": true`.
+
+> [!NOTE]
+> `"timestamp": "now"` tells the online wallet that the addresses are new. The wallet does not look for payments made before the import, so import a batch before you use an address from it.
 
 ### Fund the `offline_wallet`
 
-At this point, it's important to understand that both the `offline_wallet` and online `watch_only_wallet` share the same public keys. As a result, they generate the same addresses. Transactions can be created using either wallet, but valid signatures can only be added by the `offline_wallet` as only it has the private keys.
+At this point, the `watch_only_wallet` knows the ten addresses of the batch and their public keys. It can follow their coins and create transactions, but only the `offline_wallet` can add valid signatures, as only it has the private keys.
 
-1. Generate an address to receive coins. You can use _either_ the `offline_wallet` or the online `watch_only_wallet` to generate this address, as they will produce the same addresses. For the sake of this guide, we'll use the online `watch_only_wallet` to generate the address.
+1. Choose an unused address from `receive.txt` to receive coins. `getnewaddress` does not work in the `watch_only_wallet`, because it cannot derive addresses.
 
 ```sh
-[online]$ ./build/bin/btx-cli -signet -rpcwallet="watch_only_wallet" getnewaddress
+[online]$ sed -n 1p /path/to/receive.txt
 
-tb1qtu5qgc6ddhmqm5yqjvhg83qgk2t4ewajg0h6yh
+tbtx1z...
 ```
 
-2. Visit a faucet like https://signetfaucet.com and enter your address from the previous command to receive a small amount of signet coins to this address.
+Use the next line for the next payment. When the batch runs out, repeat the export and import with new addresses.
+
+2. Send a small amount of coins to this address.
 
 3. Confirm that coins were received using the online `watch_only_wallet`. Note that the transaction may take a few moments before being received on your local node, depending on its connectivity. Just re-run the command periodically until the transaction is received.
 
@@ -131,42 +126,36 @@ tb1qtu5qgc6ddhmqm5yqjvhg83qgk2t4ewajg0h6yh
 
 [
   {
-    "txid": "0f3953dfc3eb8e753cd1633151837c5b9953992914ff32b7de08c47f1f29c762",
+    "txid": "58db86d7888911e784cfb3de34ee38eeb6651baddfcc13481fb31cda7327136a",
     "vout": 1,
-    "address": "tb1qtu5qgc6ddhmqm5yqjvhg83qgk2t4ewajg0h6yh",
+    "address": "tbtx1z...",
     "label": "",
-    "scriptPubKey": "00145f2804634d6df60dd080932e83c408b2975cbbb2",
     "amount": 0.01000000,
     "confirmations": 4,
-    "spendable": true,
-    "solvable": true,
-    "desc": "wpkh([306c734f/84h/1h/0h/0/0]025932ccee7590158f7e08bb36290d135d30a0b045163da896e1cd7645ec4223a9)#xytvyr4a",
-    "parent_descs": [
-      "wpkh([306c734f/84h/1h/0h]tpubDCJnY92ib4Zu3qd6wrBXEjG436tQdA2tDiJU2iSJYjkNS1darssPWKaBfojhjUF5vMLBcxbN2r93pmFMz2zyTEZuNx9JDo9rWqoHhATW3Uz/0/*)#7mh08dkg"
-    ],
-    "safe": true
+    ...
   }
 ]
 ```
 
 ### Create and Export an Unsigned PSBT
 
-1. Get a destination address for the transaction. In this tutorial we'll be sending funds to the address `tb1q9k5w0nhnhyeh78snpxh0t5t7c3lxdeg3erez32`, but if you don't need the coins for further testing you could send the coins back to the faucet.
+1. Get a destination address for the transaction, and an unused address from `change.txt`. In this tutorial we'll be sending funds to the address `tbtx1zdestination`.
 
-2. Create a funded but unsigned PSBT to the destination address with the online `watch_only_wallet` by using `send [{"address":amount},...]` and export the unsigned PSBT to a file `funded_psbt.txt` for easy portability to the `offline_wallet` for signing:
+2. Create a funded but unsigned PSBT to the destination address with the online `watch_only_wallet` by using `send` and export the unsigned PSBT to a file `funded_psbt.txt` for easy portability to the `offline_wallet` for signing:
 
 ```sh
-[online]$ ./build/bin/btx-cli -signet -rpcwallet="watch_only_wallet" send \
-              '{"tb1q9k5w0nhnhyeh78snpxh0t5t7c3lxdeg3erez32": 0.009}' \
+[online]$ ./build/bin/btx-cli -signet -rpcwallet="watch_only_wallet" -named send \
+              outputs='{"tbtx1zdestination": 0.005}' \
+              change_address="$(sed -n 1p /path/to/change.txt)" \
               | jq -r '.psbt' \
-              >> /path/to/funded_psbt.txt
+              > /path/to/funded_psbt.txt
 
 [online]$ cat /path/to/funded_psbt.txt
 
-cHNidP8BAHECAAAAAWLHKR9/xAjetzL/FCmZU5lbfINRMWPRPHWO68PfUzkPAQAAAAD9////AoA4AQAAAAAAFgAULajnzvO5M38eEwmu9dF+xH5m5RGs0g0AAAAAABYAFMaT0f/Wp2DCZzL6dkJ3GhWj4Y9vAAAAAAABAHECAAAAAY+dRPEBrGopkw4ugSzS9npzJDEIrE/bq1XXI0KbYnYrAQAAAAD+////ArKaXgAAAAAAFgAUwEc4LdoxSjbWo/2Ue+HS+QjwfiBAQg8AAAAAABYAFF8oBGNNbfYN0ICTLoPECLKXXLuyYW8CAAEBH0BCDwAAAAAAFgAUXygEY01t9g3QgJMug8QIspdcu7IiBgJZMszudZAVj34IuzYpDRNdMKCwRRY9qJbhzXZF7EIjqRgwbHNPVAAAgAEAAIAAAACAAAAAAAAAAAAAACICA7BlBnyAR4F2UkKuSX9MFhYCsn6j//z9i7lHDm1O0CU0GDBsc09UAACAAQAAgAAAAIABAAAAAAAAAAA=
+cHNidP8BAIkCAAAAA...
 ```
 > [!NOTE]
-> Leaving the `input` array empty in the above `walletcreatefundedpsbt` command is permitted and will cause the wallet to automatically select appropriate inputs for the transaction.
+> `change_address` is needed because the `watch_only_wallet` cannot create an address for the change. Use the next line of `change.txt` for the next payment.
 
 ### Decode and Analyze the Unsigned PSBT
 
@@ -186,22 +175,15 @@ Decode and analyze the unsigned PSBT on the `offline_wallet` using the `funded_p
     {
       "has_utxo": true,
       "is_final": false,
-      "next": "signer",
-      "missing": {
-        "signatures": [
-          "5f2804634d6df60dd080932e83c408b2975cbbb2"
-        ]
-      }
+      "next": "updater"
     }
   ],
-  "estimated_vsize": 141,
-  "estimated_feerate": 0.00100000,
-  "fee": 0.00014100,
-  "next": "signer"
+  "fee": 0.00200000,
+  "next": "updater"
 }
 ```
 
-Notice that the analysis of the PSBT shows that "signatures" are missing and should be provided by the private key corresponding to the public key hash (hash160) "5f2804634d6df60dd080932e83c408b2975cbbb2"
+Check in the output of `decodepsbt` that the payment goes to the destination address with the amount you want, that the only other output is the address from `change.txt`, and that the fee is acceptable. `"next": "updater"` means that the public keys and scripts of the inputs are still missing. The `offline_wallet` adds them together with the signature in the next step.
 
 ### Process and Sign the PSBT
 
@@ -219,7 +201,7 @@ Use the walletpassphrase command to unlock the `offline_wallet` with the passphr
 [offline]$ ./build/bin/btx-cli -signet -rpcwallet="offline_wallet" walletprocesspsbt \
                 $(cat /path/to/funded_psbt.txt) \
                 | jq -r .hex \
-                >> /path/to/final_psbt.txt
+                > /path/to/final_psbt.txt
  ```
 
 ### Broadcast the Signed and Finalized PSBT
@@ -240,14 +222,12 @@ Confirm the updated balance of the offline wallet using the `watch_only_wallet`.
 
 {
   "mine": {
-    "trusted": 0.00085900,
+    "trusted": 0.00300000,
+    "settlement_safe": 0.00000000,
     "untrusted_pending": 0.00000000,
     "immature": 0.00000000
   },
-  "lastprocessedblock": {
-    "hash": "0000003065c0669fff27edb4a71928cb48e5a6cfcdf06f491a83fd86822d18a6",
-    "height": 159592
-  }
+  ...
 }
 ```
 
