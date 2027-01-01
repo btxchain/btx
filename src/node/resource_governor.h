@@ -214,6 +214,10 @@ void ResetGlobalResourceGovernorForTest();
  *  thread is 100. Fewer than 4 threads count as 4, so that a small host may
  *  still run its own hosted jobs. */
 int LoadAveragePercent(double load, int threads);
+/** Read the power source from a directory laid out like /sys/class/power_supply.
+ *  The firmware chooses the names there (AC, ACAD, ADP1, AC0, BAT0, BAT1), so a
+ *  supply is recognized by its type and not by its name. */
+void ReadPowerSupply(const std::string& directory, SystemSignals& s);
 /** Linux best-effort sample. Unknown metrics stay -1 / UNKNOWN. Never throws. */
 SystemSignals SampleHostSignals();
 

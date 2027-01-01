@@ -18,6 +18,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #ifdef __linux__
 #include <sys/statfs.h>
@@ -938,6 +939,44 @@ int LoadAveragePercent(double load, int threads)
     return ClampInt(int(std::min(100.0, load * 100.0 / std::max(4, threads))), 0, 100);
 }
 
+void ReadPowerSupply(const std::string& directory, SystemSignals& s)
+{
+    std::vector<fs::path> supplies;
+    try {
+        for (const auto& entry : fs::directory_iterator(fs::PathFromString(directory))) supplies.push_back(entry.path());
+    } catch (const fs::filesystem_error&) {
+        return; // no such directory: the power source stays unknown
+    }
+    std::sort(supplies.begin(), supplies.end());
+    const auto read = [](const fs::path& file) {
+        std::ifstream f{file};
+        std::string word;
+        f >> word;
+        return word;
+    };
+    bool online{false}, mains_offline{false}, usb_offline{false}, battery{false}, discharging{false};
+    for (const auto& supply : supplies) {
+        const std::string type = read(supply / "type");
+        const std::string on = read(supply / "online");
+        const std::string capacity = read(supply / "capacity");
+        // The battery of a mouse or a headset does not run this computer.
+        if (read(supply / "scope") == "Device") continue;
+        if (type == "Battery" || (type.empty() && !capacity.empty())) {
+            battery = true;
+            discharging |= read(supply / "status") == "Discharging";
+            const auto percent = ToIntegral<int>(capacity);
+            if (percent && s.battery_percent < 0) s.battery_percent = ClampInt(*percent, 0, 100);
+        } else if (type == "Mains" || type == "USB" || type == "Wireless" || type.empty()) {
+            if (on.empty()) continue;
+            if (on != "0") online = true;
+            else if (type == "USB" || type == "Wireless") usb_offline = true;
+            else mains_offline = true;
+        }
+    }
+    // A desktop can list an unused USB port, so that alone is no battery operation.
+    s.on_ac = online || !(mains_offline || (battery && (usb_offline || discharging)));
+}
+
 SystemSignals SampleHostSignals()
 {
     SystemSignals s;
@@ -975,16 +1014,7 @@ SystemSignals SampleHostSignals()
     {
         const char* ps_c = std::getenv("BTX_POWER_SUPPLY_DIR");
         const std::string ps = (ps_c && ps_c[0]) ? std::string(ps_c) : std::string("/sys/class/power_supply");
-        std::ifstream ac(ps + "/AC/online");
-        int v = 1;
-        if (ac >> v) s.on_ac = v != 0;
-        else {
-            std::ifstream ac2(ps + "/ACAD/online");
-            if (ac2 >> v) s.on_ac = v != 0;
-        }
-        std::ifstream cap(ps + "/BAT0/capacity");
-        int pct = -1;
-        if (cap >> pct) s.battery_percent = ClampInt(pct, 0, 100);
+        ReadPowerSupply(ps, s);
     }
     s.gpu.type = "UNKNOWN";
     s.gpu.utilization_pct = -1; // NVML optional; conservative if mining gated on unknown
