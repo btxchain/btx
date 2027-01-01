@@ -39,6 +39,7 @@
 #include <modelnet/search.h>
 #include <modelnet/bounty.h>
 #include <modelnet/compute_economy.h>
+#include <modelnet/parent_watch.h>
 #include <modelnet/policy.h>
 #include <modelnet/auto_storage.h>
 #include <modelnet/piece_ranges.h>
@@ -14468,7 +14469,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     // btxd sets this when it spawns the helper. If btxd crashes, the kernel
     // delivers SIGTERM so the helper does not keep the model port.
     if (std::getenv("BTX_HELPER_PARENT_WATCH") != nullptr) {
-        if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && getppid() == 1) {
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && HelperParentGone()) {
             std::cerr << "btx-modeld: parent already exited\n";
             return 1;
         }
@@ -14495,7 +14496,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     } parent_watch;
     if (std::getenv("BTX_HELPER_PARENT_WATCH") != nullptr) {
         const pid_t parent{getppid()};
-        if (parent == 1) {
+        if (HelperParentGone()) {
             std::cerr << "btx-modeld: parent already exited\n";
             return 1;
         }
