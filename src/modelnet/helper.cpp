@@ -5950,7 +5950,25 @@ void ApplyProfilePolicyLive(ModelCatalog& cat, const ProfilePolicy& policy)
     SetNodeModelHostAdvertised(g_runtime.advertised_host);
 }
 
-bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, std::string>>& files, std::string& err)
+//! Tell the operator which files of a model folder other nodes do not get.
+void PushSkippedFiles(UniValue& result, const std::vector<std::pair<std::string, std::string>>& skipped)
+{
+    if (skipped.empty()) return;
+    constexpr size_t SKIPPED_ROWS_MAX{64};
+    UniValue rows(UniValue::VARR);
+    for (const auto& [path, reason] : skipped) {
+        if (rows.size() >= SKIPPED_ROWS_MAX) break;
+        UniValue row(UniValue::VOBJ);
+        row.pushKV("path", path);
+        row.pushKV("reason", reason);
+        rows.push_back(std::move(row));
+    }
+    result.pushKV("skipped_count", static_cast<uint64_t>(skipped.size()));
+    result.pushKV("skipped_files", rows);
+}
+
+bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, std::string>>& files, std::string& err,
+                         std::vector<std::pair<std::string, std::string>>* skipped = nullptr)
 {
     std::error_code sec;
     if (fs::is_symlink(src, sec)) {
@@ -5974,16 +5992,9 @@ bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, st
         err = "not a file or directory";
         return false;
     }
-    for (const auto& ent : fs::recursive_directory_iterator(src)) {
-        if (ent.is_symlink()) continue;
-        if (!ent.is_regular_file()) continue;
-        fs::path rel = fs::relative(ent.path(), src);
-        const std::string rels = rel.generic_string();
-        std::string perr;
-        if (!IsPortableRelPath(rels, perr)) continue;
-        if (RelPathLooksUnsafe(rels)) continue;
-        files.emplace_back(ent.path(), rels);
-    }
+    std::vector<std::pair<std::string, std::string>> left_out;
+    if (!ListModelFolder(src, files, left_out, err)) return false;
+    if (skipped) *skipped = std::move(left_out);
     if (files.empty()) {
         err = "no importable files (pickle/.pt/.py/.so/.bin skipped)";
         return false;
@@ -6012,6 +6023,12 @@ bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool
     result.pushKV("uri", uri);
     result.pushKV("model_id", e.model_id.Hex());
     result.pushKV("artifact_id", e.artifact_id.Hex());
+    {
+        std::vector<std::pair<fs::path, std::string>> files;
+        std::vector<std::pair<std::string, std::string>> skipped;
+        std::string list_err;
+        if (CollectPreviewFiles(fs::PathFromString(path), files, list_err, &skipped)) PushSkippedFiles(result, skipped);
+    }
     result.pushKV("admission", AdmissionLevelName(e.admission));
     result.pushKV("qualification", "structure only; not usefulness, safety, or alignment");
     result.pushKV("seeded", e.seeded);
@@ -6335,6 +6352,8 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                 }
                 if (has_weights) consider(ent.path());
                 else skip_obj(fs::PathToString(ent.path()), "no weight files");
+            } else {
+                skip_obj(fs::PathToString(ent.path()), perr);
             }
         }
     }
@@ -8222,7 +8241,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
     if (method == "previewmodelimport") {
         const std::string path = Arg(0).get_str();
         std::vector<std::pair<fs::path, std::string>> files;
-        if (!CollectPreviewFiles(fs::PathFromString(path), files, err)) {
+        std::vector<std::pair<std::string, std::string>> skipped;
+        if (!CollectPreviewFiles(fs::PathFromString(path), files, err, &skipped)) {
             err_code = "INVALID_PARAMETER";
             return false;
         }
@@ -8253,6 +8273,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("schema_version", 2);
         result.pushKV("path", path);
         result.pushKV("file_count", static_cast<int>(files.size()));
+        PushSkippedFiles(result, skipped);
         result.pushKV("bytes", bytes);
         result.pushKV("quota_bytes", cat.QuotaBytes());
         result.pushKV("used_bytes", cat.UsedBytes());
