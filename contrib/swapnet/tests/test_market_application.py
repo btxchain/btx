@@ -57,6 +57,19 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual(len(quotes),1);self.assertEqual(quotes[0]['minimum_receive_atoms'],'197')
         self.assertEqual(self.apps[0].store.db.execute("SELECT count(*) FROM sn_public_slots WHERE state='quoted'").fetchone()[0],1)
 
+    def test_relay_forwards_a_repeated_message_after_a_pause(self):
+        maker, relay = self.apps
+        relay.peer_connected(2);self.messages.clear()
+        maker.emit('node2','decline','5'*64,{'request_id':'5'*64,'code':'MARKET','message':'closed'})
+        packet=maker.journal.due(self.now)[0][3];raw=dumps({'packet':packet,'hops':4}).decode()
+        def forwarded():
+            relay.on_message(0,'swquote',raw)
+            return [target for source,target,command,_ in self.messages if (source,command)==(1,'swquote')]
+        # The copy after 4 seconds is too early, the one after 5 seconds goes out again.
+        self.assertEqual(forwarded(),[2]);self.now+=4
+        self.assertEqual(forwarded(),[2]);self.now+=1
+        self.assertEqual(forwarded(),[2,2])
+
     def test_directed_public_quote_request_survives_transient_queue_error(self):
         self._assert_public_quote_request_retry(directed=True)
 
