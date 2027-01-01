@@ -7693,7 +7693,13 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 MarkOwnSearchRecord(rec);
             }
             std::lock_guard<std::mutex> lock(g_search_mu);
-            g_search_idx.Put(rec, ConnNowMs(), ierr);
+            std::string save_code, save_err;
+            if (!SaveSearchRecordLocked(cat, rec, /*hosted=*/false, save_code, save_err)) {
+                // The bounty itself is stored. List it for as long as this
+                // helper runs and say that a restart takes it out of the search.
+                g_search_idx.Put(rec, ConnNowMs(), ierr);
+                result.pushKV("publish_error", "search record not saved: " + save_err);
+            }
         }
         if (ok && (method == "searchbounties" || method == "getmodelbounties")) {
             UniValue q(UniValue::VOBJ);
