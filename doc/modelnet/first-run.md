@@ -328,7 +328,9 @@ contrib/modelnet/btx-model alias '<model_id>' qwen3-local
 contrib/modelnet/btx-model rm-alias qwen3-local
 ```
 
-`setmodelalias` re-signs the search record and bumps `metadata_sequence`.
+`setmodelalias` on a model this node published re-signs its search record and
+bumps `metadata_sequence`. A model found on the network keeps its publisher's
+record: its name is kept on this node only.
 `getmodelaliases` with no id lists **all local** aliases.
 `removemodelalias` drops one name and re-signs.
 

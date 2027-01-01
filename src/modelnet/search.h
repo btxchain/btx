@@ -290,6 +290,9 @@ class SearchIndex {
     std::map<std::string, ModelSearchRecord> m_by_model;
     std::set<std::string> m_hidden;
     std::set<std::string> m_muted_publishers;
+    //! Aliases the operator gave to models whose card another key signed, as
+    //! (alias, model id). They stay on this node.
+    std::set<std::pair<std::string, std::string>> m_local_aliases;
     //! Records in the index per publisher quota key (see Put()).
     std::map<std::string, int> m_pub_window;
     //! The quota key each counted record was charged to, by model id. The key
@@ -338,8 +341,16 @@ public:
     //! own expired starts above it.
     uint64_t SequenceFloor(const Digest48& model_id, const Digest48& signer) const;
     //! Own records first, then a live, shown peer record; nullptr (and
-    //! *ambiguous) when two peer records name the alias.
+    //! *ambiguous) when two peer records name the alias. Local aliases are not
+    //! in a record, see ResolveAlias().
     const ModelSearchRecord* FindByAlias(const std::string& alias, int64_t now_ms = 0, bool* ambiguous = nullptr) const;
+    //! The model an alias names: this node's own records and local aliases
+    //! first, then FindByAlias(). Null (and *ambiguous) when it names two.
+    Digest48 ResolveAlias(const std::string& alias, int64_t now_ms, bool* ambiguous = nullptr) const;
+    void SetLocalAlias(const Digest48& model_id, const std::string& alias, bool on);
+    std::vector<std::string> LocalAliases(const Digest48& model_id) const;
+    //! The models that have a local alias.
+    std::set<Digest48> LocallyNamed() const;
     std::vector<ModelSearchRecord> List(int64_t updated_after, const std::string& cursor, int limit) const;
     std::vector<SearchHit> Search(const SearchQuery& q, int64_t now_ms) const;
     void Hide(const Digest48& model_id, bool on);

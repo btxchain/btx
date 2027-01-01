@@ -1292,6 +1292,66 @@ const ModelSearchRecord* SearchIndex::FindByAlias(const std::string& alias, int6
     return nullptr;
 }
 
+Digest48 SearchIndex::ResolveAlias(const std::string& alias, int64_t now_ms, bool* ambiguous) const
+{
+    bool clash{false};
+    const ModelSearchRecord* rec = FindByAlias(alias, now_ms, &clash);
+    const std::string needle = ToLower(alias);
+    // As in FindByAlias: an exact name before one that differs in case only.
+    std::set<std::string> named[2]; // [exact]
+    for (const auto& [name, id] : m_local_aliases) {
+        if (ToLower(name) == needle) named[name == alias ? 1 : 0].insert(id);
+    }
+    if (!needle.empty()) {
+        for (const auto& kv : m_by_model) {
+            const ModelSearchRecord& r = kv.second;
+            if (!r.local_catalog || r.tombstone || (now_ms > 0 && r.expires_at > 0 && r.expires_at <= now_ms)) continue;
+            int exact{-1};
+            for (const auto& a : r.aliases) {
+                if (ToLower(a) == needle) exact = std::max(exact, a == alias ? 1 : 0);
+            }
+            if (exact >= 0) named[exact].insert(kv.first);
+        }
+    }
+    for (const int exact : {1, 0}) {
+        if (named[exact].empty()) continue;
+        if (ambiguous) *ambiguous = named[exact].size() > 1;
+        Digest48 id;
+        std::string err;
+        if (named[exact].size() == 1 && Digest48::FromHex(*named[exact].begin(), id, err)) return id;
+        return {};
+    }
+    if (ambiguous) *ambiguous = clash;
+    return rec ? rec->model_id : Digest48{};
+}
+
+void SearchIndex::SetLocalAlias(const Digest48& model_id, const std::string& alias, bool on)
+{
+    if (on) m_local_aliases.emplace(alias, model_id.Hex());
+    else m_local_aliases.erase({alias, model_id.Hex()});
+}
+
+std::vector<std::string> SearchIndex::LocalAliases(const Digest48& model_id) const
+{
+    std::vector<std::string> out;
+    const std::string key = model_id.Hex();
+    for (const auto& [alias, id] : m_local_aliases) {
+        if (id == key) out.push_back(alias);
+    }
+    return out;
+}
+
+std::set<Digest48> SearchIndex::LocallyNamed() const
+{
+    std::set<Digest48> out;
+    for (const auto& [alias, hex] : m_local_aliases) {
+        Digest48 id;
+        std::string err;
+        if (Digest48::FromHex(hex, id, err)) out.insert(id);
+    }
+    return out;
+}
+
 std::vector<ModelSearchRecord> SearchIndex::List(int64_t updated_after, const std::string& cursor, int limit) const
 {
     std::vector<ModelSearchRecord> out;
@@ -1481,6 +1541,14 @@ bool SearchIndex::Save(const fs::path& path, std::string& err) const
     for (const auto& id : m_muted_publishers) muted.push_back(id);
     snap.pushKV("hidden", hidden);
     snap.pushKV("muted_publishers", muted);
+    UniValue local_aliases(UniValue::VARR);
+    for (const auto& [alias, id] : m_local_aliases) {
+        UniValue row(UniValue::VOBJ);
+        row.pushKV("alias", alias);
+        row.pushKV("model_id", id);
+        local_aliases.push_back(std::move(row));
+    }
+    snap.pushKV("local_aliases", local_aliases);
     // The index servers added with addmodelindex, as addmodelnode keeps its peers.
     UniValue index_peers(UniValue::VARR);
     for (const auto& endpoint : m_index_peers) index_peers.push_back(endpoint);
@@ -1605,6 +1673,20 @@ bool SearchIndex::Load(const fs::path& path, int64_t now_ms, std::string& err)
         };
         if (!load_ids("hidden", m_hidden)) return keep_unreadable("hidden type");
         if (!load_ids("muted_publishers", m_muted_publishers)) return keep_unreadable("muted_publishers type");
+        if (o.exists("local_aliases")) {
+            if (!o["local_aliases"].isArray()) return keep_unreadable("local_aliases type");
+            for (const auto& row : o["local_aliases"].getValues()) {
+                Digest48 model_id;
+                std::string aerr;
+                if (!row.isObject() || !row["alias"].isStr() || !row["model_id"].isStr() || row["alias"].get_str().empty() ||
+                    row["alias"].get_str().size() > SEARCH_ALIAS_MAX ||
+                    !Digest48::FromHex(row["model_id"].get_str(), model_id, aerr)) {
+                    LogSkippedJson("local alias");
+                    continue;
+                }
+                SetLocalAlias(model_id, row["alias"].get_str(), true);
+            }
+        }
         if (o.exists("index_peers")) {
             if (!o["index_peers"].isArray()) return keep_unreadable("index_peers type");
             for (const auto& v : o["index_peers"].getValues()) {
@@ -1641,6 +1723,7 @@ void SearchIndex::Clear()
     m_by_model.clear();
     m_hidden.clear();
     m_muted_publishers.clear();
+    m_local_aliases.clear();
     m_index_peers.clear();
     m_pub_window.clear();
     m_pub_charge.clear();

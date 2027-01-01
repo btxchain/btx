@@ -377,7 +377,12 @@ Not a wallet label.
 **Request:** `(model_id, alias)`. `model_id` may be URI, hex, alias, or
 copy_text.
 
-**Response:** `model_id`, `alias`, `signed_metadata`, `automatic_spend_atoms: 0`.
+The card of a model found on the network carries its publisher's signature. An
+alias for such a model is kept on this node, not signed and not sent; it stays
+when the publisher changes the card.
+
+**Response:** `model_id`, `alias`, `signed_metadata`, `automatic_spend_atoms: 0`;
+`local_only: true` for an alias kept on this node.
 
 `getmodelaliases` takes an **optional** id: omit it to list all local aliases.
 
