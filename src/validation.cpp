@@ -11452,8 +11452,11 @@ bool Chainstate::PreciousBlock(BlockValidationState& state, CBlockIndex* pindex)
             m_chainman.nBlockReverseSequenceId = -1;
         }
         m_chainman.nLastPreciousChainwork = tip->nChainWork;
+        // Both sets are ordered by nSequenceId: take the block out before it changes.
         setBlockIndexCandidates.erase(pindex);
+        const bool recovery_tip{m_chainman.m_reorg_authenticated_candidate_tips.erase(pindex) > 0};
         pindex->nSequenceId = m_chainman.nBlockReverseSequenceId;
+        if (recovery_tip) m_chainman.m_reorg_authenticated_candidate_tips.insert(pindex);
         if (m_chainman.nBlockReverseSequenceId > std::numeric_limits<int32_t>::min()) {
             // We can't keep reducing the counter if somebody really wants to
             // call preciousblock 2**31-1 times on the same set of tips...

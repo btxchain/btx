@@ -44,6 +44,7 @@
 #include <util/translation.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -689,7 +690,14 @@ bool CBlockIndexWorkComparator::operator()(const CBlockIndex* pa, const CBlockIn
         return pa->nChainWork < pb->nChainWork;
     }
 
-    // ... then, among EQUAL-work tips, break the tie. Selfish-mining mitigation:
+    // ... then, among EQUAL-work tips, by an explicit preciousblock call. Only it
+    // gives negative ids; the latest call gives the smallest one. The operator's
+    // choice comes before the random key below, which would undo it.
+    const int32_t precious_a{std::min(pa->nSequenceId, 0)};
+    const int32_t precious_b{std::min(pb->nSequenceId, 0)};
+    if (precious_a != precious_b) return precious_a > precious_b;
+
+    // ... then break the tie. Selfish-mining mitigation:
     // when -randomtiebreak is enabled, choose by a per-node random key instead of
     // first-seen (nSequenceId). This is a node-local policy on equal-work tips only
     // and never overrides the strictly-more-work rule above, so it is consensus

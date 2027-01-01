@@ -36,6 +36,8 @@ class PreciousTest(BitcoinTestFramework):
         self.setup_clean_chain = True
         self.num_nodes = 3
         self.supports_cli = False
+        # Most of this test relies on first-seen ordering of equal-work blocks.
+        self.extra_args = [["-randomtiebreak=0"]] * self.num_nodes
 
     def setup_network(self):
         self.setup_nodes()
@@ -107,6 +109,17 @@ class PreciousTest(BitcoinTestFramework):
         self.log.info("Make Node2 prefer block H")
         self.nodes[2].preciousblock(hashH)
         assert_equal(self.nodes[2].getbestblockhash(), hashH)
+
+        self.log.info("The call also decides with the default -randomtiebreak")
+        self.restart_node(2, extra_args=[])
+        # Whichever block the random key of this node prefers, the other one is asked for too.
+        for block_hash in [hashL, hashH] * 3:
+            self.nodes[2].preciousblock(block_hash)
+            assert_equal(self.nodes[2].getbestblockhash(), block_hash)
+        self.log.info("More work still wins")
+        hashM = self.generate(self.nodes[1], 1, sync_fun=self.no_op)[0]
+        node_sync_via_rpc(self.nodes[1:3])
+        assert_equal(self.nodes[2].getbestblockhash(), hashM)
 
 if __name__ == '__main__':
     PreciousTest(__file__).main()

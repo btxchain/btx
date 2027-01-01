@@ -557,6 +557,18 @@ BOOST_AUTO_TEST_CASE(random_tiebreak_equal_work)
     // i.e. random tie-breaking overrode first-seen-wins for equal work.
     BOOST_CHECK_EQUAL(Tip(), expected_winner->GetHash());
 
+    // An explicit preciousblock call comes before the random key, and the latest call wins.
+    const auto MakePrecious = [&](const std::shared_ptr<const CBlock>& block) {
+        CBlockIndex* index{WITH_LOCK(::cs_main, return m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash()))};
+        BOOST_REQUIRE(index);
+        BlockValidationState state;
+        BOOST_REQUIRE(m_node.chainman->ActiveChainstate().PreciousBlock(state, index));
+    };
+    for (const auto& block : {first_to_submit, second_to_submit, first_to_submit}) {
+        MakePrecious(block);
+        BOOST_CHECK_EQUAL(Tip(), block->GetHash());
+    }
+
     // Restore default (off) so we do not leak state into other test cases.
     SetRandomTiebreak(/*enabled=*/false);
 }
