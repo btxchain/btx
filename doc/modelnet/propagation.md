@@ -17,6 +17,9 @@ Tor needing at least one bootstrap contact then learning more relays.
 Arbitrary advertised models from unknown gossip are still not fetched
 unless preserve-rare is on.
 
+Of a contact with more than 128 models, a node looks at 128 at a time: the
+ones it does not have yet come first.
+
 This is not IPFS “addressable therefore everywhere”. Somebody has to
 retain a replica. BTX combines real demand, automatic reseeding, observed
 rarity, local budgets, and native money when voluntary supply is not enough.
