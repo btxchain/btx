@@ -1379,6 +1379,8 @@ bool EnsureDefaultPublisherIdentity(const fs::path& dir, std::vector<unsigned ch
 
 // Takes g_search_mu; the caller does not hold it.
 uint64_t SearchSequenceFloor(const Digest48& model_id, const Digest48& signer);
+// Likewise. Sets the times of a card that signer is about to sign.
+void StampSearchRecord(ModelSearchRecord& rec, const Digest48& signer);
 
 bool SignSearchRecordWithDefaultIdentity(const fs::path& dir, ModelSearchRecord& rec, std::string& err)
 {
@@ -1391,6 +1393,7 @@ bool SignSearchRecordWithDefaultIdentity(const fs::path& dir, ModelSearchRecord&
     if (floor > 0 && floor < static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
         rec.metadata_sequence = std::max(rec.metadata_sequence, floor + 1);
     }
+    StampSearchRecord(rec, ResearchIdentityId(pk));
     rec.pubkey = pk;
     if (rec.publisher_display_name.empty()) rec.publisher_display_name = "local publisher";
     if (!SignSearchRecord(rec, Span<const unsigned char>{sk.data(), sk.size()}, err)) {
@@ -2562,6 +2565,28 @@ uint64_t SearchSequenceFloor(const Digest48& model_id, const Digest48& signer)
 {
     std::lock_guard<std::mutex> lock(g_search_mu);
     return g_search_idx.SequenceFloor(model_id, signer);
+}
+
+void StampSearchRecord(ModelSearchRecord& rec, const Digest48& signer)
+{
+    // The lists of the newest models sort by published_at. No card had one, so
+    // the order was that of the model ids. A new version keeps the first time.
+    const int64_t now_ms = ConnNowMs();
+    if (rec.published_at == 0) {
+        std::lock_guard<std::mutex> lock(g_search_mu);
+        const auto* card = g_search_idx.Get(rec.model_id);
+        if (card && card->signed_ok && !card->tombstone && card->signer_id == signer) {
+            rec.published_at = card->published_at;
+            if (rec.object_kind == "BOUNTY") {
+                // Its terms are final and its sequence is always 1: publishing
+                // them again has to give the same card.
+                rec.updated_at = card->updated_at;
+                return;
+            }
+        }
+    }
+    if (rec.published_at == 0) rec.published_at = now_ms;
+    rec.updated_at = now_ms;
 }
 } // namespace
 
@@ -7689,6 +7714,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             Digest48 sid;
             if (LoadOrCreateResearchIdentity(HelperDir(cat), pk, sk, sid, ierr)) {
                 rec.pubkey = pk;
+                StampSearchRecord(rec, sid);
                 SignSearchRecord(rec, Span<const unsigned char>{sk.data(), sk.size()}, ierr);
                 MarkOwnSearchRecord(rec);
             }
@@ -10522,7 +10548,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 rec.short_description = options["short_description"].get_str();
             }
             if (rec.canonical_name.empty()) rec.canonical_name = rec.display_name;
-            if (rec.published_at == 0) rec.published_at = c.campaign_created_at;
+            rec.published_at = c.campaign_created_at; // the release is what is new, not the model's earlier card
             {
                 CatalogEntry sized;
                 if (cat.Find(c.model_id, sized)) {

@@ -76,7 +76,7 @@ as covering those extra fields. Description/use-case queries match
 | `short_description` | string | ≤ 1024; no `<` (HTML rejected) |
 | `size_bytes` | uint64 | |
 | `file_count` | int | |
-| `published_at` | int64 | Unix ms or seconds (operator convention) |
+| `published_at` | int64 | Unix ms. Set when this node first signs the card and kept by later versions, unless the caller gives a value |
 | `updated_at` | int64 | |
 | `release_id` | string | Optional campaign id |
 | `release_state` | string | Default `PUBLIC` when empty |
