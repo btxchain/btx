@@ -42,6 +42,9 @@ class CadenceHoldForkTest(BitcoinTestFramework):
     def mine(self, node):
         return self.generatetoaddress(node, 1, ADDRESS_BCRT1_UNSPENDABLE, sync_fun=self.no_op)[0]
 
+    def warned(self, node):
+        return any("Cadence burst hold" in w for w in node.getblockchaininfo()["warnings"])
+
     def run_test(self):
         node, other = self.nodes
         self.now = int(time.time())
@@ -64,7 +67,7 @@ class CadenceHoldForkTest(BitcoinTestFramework):
             self.mine(other)
         assert_equal(node.getbestblockhash(), stale)
         self.connect_nodes(0, 1)
-        self.wait_until(lambda: any("Cadence burst hold" in w for w in node.getblockchaininfo()["warnings"]))
+        self.wait_until(lambda: self.warned(node))
 
         self.log.info("The node moves to the other branch, but only up to the allowed height")
         allowed = stale_height + BURST_MAX
@@ -74,11 +77,15 @@ class CadenceHoldForkTest(BitcoinTestFramework):
 
         self.log.info("The rest follows by one block per block interval")
         while allowed < stale_height + LEAD:
+            assert self.warned(node)
             self.advance(SPACING)
             allowed += 1
             self.wait_until(lambda: node.getblockcount() >= allowed, timeout=30)
             assert_equal(node.getbestblockhash(), other.getblockhash(allowed))
         assert_equal(node.getbestblockhash(), other.getbestblockhash())
+
+        self.log.info("The warning goes away once the node has caught up")
+        self.wait_until(lambda: not self.warned(node), timeout=10)
 
 
 if __name__ == '__main__':

@@ -534,7 +534,7 @@ template <typename Node>
 //! withheld dump. Cadence would otherwise connect burst_max per ABC and
 //! leave a consensus archive frozen while bodies sit on disk (live
 //! <node>: 423 headers ahead, tip stalled). Competing forks
-//! (best_header does not extend the tip) still hold. ExactReplay still
+//! (best_header does not extend the tip) are still paced. ExactReplay still
 //! runs before every ConnectTip.
 [[nodiscard]] inline constexpr bool CadenceHoldFollowedCatchUpDisarms(
     bool best_header_extends_tip,

@@ -10911,6 +10911,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 }
             }
             // Fall through and clamp the connect loop.
+        } else if (m_chainman.m_best_header == nullptr ||
+                   m_chainman.m_best_header->nHeight <= cadence_allowed) {
+            // No known header is above the allowed height any more, so the
+            // hold is over. While bodies are still paced the warning stays.
+            m_chainman.GetNotifications().warningUnset(
+                kernel::Warning::CADENCE_HOLD_DETECTED);
         }
     }
 
@@ -12020,7 +12026,7 @@ int ChainstateManager::GetCadenceHoldAllowedHeight(const CBlockIndex* tip, int64
     // while those bodies are still missing, so ConnectTip/GETDATA stuck
     // at arm-tip + burst + 1/90s. Fold the pin (do not return INT_MAX —
     // burst_max still caps each ABC pass). Competing forks and shorter
-    // dumps still hold. ExactReplay before ConnectTip is unchanged.
+    // dumps are still paced. ExactReplay before ConnectTip is unchanged.
     if (m_cadence_hold_anchor_height.has_value() && m_best_header != nullptr &&
         m_best_header->nHeight >= tip->nHeight &&
         m_best_header->GetAncestor(tip->nHeight) == tip &&
