@@ -89,6 +89,7 @@ void FillMatchFromSearch(EventMatchFields& m, const ModelSearchRecord& r)
     m.size_bytes = r.size_bytes > 0 ? static_cast<int64_t>(r.size_bytes) : -1;
     m.tags = r.tags;
     m.languages = r.languages;
+    m.modalities = r.modalities;
 }
 
 std::string FirstNonEmpty(std::initializer_list<std::string> xs)
@@ -372,6 +373,7 @@ UniValue ModelEventToJson(const ModelEvent& ev)
     if (ev.match.size_bytes >= 0) mf.pushKV("size_bytes", ev.match.size_bytes);
     if (!ev.match.tags.empty()) mf.pushKV("tags", StrListJson(ev.match.tags));
     if (!ev.match.languages.empty()) mf.pushKV("languages", StrListJson(ev.match.languages));
+    if (!ev.match.modalities.empty()) mf.pushKV("modalities", StrListJson(ev.match.modalities));
     if (!mf.getKeys().empty()) o.pushKV("match", mf);
     return o;
 }
@@ -427,6 +429,7 @@ bool ModelEventFromJson(const UniValue& o, ModelEvent& ev, std::string& err)
         ev.match.size_bytes = JsonI64(m, "size_bytes", -1);
         ev.match.tags = JsonStrList(m, "tags");
         ev.match.languages = JsonStrList(m, "languages");
+        ev.match.modalities = JsonStrList(m, "modalities");
     }
     return true;
 }

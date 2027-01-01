@@ -246,6 +246,11 @@ UniValue FiltersToJson(const SearchFilters& f)
         for (const auto& x : f.language) a.push_back(x);
         o.pushKV("language", a);
     }
+    if (!f.modalities.empty()) {
+        UniValue a(UniValue::VARR);
+        for (const auto& x : f.modalities) a.push_back(x);
+        o.pushKV("modalities", a);
+    }
     if (!f.tags.empty()) {
         UniValue a(UniValue::VARR);
         for (const auto& x : f.tags) a.push_back(x);
@@ -265,8 +270,30 @@ bool FiltersEmpty(const SearchFilters& f, const std::string& query_text)
     return f.publisher_id.empty() && f.publisher_name.empty() && f.family.empty() && f.architecture.empty() &&
            f.format.empty() && f.quantization.empty() && f.license.empty() && f.object_kind.empty() &&
            f.min_size_bytes < 0 && f.max_size_bytes < 0 && f.min_parameters < 0 && f.max_parameters < 0 &&
-           f.language.empty() && f.tags.empty() && f.lifecycle_state.empty() && !f.public_only &&
+           f.language.empty() && f.modalities.empty() && f.tags.empty() && f.lifecycle_state.empty() && !f.public_only &&
            !f.funding_only && !f.released_only && !f.unreleased_only;
+}
+
+//! The first filter that searchmodels has and an event does not carry. A watch
+//! that left it out would also act on what the caller wanted to exclude.
+std::string FilterNoWatchChecks(const SearchFilters& f)
+{
+    if (f.min_provider_count > 0) return "min_provider_count";
+    if (f.min_ciphertext_provider_count > 0) return "min_ciphertext_provider_count";
+    if (f.pinned) return "pinned";
+    if (f.seeded) return "seeded";
+    if (f.locally_available) return "locally_available";
+    if (f.locally_verified) return "locally_verified";
+    if (f.fundable_only) return "fundable_only";
+    if (f.refund_available) return "refund_available";
+    if (f.ciphertext_available) return "ciphertext_available";
+    if (f.min_funded_percent >= 0) return "min_funded_percent";
+    if (f.max_funded_percent >= 0) return "max_funded_percent";
+    if (f.max_remaining_atoms >= 0) return "max_remaining_atoms";
+    if (f.release_created_after > 0) return "release_created_after";
+    if (f.release_created_before > 0) return "release_created_before";
+    if (f.unlocked_after > 0) return "unlocked_after";
+    return "";
 }
 
 bool ValidName(const std::string& name)
@@ -331,6 +358,13 @@ bool QueryFiltersMatch(const ModelWatch& w, const EventMatchFields& m, const Mod
         }
         if (!ok) return false;
     }
+    if (!f.modalities.empty()) {
+        bool ok = false;
+        for (const auto& x : f.modalities) {
+            if (FieldHas(m.modalities, x)) ok = true;
+        }
+        if (!ok) return false;
+    }
     if (!f.tags.empty()) {
         bool ok = false;
         for (const auto& t : f.tags) {
@@ -362,6 +396,7 @@ bool QueryFiltersMatch(const ModelWatch& w, const EventMatchFields& m, const Mod
         rec.quantization = m.quantization;
         rec.tags = m.tags;
         rec.languages = m.languages;
+        rec.modalities = m.modalities;
         rec.short_description = ev.untrusted_text;
         rec.object_kind = kind;
         if (RelevanceScore(rec, TokenizeSearch(w.query_text)) <= 0) return false;
@@ -1101,15 +1136,18 @@ bool DispatchModelWatchRpc(const std::string& method, const UniValue& params, Un
         w.kind = WatchKind::QUERY;
         SearchQuery q;
         UniValue qo(UniValue::VOBJ);
+        // The same fields as searchmodels: text or query, filters or filter.
         if (a.exists("filters") && a["filters"].isObject()) qo.pushKV("filters", a["filters"]);
+        else if (a.exists("filter") && a["filter"].isObject()) qo.pushKV("filters", a["filter"]);
         else qo.pushKV("filters", a);
-        if (a.exists("text") && a["text"].isStr()) {
-            qo.pushKV("text", a["text"].get_str());
-            w.query_text = a["text"].get_str();
-        }
+        if (a.exists("text")) qo.pushKV("text", a["text"]);
+        else if (a.exists("query")) qo.pushKV("text", a["query"]);
+        else if (ArgN(params, 0).isStr()) qo.pushKV("text", ArgN(params, 0));
         if (!ParseSearchQuery(qo, q, err)) return fail("INVALID_PARAMETER", err);
+        const std::string unchecked = FilterNoWatchChecks(q.filters);
+        if (!unchecked.empty()) return fail("INVALID_PARAMETER", "a watch cannot check the filter " + unchecked);
         w.filters = q.filters;
-        if (w.query_text.empty()) w.query_text = q.text;
+        w.query_text = q.text;
         if (!parse_action(w.action)) return false;
         parse_mandate(w);
         if (!watches.PutWatch(w, err)) return fail("INVALID_PARAMETER", err);
