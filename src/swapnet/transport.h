@@ -35,14 +35,22 @@ public:
     std::optional<Frame> TakeInbound();
     std::optional<Frame> TakeOutbound();
     std::optional<Frame> TakeOutboundForPeer(PeerId peer);
+    // The next frame this peer accepts now. A node drops a frame that exceeds the
+    // allowance of its sender and does not say so. The sender therefore keeps the
+    // same account and leaves the frame queued until the allowance covers it.
+    // Frames of a swap go first and have a share of their own, then offer pages, provider records last.
+    std::optional<Frame> TakeOutboundForPeer(PeerId peer, std::int64_t monotonic_ms);
     std::vector<PeerId> AdmittedPeers() const;
     Stats GetStats() const;
     static bool KnownCommand(const std::string& command);
     static constexpr std::size_t MAX_FRAME = 65536;
     static constexpr std::size_t MAX_QUEUE = 256;
+    // Discovery frames wait for the allowance of their peer, so more of them are queued.
+    static constexpr std::size_t MAX_OUTBOUND = 1024;
     static constexpr std::size_t MAX_PEERS = 128;
 private:
-    struct Peer { bool admitted{false}; double tokens{16}; std::int64_t last_ms{0}; std::int64_t hello_ms{0}; std::size_t queued{0}; };
+    struct Peer { bool admitted{false}; double tokens{16}; std::int64_t last_ms{0}; std::int64_t hello_ms{0}; std::size_t queued{0};
+                  double send_tokens{0}; std::int64_t send_ms{0}; };
     std::string m_network;
     bool m_enabled;
     bool m_private_required{false};

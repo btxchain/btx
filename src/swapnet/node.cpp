@@ -649,7 +649,7 @@ bool Receive(PeerId peer,const std::string& command,const std::string& payload) 
     return false;
 }
 std::vector<Frame> Drain(PeerId peer) {
-    std::vector<Frame> frames;if(auto r=Current())for(int i=0;i<8;++i){auto f=r->Wire().TakeOutboundForPeer(peer);if(!f)break;frames.push_back(std::move(*f));}return frames;
+    std::vector<Frame> frames;if(auto r=Current())for(int i=0;i<8;++i){auto f=r->Wire().TakeOutboundForPeer(peer,NowMS());if(!f)break;frames.push_back(std::move(*f));}return frames;
 }
 UniValue ExecuteRPC(const JSONRPCRequest& request,const std::string& method,const UniValue& params) {
     auto runtime=Current();

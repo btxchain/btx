@@ -64,23 +64,109 @@ static void test_hello_with_full_queue() {
     Transport transport(network);
     transport.PeerReady(1, 1000);
     transport.TakeOutbound();
-    for (int id = 2; id <= 9; ++id) {
+    for (int id = 2; id <= 33; ++id) {
         transport.PeerReady(id, 1000);
         assert(transport.Receive(id, "swhello", "2:" + network, 1000));
     }
     while (transport.TakeOutbound()) {}
-    for (int id = 2; id <= 9; ++id) {
+    for (int id = 2; id <= 33; ++id) {
         for (int n = 0; n < 32; ++n) assert(transport.Send(id, "swprov", "{}"));
     }
-    assert(transport.GetStats().outbound == Transport::MAX_QUEUE);
+    assert(transport.GetStats().outbound == Transport::MAX_OUTBOUND);
     assert(!transport.Receive(1, "swhello", "2:" + network, 2000));
-    assert(transport.GetStats().admitted == 8);
+    assert(transport.GetStats().admitted == 32);
     assert(transport.TakeOutbound());
     assert(transport.Receive(1, "swhello", "2:" + network, 3000));
-    assert(transport.GetStats().admitted == 9);
-    assert(transport.GetStats().outbound == Transport::MAX_QUEUE);
+    assert(transport.GetStats().admitted == 33);
+    assert(transport.GetStats().outbound == Transport::MAX_OUTBOUND);
     const auto reply = transport.TakeOutboundForPeer(1);
     assert(reply && reply->command == "swhello");
+}
+
+// A node drops a frame that exceeds the allowance of its sender and does not say so.
+// The sender keeps the same account, so a burst arrives complete.
+static void test_burst_arrives_complete() {
+    const std::string network(64, 'a');
+    Transport sender(network), receiver(network);
+    sender.PeerReady(1, 1000);
+    receiver.PeerReady(1, 1000);
+    exchange(sender, receiver, 1000);
+    assert(sender.GetStats().admitted == 1 && receiver.GetStats().admitted == 1);
+    const auto rejected = receiver.GetStats().rejected;
+    // Twelve provider records of 13 KiB each, then one frame of a running swap.
+    for (int n = 0; n < 12; ++n) assert(sender.Send(1, "swprov", std::string(13 * 1024, 'x')));
+    assert(sender.Send(1, "swterms", "{}"));
+    unsigned records = 0;
+    bool first = true;
+    for (std::int64_t now = 2000; now <= 70000; now += 100) {
+        while (auto frame = sender.TakeOutboundForPeer(1, now)) {
+            assert(receiver.Receive(1, frame->command, frame->payload, now));
+            // The frame of the swap does not wait behind the provider records.
+            assert(first == (frame->command == "swterms"));
+            first = false;
+            records += frame->command == "swprov";
+        }
+        while (receiver.TakeInbound()) {}
+    }
+    assert(records == 12);
+    assert(receiver.GetStats().rejected == rejected);
+    assert(sender.GetStats().outbound == 0);
+}
+
+// Discovery does not use up the allowance that the frames of a swap need.
+static void test_discovery_leaves_a_share_for_a_swap() {
+    const std::string network(64, 'a');
+    Transport transport(network);
+    transport.PeerReady(1, 1000);
+    assert(transport.Receive(1, "swhello", "2:" + network, 1000));
+    while (transport.TakeOutbound()) {}
+    for (int n = 0; n < 12; ++n) assert(transport.Send(1, "swprov", std::string(13 * 1024, 'x')));
+    while (transport.TakeOutboundForPeer(1, 2000)) {}
+    assert(transport.GetStats().outbound > 0);
+    for (int n = 0; n < 2; ++n) {
+        assert(transport.Send(1, "swquote", std::string(26 * 1024, 'x')));
+        const auto frame = transport.TakeOutboundForPeer(1, 2000);
+        assert(frame && frame->command == "swquote");
+    }
+    // The largest discovery frame still fits.
+    Transport large(network);
+    large.PeerReady(1, 1000);
+    assert(large.Receive(1, "swhello", "2:" + network, 1000));
+    while (large.TakeOutbound()) {}
+    assert(large.Send(1, "swopage", std::string(Transport::MAX_FRAME, 'x')));
+    assert(large.TakeOutboundForPeer(1, 2000));
+}
+
+// The peer waits only 30 seconds for an offer page. The page passes other discovery.
+static void test_offer_page_arrives_in_time() {
+    const std::string network(64, 'a');
+    Transport transport(network);
+    transport.PeerReady(1, 1000);
+    assert(transport.Receive(1, "swhello", "2:" + network, 1000));
+    while (transport.TakeOutbound()) {}
+    for (int n = 0; n < 15; ++n) assert(transport.Send(1, "swoffer", std::string(13 * 1024, 'x')));
+    while (transport.TakeOutboundForPeer(1, 2000)) {}
+    assert(transport.GetStats().outbound > 10);
+    assert(transport.Send(1, "swopage", std::string(60000, 'x')));
+    bool arrived = false;
+    for (std::int64_t now = 2000; !arrived && now < 32000; now += 100) {
+        while (auto frame = transport.TakeOutboundForPeer(1, now)) arrived |= frame->command == "swopage";
+    }
+    assert(arrived);
+}
+
+// Waiting provider records leave room for the frames of a swap.
+static void test_waiting_records_leave_room_for_a_swap() {
+    const std::string network(64, 'a');
+    Transport transport(network);
+    transport.PeerReady(1, 1000);
+    assert(transport.Receive(1, "swhello", "2:" + network, 1000));
+    while (transport.TakeOutbound()) {}
+    for (int n = 0; n < 32; ++n) assert(transport.Send(1, "swprov", "{}"));
+    assert(!transport.Send(1, "swprov", "{}"));
+    assert(transport.Send(1, "swquote", "{}"));
+    const auto frame = transport.TakeOutboundForPeer(1, 2000);
+    assert(frame && frame->command == "swquote");
 }
 
 // The shared core budget serves every SwapNet peer and every outbound frame.
@@ -165,6 +251,10 @@ int main() {
     test_paired_admission(false, true);
     test_paired_admission(true, true);
     test_hello_with_full_queue();
+    test_burst_arrives_complete();
+    test_discovery_leaves_a_share_for_a_swap();
+    test_offer_page_arrives_in_time();
+    test_waiting_records_leave_room_for_a_swap();
     // Starts the process-wide core, which has no Stop(): keep it last.
     test_flooding_peer_leaves_shared_budget();
     assert(btx::p2p::AuthoritativeCore().Status(btx::p2p::Service::SwapNet).sessions == 0);
