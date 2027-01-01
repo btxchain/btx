@@ -254,7 +254,9 @@ class Application:
                 require(r and bytes(r[0])==dumps(env),'REPLAY','Old or conflicting advertisement')
             mid=digest('BTX/SWAPNET/AD-RELAY/2',env)
             if self._remember(mid,body['expires_at']):
-                for p in sorted(self.peers-{peer})[:8]:self.send(p,'swprov',dumps(env).decode())
+                # Every peer, as for public offers: a peer asks for the list only
+                # when it connects, so later records reach it only this way.
+                for p in sorted(self.peers-{peer}):self.send(p,'swprov',dumps(env).decode())
             return
         wrapper=loads(raw);exact_fields(wrapper,{'packet','hops'});hops=integer(wrapper['hops'],hi=4)
         packet=wrapper['packet'];b=self._validate_packet(packet,command)
