@@ -195,7 +195,9 @@ blob unless debugging.
 `hostmodel` ≡ `importmodel` defaults: `pin=true`, `publish=true` (signed
 search card), demand-seed when `-modelseed=auto`. Pass
 `{"publish":false}` to skip the card. `seedmodel` only if
-`-modelseed=manual`.
+`-modelseed=manual`. Hosting the same files again keeps the names, aliases,
+tags, and description you set on the card; `removemodelsearchrecord` first
+starts a new one. A release of the model stays on the card in both cases.
 
 A path that is a `.btx` link or whose contents are `copy_text` is a share
 file: return the share card and `next_actions` including `getmodel
