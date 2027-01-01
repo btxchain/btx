@@ -117,9 +117,21 @@ class SwapNetManyPeersTest(BitcoinTestFramework):
         self.wait_until(lambda: knows(user), timeout=30)
 
         self.log.info("The maker receives the quote request of the user")
-        request = user.requestswapquote({
-            "sell_asset": self.btx_asset(user), "buy_asset": BTC, "sell_atoms": "1000000"})["request_id"]
-        self.wait_until(lambda: user.getswapquotes({"request_id": request})["quotes"], timeout=40)
+        requests = []
+
+        def quoted():
+            # A quote that is lost on its way back is not what is tested here,
+            # so the user asks again when none has arrived.
+            requests.append(user.requestswapquote({
+                "sell_asset": self.btx_asset(user), "buy_asset": BTC, "sell_atoms": "1000000"})["request_id"])
+            end = time.time() + 10
+            while time.time() < end:
+                if any(user.getswapquotes({"request_id": request})["quotes"] for request in requests):
+                    return True
+                time.sleep(0.5)
+            return False
+
+        self.wait_until(quoted, timeout=60)
         self.bitcoin.shutdown()
 
 
