@@ -294,6 +294,27 @@ std::string g_native_network;
 std::atomic<uint64_t> g_native_acquired{0};
 std::mutex g_native_peers_mu;
 std::map<std::string, NativePeerObservation> g_native_peers;
+// Contacts that did not answer when they were last tried.
+std::set<std::string> g_silent_contacts;
+
+void NoteContact(const std::string& endpoint, bool answered, const std::string& err)
+{
+    // These say nothing about the contact.
+    if (!answered && (err == "outbound connection ceiling" || err == "stopped" || err == "PQ1 not ready")) return;
+    std::lock_guard<std::mutex> lock(g_native_peers_mu);
+    if (answered) {
+        g_silent_contacts.erase(endpoint);
+        return;
+    }
+    if (g_silent_contacts.size() >= 1024) g_silent_contacts.clear();
+    g_silent_contacts.insert(endpoint);
+}
+
+bool IsSilentContact(const std::string& endpoint)
+{
+    std::lock_guard<std::mutex> lock(g_native_peers_mu);
+    return g_silent_contacts.count(endpoint) > 0;
+}
 
 std::string TrimCopy(std::string s)
 {
@@ -5421,6 +5442,15 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
             } else {
                 peers = cat.Peers();
                 AppendPexGossipEndpoints(peers, /*self=*/{});
+                // A contact that does not answer costs a handshake timeout. Ask those
+                // first that offered this model lately, and the silent ones last.
+                const int64_t now = ConnNowMs();
+                std::lock_guard<std::mutex> lock(g_native_peers_mu);
+                const auto rest = std::stable_partition(peers.begin(), peers.end(), [&](const std::string& p) {
+                    const auto it = g_native_peers.find(p);
+                    return it != g_native_peers.end() && NativePeerObservationAllows(it->second, g_native_network, model_id.Hex(), now);
+                });
+                std::stable_partition(rest, peers.end(), [&](const std::string& p) { return !g_silent_contacts.count(p); });
             }
             return peers;
         };
@@ -12977,11 +13007,13 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
         ThreadJoin extra_join;
         std::vector<SourceAvailability> sources;
         if (!missing.empty() && !extras.empty()) {
-            auto add_av = [&](const std::string& eh, uint16_t eport) {
+            auto add_av = [&](const std::string& eh, uint16_t eport, const std::string& contact) {
                 Pq1Session av;
                 configure_session(av, eh, eport);
                 std::string aerr;
-                if (!av.Connect(pq, eh, eport, aerr)) return;
+                const bool answered = av.Connect(pq, eh, eport, aerr);
+                NoteContact(contact, answered, aerr);
+                if (!answered) return;
                 NativeRequest areq;
                 NativeResponse aresp;
                 areq.method = "POST";
@@ -13008,11 +13040,13 @@ static bool RetrieveFreeFromPeerScoped(ModelCatalog& cat, Pq1Context& pq, const 
                     sources.resize(had);
                 }
             };
-            add_av(host, port);
+            add_av(host, port, host + ":" + std::to_string(port));
             for (const auto& ep : extras) {
                 std::string eh;
                 uint16_t eport = 0;
-                if (SplitHostPort(ep, eh, eport)) add_av(eh, eport);
+                // This runs for every file of the model: a contact that did not
+                // answer would hold up each of them.
+                if (SplitHostPort(ep, eh, eport) && !IsSilentContact(ep)) add_av(eh, eport, ep);
             }
             std::vector<uint32_t> miss32;
             for (auto i : missing) miss32.push_back(static_cast<uint32_t>(i));
@@ -14368,7 +14402,9 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
         sess.operator_named = sess.allow_loopback;
         sess.handshake_ms = 3000;
         sess.io_ms = 3000;
-        if (!sess.Connect(pq, host, port, err)) continue;
+        const bool answered = sess.Connect(pq, host, port, err);
+        NoteContact(endpoint, answered, err);
+        if (!answered) continue;
         NativeRequest req;
         NativeResponse resp;
         req.method = "POST";
