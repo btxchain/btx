@@ -22,6 +22,9 @@
 #ifdef __linux__
 #include <sys/statfs.h>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 namespace node {
@@ -1021,6 +1024,35 @@ SystemSignals SampleHostSignals()
             }
         }
         if (nv_have) s.gpu = nv_cache;
+    }
+#elif defined(__APPLE__)
+    {
+        double load{-1};
+        if (::getloadavg(&load, 1) == 1) {
+            s.cpu_load_pct = LoadAveragePercent(load, GetNumCores());
+            s.cpu_pressure = s.cpu_load_pct > 85 ? PressureState::HIGH : PressureState::OK;
+        }
+    }
+    {
+        // What the system can hand out without swapping: free pages, file
+        // pages and purgeable pages.
+        const mach_port_t host{mach_host_self()};
+        vm_statistics64_data_t vm{};
+        mach_msg_type_number_t count{HOST_VM_INFO64_COUNT};
+        vm_size_t page{0};
+        if (host_page_size(host, &page) == KERN_SUCCESS &&
+            host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS) {
+            s.memory_available_bytes = (int64_t{vm.free_count} + vm.external_page_count + vm.purgeable_count) * int64_t(page);
+        }
+        mach_port_deallocate(mach_task_self(), host);
+        // The system's own memory pressure: 1 normal, 2 warning, 4 critical.
+        // macOS keeps memory full and adds swap files as needed, so neither
+        // the used share nor the free swap says that memory is short.
+        int level{0};
+        size_t size{sizeof(level)};
+        if (::sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nullptr, 0) == 0 && level > 0) {
+            s.memory_pressure = level >= 4 ? PressureState::CRITICAL : level >= 2 ? PressureState::HIGH : PressureState::OK;
+        }
     }
 #endif
     if (const char* path = std::getenv("BTX_GOV_SIGNALS_FILE"); path && path[0]) {
