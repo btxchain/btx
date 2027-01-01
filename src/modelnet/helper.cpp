@@ -2556,6 +2556,10 @@ int64_t ConnNowMs()
 static SearchIndex g_search_idx;
 static SearchRuntime g_search_rt;
 static std::mutex g_search_mu;
+// Search records that the participation tick or a network search stored but did
+// not save yet, and when the tick last saved them. Both under g_search_mu.
+static bool g_search_gossip_unsaved{false};
+static int64_t g_search_gossip_saved_ms{0};
 
 namespace {
 uint64_t SearchSequenceFloor(const Digest48& model_id, const Digest48& signer)
@@ -8822,6 +8826,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             }
         }
         lock.lock();
+        const uint64_t stored_before = g_search_idx.Sequence();
         for (const auto& item : remote_records) {
             ModelSearchRecord rec;
             std::string ierr;
@@ -8829,6 +8834,9 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             if (!VerifySearchRecord(rec, ConnNowMs(), ierr)) continue;
             if (g_search_idx.Put(rec, ConnNowMs(), ierr, item.first)) AfterIndexPut(rec, ConnNowMs());
         }
+        // The tick finds nothing new in a record that this search stored first, so
+        // without the mark it was never saved and was gone after a restart.
+        if (g_search_idx.Sequence() != stored_before) g_search_gossip_unsaved = true;
         MergeRemoteSearchHits(job, std::move(remote_hits));
         job.hits = SearchForPage(q);
         // Keep the search lock through the cache snapshot and observation merge:
@@ -14198,11 +14206,6 @@ static void GossipPexOnSession(Pq1Session& sess, ModelCatalog& cat, const std::s
         g_swarm.providers_known = static_cast<int>(g_swarm.pex.Recent(now).size());
     }
 }
-
-// Search records the participation tick stored but has not saved yet, and when
-// it last saved them. Both under g_search_mu.
-static bool g_search_gossip_unsaved{false};
-static int64_t g_search_gossip_saved_ms{0};
 
 // g_search_mu must be held. Each save writes the whole index, and a peer
 // decides how often its reply holds a new record: save what the tick stored at
