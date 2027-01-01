@@ -1915,6 +1915,10 @@ bool SleepThrottled(int seconds, std::atomic<bool>* stop)
     return !(stop && stop->load());
 }
 
+//! btxd's network switch. Off: no connection to or from peers.
+static std::atomic<bool> g_network_active{true};
+static constexpr const char* NETWORK_OFF_ERROR = "network is off (setnetworkactive)";
+
 struct Pq1Session {
     Pq1Context* pq{nullptr};
     SSL* ssl{nullptr};
@@ -1972,6 +1976,10 @@ struct Pq1Session {
         pq = &ctx;
         host = h;
         port = p;
+        if (!g_network_active) {
+            err = NETWORK_OFF_ERROR;
+            return false;
+        }
         if (authorize_peer && !authorize_peer(host, port, {}, err)) return false;
         if (!ctx.Ready()) {
             err = "PQ1 not ready";
@@ -2151,6 +2159,11 @@ struct Pq1Session {
 
     bool Ensure(std::string& err)
     {
+        if (!g_network_active) {
+            err = NETWORK_OFF_ERROR;
+            Close();
+            return false;
+        }
         if (ssl && transferred >= PQ1_RECONNECT_BYTES) Close();
         if (!ssl) {
             if (!pq) {
@@ -2278,6 +2291,7 @@ struct Pq1Session {
         uint64_t body_got = 0;
         while (true) {
             if (stop && stop->load()) return fail_close("stopped");
+            if (!g_network_active) return fail_close(NETWORK_OFF_ERROR);
             if (WholeFileStreamShouldFallBack(expected_size, body_got, elapsed_ms(), PQ1_TRANSFER_MS)) {
                 return give_up();
             }
@@ -9723,6 +9737,16 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("stopping", true);
         return true;
     }
+    if (method == "setnetworkactive") {
+        if (!Arg(0).isBool()) {
+            err_code = "BAD_JSON";
+            err = "setnetworkactive needs true or false";
+            return false;
+        }
+        g_network_active = Arg(0).get_bool();
+        result.pushKV("network_active", g_network_active.load());
+        return true;
+    }
     if (method == "qualifymodel") {
         QualReport report;
         const auto qr = QualifyFile(Arg(0).get_str(), report);
@@ -14627,6 +14651,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     } else {
         g_native_lan_enabled.store(false);
     }
+    g_network_active = cfg.network_active;
     PersistNativeParticipation(cat);
     StartRetrieveWorkers(cat);
     g_swarm.pex.NoteSelf(cfg.bind);
@@ -14895,7 +14920,12 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
                 }
             } else LogPrintf("model profile: saved policy could not be applied: %s\n", policy_error);
         }
-        g_native_lan.Tick();
+        if (g_network_active) {
+            g_native_lan.Tick();
+        } else {
+            std::lock_guard<std::mutex> lock(pq1_qmu);
+            for (Pq1Served* s : pq1_served) s->stop.store(true);
+        }
         pollfd fds[2]{};
         nfds_t nf = 1;
         fds[0].fd = unix_fd;
@@ -14931,7 +14961,9 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
             sockaddr_storage peer{};
             socklen_t plen = sizeof(peer);
             const int c = accept(tcp_fd, reinterpret_cast<sockaddr*>(&peer), &plen);
-            if (c >= 0) {
+            if (c >= 0 && !g_network_active) {
+                close(c);
+            } else if (c >= 0) {
                 const uint32_t ng = Ipv4Netgroup(reinterpret_cast<sockaddr*>(&peer), plen);
                 if (UnauthCount(ng) >= PQ1_UNAUTH_HANDSHAKE_LIMIT) {
                     close(c);

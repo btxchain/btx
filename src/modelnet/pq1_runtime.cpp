@@ -350,6 +350,7 @@ bool IsTransientPq1Error(const std::string& err)
         "write timeout",
         "http headers too large",
         "resolve failed",
+        "network is off", // a download goes on when setnetworkactive turns it on again
     };
     for (const char* n : kNeedles) {
         if (err.find(n) != std::string::npos) return true;

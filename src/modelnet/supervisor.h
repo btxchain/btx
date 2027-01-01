@@ -49,6 +49,8 @@ struct HelperLaunchConfig {
     bool lan_discovery{true};
     uint64_t auto_cap_bytes{0};
     uint64_t reserve_bytes{0};
+    /** btxd's network switch (-networkactive, setnetworkactive). The helper follows it. */
+    std::function<bool()> network_active;
     uint64_t upload_bps{0};
     /** CPU-only discovery relay. Independent of hosting. */
     bool relay{false};
@@ -133,6 +135,7 @@ class HelperSupervisor {
     std::atomic<bool> m_stop{false};
     std::thread m_thread;
     std::function<bool()> m_shutdown;
+    bool m_helper_network_active{true}; //!< what the running helper was told
     //! Copies the helper's stderr to debug.log and to our own stderr, which
     //! goes nowhere with -daemon.
     std::thread m_log_thread;
@@ -141,6 +144,7 @@ class HelperSupervisor {
     std::deque<std::string> m_last_lines;
 
     void Loop();
+    void SyncNetworkActive();
     void StartHelperLog(int fd);
     /** Read what the helper left behind, then end the reader. */
     void FinishHelperLog();
