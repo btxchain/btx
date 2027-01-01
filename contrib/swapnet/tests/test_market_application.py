@@ -46,6 +46,20 @@ class ApplicationTest(unittest.TestCase):
         self.fail('Wire did not quiesce')
     def offer(self):
         r=self.apps[0].rpc(self.owner,'publishswapoffer',{'sell_asset':BTX,'buy_asset':BTC,'sizes':['100'],'kind':'firm','slots':1,'ttl':120});self.pump();return r['offer']
+    def test_maker_behind_many_peers_is_announced_and_asked(self):
+        maker, hub = self.apps
+        for peer in range(2,12):hub.peer_connected(peer)
+        # The maker connects last, as peer 12, and announces itself afterwards.
+        hub.peer_disconnected(0);hub.peer_connected(12);self.messages.clear()
+        maker.advertise();ad=next(raw for _,_,command,raw in self.messages if command=='swprov')
+        self.messages.clear();hub.on_message(12,'swprov',ad)
+        self.assertEqual(sorted(target for _,target,command,_ in self.messages if command=='swprov'),list(range(2,12)))
+        self.messages.clear()
+        hub.rpc(self.owner,'requestswapquote',{'sell_asset':BTX,'buy_asset':BTC,'sell_atoms':'100'});hub.tick()
+        asked=[target for _,target,command,_ in self.messages if command=='swrfq']
+        self.assertEqual(len(asked),8);self.assertIn(12,asked)
+        self.messages.clear()
+
     def test_default_observation_discovers_real_signed_offers(self):
         offer=self.offer();result=self.apps[1].rpc(self.owner,'listswappublicoffers',{})
         self.assertEqual(result['offers'],[offer]);self.assertEqual(self.apps[1].rpc(self.owner,'getswapmode',{})['mode'],'taker')

@@ -768,6 +768,16 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         if peer in candidates or len(candidates)<4:candidates[peer]=expires
         return True
 
+    def _maker_peers(self,packet):
+        """Peers that delivered a live provider record for the pair of this request."""
+        rfq=packet['body']['payload'].get('rfq')
+        if type(rfq) is not dict:return set()
+        pair=dumps({'sell':rfq.get('sell_asset'),'buy':rfq.get('buy_asset')})
+        with self.store.lock:
+            rows=self.store.db.execute('SELECT identity FROM providers WHERE expires>? AND instr(body,?)>0 '
+                                       'ORDER BY random() LIMIT 64',(self.now(),pair)).fetchall()
+        return {p for (identity,) in rows for p,e in self.alternatives.get(identity,{}).items() if e>self.now()}
+
     def _route(self,recipient,command,packet,hops=4,exclude=None):
         if self.private_transport:return super()._route(recipient,command,packet,0,exclude)
         raw=dumps({'packet':packet,'hops':hops}).decode()
@@ -787,7 +797,12 @@ CREATE TABLE IF NOT EXISTS sn_directory_sequences(
         # route, then a bounded alternate search. No route is a custody authority.
         targets=[p for p in sorted(self.market_peers if command in MARKET_COMMANDS else self.peers) if p!=exclude]
         if targets:
-            start=attempt%len(targets);targets=(targets[start:]+targets[:start])[:8]
+            start=attempt%len(targets);targets=targets[start:]+targets[:start]
+            if recipient=='*':
+                # Peers that lead to a maker of the requested pair come first.
+                makers=self._maker_peers(packet)
+                targets=sorted(targets,key=lambda p:p not in makers)
+            targets=targets[:8]
         sent=False
         for p in targets:sent=bool(self.send(p,command,raw)) or sent
         return sent
