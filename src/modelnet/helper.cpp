@@ -3071,6 +3071,16 @@ bool FeedHidesModel(const Digest48& model_id, const ModelSearchRecord& rec)
     return cur && !cur->publisher_identity.IsNull() && g_search_idx.Muted(cur->publisher_identity.Hex());
 }
 
+//! Reads a search record from a peer or an index file and checks its signature.
+//! The parser leaves signed_ok false. Without setting it here, AfterIndexPut
+//! would note the record as unverified, and no watch acts on such an event.
+bool ReadSignedSearchRecord(const UniValue& json, ModelSearchRecord& rec, int64_t now_ms, std::string& err)
+{
+    if (!SearchRecordFromJson(json, rec, err) || !VerifySearchRecord(rec, now_ms, err)) return false;
+    rec.signed_ok = true;
+    return true;
+}
+
 //! new_observation is false when the helper re-reads its own index: the feed then
 //! notes only records it does not hold yet.
 void AfterIndexPut(const ModelSearchRecord& rec, int64_t now_ms, bool new_observation = true)
@@ -7492,6 +7502,20 @@ void ExecuteQueuedFreeDownloads(ModelCatalog& cat, UniValue& result, std::atomic
         a.pushKV("getmodel_mode", "FREE_ONLY");
         a.pushKV("getmodel", got);
         if (!ok) a.pushKV("getmodel_error", gerr);
+        // Too many downloads run already. The action is off the queue by now,
+        // so without this the model would never be fetched.
+        if (ModelWatchStore* watches = BoundModelWatchStore(); !ok && code == "HELPER_BUSY" && watches) {
+            QueuedWatchAction again;
+            again.watch_id = a["watch_id"].get_str();
+            again.action = ActionPolicy::FREE_DOWNLOAD;
+            again.object_id = a["object_id"].get_str();
+            again.event_id = a["event_id"].get_str();
+            again.job_id = a["job_id"].get_str();
+            if (a["publisher_id"].isStr()) again.publisher_id = a["publisher_id"].get_str();
+            again.downloads = true;
+            watches->PutBackAction(std::move(again));
+            a.pushKV("queued_again", true);
+        }
         a.pushKV("automatic_spend_atoms", 0);
         executed.push_back(a);
     }
@@ -8825,8 +8849,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         for (const auto& item : remote_records) {
             ModelSearchRecord rec;
             std::string ierr;
-            if (!SearchRecordFromJson(item.second, rec, ierr)) continue;
-            if (!VerifySearchRecord(rec, ConnNowMs(), ierr)) continue;
+            if (!ReadSignedSearchRecord(item.second, rec, ConnNowMs(), ierr)) continue;
             if (g_search_idx.Put(rec, ConnNowMs(), ierr, item.first)) AfterIndexPut(rec, ConnNowMs());
         }
         MergeRemoteSearchHits(job, std::move(remote_hits));
@@ -9124,8 +9147,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         for (const auto& recj : Arg(0)["records"].getValues()) {
             ModelSearchRecord rec;
             std::string ierr;
-            if (!SearchRecordFromJson(recj, rec, ierr) || !VerifySearchRecord(rec, ConnNowMs(), ierr) ||
-                !staged.Put(rec, ConnNowMs(), err)) {
+            if (!ReadSignedSearchRecord(recj, rec, ConnNowMs(), ierr) || !staged.Put(rec, ConnNowMs(), err)) {
                 ++bad;
             } else {
                 imported.push_back(std::move(rec));
@@ -12152,7 +12174,7 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                         for (const auto& recj : reply["records"].getValues()) {
                             ModelSearchRecord rec;
                             std::string ierr;
-                            if (SearchRecordFromJson(recj, rec, ierr) && VerifySearchRecord(rec, ConnNowMs(), ierr) &&
+                            if (ReadSignedSearchRecord(recj, rec, ConnNowMs(), ierr) &&
                                 g_search_idx.Put(rec, ConnNowMs(), ierr, ep)) {
                                 AfterIndexPut(rec, ConnNowMs());
                             }
@@ -14264,7 +14286,7 @@ bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std:
         if (!recj.isObject()) continue;
         ModelSearchRecord rec;
         std::string ierr;
-        if (!SearchRecordFromJson(recj, rec, ierr) || !VerifySearchRecord(rec, now_ms, ierr)) continue;
+        if (!ReadSignedSearchRecord(recj, rec, now_ms, ierr)) continue;
         const ModelSearchRecord* existing = g_search_idx.Get(rec.model_id);
         if (existing && existing->signed_ok && existing->signer_id == rec.signer_id &&
             existing->metadata_sequence == rec.metadata_sequence) {

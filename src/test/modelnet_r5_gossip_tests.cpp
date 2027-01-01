@@ -191,9 +191,9 @@ BOOST_AUTO_TEST_CASE(r5_replay_past_retention_floor_is_silent)
     BOOST_CHECK(page.front().local_sequence > 2);       // getmodelevents reports gap
 }
 
-// F-7: queued actions are memory-only; nothing replays the journal into the
-// watch store on load, so a restart before the drain loses them.
-BOOST_AUTO_TEST_CASE(r5_queued_actions_do_not_survive_restart)
+// F-7 (fixed): nothing replays the journal into the watch store on load, so the
+// queued actions are kept in a file and a restart before the drain keeps them.
+BOOST_AUTO_TEST_CASE(r5_queued_actions_survive_restart)
 {
     using namespace modelnet;
     const fs::path dir = m_path_root / "r5-actions-restart";
@@ -209,10 +209,10 @@ BOOST_AUTO_TEST_CASE(r5_queued_actions_do_not_survive_restart)
         BOOST_REQUIRE(JournalObserve(MakeEv(ModelEventType::MODEL_PUBLISHED, "mid-durable", 1), o, err));
         BOOST_CHECK_EQUAL(BoundModelWatchStore()->PeekActions().size(), 1U);
     }
-    BindModelEventLayer(dir, 16); // restart: watch and journal reload, queue does not
+    BindModelEventLayer(dir, 16); // restart: watch, journal and queue reload
     BOOST_CHECK_EQUAL(BoundModelWatchStore()->List().size(), 1U);
     BOOST_CHECK_EQUAL(BoundModelEventJournal()->Size(), 1U);
-    BOOST_CHECK_EQUAL(BoundModelWatchStore()->PeekActions().size(), 0U);
+    BOOST_CHECK_EQUAL(BoundModelWatchStore()->PeekActions().size(), 1U);
 }
 
 // F-8: admission caps the number of want ids but not their size, and never

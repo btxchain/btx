@@ -73,6 +73,9 @@ Default action is NOTIFY. Query watches use ordinary search/feed sync.
 `getmodelwatchactions` exposes queued actions. Its default `drain:true`
 drains the queue and the helper executes eligible `FREE_DOWNLOAD` actions
 through its existing free retrieval path; `drain:false` inspects the queue.
+An action that finds too many downloads running stays queued for the next call
+(`queued_again: true`).
+The queue is kept across a restart, in `watch-actions.jsonl`.
 Creating a watch is therefore not evidence that a download completed.
 Confirm the actual `getmodeljob`/catalog outcome and the verified bytes.
 Whole-file retrieve progress counts streamed bytes, so `getmodeljob` does not
