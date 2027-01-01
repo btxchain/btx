@@ -259,7 +259,7 @@ bool MayAdvertiseModelHost(bool operator_host, bool mapping_ok, bool loopback_on
 bool MappingRenewalDue(int64_t now_ms, int64_t created_ms, int64_t lifetime_ms)
 {
     if (lifetime_ms <= 0) return true;
-    const int64_t renew_at = created_ms + lifetime_ms - MODEL_MAP_RENEW_BEFORE_MS;
+    const int64_t renew_at = created_ms + lifetime_ms - std::min(MODEL_MAP_RENEW_BEFORE_MS, lifetime_ms / 2);
     return now_ms >= renew_at;
 }
 
@@ -275,7 +275,7 @@ const char* ModelNatStatusName(ModelNatStatus s)
     }
 }
 
-ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable)
+ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable, const ModelMapResult* renew)
 {
     ModelMapResult r;
     if (!enable || bind.empty()) {
@@ -315,24 +315,29 @@ ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable)
         return r;
     }
     PCPMappingNonce nonce{};
-    GetRandBytes(nonce);
+    if (renew && renew->owned_mapping && renew->pcp) nonce = renew->nonce;
+    else GetRandBytes(nonce);
+    const auto granted = [&](const MappingResult& mapping, bool pcp) {
+        r.status = ModelNatStatus::MAPPED;
+        r.external = mapping.external.ToStringAddrPort();
+        r.mapped_port = mapping.external.GetPort();
+        r.owned_mapping = true;
+        r.internal_port = port;
+        r.pcp = pcp;
+        r.nonce = nonce;
+        r.lifetime_ms = int64_t{mapping.lifetime} * 1000;
+    };
     struct in_addr inaddr_any;
     inaddr_any.s_addr = htonl(INADDR_ANY);
     auto mapped = PCPRequestPortMap(nonce, *gw4, CNetAddr(inaddr_any), port, /*lifetime=*/3600, interrupt, /*num_tries=*/1,
                                     std::chrono::milliseconds(400));
     if (MappingResult* ok = std::get_if<MappingResult>(&mapped)) {
-        r.status = ModelNatStatus::MAPPED;
-        r.external = ok->external.ToStringAddrPort();
-        r.mapped_port = ok->external.GetPort();
-        r.owned_mapping = true;
+        granted(*ok, /*pcp=*/true);
         return r;
     }
     auto np = NATPMPRequestPortMap(*gw4, port, 3600, interrupt, 1, std::chrono::milliseconds(400));
     if (MappingResult* ok = std::get_if<MappingResult>(&np)) {
-        r.status = ModelNatStatus::MAPPED;
-        r.external = ok->external.ToStringAddrPort();
-        r.mapped_port = ok->external.GetPort();
-        r.owned_mapping = true;
+        granted(*ok, /*pcp=*/false);
         return r;
     }
     r.status = ModelNatStatus::UNMAPPED;
@@ -342,7 +347,7 @@ ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable)
 
 void ReleaseModelPortMap(ModelMapResult& mapping)
 {
-    if (!mapping.owned_mapping || mapping.mapped_port == 0) {
+    if (!mapping.owned_mapping || mapping.internal_port == 0) {
         mapping = {};
         return;
     }
@@ -356,8 +361,14 @@ void ReleaseModelPortMap(ModelMapResult& mapping)
     } else {
         gw4 = QueryDefaultGateway(NET_IPV4);
     }
-    if (gw4) {
-        (void)NATPMPRequestPortMap(*gw4, mapping.mapped_port, /*lifetime=*/0, interrupt, 1,
+    // Both protocols name a mapping by its internal port.
+    if (gw4 && mapping.pcp) {
+        struct in_addr inaddr_any;
+        inaddr_any.s_addr = htonl(INADDR_ANY);
+        (void)PCPRequestPortMap(mapping.nonce, *gw4, CNetAddr(inaddr_any), mapping.internal_port, /*lifetime=*/0,
+                                interrupt, 1, std::chrono::milliseconds(200));
+    } else if (gw4) {
+        (void)NATPMPRequestPortMap(*gw4, mapping.internal_port, /*lifetime=*/0, interrupt, 1,
                                     std::chrono::milliseconds(200));
     }
     mapping = {};

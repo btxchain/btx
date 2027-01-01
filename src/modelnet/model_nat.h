@@ -5,6 +5,7 @@
 #ifndef BITCOIN_MODELNET_MODEL_NAT_H
 #define BITCOIN_MODELNET_MODEL_NAT_H
 
+#include <common/pcp.h>
 #include <netaddress.h>
 
 #include <cstdint>
@@ -33,6 +34,11 @@ struct ModelMapResult {
     uint16_t mapped_port{0};
     bool owned_mapping{false};
     std::string error;
+    //! What renewing and removing an owned mapping have to repeat.
+    uint16_t internal_port{0};
+    bool pcp{false};
+    PCPMappingNonce nonce{};
+    int64_t lifetime_ms{0}; //!< as granted, can be shorter than asked for
 };
 
 /** Wallet / monetary RPC / attestor control — never mapped, never PEX'd. */
@@ -93,14 +99,17 @@ bool MayAdvertiseModelHost(bool operator_host, bool mapping_ok, bool loopback_on
 bool MappingRenewalDue(int64_t now_ms, int64_t created_ms, int64_t lifetime_ms);
 constexpr int64_t MODEL_MAP_LIFETIME_MS = 3600 * 1000;
 constexpr int64_t MODEL_MAP_RENEW_BEFORE_MS = 5 * 60 * 1000;
+/** Pause after a renewal that the gateway did not grant. */
+constexpr int64_t MODEL_MAP_RETRY_MS = 60 * 1000;
 
 const char* ModelNatStatusName(ModelNatStatus s);
 
 /**
  * Attempt PCP/NAT-PMP for the model-plane port only. Never GetListenPort().
  * Failure is fail-soft: helper stays unix+listen, advertised_host stays false.
+ * To renew, pass the mapping to keep: PCP refuses another nonce for its port.
  */
-ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable);
+ModelMapResult AttemptModelPortMap(const std::string& bind, bool enable, const ModelMapResult* renew = nullptr);
 /** Lifetime 0 delete if we created the mapping. */
 void ReleaseModelPortMap(ModelMapResult& mapping);
 
