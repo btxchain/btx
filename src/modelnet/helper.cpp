@@ -28,6 +28,7 @@
 #include <modelnet/verified_manifest.h>
 #include <modelnet/package_bundle.h>
 #include <modelnet/import_plan.h>
+#include <modelnet/json_number.h>
 #include <modelnet/hello_caps.h>
 #include <modelnet/capability.h>
 #include <modelnet/hcp.h>
@@ -6710,24 +6711,15 @@ bool CloudConfigFromJson(const UniValue& o, CloudStoreConfig& cfg, std::string& 
     if (o.exists("projected_piece_objects") && o["projected_piece_objects"].isNum()) {
         cfg.projected_piece_objects = o["projected_piece_objects"].getInt<uint64_t>();
     }
-    if (o.exists("budget_gets") && o["budget_gets"].isNum()) cfg.budget_gets = o["budget_gets"].getInt<uint64_t>();
-    if (o.exists("budget_origin_bytes") && o["budget_origin_bytes"].isNum()) {
-        cfg.budget_origin_bytes = o["budget_origin_bytes"].getInt<uint64_t>();
+    // A cap that cannot be read must not leave the origin without that cap.
+    if (!ReadWholeNumber(o, "budget_gets", cfg.budget_gets, err) ||
+        !ReadWholeNumber(o, "budget_origin_bytes", cfg.budget_origin_bytes, err) ||
+        !ReadWholeNumber(o, "budget_gets_per_day", cfg.budget_gets_per_day, err) ||
+        !ReadWholeNumber(o, "budget_gets_per_month", cfg.budget_gets_per_month, err) ||
+        !ReadWholeNumber(o, "budget_bytes_per_day", cfg.budget_bytes_per_day, err) ||
+        !ReadWholeNumber(o, "budget_bytes_per_month", cfg.budget_bytes_per_month, err)) {
+        return false;
     }
-    auto read_cap = [&](const char* key, uint64_t& dest) {
-        if (!o.exists(key)) return;
-        if (o[key].isNum()) dest = o[key].getInt<uint64_t>();
-        else if (o[key].isStr()) {
-            try {
-                dest = static_cast<uint64_t>(std::stoull(o[key].get_str()));
-            } catch (...) {
-            }
-        }
-    };
-    read_cap("budget_gets_per_day", cfg.budget_gets_per_day);
-    read_cap("budget_gets_per_month", cfg.budget_gets_per_month);
-    read_cap("budget_bytes_per_day", cfg.budget_bytes_per_day);
-    read_cap("budget_bytes_per_month", cfg.budget_bytes_per_month);
     cfg.s3.use_fake = !o.exists("use_fake") || (o["use_fake"].isBool() && o["use_fake"].get_bool());
     cfg.s3.allow_http_loopback = o.exists("allow_http_loopback") && o["allow_http_loopback"].isBool() &&
                                 o["allow_http_loopback"].get_bool();
@@ -7295,9 +7287,9 @@ bool DispatchMirrorRpc(ModelCatalog& cat, const std::string& method, const UniVa
             return false;
         }
         int keep_latest = 0;
-        if (o.exists("keep_latest") && !o["keep_latest"].isNull()) {
-            if (o["keep_latest"].isNum()) keep_latest = o["keep_latest"].getInt<int>();
-            else if (o["keep_latest"].isStr()) keep_latest = std::atoi(o["keep_latest"].get_str().c_str());
+        if (!ReadWholeNumber(o, "keep_latest", keep_latest, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
         }
         if (keep_latest < 0) {
             err_code = "INVALID_PARAMETER";
@@ -7312,9 +7304,9 @@ bool DispatchMirrorRpc(ModelCatalog& cat, const std::string& method, const UniVa
         sel.pushKV("query", query);
         sel.pushKV("keep_latest", keep_latest);
         int min_origins = 1;
-        if (o.exists("min_independent_origins") && !o["min_independent_origins"].isNull()) {
-            if (o["min_independent_origins"].isNum()) min_origins = o["min_independent_origins"].getInt<int>();
-            else if (o["min_independent_origins"].isStr()) min_origins = std::atoi(o["min_independent_origins"].get_str().c_str());
+        if (!ReadWholeNumber(o, "min_independent_origins", min_origins, err)) {
+            err_code = "INVALID_PARAMETER";
+            return false;
         }
         if (min_origins < 1) {
             err_code = "INVALID_PARAMETER";

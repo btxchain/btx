@@ -46,6 +46,13 @@ request/byte budgets and integrity checks before complete content is admitted.
 Stream progress counters describe logical stream operations, not the number of
 underlying HTTP requests; use cloud budget counters for accounted origin reads.
 
+`setcloudstorage` sets these budgets: `budget_gets` and `budget_origin_bytes`
+in all, and `budget_gets_per_day`, `budget_gets_per_month`,
+`budget_bytes_per_day` and `budget_bytes_per_month` for a UTC day or month.
+Each is a whole number of requests or bytes, without a unit. A value such as
+`500 GB` is refused. A budget that is not given is unlimited; the
+`*_limited` fields of `getcloudstorageinfo` show which ones are set.
+
 The separate direct-seed fetch described below requires `direct_seed` and
 `direct_seed_fetch`. Those flags are not required for ordinary local recovery.
 `PIECE_OBJECTS` on R2 requires `--allow-request-heavy-cloud-layout`
