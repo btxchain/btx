@@ -584,6 +584,61 @@ BOOST_AUTO_TEST_CASE(swarm_px_numbers_outside_int64_are_refused)
     BOOST_CHECK_EQUAL(hint.expiry_ms, now + PEX_DEFAULT_TTL_MS);
 }
 
+// A node with many models named only itself, 16 times, and no other provider.
+BOOST_AUTO_TEST_CASE(provider_exchange_names_other_providers)
+{
+    using namespace modelnet;
+    const int64_t now = 1'000'000;
+    const auto learn = [&](ProviderExchange& px, int count, const std::string& extra) {
+        for (int i = 0; i < count; ++i) {
+            UniValue body;
+            BOOST_REQUIRE(body.read("{\"providers\":[{\"endpoint\":\"203.0.113." + std::to_string(i + 1) + ":29447\"" + extra + "}]}"));
+            std::vector<ProviderHint> acc;
+            std::string err;
+            BOOST_REQUIRE(px.Ingest("198.51.100." + std::to_string(i + 1) + ":29447", body, now, acc, err));
+            BOOST_REQUIRE_EQUAL(acc.size(), 1U);
+        }
+    };
+    const auto told = [&](const ProviderExchange& px) {
+        std::set<std::string> endpoints;
+        const UniValue body = px.Advertise(now, PEX_MAX_RECORDS_PER_MESSAGE);
+        BOOST_CHECK_LE(body["providers"].size(), PEX_MAX_RECORDS_PER_MESSAGE);
+        BOOST_CHECK_LE(body.write().size(), PEX_MAX_BYTES_PER_MESSAGE);
+        for (const auto& h : body["providers"].getValues()) endpoints.insert(h["endpoint"].get_str());
+        return endpoints;
+    };
+
+    ProviderExchange px;
+    for (int i = 0; i < 20; ++i) {
+        ProviderHint own;
+        own.endpoint = "192.0.2.1:29447";
+        own.model_id = std::string(94, 'a') + std::to_string(10 + i);
+        own.expiry_ms = now + PEX_DEFAULT_TTL_MS;
+        px.NoteLocal(own);
+    }
+    learn(px, 1, "");
+    BOOST_CHECK(told(px) == (std::set<std::string>{"192.0.2.1:29447", "203.0.113.1:29447"}));
+    // The rest of the message still lists models of this node.
+    BOOST_CHECK_EQUAL(px.Advertise(now, PEX_MAX_RECORDS_PER_MESSAGE)["providers"].size(), PEX_MAX_RECORDS_PER_MESSAGE);
+
+    // More providers than fit: all of them get their turn.
+    ProviderExchange many;
+    learn(many, 40, "");
+    std::set<std::string> all;
+    for (int i = 0; i < 1000 && all.size() < 40; ++i) {
+        const auto part = told(many);
+        BOOST_CHECK_EQUAL(part.size(), PEX_MAX_RECORDS_PER_MESSAGE);
+        all.insert(part.begin(), part.end());
+    }
+    BOOST_CHECK_EQUAL(all.size(), 40U);
+
+    // Long hints: fewer of them, not a message that the receiver refuses.
+    ProviderExchange wide;
+    learn(wide, 16, ",\"service_id\":\"" + std::string(96, 'b') + "\",\"model_id\":\"" + std::string(96, 'c') +
+                        "\",\"availability\":\"" + std::string(64, 'd') + "\"");
+    BOOST_CHECK_GT(told(wide).size(), 8U);
+}
+
 // An availability answer is one remote peer's claim. Each of its file entries
 // became a source of its own, under any netgroup and service_id the entry
 // named, and the retrieve pickers walk every source for every piece.
