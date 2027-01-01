@@ -136,7 +136,9 @@ A **ComputeJob** is a description: class, credit, input commitment, execution
 spec commitment, result schema commitment, and verification method. It is not
 a command. Credit is frozen. A result carries an output commitment, not the
 model output. The issuer accepts it and signs a **ComputeReceipt** for exactly
-that credit. The same job cannot be settled twice. An identical receipt
+that credit. The same job cannot be settled twice. A job can be imported after
+it expired: it reserves nothing and cannot be settled any more, but a receipt
+accepted before the expiry can then be imported too. An identical receipt
 imports once. The same id with different bytes is rejected. Sums use checked
 integer arithmetic.
 

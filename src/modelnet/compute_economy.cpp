@@ -963,7 +963,10 @@ bool ComputeStore::Dispatch(const std::string& method, const UniValue& params, U
             const UniValue& ap = PayloadOf(it->second);
             if (m_cancelled.count(jp["agreement_id"].get_str())) return Fail(err_code, err, "COMPUTE_AGREEMENT_CANCELLED", "cancelled");
             if (ap["period_end_ms"].getInt<int64_t>() <= now_ms) return Fail(err_code, err, "COMPUTE_AGREEMENT_EXPIRED", "expired");
-            if (jp["expires_at_ms"].getInt<int64_t>() <= now_ms) return Fail(err_code, err, "COMPUTE_JOB_EXPIRED", "job");
+            // An expired job reserves no credit and settles nothing here any more.
+            // It is stored all the same: a receipt accepted before the expiry can
+            // arrive later, and importcomputereceipt needs the job for its terms.
+            const bool expired = jp["expires_at_ms"].getInt<int64_t>() <= now_ms;
             if (!ContainsKey(ap["settlement"]["authorized_job_scheduler_pubkeys"], SignerOf(env))) {
                 return Fail(err_code, err, "COMPUTE_UNAUTHORIZED_SCHEDULER", "scheduler");
             }
@@ -982,14 +985,14 @@ bool ComputeStore::Dispatch(const std::string& method, const UniValue& params, U
             }
             uint64_t credit = 0;
             if (!U64Field(jp, "credit_p1e_microunits", credit, err) || credit == 0) return Fail(err_code, err, "COMPUTE_RECORD_INVALID", "credit");
-            if (OutstandingJobs(jp["agreement_id"].get_str(), now_ms) >= 64) return Fail(err_code, err, "COMPUTE_RECORD_INVALID", "too many jobs");
+            if (!expired && OutstandingJobs(jp["agreement_id"].get_str(), now_ms) >= 64) return Fail(err_code, err, "COMPUTE_RECORD_INVALID", "too many jobs");
             UniValue bal;
             if (!BalanceOf(jp["agreement_id"].get_str(), now_ms, bal, err_code, err)) return false;
             const uint64_t reserved = bal["outstanding_reserved_p1e_microunits"].getInt<uint64_t>();
             const uint64_t required = bal["required_p1e_microunits"].getInt<uint64_t>();
             const uint64_t credited = bal["credited_p1e_microunits"].getInt<uint64_t>();
             const uint64_t remaining = credited >= required ? 0 : required - credited;
-            if (remaining == 0 || reserved > remaining || credit > remaining - reserved) {
+            if (!expired && (remaining == 0 || reserved > remaining || credit > remaining - reserved)) {
                 return Fail(err_code, err, "COMPUTE_CREDIT_OVERFLOW", "reservation");
             }
         }
