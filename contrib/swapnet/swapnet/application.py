@@ -30,6 +30,9 @@ NEW_METHODS={
 METHODS={**LEGACY_METHODS,**NEW_METHODS}
 PACKET_COMMANDS={'rfq':'swrfq','quote':'swquote','decline':'swquote','proposal':'swterms','agreement':'swterms','commit':'swterms',
                  'funded':'swreceipt','cancel':'swterms','ack':'swreceipt'}
+# A sender repeats an unacknowledged message after 2, 4, 8, ... seconds. A node
+# that forwards messages lets a repeat through once this many seconds have passed.
+RELAY_REPEAT_SECONDS=5
 
 class NativeIdentity:
     def __init__(self,network,journal,rpc,wallet,*,private=False,offline_recovery=False,cryptocore_active=False):
@@ -263,7 +266,11 @@ class Application:
         mine=b['recipient']==self._identity() or b['recipient']=='*'
         if b['sender']==self._identity():return
         if not mine:
-            if hops and self._remember(mid,b['expires_at']):self._route(b['recipient'],command,packet,hops-1,peer)
+            # The sender repeats a message until it is acknowledged. The first copy
+            # may have been lost behind this node, so a repeat is forwarded again
+            # after a short pause. Until then a copy is a loop and is dropped.
+            if hops and self._remember(mid,min(b['expires_at'],self.now()+RELAY_REPEAT_SECONDS)):
+                self._route(b['recipient'],command,packet,hops-1,peer)
             return
         # New quotes and proposals need a listed counterparty. A swap that is
         # already under way still completes or refunds.
