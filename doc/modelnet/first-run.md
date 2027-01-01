@@ -228,6 +228,8 @@ author them. Copy `share.copy_text` (it contains the canonical `btx://` URI).
 
 `previewmodelimport` reports size versus quota, `would_fit`, and the same
 inferred labels. It does **not** hash and does not write the catalog.
+`would_evict: true` means that unpinned models, such as those followed from
+other nodes, are removed to make room.
 
 A `.btx` link file or a text file whose contents are `copy_text` is **not**
 weights. `hostmodel` / `btx-model host` of that path returns the share card

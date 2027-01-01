@@ -5994,6 +5994,19 @@ bool CollectPreviewFiles(const fs::path& src, std::vector<std::pair<fs::path, st
 bool ImportAndPublish(ModelCatalog& cat, const std::string& path, bool pin, bool publish, UniValue& result, std::string& err_code, std::string& err)
 {
     CatalogEntry e;
+    // As for getmodel: what this node downloaded by itself must not keep the
+    // operator from storing a model.
+    std::vector<std::pair<fs::path, std::string>> sources;
+    std::string ignored;
+    if (CollectPreviewFiles(fs::PathFromString(path), sources, ignored)) {
+        uint64_t bytes = 0;
+        for (const auto& source : sources) {
+            std::error_code ec;
+            const auto size = fs::file_size(source.first, ec);
+            if (!ec) bytes += size;
+        }
+        cat.MakeRoomForImport(fs::PathFromString(path), bytes);
+    }
     // The held-back decision is inside ImportPath's catalog.json rename.
     // Do not seed here and unseed after the call returns.
     if (!cat.ImportPath(path, pin, e, err, [&cat](const CatalogEntry& entry) {
@@ -6259,7 +6272,7 @@ int ScanWatchDir(ModelCatalog& cat, UniValue& result, std::string& err, const st
                 }
             }
         }
-        if (cat.QuotaBytes() > 0 && !FitsQuota(cat.QuotaBytes(), cat.UsedBytes(), cat.ReservedBytes(), nbytes)) {
+        if (bool evicts = false; cat.QuotaBytes() > 0 && !cat.ImportFits(nbytes, evicts)) {
             skip_obj(key, "would not fit quota");
             return;
         }
@@ -8256,9 +8269,12 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("bytes", bytes);
         result.pushKV("quota_bytes", cat.QuotaBytes());
         result.pushKV("used_bytes", cat.UsedBytes());
-        result.pushKV("would_fit", cat.QuotaBytes() > 0 && cat.UsedBytes() + bytes <= cat.QuotaBytes());
+        bool would_evict = false;
+        const bool would_fit = cat.ImportFits(bytes, would_evict);
+        result.pushKV("would_fit", would_fit);
+        result.pushKV("would_evict", would_evict);
         result.pushKV("remaining_bytes", cat.QuotaBytes() > cat.UsedBytes() ? cat.QuotaBytes() - cat.UsedBytes() : 0);
-        result.pushKV("one_liner", (cat.QuotaBytes() > 0 && cat.UsedBytes() + bytes <= cat.QuotaBytes()) ? ("hostmodel " + path) : "would not fit quota");
+        result.pushKV("one_liner", would_fit ? ("hostmodel " + path) : "would not fit quota");
         const std::string preview_format = saw_gguf && !saw_st ? "gguf"
                                             : (saw_exl3 && !saw_gguf ? "exl3"
                                                : (saw_st ? "safetensors" : ""));

@@ -1663,6 +1663,40 @@ uint64_t ModelCatalog::ReclaimableBytes() const
     return n;
 }
 
+bool ModelCatalog::ImportFits(uint64_t bytes, bool& evicts) const
+{
+    evicts = false;
+    std::lock_guard<std::mutex> lock(m_mu);
+    const uint64_t cap = m_policy.storage_quota_bytes ? std::min(m_policy.storage_quota_bytes, m_store.QuotaBytes()) : m_store.QuotaBytes();
+    if (!cap) return false;
+    const uint64_t used = m_store.UsedBytes();
+    const uint64_t reserved = m_store.ReservedBytes();
+    if (FitsQuota(cap, used, reserved, bytes)) return true;
+    // The same models EnforceQuotaLocked may remove.
+    std::set<Digest48> evictable;
+    for (const auto& m : m_models) {
+        if (!m.pinned && !m_active_artifacts.count(m.artifact_id)) evictable.insert(m.artifact_id);
+    }
+    uint64_t freeable = 0;
+    for (const auto& artifact : evictable) freeable += m_store.ArtifactBytes(artifact);
+    evicts = FitsQuota(cap, used > freeable ? used - freeable : 0, reserved, bytes);
+    return evicts;
+}
+
+void ModelCatalog::MakeRoomForImport(const fs::path& src, uint64_t bytes)
+{
+    bool evicts = false;
+    if (!ImportFits(bytes, evicts) || !evicts) return;
+    // A checkout from exportmodelpath goes away together with its model.
+    std::error_code ec;
+    const auto dir = std::filesystem::weakly_canonical(m_dir, ec);
+    if (ec) return;
+    const auto from = std::filesystem::weakly_canonical(src, ec);
+    if (ec || std::mismatch(dir.begin(), dir.end(), from.begin(), from.end()).first == dir.end()) return;
+    std::string ignored; // the import itself reports a missing quota
+    (void)EnforceQuota(bytes + m_store.ReservedBytes(), ignored);
+}
+
 bool ModelCatalog::List(UniValue& out) const
 {
     std::lock_guard<std::mutex> lock(m_mu);
