@@ -1496,7 +1496,6 @@ BountyStore::MemorySnapshot BountyStore::CaptureLocked() const
     snap.idem_order = m_idem_order;
     snap.idem_replies = m_idem_replies;
     snap.idem_reply_bytes = m_idem_reply_bytes;
-    snap.activity = m_activity;
     snap.revoked_delegations = m_revoked_delegations;
     snap.seq = m_seq;
     snap.epoch = m_epoch;
@@ -1533,7 +1532,6 @@ void BountyStore::RestoreLocked(MemorySnapshot snapshot)
     m_idem_order = std::move(snapshot.idem_order);
     m_idem_replies = std::move(snapshot.idem_replies);
     m_idem_reply_bytes = snapshot.idem_reply_bytes;
-    m_activity = std::move(snapshot.activity);
     m_revoked_delegations = std::move(snapshot.revoked_delegations);
     m_seq = snapshot.seq;
     m_epoch = snapshot.epoch;
@@ -2804,8 +2802,22 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
     }
 
     if (method == "getagentactivity") {
+        const std::string mid = StrArg(params, 0, "mandate_id");
+        if (!mid.empty() && !m_budgets.count(mid)) return fail("NOT_FOUND", "mandate");
         UniValue arr(UniValue::VARR);
-        for (const auto& kv : m_activity) arr.push_back(kv.second);
+        for (const auto& [id, budget] : m_budgets) {
+            if (!mid.empty() && id != mid) continue;
+            // The budget's own list is the one that is saved. The refund key
+            // stays out of this view.
+            const UniValue state = budget->SaveState();
+            for (const UniValue& reservation : state["reservations"].getValues()) {
+                UniValue act(UniValue::VOBJ);
+                act.pushKV("key", reservation["key"]);
+                act.pushKV("amount_atoms", reservation["amount_atoms"]);
+                act.pushKV("mandate_id", id);
+                arr.push_back(std::move(act));
+            }
+        }
         result.setObject();
         result.pushKV("activity", arr);
         result.pushKV("telemetry", false);
@@ -2839,16 +2851,10 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         if (!bit->second->Reserve(a["idempotency_key"].get_str(), amount,
                                   a.exists("refund_key") ? a["refund_key"].get_str() : "", err))
             return fail("REJECTED", err);
-        UniValue act(UniValue::VOBJ);
-        act.pushKV("key", a["idempotency_key"]);
-        act.pushKV("amount_atoms", std::to_string(amount));
-        act.pushKV("mandate_id", mid);
         result.setObject();
         result.pushKV("reserved", amount);
         result.pushKV("used", bit->second->Used());
-        if (!ok()) return false;
-        m_activity[a["idempotency_key"].get_str()] = act;
-        return true;
+        return ok();
     }
 
     if (method == "observebountychain") {
