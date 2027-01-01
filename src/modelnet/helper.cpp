@@ -4456,6 +4456,21 @@ bool HandleNativeRequest(ModelCatalog& cat, const NativeRequest& req, NativeResp
             truncated = true;
         }
         UniValue o = SearchResponseJson(reply_id, "local", hits, truncated);
+        // The participation tick walks this index with an empty query. Its last
+        // page also carries signed withdrawals; a peer that holds the card has
+        // no other way to learn that its signer took it back. Not on a page that
+        // more follow: the peer's next offset counts the records of the page.
+        if (q.text.empty() && q.filters.object_kind.empty() && !truncated) {
+            static std::string g_withdrawn_after; // under g_search_mu
+            UniValue records = o["records"];
+            for (const auto& t : g_search_idx.Withdrawn(g_withdrawn_after, SEARCH_WITHDRAWN_PER_REPLY)) {
+                const UniValue one = SearchRecordToJson(t);
+                used += one.write().size() + 1;
+                if (used > MAX_RPC_BODY) break;
+                records.push_back(one);
+            }
+            o.pushKV("records", records);
+        }
         o.pushKV("ttl_remaining", std::max(0, ttl - 1));
         o.pushKV("forward", ShouldForwardSearch(ttl - 1, 1));
         o.pushKV("authoritative", false);
@@ -9058,6 +9073,21 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         ModelSearchRecord t = *existing;
         t.tombstone = true;
         t.metadata_sequence = existing->metadata_sequence + 1;
+        // Peers get the withdrawal. It needs the ids only: a card that no peer
+        // was shown, of a model that was never served, must not tell them more.
+        t.canonical_name.clear();
+        t.display_name.clear();
+        t.short_description.clear();
+        t.description.clear();
+        t.publisher_display_name.clear();
+        t.family.clear();
+        t.architecture.clear();
+        t.format.clear();
+        t.quantization.clear();
+        t.aliases.clear();
+        t.tags.clear();
+        t.languages.clear();
+        t.modalities.clear();
         std::vector<unsigned char> pk, sk;
         Digest48 sid;
         if (!LoadOrCreateResearchIdentity(HelperDir(cat), pk, sk, sid, err)) {
@@ -14266,6 +14296,9 @@ bool StoreGossipSearchReply(ModelCatalog& cat, const UniValue& reply, const std:
         std::string ierr;
         if (!SearchRecordFromJson(recj, rec, ierr) || !VerifySearchRecord(rec, now_ms, ierr)) continue;
         const ModelSearchRecord* existing = g_search_idx.Get(rec.model_id);
+        // No signed card here to withdraw; this node's own unsigned row of a
+        // local copy is not the publisher's.
+        if (rec.tombstone && (!existing || !existing->signed_ok)) continue;
         if (existing && existing->signed_ok && existing->signer_id == rec.signer_id &&
             existing->metadata_sequence == rec.metadata_sequence) {
             continue;

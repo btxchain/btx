@@ -593,6 +593,11 @@ keep their value. `publishmodelsearchrecord` replaces the whole record.
 
 **Response:** `tombstone: true`, `guaranteed_global_delete: false`.
 
+The signed withdrawal carries the ids only, not the name or description. Nodes
+that keep a connection to this one take it with their next exchange, drop the
+card and pass the withdrawal on. A node that is not reached, or that runs an
+older version and is reached only through another one, can keep the card.
+
 **Errors:** `REJECTED`, `INVALID_PARAMETER`.
 
 ---
