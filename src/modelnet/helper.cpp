@@ -1659,6 +1659,35 @@ void RememberStoppedPreservation(UniValue& store, const std::string& id)
     store.pushKV("stopped_preservation", stopped);
 }
 
+/** Keep that the operator deleted this model. The automatic downloads
+ *  (-modelfollowpeers, -modelpreserverare) skip it from then on; getmodel does
+ *  not look at the list. The oldest entry goes when the list is full. */
+bool RememberRemovedModel(ModelCatalog& cat, const Digest48& model_id, std::string& err)
+{
+    constexpr size_t REMOVED_MODELS_MAX{1024};
+    std::lock_guard<std::mutex> store_lock(g_helper_store_mu);
+    const fs::path path = HelperDir(cat) / "community.json";
+    UniValue store;
+    if (JsonStoreUnreadable(path, store)) {
+        err = "community.json cannot be read; it is kept and not replaced";
+        return false;
+    }
+    const std::string id = model_id.Hex();
+    std::vector<UniValue> ids;
+    if (store.exists("removed_models") && store["removed_models"].isArray()) {
+        for (const auto& x : store["removed_models"].getValues()) {
+            if (x.isStr() && x.get_str() != id) ids.push_back(x);
+        }
+    }
+    ids.push_back(id);
+    UniValue removed(UniValue::VARR);
+    for (size_t i = ids.size() > REMOVED_MODELS_MAX ? ids.size() - REMOVED_MODELS_MAX : 0; i < ids.size(); ++i) {
+        removed.push_back(ids[i]);
+    }
+    store.pushKV("removed_models", removed);
+    return WriteJsonFile(path, store, err);
+}
+
 bool IssueAndStoreRecord(ModelCatalog& cat, uint8_t kind, const UniValue& extra, int64_t ttl_s, SignedRecordHint& h, std::string& err)
 {
     std::vector<unsigned char> pk, sk;
@@ -8499,6 +8528,10 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
             err_code = err == "unknown model" ? "NOT_FOUND" : err.starts_with("model is in use") ? "IN_USE" : "IO";
             return false;
         }
+        // The peer this model came from still offers it, and peer follow took it
+        // again on its next round.
+        std::string keep_err;
+        const bool stays_removed = RememberRemovedModel(cat, id, keep_err);
         std::error_code ec;
         const fs::path checkout = cat.CheckoutDir(artifact);
         const uintmax_t removed = fs::remove_all(checkout, ec);
@@ -8506,6 +8539,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
         result.pushKV("model_id", id.Hex());
         result.pushKV("removed", true);
         result.pushKV("checkout_removed", !ec && removed > 0);
+        result.pushKV("automatic_download_stopped", stays_removed);
+        if (!stays_removed) result.pushKV("one_liner", "this node can download the model again by itself: " + keep_err);
         result.pushKV("automatic_spend_atoms", 0);
         return true;
     }
@@ -14341,6 +14376,12 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
             for (const auto& x : comm["stopped_preservation"].getValues()) {
                 if (!x.isStr()) continue;
                 local.insert(CommunityLocalId(x.get_str()));
+            }
+        }
+        // Models the operator deleted (removemodel).
+        if (comm.exists("removed_models") && comm["removed_models"].isArray()) {
+            for (const auto& x : comm["removed_models"].getValues()) {
+                if (x.isStr()) local.insert(CommunityLocalId(x.get_str()));
             }
         }
     }

@@ -294,6 +294,9 @@ btx-cli removemodel 'qwen3-local'
 contrib/modelnet/btx-model rm qwen3-local
 ```
 
+A deleted model is not downloaded again automatically by peer follow or
+preserve-rare. `getmodel` still fetches it.
+
 ## 3. Search
 
 The Models page default is a **network directory** (Latest), not a local-only
