@@ -1265,6 +1265,16 @@ bool V2Transport::ProcessReceivedKeyBytes() noexcept
     // means we can log it.
     static constexpr std::array<uint8_t, 12> MATCH = {'v', 'e', 'r', 's', 'i', 'o', 'n', 0, 0, 0, 0, 0};
     static constexpr size_t OFFSET = std::tuple_size_v<MessageStartChars>;
+    // A node sends its version message to an inbound v1 peer without waiting for that peer's
+    // version (see PeerManagerImpl::SendMessages). As the initiator we can receive it here in
+    // place of the key. The peer only speaks v1, so disconnect; ShouldReconnectV1() retries as v1.
+    if (m_initiating && m_recv_buffer.size() >= OFFSET + MATCH.size() &&
+        std::equal(MATCH.begin(), MATCH.end(), m_recv_buffer.begin() + OFFSET) &&
+        std::equal(Params().MessageStart().begin(), Params().MessageStart().end(), m_recv_buffer.begin())) {
+        LogDebug(BCLog::NET, "V2 transport error: received a v1 version message instead of a key, peer=%d\n", m_nodeid);
+        m_received_v1_version = true;
+        return false;
+    }
     if (!m_initiating && m_recv_buffer.size() >= OFFSET + MATCH.size()) {
         if (std::equal(MATCH.begin(), MATCH.end(), m_recv_buffer.begin() + OFFSET)) {
             LogDebug(BCLog::NET, "V2 transport error: V1 peer with wrong MessageStart %s\n",
@@ -1865,7 +1875,9 @@ bool V2Transport::ShouldReconnectV1() const noexcept
     if (m_pq_only) return false;
 
     LOCK(m_recv_mutex);
-    // We only reconnect in the very first state and when the receive buffer is empty. Together
+    // The other side answered with a v1 version message.
+    if (m_received_v1_version) return true;
+    // Otherwise we only reconnect in the very first state and when the receive buffer is empty. Together
     // these conditions imply nothing has been received so far.
     if (m_recv_state != RecvState::KEY) return false;
     if (!m_recv_buffer.empty()) return false;

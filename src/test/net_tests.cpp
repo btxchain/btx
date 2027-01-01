@@ -1455,6 +1455,8 @@ public:
         m_to_send.insert(m_to_send.end(), UCharCast(ser.data()), UCharCast(ser.data() + ser.size()));
     }
 
+    bool ShouldReconnectV1() const { return m_transport.ShouldReconnectV1(); }
+
     /** Schedule bytes to be sent to the transport. */
     void Send(Span<const std::byte> data) { Send(MakeUCharSpan(data)); }
 
@@ -1911,6 +1913,23 @@ BOOST_AUTO_TEST_CASE(v2transport_test)
         tester.SendV1Version(CChainParams::Main()->MessageStart());
         auto ret = tester.Interact();
         BOOST_CHECK(!ret);
+    }
+
+    // A v1 responder can send its version message before it has seen our key. Retry as v1.
+    {
+        V2TransportTester tester(m_rng, true);
+        tester.SendV1Version(Params().MessageStart());
+        auto ret = tester.Interact();
+        BOOST_CHECK(!ret);
+        BOOST_CHECK(tester.ShouldReconnectV1());
+    }
+
+    // The same bytes from another network do not lead to a v1 connection.
+    {
+        V2TransportTester tester(m_rng, true);
+        tester.SendV1Version(CChainParams::Main()->MessageStart());
+        (void)tester.Interact();
+        BOOST_CHECK(!tester.ShouldReconnectV1());
     }
 }
 
