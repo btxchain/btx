@@ -2323,11 +2323,28 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         return ok();
     }
 
+    // A revealed submission is kept under its commitment id and under its
+    // submission id. Earlier versions marked only the one a withdrawal named,
+    // so the answer for either looks at both.
+    const auto submission_view = [&](const UniValue& kept) {
+        UniValue view = kept;
+        for (const char* key : {"commitment_id", "submission_id"}) {
+            if (view["withdrawn"].isTrue()) break;
+            if (!kept[key].isStr()) continue;
+            const auto other = m_submissions.find(kept[key].get_str());
+            if (other == m_submissions.end() || !other->second["withdrawn"].isTrue()) continue;
+            if (other->second["commitment_id"].getValStr() != kept["commitment_id"].getValStr()) continue;
+            view.pushKV("withdrawn", true);
+            view.pushKV("erased", false);
+        }
+        return view;
+    };
+
     if (method == "getbountysubmission") {
         const std::string id = StrArg(params, 0, "submission_id");
         auto it = m_submissions.find(id);
         if (it == m_submissions.end()) return fail("NOT_FOUND", "submission");
-        result = it->second;
+        result = submission_view(it->second);
         return true;
     }
 
@@ -2335,7 +2352,13 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         const std::string bounty_id = StrArg(params, 0, "bounty_id");
         UniValue arr(UniValue::VARR);
         for (const auto& kv : m_submissions) {
-            if (kv.second.exists("bounty_id") && kv.second["bounty_id"].get_str() == bounty_id) arr.push_back(kv.second);
+            if (!kv.second.exists("bounty_id") || kv.second["bounty_id"].get_str() != bounty_id) continue;
+            // List a revealed submission once, under its submission id.
+            if (kv.second["submission_id"].isStr() && kv.second["submission_id"].get_str() != kv.first) {
+                const auto revealed = m_submissions.find(kv.second["submission_id"].get_str());
+                if (revealed != m_submissions.end() && revealed->second["commitment_id"].getValStr() == kv.first) continue;
+            }
+            arr.push_back(submission_view(kv.second));
         }
         result.setObject();
         result.pushKV("submissions", arr);
@@ -2349,6 +2372,14 @@ bool BountyStore::Dispatch(const std::string& method, const UniValue& params, Un
         it->second.pushKV("withdrawn", true);
         it->second.pushKV("erased", false);
         result = it->second;
+        // Mark the other entry of the same submission too.
+        for (const char* key : {"commitment_id", "submission_id"}) {
+            if (!result[key].isStr()) continue;
+            const auto other = m_submissions.find(result[key].get_str());
+            if (other == m_submissions.end() || other->second["commitment_id"].getValStr() != result["commitment_id"].getValStr()) continue;
+            other->second.pushKV("withdrawn", true);
+            other->second.pushKV("erased", false);
+        }
         return ok();
     }
 
