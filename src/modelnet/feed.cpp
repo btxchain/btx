@@ -242,6 +242,14 @@ bool FeedStore::NoteSearchRecord(const ModelSearchRecord& r, int64_t now_ms)
     if (!campaign_event && !r.release_id.empty() && !r.sig.empty()) {
         NoteCampaign(CampaignFromSearchRecord(r), now_ms);
     }
+    // Likewise for a release whose signer says that the secret is out: only the
+    // publisher called NoteUnlock, so no other node listed it as unlocked.
+    if (!r.release_id.empty() && !r.sig.empty() &&
+        (r.release_state == "PUBLIC_RELEASED" || r.release_state == "SECRET_DISCLOSED")) {
+        // Listed under the time of the record, never a future one: Note() expires
+        // older events by it.
+        NoteUnlock(r.model_id, r.release_id, r, r.updated_at > 0 ? std::min(r.updated_at, now_ms) : now_ms);
+    }
 
     const std::string pub = r.publisher_identity.Hex();
     if (!pub.empty() && !r.publisher_identity.IsNull()) {

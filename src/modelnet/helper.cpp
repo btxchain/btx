@@ -3125,6 +3125,38 @@ static bool SaveAliasRecord(ModelCatalog& cat, const ModelSearchRecord& rec,
     return true;
 }
 
+// A disclosed release reaches other nodes only in the publisher's signed record:
+// sign this node's record of a release it created again with the new state.
+// Does nothing when no own record names the release or it already says so.
+static bool PublishDisclosedRelease(ModelCatalog& cat, const ReleaseCampaign& camp, std::string& err)
+{
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_campaign_mu);
+        if (!CampaignIsLocal(camp.release_id.Hex())) return true;
+    }
+    std::string err_code;
+    if (!SearchIndexWritable(err_code, err)) return false;
+    const std::string state = camp.plaintext_verified ? "PUBLIC_RELEASED" : "SECRET_DISCLOSED";
+    ModelSearchRecord rec;
+    {
+        std::lock_guard<std::mutex> lock(g_search_mu);
+        const ModelSearchRecord* prev = g_search_idx.Get(camp.model_id);
+        if (!prev || !prev->local_catalog || !prev->signed_ok || prev->release_id != camp.release_id.Hex() ||
+            prev->release_state == state) {
+            return true;
+        }
+        rec = *prev;
+    }
+    rec.release_state = state;
+    ++rec.metadata_sequence;
+    if (!SignSearchRecordWithDefaultIdentity(HelperDir(cat), rec, err)) return false; // takes g_search_mu
+    MarkOwnSearchRecord(rec);
+    std::lock_guard<std::mutex> lock(g_search_mu);
+    if (!SaveSearchRecordLocked(cat, rec, /*hosted=*/false, err_code, err)) return false;
+    AfterIndexPut(rec, ConnNowMs());
+    return true;
+}
+
 std::vector<ModelEconomyEntry> EconomyHits(std::vector<SearchHit> hits, const SearchQuery& q, ModelCatalog* cat = nullptr, bool include_wallet_observation = true)
 {
     std::vector<ModelEconomyEntry> out;
@@ -10820,6 +10852,13 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 unlock_error_code = "CIPHERTEXT_NOT_LOCAL";
                 unlock_error = "the release ciphertext is not held here; fetch it and call claimmodelrelease again";
             }
+            // createmodelrelease stopped serving the model itself. It is public now.
+            if (cat.Find(camp.model_id, local)) {
+                std::string seed_err;
+                if (!DemandSeedIfDownloadable(cat, camp.model_id, seed_err)) result.pushKV("seed_error", seed_err);
+            }
+            std::string publish_err;
+            if (!PublishDisclosedRelease(cat, camp, publish_err)) result.pushKV("publish_error", publish_err);
             PersistEconomy(cat);
             result.pushKV("secret_disclosed", true);
             result.pushKV("secret_retained", false);
