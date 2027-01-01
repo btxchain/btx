@@ -155,6 +155,14 @@ bool StatFilesystem(const fs::path& path, FsStats& out, std::string& err)
     return true;
 }
 
+uint64_t AutomaticDownloadRoom(const FsStats& fs, const AutoStorageParams& p, uint64_t free_quota)
+{
+    if (fs.capacity == 0) return free_quota;
+    uint64_t reserve = DefaultFreeSpaceReserve(fs.capacity, p);
+    if (p.reserve_override == 0) reserve = std::min(reserve, FIXED_QUOTA_FREE_SPACE_RESERVE);
+    return fs.available > reserve ? std::min(free_quota, fs.available - reserve) : 0;
+}
+
 bool WriteKeepsReserve(const FsStats& fs, uint64_t reserve_bytes, uint64_t need_bytes)
 {
     if (fs.available < reserve_bytes) return false;

@@ -61,6 +61,11 @@ Governor `preservation_allowed=false` pauses preserve-rare only; catalog
 follow still runs. Seeders advertise their local seeded catalogs over PEX
 so a third peer can learn the seeder from an intermediate contact.
 
+Peer-follow and preserve-rare leave free disk space, also with a fixed
+`-modelstorage`: 5 GiB, or 10% of a filesystem smaller than 50 GiB.
+`-modelfreespacereserve` sets another amount.
+A model you ask for with `getmodel` is limited by `-modelstorage` only.
+
 ## What is served on PQ1
 
 `/availability`, `/query`, `/manifests/{id}` and piece GET serve **seeded**

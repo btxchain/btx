@@ -292,6 +292,7 @@ std::atomic<bool> g_native_lan_enabled{false};
 std::string g_native_lan_error;
 std::string g_native_network;
 std::atomic<uint64_t> g_native_acquired{0};
+std::atomic<uint64_t> g_free_space_reserve{0}; //!< -modelfreespacereserve, 0 = default
 std::mutex g_native_peers_mu;
 std::map<std::string, NativePeerObservation> g_native_peers;
 
@@ -14319,7 +14320,15 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     const bool follow = pol.follow_configured_peers && pol.seed_mode == SeedMode::AUTO && pol.storage_quota_bytes > 0;
     const bool preservation_permitted = !pol.preserve_rare || PreservationPermitted(cat);
     const bool rare = pol.preserve_rare && preservation_permitted;
-    const uint64_t spare = pol.storage_quota_bytes > cat.UsedBytes() ? pol.storage_quota_bytes - cat.UsedBytes() : 0;
+    uint64_t spare = pol.storage_quota_bytes > cat.UsedBytes() ? pol.storage_quota_bytes - cat.UsedBytes() : 0;
+    if (spare > 0) {
+        // btxd stops when the disk is full, so these downloads leave the reserve.
+        AutoStorageParams params;
+        params.reserve_override = g_free_space_reserve;
+        FsStats fs;
+        std::string fs_err;
+        if (StatFilesystem(HelperDir(cat), fs, fs_err)) spare = AutomaticDownloadRoom(fs, params, spare);
+    }
     // Peer authentication and family observation also run for storage-disabled
     // observers. Storage policy is checked only before acquiring any bytes.
     RefreshLocalPex(cat);
@@ -14477,6 +14486,7 @@ int RunModelDaemon(HelperConfig cfg, std::atomic<bool>* stop)
     SetPwcChain(cfg.pwc_chain);
     SetPwcQualificationRegistryPath(cfg.qualification_file);
     SetModelUploadBook(cfg.commercial_book);
+    g_free_space_reserve = cfg.free_space_reserve_bytes;
     std::signal(SIGPIPE, SIG_IGN);
     std::atomic<bool> local_stop{false};
     if (!stop) stop = &local_stop;
