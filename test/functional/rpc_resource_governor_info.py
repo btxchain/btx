@@ -8,9 +8,11 @@ The test framework starts every node with -rpcdoccheck=1, as a debug build
 does by default. The call must answer instead of failing the result-doc check.
 """
 
+import platform
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_greater_than
 
 
 class ResourceGovernorInfoTest(BitcoinTestFramework):
@@ -27,6 +29,15 @@ class ResourceGovernorInfoTest(BitcoinTestFramework):
         assert_equal(info["schema_version"], 1)
         assert_equal(info["mode"], "AUTO")
         assert_equal(info["enabled"], True)
+
+        if platform.system() in ("Darwin", "Linux"):
+            self.log.info("The load and the memory of this computer are measured")
+            self.wait_until(lambda: node.getresourcegovernorinfo()["cpu"]["load"] >= 0)
+            info = node.getresourcegovernorinfo()
+            assert_greater_than(101, info["cpu"]["load"])
+            assert info["cpu"]["pressure_state"] in ("OK", "HIGH"), info["cpu"]
+            assert_greater_than(info["memory"]["available_bytes"], 0)
+            assert info["memory"]["pressure_state"] in ("OK", "HIGH", "CRITICAL"), info["memory"]
 
         self.log.info("The documented fields follow the mode")
         node.setresourcegovernormode("OFF")
