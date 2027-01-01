@@ -49,7 +49,8 @@ inherited stdio. Its readiness, PID, restart count and error are written to
 `modeldir/swarm/guard-process.json`; readiness alone grants no execution.
 On a private IPv4 interface the helper sends bounded LAN discovery hints,
 authenticates contacts with strict PQ1, and can acquire verified free public
-model bytes inside its storage budget. Read the measured
+model bytes inside its storage budget. It reads the interfaces again every ten
+seconds, so a host that gets its network later is found too. Read the measured
 `getmodelnetworkinfo.native_participation` object. The fresh headless budget
 is 1 GiB; explicit zero and saved disable decisions remain disabled.
 
