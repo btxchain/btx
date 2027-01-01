@@ -41,6 +41,9 @@ struct BountyEscrowPlan {
     uint256 prev_txid;
     int prev_vout{-1};
     std::string signed_hex;
+    /** Council award that still needs signatures from other wallets. */
+    std::string psbt;
+    int signatures{0};
     bool complete{false};
     std::string selected_path;
     /** Local claim preimage loaded from secret_ref. Never serialized to JSON. */
@@ -62,6 +65,9 @@ bool PrepareBountyFunding(CWallet& wallet, BountyEscrowPlan& plan, std::string& 
  * sign=false (prepare RPCs): unsigned hex, complete=false, no SignPSBTInput.
  * sign=true (signbountyaward / signbountyclaim / signbountyrefund): SignPSBTInput
  * only after InspectBountySpend. A caller-supplied witness is not complete.
+ * A council award needs only one council key in this wallet: below the
+ * threshold signing succeeds with complete=false and plan.psbt, which the next
+ * council wallet takes as its plan.psbt.
  */
 bool PrepareBountyLeafSpend(CWallet& wallet, BountyEscrowPlan& plan, BountySpendPath path, std::string& err, bool sign = false);
 bool InspectBountyTransaction(const BountyEscrowPlan& plan, const CMutableTransaction& tx, UniValue& out, std::string& err, const CWallet* change_wallet = nullptr);

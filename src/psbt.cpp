@@ -32,6 +32,8 @@ bool IsWellFormedP2MRPartialSig(const std::vector<unsigned char>& sig, const siz
     return sig.size() == expected_sig_size + 1 && IsDefinedP2MRSighashType(sig.back());
 }
 
+} // namespace
+
 bool IsValidP2MRPartialSigForInput(const PartiallySignedTransaction& psbt,
                                    const size_t input_index,
                                    const std::pair<uint256, std::vector<unsigned char>>& leaf_pubkey,
@@ -71,6 +73,7 @@ bool IsValidP2MRPartialSigForInput(const PartiallySignedTransaction& psbt,
     return creator.Checker().CheckPQSignature(sig_to_check, pubkey, algo, hash_type, SigVersion::P2MR, execdata, slhdsa_fips205);
 }
 
+namespace {
 void CanonicalizeP2MRPartialSigs(PartiallySignedTransaction& out, const std::vector<PartiallySignedTransaction>& psbtxs, const bool slhdsa_fips205)
 {
     const PrecomputedTransactionData txdata = PrecomputePSBTData(out);

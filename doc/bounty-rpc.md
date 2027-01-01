@@ -19,7 +19,7 @@ read-only allowlisted views; never wallet, evaluation-run, recovery import, or
 mandate writes. **Money:** new amounts are canonical decimal strings (atoms).
 `prepare`, `approve`, `sign`, and `submit` are distinct authorities.
 
-**This build.** `preparebountyaward` and `preparebountyrefund` take a plan with a destination, a funding outpoint, heights, keys, and `fee_atoms`. They return an unsigned spend (`complete=false`). `signbountyaward` and `signbountyrefund` rebuild that spend and finish it only when this wallet holds the required keys; otherwise the RPC errors. They do not read challenges or policy approvals. `secret_ref` is only on the claim calls. `exportbountyrecovery` is helper state: it lists observed lots and does not check ownership. `createagentmandate` stores a helper budget when `owner_approval_ref` is present; `revokeagentmandate` blocks later `reservemandate` calls. Wallet signing does not read mandates. `resolvebountychallenge` returns a signed envelope for that call and does not store it. `cancelbountyevaluation` does not change the job id `runbountyevaluation` returns.
+**This build.** `preparebountyaward` and `preparebountyrefund` take a plan with a destination, a funding outpoint, heights, keys, and `fee_atoms`. They return an unsigned spend (`complete=false`). `signbountyaward` and `signbountyrefund` rebuild that spend and sign it. A refund needs the refund key in this wallet; an award needs one council key, and is complete when enough council wallets have signed. They do not read challenges or policy approvals. `secret_ref` is only on the claim calls. `exportbountyrecovery` is helper state: it lists observed lots and does not check ownership. `createagentmandate` stores a helper budget when `owner_approval_ref` is present; `revokeagentmandate` blocks later `reservemandate` calls. Wallet signing does not read mandates. `resolvebountychallenge` returns a signed envelope for that call and does not store it. `cancelbountyevaluation` does not change the job id `runbountyevaluation` returns.
 
 Overview: [bounties.md](bounties.md). Model-plane baseline RPCs:
 [modelnet/rpc.md](modelnet/rpc.md).
@@ -530,7 +530,7 @@ Role: **COUNCIL_TX_SIGNER** · Process boundary: **WALLET** · Effect: **PREPARE
 | `principal_atoms` | exact escrow value |
 | `fee_atoms` | absolute spend fee |
 
-Result: unsigned CLTV council spend (`unsigned_hex`, `complete=false`). `signbountyaward` adds this wallet's signature (`complete=true` when this wallet holds the threshold); `submitbountyaward` takes the signed `hex`.
+Result: unsigned CLTV council spend (`unsigned_hex`, `complete=false`). This wallet must hold at least one of the `council_keys`. `signbountyaward` adds this wallet's signatures; `submitbountyaward` takes the signed `hex`.
 Helper `approvebountyaward` is not this spend. `automatic_spend_atoms` stays 0.
 
 ## `inspectbountyaward`
@@ -561,9 +561,9 @@ Role: **COUNCIL_TX_SIGNER** · Process boundary: **WALLET** · Effect: **SIGN**
 
 | Argument | Contract |
 |---|---|
-| `options` | the same object as `preparebountyaward`; the wallet builds the spend again and signs it |
+| `options` | the same object as `preparebountyaward`, or the result of another council member's `signbountyaward`; the wallet builds the spend again and signs it |
 
-Result: the signed CLTV spend when this wallet holds the required keys; otherwise the RPC errors.
+Result: the signed CLTV spend (`complete=true`, `hex`) once the threshold is reached. Before that: `complete=false`, `signatures` (how many are there), and `psbt`. Council members with their own wallets pass the whole result on: the next member calls `signbountyaward` with it as `options`. A `psbt` for another outpoint, destination, fee, or height is refused, and a signature that is not valid is dropped. A wallet without a council key gets an error.
 The call does not read challenges or `approvebountyaward`. The only height check is the CLTV height against the tip.
 
 ## `submitbountyaward`
