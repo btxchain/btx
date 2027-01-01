@@ -5315,6 +5315,33 @@ UniValue RetrieveJobJson(const RetrieveJob& j)
     return o;
 }
 
+// Automatic downloads that failed. The smallest missing model comes first, so
+// a model that no contact can deliver would keep all others waiting.
+struct AutomaticFailure {
+    int count{0};
+    std::chrono::steady_clock::time_point retry;
+};
+std::mutex g_automatic_failures_mu;
+std::map<Digest48, AutomaticFailure> g_automatic_failures;
+constexpr size_t MAX_AUTOMATIC_FAILURES{4096};
+//! Attempts in a row that bring nothing before an automatic download gives its
+//! place to the next model. Only one runs at a time.
+constexpr int AUTOMATIC_TRANSIENT_TRIES{3};
+
+//! The model waits 30 seconds, then twice as long each time, up to 64 minutes.
+//! A download that brought data starts again with 30 seconds.
+void NoteAutomaticFailure(const Digest48& model_id, bool received = false)
+{
+    std::lock_guard<std::mutex> lock(g_automatic_failures_mu);
+    if (received) g_automatic_failures.erase(model_id);
+    if (!g_automatic_failures.count(model_id) && g_automatic_failures.size() >= MAX_AUTOMATIC_FAILURES) {
+        g_automatic_failures.erase(g_automatic_failures.begin());
+    }
+    AutomaticFailure& failure = g_automatic_failures[model_id];
+    failure.retry = std::chrono::steady_clock::now() + std::chrono::seconds(30 << std::min(failure.count, 7));
+    ++failure.count;
+}
+
 std::string EnqueueRetrieve(ModelCatalog& cat, const Digest48& model_id, std::atomic<bool>* stop, bool automatic = false)
 {
     (void)stop;
@@ -5366,6 +5393,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
         std::optional<Digest48> active_artifact;
         // The catalog entry this job's manifest added, if it added one.
         std::optional<Digest48> created_entry;
+        bool received = false;
         auto end_transfer = [&] {
             if (active_artifact) cat.EndTransfer(*active_artifact);
         };
@@ -5375,6 +5403,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
             // When none came, the FETCHING entry it added would stay and
             // count against the catalog's MAX_CATALOG_MODELS entries. Only an
             // entry this job added goes; one that was there before stays.
+            if (job->automatic && AutomaticAcquisitionPermitted(cat)) NoteAutomaticFailure(model_id, received);
             if (job->automatic && created_entry) {
                 std::string forget_err;
                 (void)cat.ForgetEmptyFetch(*created_entry, forget_err);
@@ -5510,6 +5539,8 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
                     CatalogEntry done;
                     if (job->automatic && cat.Find(model_id, done) && done.bytes_verified && !done.incomplete) {
                         ++g_native_acquired;
+                        std::lock_guard<std::mutex> lock(g_automatic_failures_mu);
+                        g_automatic_failures.erase(model_id);
                     }
                     PersistRetrieveJobs();
                     return;
@@ -5531,11 +5562,13 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
             const uint64_t now_bytes = job->progress.bytes_committed.load();
             const bool progressed = now_bytes > last_bytes;
             last_bytes = now_bytes;
+            received = received || progressed;
             const bool transient = IsTransientPq1Error(last_err);
             const bool last_remaining = remaining_unfailed() <= 1;
             // Another healthy contact exists: fail over immediately so a dead
             // introducer cannot starve a live seeder (DISC-05). Keep the 1024-try
-            // WAN retry budget only for the last remaining contact.
+            // WAN retry budget only for the last remaining contact. An automatic
+            // job would keep all other models waiting for that long.
             if (!last_remaining) {
                 failed_peers.insert(peer);
                 if (!job->automatic && transient && !reconsidered) transient_failovers.insert(peer);
@@ -5556,7 +5589,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
                 }
                 if (reconsidered) continue;
             }
-            if (transient && transient_streak < PQ1_PEER_TRANSIENT_TRIES) {
+            if (transient && transient_streak < (job->automatic ? AUTOMATIC_TRANSIENT_TRIES : PQ1_PEER_TRANSIENT_TRIES)) {
                 job->progress.peer_retries.fetch_add(1);
                 ++transient_streak;
                 if (!progressed) {
@@ -14442,20 +14475,34 @@ static void TryPreserveRareTick(ModelCatalog& cat, Pq1Context& pq, const fs::pat
     for (auto& kv : seen) observed.push_back(kv.second);
     PreserveCandidate pick;
     bool got = false;
-    if (follow) {
-        got = SelectPeerFollow(observed, local, spare, pol, pick);
+    // Models that never failed come first, then those whose wait is over.
+    std::set<Digest48> tried{local};
+    std::set<Digest48> waiting{local};
+    {
+        std::lock_guard<std::mutex> lock(g_automatic_failures_mu);
+        for (const auto& [id, failure] : g_automatic_failures) {
+            tried.insert(id);
+            if (std::chrono::steady_clock::now() < failure.retry) waiting.insert(id);
+        }
     }
-    if (!got && rare) {
-        got = SelectPreserveRare(observed, local, spare, pol, pick, static_cast<int64_t>(std::time(nullptr)));
+    for (const auto* skip : {&tried, &waiting}) {
+        if (!got && follow) got = SelectPeerFollow(observed, *skip, spare, pol, pick);
+        if (!got && rare) got = SelectPreserveRare(observed, *skip, spare, pol, pick, static_cast<int64_t>(std::time(nullptr)));
     }
     if (!got) return;
     std::string err;
     // The pick fits what the peer said; the quota of the store can be smaller
     // than the policy's, and the size is only the peer's word: do not evict.
-    if (!cat.EnforceQuota(pick.bytes, err, /*may_evict=*/false)) return;
+    if (!cat.EnforceQuota(pick.bytes, err, /*may_evict=*/false)) {
+        NoteAutomaticFailure(pick.model_id);
+        return;
+    }
     {
         std::string admission_code;
-        if (!LivePathAllowed(pick.model_id.Hex(), false, admission_code)) return;
+        if (!LivePathAllowed(pick.model_id.Hex(), false, admission_code)) {
+            NoteAutomaticFailure(pick.model_id);
+            return;
+        }
     }
     // Reuse the durable, cancellable retrieval worker. Discovery keeps running
     // throughout a large transfer; only one automatic transfer runs at a time.
