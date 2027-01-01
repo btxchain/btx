@@ -25,7 +25,7 @@ from pathlib import Path
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
-from test_framework.util import get_datadir_path, unix_socket_path
+from test_framework.util import assert_equal, get_datadir_path, unix_socket_path
 
 MATMUL_OFF_ARGS = [
     "-regtestmatmulbindingheight=2147483647",
@@ -272,6 +272,38 @@ class ModelNetBtxModelTest(BitcoinTestFramework):
         self.executed.append(label)
         return obj
 
+    def _documented_writes(self, plan):
+        """The documented calls carry no idempotency key; btx-model has to send one."""
+        tmp = Path(self.options.tmpdir)
+        self._cli(["package", "create", "{}"], "package create without a key")
+        manifest = tmp / "erasure-no-key.json"
+        manifest.write_text(json.dumps({k: v for k, v in _ERASURE_MANIFEST.items() if k != "idempotency_key"}), encoding="utf-8")
+        for _ in range(2):
+            self._cli(["erasure", "prepare", f"@{manifest}"], "erasure prepare without a key")
+        for i, verb in enumerate(("import-plan", "fetch")):
+            unkeyed = {k: v for k, v in plan.items() if k != "idempotency_key"}
+            unkeyed["plan_id"] = str(i) * 96
+            path = tmp / f"{verb}-no-key.json"
+            path.write_text(json.dumps(unkeyed), encoding="utf-8")
+            assert_equal(self._cli([verb, f"@{path}"], f"{verb} without a key")["plan_id"], unkeyed["plan_id"])
+            assert_equal(self._cli(["verify", unkeyed["plan_id"]], f"verify after {verb}")["plan_id"], unkeyed["plan_id"])
+
+        # A key in the JSON is the caller's: the same key with another plan is refused.
+        other = tmp / "import-same-key.json"
+        other.write_text(json.dumps({**plan, "plan_id": "7" * 96}), encoding="utf-8")
+        assert self._cli(["import-plan", f"@{other}"], "import-plan with a used key", required=False) is None
+        assert "idempotency" in self.skipped.pop().lower()
+
+        # The recipes are bodies for the RPC itself, so they hold the key.
+        recipes = self._cli_path().parent / "recipes"
+        bodies = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in sorted(recipes.glob("*.json"))}
+        imports = {name: body for name, body in bodies.items() if body.get("method") == "executemodelimport"}
+        assert_equal(len(imports), 2)
+        for name, body in imports.items():
+            assert body["params"][0].get("idempotency_key"), name
+        origins = recipes / "registry-independence-origins.json"
+        self._cli(["fetch", f"@{origins}"], "fetch the documented recipe")
+
     def _nested(self, obj, *keys):
         if not isinstance(obj, dict):
             return None
@@ -425,6 +457,8 @@ class ModelNetBtxModelTest(BitcoinTestFramework):
         if imported is not None:
             if imported.get("live_http") is True or self._nested(imported, "live_http") is True:
                 raise AssertionError(f"import-plan LOCAL must not live-fetch: {imported}")
+
+        self._documented_writes(plan)
 
         host_dir = Path(self.options.tmpdir) / "host-cli"
         hosted = self._cli(["host", str(st_path)], "host", required=False)
