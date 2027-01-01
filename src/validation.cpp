@@ -10898,10 +10898,19 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 m_chainman.m_options.cadence_burst_max, cadence_allowed);
             m_chainman.NotifyCadenceHold(alarm, cadence_allowed);
             if (hold_fork_depth > 0) {
-                // Competing shallow dump: do not disconnect the live tip.
-                return true;
+                // Competing shallow branch: follow it at the same pace as an
+                // extension. Keep the live tip until the part up to the
+                // allowed height has more work than the live tip. Holding
+                // until the whole branch fits would freeze a node on a stale
+                // block for as long as the branch grows at the normal rate.
+                const CBlockIndex* const paced{pindexMostWork->GetAncestor(
+                    std::min(cadence_allowed, pindexMostWork->nHeight))};
+                if (paced == nullptr ||
+                    paced->nChainWork <= pindexOldTip->nChainWork) {
+                    return true;
+                }
             }
-            // Extension: fall through and clamp the connect loop.
+            // Fall through and clamp the connect loop.
         }
     }
 
