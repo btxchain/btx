@@ -131,6 +131,8 @@ struct HelperConfig {
     std::string bind; // host:port; empty = unix RPC only
     /** Ask the default gateway to map the PQ1 port (PCP, then NAT-PMP). btxd passes its -natpmp. */
     bool natpmp{true};
+    /** This host's public addresses. A wildcard bind is announced to peers under one of them. */
+    std::vector<std::string> external_ips;
     fs::path rpc_socket;
     fs::path tls_cert;
     fs::path tls_key;

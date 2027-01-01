@@ -60,6 +60,8 @@ struct HelperLaunchConfig {
     std::string bind;
     /** btxd -natpmp. When false the helper does not map the PQ1 port. */
     bool natpmp{true};
+    /** Public addresses btxd announces for itself (-externalip, -discover). */
+    std::vector<std::string> external_ips;
     /** btxd's outbound proxies as "<proxy>=<ipv4|ipv6|onion|name>"; the helper dials its peers through them. */
     std::vector<std::string> proxies;
     /** btxd -proxyrandomize (Tor stream isolation). */
