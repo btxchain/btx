@@ -5324,11 +5324,16 @@ struct AutomaticFailure {
 std::mutex g_automatic_failures_mu;
 std::map<Digest48, AutomaticFailure> g_automatic_failures;
 constexpr size_t MAX_AUTOMATIC_FAILURES{4096};
+//! Attempts in a row that bring nothing before an automatic download gives its
+//! place to the next model. Only one runs at a time.
+constexpr int AUTOMATIC_TRANSIENT_TRIES{3};
 
 //! The model waits 30 seconds, then twice as long each time, up to 64 minutes.
-void NoteAutomaticFailure(const Digest48& model_id)
+//! A download that brought data starts again with 30 seconds.
+void NoteAutomaticFailure(const Digest48& model_id, bool received = false)
 {
     std::lock_guard<std::mutex> lock(g_automatic_failures_mu);
+    if (received) g_automatic_failures.erase(model_id);
     if (!g_automatic_failures.count(model_id) && g_automatic_failures.size() >= MAX_AUTOMATIC_FAILURES) {
         g_automatic_failures.erase(g_automatic_failures.begin());
     }
@@ -5388,6 +5393,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
         std::optional<Digest48> active_artifact;
         // The catalog entry this job's manifest added, if it added one.
         std::optional<Digest48> created_entry;
+        bool received = false;
         auto end_transfer = [&] {
             if (active_artifact) cat.EndTransfer(*active_artifact);
         };
@@ -5397,7 +5403,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
             // When none came, the FETCHING entry it added would stay and
             // count against the catalog's MAX_CATALOG_MODELS entries. Only an
             // entry this job added goes; one that was there before stays.
-            if (job->automatic && AutomaticAcquisitionPermitted(cat)) NoteAutomaticFailure(model_id);
+            if (job->automatic && AutomaticAcquisitionPermitted(cat)) NoteAutomaticFailure(model_id, received);
             if (job->automatic && created_entry) {
                 std::string forget_err;
                 (void)cat.ForgetEmptyFetch(*created_entry, forget_err);
@@ -5556,11 +5562,13 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
             const uint64_t now_bytes = job->progress.bytes_committed.load();
             const bool progressed = now_bytes > last_bytes;
             last_bytes = now_bytes;
+            received = received || progressed;
             const bool transient = IsTransientPq1Error(last_err);
             const bool last_remaining = remaining_unfailed() <= 1;
             // Another healthy contact exists: fail over immediately so a dead
             // introducer cannot starve a live seeder (DISC-05). Keep the 1024-try
-            // WAN retry budget only for the last remaining contact.
+            // WAN retry budget only for the last remaining contact. An automatic
+            // job would keep all other models waiting for that long.
             if (!last_remaining) {
                 failed_peers.insert(peer);
                 if (!job->automatic && transient && !reconsidered) transient_failovers.insert(peer);
@@ -5581,7 +5589,7 @@ void LaunchRetrieveWorker(const std::shared_ptr<RetrieveJob>& job, ModelCatalog&
                 }
                 if (reconsidered) continue;
             }
-            if (transient && transient_streak < PQ1_PEER_TRANSIENT_TRIES) {
+            if (transient && transient_streak < (job->automatic ? AUTOMATIC_TRANSIENT_TRIES : PQ1_PEER_TRANSIENT_TRIES)) {
                 job->progress.peer_retries.fetch_add(1);
                 ++transient_streak;
                 if (!progressed) {

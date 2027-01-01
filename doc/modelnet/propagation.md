@@ -54,9 +54,11 @@ download / import M
 `getmodelpolicy` / `setmodelpolicy` expose the same fields. `auto_pay` and
 non-zero automatic spend remain refused.
 
-Automatic downloads run one at a time, the smallest missing model first. A
-model that failed goes behind the others. It is tried again after 30 seconds,
-then after twice as long each time, up to 64 minutes.
+Automatic downloads run one at a time, the smallest missing model first. When
+the last contact that offers the model breaks off three retries in a row
+without sending data, the download fails. A model that failed goes behind the
+others. It is tried again after 30 seconds, then after twice as long each time,
+up to 64 minutes.
 
 `getmodelnetworkinfo.propagation` reports `demand_propagation`,
 `peer_follow_propagation`, `preservation_propagation`, and
