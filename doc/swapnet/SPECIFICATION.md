@@ -26,6 +26,8 @@ The seven native commands are `swhello`, `swget`, `swprov`, `swrfq`, `swquote`, 
 
 Messages are deduplicated durably, signatures are checked before routing state changes, and acknowledgements are bound to the recipient. Transactions and preimages are not sent as peer negotiation payloads. Funding receipts are only transaction references; recipients verify the referenced chain themselves. Failure or censorship can delay discovery or settlement but cannot turn a peer into a wallet owner.
 
+A node accepts 16 units at once from each peer and one more unit per second. A frame costs one unit plus its size divided by 8192 bytes. Frames above that are dropped without a reply. The sending node keeps the same account for each peer and holds a frame back until the allowance covers it. Frames of a swap are sent before discovery frames.
+
 ## 5. Authorization
 
 The native RPC layer derives `Principal` and owner status from the authenticated JSONRPCRequest, not from request-object fields. The local cookie and local Qt console are owner contexts and use the principal `owner:cookie`. A named RPC user uses `rpc:<username>` and is an owner only when explicitly configured with `-swapnetowner`. An empty HTTP username, the literal `local-owner`, and any name beginning with `owner:` are rejected. A non-empty wallet restriction must name the same wallet as the call, and that caller is not treated as an owner. Other authenticated users can spend only under mandates issued to their exact principal. Normal BTX RPC allowlists still apply outside the SwapNet callback boundary.
