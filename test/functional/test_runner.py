@@ -822,6 +822,7 @@ BTX_BASE_SCRIPTS = [
     'feature_deepfork_autoresolve.py',
     'feature_deepfork_local_signer.py',
     'feature_deep_reorg_warning.py',
+    'feature_cadence_hold_fork.py',
     'rpc_getfinalityinfo.py',
     'feature_matmul_trusted_mirror_follow_forward.py',
     'feature_matmul_trusted_mirror_snapshot_backfill.py',

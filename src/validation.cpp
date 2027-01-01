@@ -10898,10 +10898,25 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
                 m_chainman.m_options.cadence_burst_max, cadence_allowed);
             m_chainman.NotifyCadenceHold(alarm, cadence_allowed);
             if (hold_fork_depth > 0) {
-                // Competing shallow dump: do not disconnect the live tip.
-                return true;
+                // Competing shallow branch: follow it at the same pace as an
+                // extension. Keep the live tip until the part up to the
+                // allowed height has more work than the live tip. Holding
+                // until the whole branch fits would freeze a node on a stale
+                // block for as long as the branch grows at the normal rate.
+                const CBlockIndex* const paced{pindexMostWork->GetAncestor(
+                    std::min(cadence_allowed, pindexMostWork->nHeight))};
+                if (paced == nullptr ||
+                    paced->nChainWork <= pindexOldTip->nChainWork) {
+                    return true;
+                }
             }
-            // Extension: fall through and clamp the connect loop.
+            // Fall through and clamp the connect loop.
+        } else if (m_chainman.m_best_header == nullptr ||
+                   m_chainman.m_best_header->nHeight <= cadence_allowed) {
+            // No known header is above the allowed height any more, so the
+            // hold is over. While bodies are still paced the warning stays.
+            m_chainman.GetNotifications().warningUnset(
+                kernel::Warning::CADENCE_HOLD_DETECTED);
         }
     }
 
@@ -12011,7 +12026,7 @@ int ChainstateManager::GetCadenceHoldAllowedHeight(const CBlockIndex* tip, int64
     // while those bodies are still missing, so ConnectTip/GETDATA stuck
     // at arm-tip + burst + 1/90s. Fold the pin (do not return INT_MAX —
     // burst_max still caps each ABC pass). Competing forks and shorter
-    // dumps still hold. ExactReplay before ConnectTip is unchanged.
+    // dumps are still paced. ExactReplay before ConnectTip is unchanged.
     if (m_cadence_hold_anchor_height.has_value() && m_best_header != nullptr &&
         m_best_header->nHeight >= tip->nHeight &&
         m_best_header->GetAncestor(tip->nHeight) == tip &&
