@@ -44,7 +44,8 @@ One IPv4 buyer may open `PQ1_INFLIGHT_PIECES` (8) piece sessions. The
 seeder `PQ1_MAX_INBOUND_PER_NETGROUP` matches that so a single WAN IP is
 not fail-closed at 2 connections. Unauth handshake flood is still 4
 failures / 60s. Piece transfer timeout is 600s so a slow 4 MiB piece is
-retried, not abandoned. Transient `tls io` / timeout does **not**
+retried, not abandoned. A piece of which nothing arrives for 150s has
+stalled: the seeder is gone or asleep, and another seeder takes over. Transient `tls io` / timeout does **not**
 blacklist the only seeder; committed pieces stay on disk.
 
 Eight is also the number of seeder workers (`PQ1_HTTP_WORKERS`), and a

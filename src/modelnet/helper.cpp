@@ -2205,7 +2205,7 @@ struct Pq1Session {
         }
         const size_t cap = NativeReplyReadCap(req);
         std::string rerr;
-        const std::string raw = SslReadHttp(ssl, fd, cap, wto, stop, &rerr);
+        const std::string raw = SslReadHttp(ssl, fd, cap, wto, stop, &rerr, piece_http ? PQ1_STALL_MS : 0);
         if (file_stream_get) {
             uint64_t clen = 0;
             if (!FullFileStreamAcceptContentLength(raw, clen, err)) {
