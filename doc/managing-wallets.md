@@ -124,7 +124,8 @@ Two node RPCs support this browser-wallet recovery path:
 - `importwalletbundle` imports the same bundle into the selected existing
   descriptor wallet
 - `exportwalletbundle` exports a single-seed descriptor wallet back into a
-  browser-compatible plaintext `.btxwallet` JSON file
+  browser-compatible plaintext `.btxwallet` JSON file; its birthday is the
+  age of the wallet unless you pass one
 - both RPCs verify the bundle format, version, chain/network, account, seed
   length, derived first receive address, and descriptor strings before import
 
