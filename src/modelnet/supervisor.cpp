@@ -6,6 +6,7 @@
 
 #include <logging.h>
 #include <modelnet/helper.h>
+#include <modelnet/parent_watch.h>
 #include <modelnet/profile.h>
 #include <tinyformat.h>
 #include <univalue.h>
@@ -451,6 +452,7 @@ bool HelperSupervisor::SpawnLocked(std::string& err)
     // The helper exits if this process dies, so a crash does not leave it
     // holding the model port. A manually started btx-modeld does not set this.
     env_s.emplace_back("BTX_HELPER_PARENT_WATCH=1");
+    env_s.insert(env_s.begin(), HelperParentPidEnv());
     std::vector<char*> argv;
     std::vector<char*> envp;
     argv.reserve(argv_s.size() + 1);
