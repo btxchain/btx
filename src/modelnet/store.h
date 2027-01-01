@@ -97,7 +97,8 @@ public:
     bool RestoreRetired(const std::string& token, const Digest48& artifact, std::string& err);
     bool DropRetired(const std::string& token, std::string& err);
     /** Promise capacity before bulk writes. Released exactly once by the caller. */
-    bool TryReserve(uint64_t bytes, std::string& err);
+    /** `limit` is a lower limit than the store quota, 0 = none. */
+    bool TryReserve(uint64_t bytes, std::string& err, uint64_t limit = 0);
     void ReleaseReservation(uint64_t bytes);
     uint64_t ReservedBytes() const;
     bool Pin(const Digest48& model_id, std::string& err);

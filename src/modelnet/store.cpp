@@ -289,14 +289,15 @@ uint64_t ModelStore::ReservedBytes() const
     return m_reserved;
 }
 
-bool ModelStore::TryReserve(uint64_t bytes, std::string& err)
+bool ModelStore::TryReserve(uint64_t bytes, std::string& err, uint64_t limit)
 {
     std::lock_guard<std::mutex> lock(m_mu);
     if (!m_quota.max_bytes) {
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
         return false;
     }
-    if (!FitsQuota(m_quota.max_bytes, m_quota.used_bytes, m_reserved, bytes)) {
+    const uint64_t cap = limit ? std::min(limit, m_quota.max_bytes) : m_quota.max_bytes;
+    if (!FitsQuota(cap, m_quota.used_bytes, m_reserved, bytes)) {
         err = "disk quota";
         return false;
     }
