@@ -328,7 +328,7 @@ Role: **RECOVERY_SIGNER** · Process boundary: **WALLET** · Effect: **LOCAL_REA
 | `lot_ids` | owned lots |
 
 Result: `RecoveryManifest`.
-Helper state, not a wallet export. `lot_ids` filters observed lots; it does not check that this wallet owns them. No seed or private keys. Each lot is `lot_id`, `outpoint`, and `amount_atoms`. Keep the funding plan (the `preparebountyfunding` result with descriptor, keys and heights) to rebuild a refund.
+Helper state, not a wallet export. `lot_ids` filters observed lots; it does not check that this wallet owns them. No seed or private keys. Each lot is `lot_id`, `outpoint`, `amount_atoms`, `confirmations`, `height`, and `spent`. Keep the funding plan (the `preparebountyfunding` result with descriptor, keys and heights) to rebuild a refund.
 
 ## `commitbountysubmission`
 Role: **CREATOR** · Process boundary: **MODEL_SIGNER** · Effect: **PUBLICATION**
@@ -750,3 +750,4 @@ Role: **RECOVERY_SIGNER** · Process boundary: **WALLET** · Effect: **LOCAL_WRI
 
 Result: `RecoveryImportResult`.
 Revalidates network, scripts and outpoint lineage; no automatic broadcast.
+A lot keeps its `confirmations`, `height`, and `spent`. A lot this node observed as spent stays spent, and an older manifest does not lower its `confirmations`.
