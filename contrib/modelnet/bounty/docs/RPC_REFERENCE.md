@@ -14,7 +14,7 @@ Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
 
 Result: `BountyResultPage`.
 Network work is bounded and cancellable. LOCAL scope must send no network requests.
-For LOCAL scope the helper applies `limit` and does not read a cursor; the returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
+For LOCAL scope the helper applies `limit` (at most 100). When more bounties match, `complete` is false and `next_cursor` is set: ask again with it as `cursor` to get the next page. The returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
 
 ## `getmodelbounties`
 Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
@@ -25,7 +25,7 @@ Role: **READER** · Process boundary: **MODEL** · Effect: **READ**
 
 Result: `BountyResultPage`.
 Network work is bounded and cancellable. LOCAL scope must send no network requests.
-For LOCAL scope the helper applies `limit` and does not read a cursor; the returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
+For LOCAL scope the helper applies `limit` (at most 100). When more bounties match, `complete` is false and `next_cursor` is set: ask again with it as `cursor` to get the next page. The returned `cursor` is the store sequence, not a page position, so asking with it returns the first page again.
 
 ## `getmodelfeed`
 Role: **READER** · Process boundary: **MODEL** · Effect: **READ**

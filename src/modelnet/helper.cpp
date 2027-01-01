@@ -7814,8 +7814,19 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 std::string perr;
                 ParseSearchQuery(q, sq, perr);
                 sq.filters.object_kind = "BOUNTY";
-                std::lock_guard<std::mutex> lock(g_search_mu);
-                const auto local_hits = g_search_idx.Search(sq, ConnNowMs());
+                const int hit_max = sq.limit;
+                sq.limit = hit_max + 1; // one more tells whether hits are left out
+                // The first page carries the cached cards; a later page only
+                // continues the bounty store.
+                std::vector<SearchHit> local_hits;
+                if (!q.exists("cursor") || !q["cursor"].isStr() || q["cursor"].get_str().size() != 96) {
+                    std::lock_guard<std::mutex> lock(g_search_mu);
+                    local_hits = g_search_idx.Search(sq, ConnNowMs());
+                }
+                if (static_cast<int>(local_hits.size()) > hit_max) {
+                    local_hits.resize(hit_max);
+                    result.pushKV("complete", false);
+                }
                 UniValue arr = result.exists("results") && result["results"].isArray() ? result["results"]
                                                                                     : UniValue(UniValue::VARR);
                 std::set<std::string> seen;
@@ -7825,7 +7836,8 @@ bool DispatchHelperRpc(ModelCatalog& cat, const UniValue& request, UniValue& res
                 for (const auto& h : local_hits) {
                     if (h.rec.object_kind != "BOUNTY") continue;
                     const std::string bid = h.rec.bounty_id.empty() ? h.rec.model_id.Hex() : h.rec.bounty_id;
-                    if (!bid.empty() && seen.count(bid)) continue;
+                    // A page of the store returns this node's own bounties.
+                    if (!bid.empty() && (seen.count(bid) || GlobalBountyStore().Lists(bid))) continue;
                     UniValue card(UniValue::VOBJ);
                     card.pushKV("bounty_id", bid);
                     card.pushKV("object_kind", "BOUNTY");

@@ -249,6 +249,38 @@ class ModelnetBountyLifecycleTest(BitcoinTestFramework):
         self.generatetoaddress(self.nodes[0], 1, funding_addr)
         return txid
 
+    def _search_pages(self, node, council_hex, bounty_id):
+        """A limited LOCAL search says it is incomplete, and its pages reach every bounty."""
+        published = {bounty_id}
+        for i in range(4):
+            draft = node.createbountydraft({"terms": {**sample_terms(council_hex), "title": f"{TITLE}-page-{i}"}})
+            published.add(node.publishbounty({"draft_id": draft["draft_id"]})["bounty_id"])
+        assert_equal(len(published), 5)
+        for method in (node.searchbounties, node.getmodelbounties):
+            for query in ({}, {"text": "repository maintenance Japanese"}):
+                seen, cursor, complete = [], "", []
+                while len(complete) < 4:
+                    page = method({**query, "scope": "LOCAL", "limit": 2, "cursor": cursor})
+                    seen += [hit["bounty_id"] for hit in page["results"]]
+                    complete.append(page["complete"])
+                    cursor = page.get("next_cursor")
+                    if not cursor:
+                        break
+                assert_equal(complete, [False, False, True])
+                assert_equal(sorted(seen), sorted(published))
+        # As many results as the limit allows, and none left out.
+        page = node.searchbounties({"scope": "LOCAL", "limit": 5})
+        assert_equal((len(page["results"]), page["complete"], page["next_cursor"]), (5, True, ""))
+        # The store sequence in `cursor` still starts over.
+        again = node.searchbounties({"scope": "LOCAL", "limit": 2, "cursor": page["cursor"]})
+        assert_equal([hit["bounty_id"] for hit in again["results"]], sorted(published)[:2])
+        try:
+            node.searchbounties({"scope": "LOCAL", "cursor": "next"})
+        except JSONRPCException as e:
+            assert "cursor" in e.error["message"], e.error
+        else:
+            raise AssertionError("an unreadable cursor was accepted")
+
     def _run_edge_cases(self, funder, council, winner, winner_addr, funding_addr,
                         council_hex, refund_key):
         node = self.nodes[0]
@@ -481,6 +513,7 @@ class ModelnetBountyLifecycleTest(BitcoinTestFramework):
             raise AssertionError(f"searchbounties missed {bounty_id} in {hits}")
         assert_equal(hits.get("complete"), True)
         assert_equal(hits.get("global_complete"), False)
+        self._search_pages(node, council_hex, bounty_id)
 
         height = node.getblockcount()
         award_height = height + 6
