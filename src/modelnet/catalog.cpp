@@ -1036,7 +1036,8 @@ void ModelCatalog::RecoverImportJournal()
 }
 
 bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err,
-                              const std::function<bool(const CatalogEntry&)>& demand_seed_allowed)
+                              const std::function<bool(const CatalogEntry&)>& demand_seed_allowed,
+                              const std::function<bool(const CatalogEntry&, std::string&)>& accept)
 {
     if (m_store.QuotaBytes() == 0) {
         err = "payload storage is 0 until -modelstorage / -modelcache allocates a quota";
@@ -1203,13 +1204,14 @@ bool ModelCatalog::ImportPath(const std::string& path, bool pin, CatalogEntry& o
     // A crash after the rename cannot resurrect a demand seed that was never
     // written, and a reader cannot observe one that was written and deleted.
     bool allow_demand_seed = true;
-    if (demand_seed_allowed) {
+    if (demand_seed_allowed || accept) {
         CatalogEntry preview;
         preview.model_id = model_id;
         preview.artifact_id = artifact_id;
         preview.core = mc;
         preview.artifact = ac;
-        allow_demand_seed = demand_seed_allowed(preview);
+        if (accept && !accept(preview, err)) return false;
+        if (demand_seed_allowed) allow_demand_seed = demand_seed_allowed(preview);
     }
     // Preparation is done. The catalogue lock covers only the commit decision.
     // Retired bytes are reclaimed after that lock is released. This object is

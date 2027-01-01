@@ -137,9 +137,12 @@ public:
     /** `demand_seed_allowed` empty keeps the usual demand seed. When it is set
      *  and returns false, the catalog.json rename that publishes the entry
      *  stores it unseeded. The predicate runs before that rename and must not
-     *  be followed by a later unseed of a seed this call wrote. */
+     *  be followed by a later unseed of a seed this call wrote.
+     *  `accept` empty accepts every model. When it is set and returns false
+     *  (err set), the import fails before anything is stored in the catalog. */
     bool ImportPath(const std::string& path, bool pin, CatalogEntry& out, std::string& err,
-                    const std::function<bool(const CatalogEntry&)>& demand_seed_allowed = {});
+                    const std::function<bool(const CatalogEntry&)>& demand_seed_allowed = {},
+                    const std::function<bool(const CatalogEntry&, std::string&)>& accept = {});
     /** Replay an interrupted import journal. The helper calls this. A second process must not. */
     void RecoverImportJournal();
     /** Remove staging directories left when an import died before its staging
