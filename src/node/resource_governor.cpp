@@ -809,7 +809,7 @@ UniValue ResourceGovernor::BandwidthJson() const
     UniValue o(UniValue::VOBJ);
     o.pushKV("current_upload", m_sig.egress_bps);
     o.pushKV("current_download", m_sig.ingress_bps);
-    o.pushKV("foreground_download", m_user_retrieval);
+    o.pushKV("foreground_download", m_user_retrieval || m_sig.user_retrieval_active);
     o.pushKV("background_download", Permit(GovernorJob::PRESERVATION).max_bandwidth_bps);
     o.pushKV("seed_upload", m_effective_upload_bps);
     o.pushKV("configured_maximum", m_policy.upload_max_bps);
@@ -931,6 +931,20 @@ bool ResourceGovernor::WritePermitFile(const std::string& path) const
         }
     }
     return RenameOver(tmp, target);
+}
+
+void ReadForegroundWork(const std::string& path, SystemSignals& s)
+{
+    std::ifstream f(fs::PathFromString(path));
+    std::stringstream buf;
+    buf << f.rdbuf();
+    UniValue j;
+    if (!f || !j.read(buf.str()) || !j.isObject() || !j["time_ms"].isNum()) return;
+    const auto written = ToIntegral<int64_t>(j["time_ms"].getValStr());
+    const int64_t now = TicksSinceEpoch<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    if (!written || *written > now + 10'000 || *written < now - 10'000) return;
+    s.foreground_ai |= j["local_ai"].isTrue();
+    s.user_retrieval_active |= j["user_download"].isTrue();
 }
 
 int LoadAveragePercent(double load, int threads)
