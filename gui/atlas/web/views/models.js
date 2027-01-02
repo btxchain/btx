@@ -68,19 +68,21 @@ export function modelsView(app){
  const search=button('Search',async()=>{
   cataloguePanel=null;
   const ticket=++viewPaint;
+  const epoch=app.bridge.epoch;
   search.disabled=true;
   try{
    const params=[{text:query.value,scope:scope.value,limit:100}];
    let reply;
    if(scope.value==='NETWORK'){
     const prepared=await app.bridge.prepare('searchmodels',params);
+    if(!current(ticket)||app.bridge.epoch!==epoch){try{await app.bridge.cancel?.(prepared.id);}catch{}return;}
     reply=await app.bridge.execute(prepared.id);
    }else{
     reply=await app.bridge.read('searchmodels',params);
    }
-   if(current(ticket))renderRows(reply.result);
+   if(current(ticket)&&app.bridge.epoch===epoch)renderRows(reply.result);
   }catch(e){
-   if(current(ticket))results.replaceChildren(note(e.message,'danger'));
+   if(current(ticket)&&app.bridge.epoch===epoch)results.replaceChildren(note(e.message,'danger'));
   }finally{
    search.disabled=false;
   }
