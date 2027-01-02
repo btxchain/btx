@@ -97,16 +97,35 @@ def bump(coordinator,ctx,swap_id,kind,new_fee_atoms):
     if not oid:
         require(kind=='claim' and driver.family=='evm' and s.get('secret_exposed'),
                 'OPERATION_MISSING','No previously prepared spending operation')
-        require(new<=cap,'FEE_CAP','Replacement must stay within the signed cap')
-        template=s.get('claim_template') or driver.prepare_claim_template(swap_id,leg,s['refs'][name],key)
-        prepared=driver.finish_claim(leg,s['refs'][name],template,coordinator.vault.secret(swap_id,leg.hashlock))
-        require(atoms(prepared.fee_atoms)<=cap,'FEE_CAP','Claim exceeds the signed fee cap')
-        metadata={**prepared.metadata,'reference':s['refs'][name],'fee_atoms':prepared.fee_atoms}
-        new_id=coordinator.journal.prepare(swap_id,leg.asset,kind,prepared.txid,prepared.raw,metadata)
-        s[kind+'_op']=new_id;s['claim_template']=template;s['updated_at']=coordinator.now();coordinator.journal.save(swap_id,s,rev)
-        coordinator.journal.checkpoint();coordinator.journal.broadcast(new_id,driver)
-        return {'swap_id':swap_id,'kind':kind,'txid':prepared.txid,'replacement_of':None,
-                'fee_atoms':prepared.fee_atoms,'beneficiary_changed':False}
+        # Half the branch cap remains reserved for the mandatory pull withdrawal.
+        require(new<=cap//2,'FEE_CAP','Replacement would consume withdrawal gas reserve')
+        previous=[o for o in coordinator.journal.operations(swap_id,private=True)
+                  if o['kind']==kind and o['asset']==leg.asset]
+        if previous:
+            old=previous[-1]
+            old_fee=atoms(old['metadata']['fee_atoms'])
+            if old_fee<new:
+                oid=old['id']
+            else:
+                require(old['state']=='prepared' and new==old_fee and old_fee<=cap//2,
+                        'FEE_CAP','Replacement must increase fee within the signed cap')
+                report=driver.observe(leg,s['refs'][name])
+                require(not report.observation.conflicting,'CHAIN_CONFLICT','Reconcile chain conflict first')
+                s[kind+'_op']=old['id'];s['updated_at']=coordinator.now();coordinator.journal.save(swap_id,s,rev)
+                coordinator.journal.checkpoint();coordinator.journal.broadcast(old['id'],driver)
+                return {'swap_id':swap_id,'kind':kind,'txid':old['txid'],
+                        'replacement_of':old['metadata'].get('replacement_of'),
+                        'fee_atoms':old['metadata']['fee_atoms'],'beneficiary_changed':False}
+        else:
+            template=s.get('claim_template') or driver.prepare_claim_template(swap_id,leg,s['refs'][name],key)
+            prepared=driver.finish_claim(leg,s['refs'][name],template,coordinator.vault.secret(swap_id,leg.hashlock))
+            require(atoms(prepared.fee_atoms)<=min(new,cap//2),'FEE_CAP','Claim exceeds the requested fee cap')
+            metadata={**prepared.metadata,'reference':s['refs'][name],'fee_atoms':prepared.fee_atoms}
+            new_id=coordinator.journal.prepare(swap_id,leg.asset,kind,prepared.txid,prepared.raw,metadata)
+            s[kind+'_op']=new_id;s['claim_template']=template;s['updated_at']=coordinator.now();coordinator.journal.save(swap_id,s,rev)
+            coordinator.journal.checkpoint();coordinator.journal.broadcast(new_id,driver)
+            return {'swap_id':swap_id,'kind':kind,'txid':prepared.txid,'replacement_of':None,
+                    'fee_atoms':prepared.fee_atoms,'beneficiary_changed':False}
     old=coordinator.journal.operation(oid)
     old_fee=atoms(old['metadata']['fee_atoms'])
     retry_prepared=old['state']=='prepared' and 'replacement_of' in old['metadata'] and new==old_fee
