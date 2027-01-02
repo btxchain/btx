@@ -414,9 +414,10 @@ class Coordinator:
         if self._imported_unknown(sid,s):return
         s['stage']='rejected';s['decline']={'code':body['code'],'message':body['message']}
         s['updated_at']=self.now();self.journal.close_unfunded_terminal(sid,s,rev)
-    def _persist_prepared(self,sid,asset,kind,prepared):
+    def _persist_prepared(self,sid,asset,kind,prepared,*,reference=None):
+        ref=prepared.reference if prepared.reference else (reference if reference is not None else prepared.reference)
         return self.journal.prepare(sid,asset,kind,prepared.txid,prepared.raw,
-                                    {**prepared.metadata,'reference':prepared.reference,'fee_atoms':prepared.fee_atoms})
+                                    {**prepared.metadata,'reference':ref,'fee_atoms':prepared.fee_atoms})
     def _own(self,s,agr):
         return (('a',agr.long_leg,'b',agr.short_leg) if s['role']=='initiator' else ('b',agr.short_leg,'a',agr.long_leg))
     def _prepare(self,sid,s,rev,agr):
@@ -693,14 +694,14 @@ class Coordinator:
                 if not (incoming_driver.family=='evm' and short_expired):
                     self.journal.broadcast(s['claim_op'],incoming_driver)
         elif action=='refund_local_leg':
-            _,own,_,_=self._own(s,agr)
+            own_name,own,_,_=self._own(s,agr)
             if not s.get('refund_op'):
                 previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==own.asset]
                 if previous:
                     s['refund_op']=previous[-1]['id'];rev=self._save(sid,s,rev)
                 elif s.get('evm_refund_plan'):
                     prepared=self._driver(own.asset).materialize_refund(s['evm_refund_plan'])
-                    s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared);rev=self._save(sid,s,rev)
+                    s['refund_op']=self._persist_prepared(sid,own.asset,'refund',prepared,reference=s['refs'].get(own_name));rev=self._save(sid,s,rev)
             require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
             self.journal.broadcast(s['refund_op'],self._driver(own.asset))
             s['stage']='refund_broadcast';self._save(sid,s,rev)
@@ -893,6 +894,27 @@ class Coordinator:
         if not self._refund_short_without_counterparty(sid,s,rev,agr,b,rb):
             raise error
 
+    @staticmethod
+    def _evm_legacy_refund_matches(driver,op,ref):
+        if driver.family!='evm' or op['metadata'].get('reference')!={}:
+            return False
+        contract=getattr(driver,'contract',None)
+        to=op['metadata'].get('to')
+        data=op['metadata'].get('data')
+        lock_id_hex=ref.get('lock_id') if isinstance(ref,dict) else None
+        if not (isinstance(contract,str) and contract and isinstance(to,str)
+                and isinstance(data,str) and isinstance(lock_id_hex,str)):
+            return False
+        if to.lower()!=contract.lower():
+            return False
+        try:
+            lock_bytes=bytes.fromhex(hex32(lock_id_hex))
+        except (SwapError,ValueError):
+            return False
+        from .evm import calldata
+        expected=calldata('refund(bytes32)',lock_bytes).hex()
+        return data.removeprefix('0x').lower()==expected
+
     def _refund_short_without_counterparty(self,sid,s,rev,agr,driver,report):
         short=agr.short_leg
         if (s['role']!='responder' or s['secret_exposed']
@@ -927,19 +949,24 @@ class Coordinator:
             return False
         if s.get('refund_op'):
             op=next((item for item in self.journal.operations(sid,private=True) if item['id']==s['refund_op']),None)
-            require(op and op['kind']=='refund' and op['asset']==short.asset and s['refs'].get('b')
-                    and op['metadata'].get('reference')==s['refs']['b'],
+            ref=s['refs'].get('b')
+            require(op and op['kind']=='refund' and op['asset']==short.asset and ref
+                    and (op['metadata'].get('reference')==ref or self._evm_legacy_refund_matches(driver,op,ref)),
                     'RECOVERY_CONFLICT','Saved refund does not match local funding')
             if s['stage']=='refund_broadcast' and driver.has_transaction(op['txid']):
                 return True
         else:
             previous=[o for o in self.journal.operations(sid,private=True) if o['kind']=='refund' and o['asset']==short.asset]
             if previous:
-                s['refund_op']=previous[-1]['id']
+                op=previous[-1]
+                ref=s['refs'].get('b')
+                require(ref and (op['metadata'].get('reference')==ref or self._evm_legacy_refund_matches(driver,op,ref)),
+                        'RECOVERY_CONFLICT','Saved refund does not match local funding')
+                s['refund_op']=op['id']
                 rev=self._save(sid,s,rev)
             elif s.get('evm_refund_plan'):
                 prepared=driver.materialize_refund(s['evm_refund_plan'])
-                s['refund_op']=self._persist_prepared(sid,short.asset,'refund',prepared)
+                s['refund_op']=self._persist_prepared(sid,short.asset,'refund',prepared,reference=s['refs'].get('b'))
                 rev=self._save(sid,s,rev)
         require(s.get('refund_op'),'RECOVERY_MISSING','No durable refund transaction')
         self.journal.broadcast(s['refund_op'],driver)

@@ -130,13 +130,19 @@ class EVMDriver:
         self.watch_terms(t,key);self.verify_reference(sid,t,ref)
         require(atoms(cap)>=atoms(t.max_refund_fee_atoms)>0,'FEE_CAP','Insufficient EVM recovery reserve')
         return {'swap_id':sid,'asset':self.asset.id,'key_handle':key['handle'],'lock_id':ref['lock_id'],
-                'beneficiary':t.refund_payout,'refund_at':t.lock_value,'fee_cap_atoms':t.max_refund_fee_atoms}
+                'reference':dict(ref),'beneficiary':t.refund_payout,'refund_at':t.lock_value,
+                'fee_cap_atoms':t.max_refund_fee_atoms}
     def materialize_refund(self,plan):
         require(plan['asset']==self.asset.id and plan['beneficiary']==self._account()[2],'SIGNER_SCOPE','Recovery intent changed')
         require(self.clock().timestamp>=plan['refund_at'],'REFUND_EARLY','EVM refund deadline not reached')
         cap=atoms(plan['fee_cap_atoms'])//2
-        return self._prepare(plan['swap_id'],'refund',plan['key_handle'],self.contract,0,
-                             calldata('refund(bytes32)',bytes.fromhex(plan['lock_id'])),str(cap))
+        prepared=self._prepare(plan['swap_id'],'refund',plan['key_handle'],self.contract,0,
+                               calldata('refund(bytes32)',bytes.fromhex(plan['lock_id'])),str(cap))
+        ref=plan.get('reference')
+        if ref is not None:
+            require(isinstance(ref,dict) and ref.get('lock_id')==plan['lock_id'],'SIGNER_SCOPE','Recovery intent changed')
+            return Prepared(prepared.txid,prepared.raw,dict(ref),prepared.fee_atoms,prepared.metadata)
+        return prepared
     def prepare_claim_template(self,sid,t,ref,key):
         self.watch_terms(t,key);self.verify_reference(sid,t,ref)
         require(key['public']==t.claim_key,'SIGNER_SCOPE','Wrong ETH claimant')
