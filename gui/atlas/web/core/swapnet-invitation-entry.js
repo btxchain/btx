@@ -35,23 +35,32 @@ function showNext() {
    const select=node('select');for(const [index,entry] of endpoints.entries()){const endpoint=typeof entry==='string'?entry:entry?.endpoint;if(typeof endpoint!=='string')continue;const o=node('option',endpoint);o.value=String(index);select.append(o);}
    const dns=node('input');dns.type='checkbox';const dnsLabel=node('label',' Permit DNS resolution of a hostname after review');dnsLabel.prepend(dns);
    const local=node('input');local.type='checkbox';const localLabel=node('label',' Permit a private-network endpoint after review');localLabel.prepend(local);
+   let reviewGen=0,executeBtn=null;
    const review=action('Review one connection attempt',async()=>{
     if(review.disabled)return;
     review.disabled=true;
+    const gen=++reviewGen;
     try{
      const operation=await prepareReviewed(bridge,'connectswapinvite',{uri,endpoint_index:Number(select.value),allow_dns:dns.checked,allow_private:local.checked});
-     if(closed){try{await bridge.cancel(previewId(operation));}catch{}return;}
+     if(closed||gen!==reviewGen){try{await bridge.cancel(previewId(operation));}catch{}return;}
      prepared=previewId(operation);status.textContent=JSON.stringify(operation,null,2);
      const execute=action('Confirm the reviewed connection attempt',async()=>{
-      if(execute.disabled||!prepared||closed)return;
+      if(execute.disabled||!prepared||closed||gen!==reviewGen)return;
       execute.disabled=true;
       const id=prepared;
       prepared=null;
       try{const value=await bridge.execute(id);if(!closed)status.textContent=JSON.stringify(value,null,2);}
-      catch(e){if(!closed){status.textContent=e.message;execute.remove();review.disabled=false;}}
-     });controls.append(execute);
-    }catch(e){if(!closed)status.textContent=e.message;review.disabled=false;}
+      catch(e){if(!closed&&gen===reviewGen){status.textContent=e.message;execute.remove();if(executeBtn===execute)executeBtn=null;review.disabled=false;}}
+     });executeBtn=execute;controls.append(execute);
+    }catch(e){if(!closed&&gen===reviewGen){status.textContent=e.message;review.disabled=false;}}
    });
+   const invalidateReview=()=>{
+    reviewGen++;
+    if(executeBtn){executeBtn.remove();executeBtn=null;}
+    if(prepared){const id=prepared;prepared=null;Promise.resolve(bridge.cancel(id)).catch(()=>{});}
+    review.disabled=false;
+   };
+   for(const input of [select,dns,local])input.addEventListener('change',invalidateReview);
    controls.replaceChildren(select,dnsLabel,localLabel,review,close);
   }catch(e){if(!closed)status.textContent=e.message;}
   finally{inspect.disabled=false;}

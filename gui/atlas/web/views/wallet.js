@@ -47,7 +47,7 @@ export function walletView(app,{tab}={}){
     const latest=Array.isArray(recent)?recent.map(row=>({...row,when:formatObservedTime(row.time),amountShown:mask(denomination(row.amount)),addressShown:addressShown(row.address)})):[];
     content.append(el('div',{class:'panel'},el('h2',{},target||walletLabel(target)),note(info.private_keys_enabled===false?'Watch-only / external signing wallet. The node still owns the watch.':'Wallet keys stay in btxd. Atlas prepares reviews and does not hold the keys.'),...walletFacts(info).map(line=>note(line)),el('div',{class:'row'},button('Send',()=>{current='Send';show();}),button('Receive',()=>{current='Receive';show();}),button('Transactions',()=>{current='History';show();}),button('Peers holding this chain',()=>app.navigate('network'))),table(latest,[{key:'when',label:'Time'},{key:'category',label:'Category'},{key:'amountShown',label:'Amount'},{key:'addressShown',label:'Address'},'confirmations'],{onSelect:showTransaction,empty:'No recent transactions in this wallet.'})),el('details',{},el('summary',{},'More wallet operations'),operationWorkbench(app,{groups:['Wallet','Recovery'],title:'Wallet and recovery functions'})));
    }else if(current==='Send')content.append(sendForm(app,target));
-   else if(current==='Receive')content.append(receiveForm());
+   else if(current==='Receive')content.append(receiveForm(target,isCurrent));
    else if(current==='History')await historyTab(target,isCurrent);
    else if(current==='Coins'){const pane=el('div');content.append(pane);await coinsTab(pane,target);}
    else if(current==='Address book')await addressBookTab(target,isCurrent);
@@ -67,14 +67,18 @@ export function walletView(app,{tab}={}){
   const used=balances.mine?.used;
   return Number(used)>0?[metric('On reused addresses',mask(denomination(used)),'Spendable, not in the trusted balance')]:[];
  }
- function receiveForm(){
+ function receiveForm(target,isCurrent){
   const amount=el('input',{placeholder:'Optional',inputmode:'decimal',autocomplete:'off',spellcheck:false}),label=el('input',{placeholder:'Optional receiving label',autocomplete:'off'}),message=el('input',{placeholder:'Optional message',autocomplete:'off'}),addressType=el('select',{'aria-label':'Address type'},...[['', 'Node default'],['p2mr','p2mr']].map(([value,text])=>el('option',{value},text))),out=el('div');
   const create=button('Create receiving address — native review',async()=>{
    create.disabled=true;
+   const epoch=app.bridge.epoch;
+   const stillCurrent=()=>mounted&&isCurrent()&&app.bridge.epoch===epoch;
    try{
     const fields={amount:amount.value.trim(),label:label.value,message:message.value};
-    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(fields.label,addressType.value),selectedWallet());
+    const prepared=await app.bridge.prepare('getnewaddress',receivingAddressArgs(fields.label,addressType.value),target);
+    if(!stillCurrent()){try{await app.bridge.cancel?.(prepared.id);}catch{}return;}
     const response=await app.bridge.execute(prepared.id);
+    if(!stillCurrent())return;
     const address=String(response.result);
     const request={address,...fields};
     let uri;try{uri=paymentRequest(request);}catch(e){out.replaceChildren(el('code',{class:'address'},address),note(e.message,'danger'));return;}
@@ -82,9 +86,9 @@ export function walletView(app,{tab}={}){
     const receipt=el('div',{class:'receipt',dataset:{printRoot:'request'}},el('code',{class:'address'},address),el('code',{class:'address'},uri),el('p',{},`Amount: ${request.amount}`),el('p',{},`Label: ${request.label}`),el('p',{},`Message: ${request.message}`));
     const actions=el('div',{class:'row'},copyButton('Copy URI',uri),copyButton('Copy amount',request.amount),copyButton('Copy label',request.label),copyButton('Copy message',request.message));
     out.replaceChildren(receipt,actions);
-    try{const qr=await app.bridge.invoke('atlas_qr',{text:uri});const drawn=drawQR(qr);if(drawn&&drawn.tagName==='CANVAS')receipt.append(drawn);else if(drawn)out.append(drawn);const svg=qrSvg(qr);if(svg)actions.append(button('Save QR image',()=>app.bridge.export(svg,'btx-request.svg').catch(e=>toast(e.message,'danger'))),button('Print this request',()=>{Promise.resolve(window.print()).catch(e=>toast(e?.message||String(e),'danger'));}));}catch(e){out.append(note(e.message,'danger'));}
-    paintRequests();
-   }catch(e){out.replaceChildren(note(e.message,'danger'));}
+    try{const qr=await app.bridge.invoke('atlas_qr',{text:uri});if(!stillCurrent())return;const drawn=drawQR(qr);if(drawn&&drawn.tagName==='CANVAS')receipt.append(drawn);else if(drawn)out.append(drawn);const svg=qrSvg(qr);if(svg)actions.append(button('Save QR image',()=>app.bridge.export(svg,'btx-request.svg').catch(e=>toast(e.message,'danger'))),button('Print this request',()=>{Promise.resolve(window.print()).catch(e=>toast(e?.message||String(e),'danger'));}));}catch(e){if(stillCurrent())out.append(note(e.message,'danger'));}
+    if(stillCurrent())paintRequests();
+   }catch(e){if(stillCurrent())out.replaceChildren(note(e.message,'danger'));}
    finally{create.disabled=false;}
   },'primary');
   const history=el('div');

@@ -260,6 +260,143 @@ test('swapnet-invitation-entry clears prepared id before execute and re-enables 
   assert.deepEqual(cancelled, [], 'closing after failed execute must not cancel consumed approval ID');
 });
 
+test('swapnet-invitation-entry invalidates prepared review when endpoint or policy flags change', async () => {
+  const doc = installQueryDom();
+  const cancelled = [];
+  const preparedArgs = [];
+  let prepareCount = 0;
+  globalThis.__TAURI__ = {
+    core: {
+      async invoke(command, args) {
+        if (command === 'atlas_take_swapnet_invites') return ['btx://swapnet/v1/inviteToken456'];
+        if (command === 'atlas_read') return {ok: true, result: {endpoints: ['198.51.100.1:8333', '198.51.100.2:8333']}};
+        if (command === 'atlas_prepare') {
+          preparedArgs.push(args);
+          return {id: `op-${++prepareCount}`};
+        }
+        if (command === 'atlas_cancel') {
+          cancelled.push(args.id);
+          return null;
+        }
+        return null;
+      },
+    },
+  };
+
+  await import(`../web/core/swapnet-invitation-entry.js?change-after=${Date.now()}`);
+  await settle();
+
+  const dialog = doc.body.children.find(n => n.tagName === 'DIALOG');
+  assert.ok(dialog);
+  fire(buttonNamed(dialog, 'Inspect signature and network'), 'click');
+  await settle();
+
+  const [select] = findAll(dialog, n => n.tagName === 'SELECT');
+  const [dns, local] = findAll(dialog, n => n.tagName === 'INPUT');
+  const reviewBtn = buttonNamed(dialog, 'Review one connection attempt');
+
+  // Review endpoint 0.
+  select.value = '0';
+  fire(reviewBtn, 'click');
+  await settle();
+  assert.equal(reviewBtn.disabled, true);
+  assert.ok(buttonNamed(dialog, 'Confirm the reviewed connection attempt'));
+
+  // Change endpoint -> cancels op-1, removes Confirm, re-enables Review.
+  select.value = '1';
+  fire(select, 'change');
+  await settle();
+  assert.deepEqual(cancelled, ['op-1']);
+  assert.equal(buttonNamed(dialog, 'Confirm the reviewed connection attempt'), undefined);
+  assert.equal(reviewBtn.disabled, false);
+
+  // Re-review with endpoint 1 + dns checked, then uncheck dns -> cancels op-2.
+  dns.checked = true;
+  fire(reviewBtn, 'click');
+  await settle();
+  assert.equal(reviewBtn.disabled, true);
+  assert.ok(buttonNamed(dialog, 'Confirm the reviewed connection attempt'));
+
+  dns.checked = false;
+  fire(dns, 'change');
+  await settle();
+  assert.deepEqual(cancelled, ['op-1', 'op-2']);
+  assert.equal(buttonNamed(dialog, 'Confirm the reviewed connection attempt'), undefined);
+  assert.equal(reviewBtn.disabled, false);
+
+  // Re-review with local checked, then uncheck local -> cancels op-3.
+  local.checked = true;
+  fire(reviewBtn, 'click');
+  await settle();
+  local.checked = false;
+  fire(local, 'change');
+  await settle();
+  assert.deepEqual(cancelled, ['op-1', 'op-2', 'op-3']);
+  assert.equal(buttonNamed(dialog, 'Confirm the reviewed connection attempt'), undefined);
+  assert.equal(reviewBtn.disabled, false);
+
+  fire(buttonNamed(dialog, 'Close'), 'click');
+  await settle();
+  assert.deepEqual(cancelled, ['op-1', 'op-2', 'op-3'], 'close must not double-cancel already invalidated IDs');
+});
+
+test('swapnet-invitation-entry cancels in-flight prepare if options change before it resolves', async () => {
+  const doc = installQueryDom();
+  const cancelled = [];
+  const prepGate = gate();
+  let prepareCount = 0;
+  globalThis.__TAURI__ = {
+    core: {
+      async invoke(command, args) {
+        if (command === 'atlas_take_swapnet_invites') return ['btx://swapnet/v1/inviteToken789'];
+        if (command === 'atlas_read') return {ok: true, result: {endpoints: ['198.51.100.1:8333', '198.51.100.2:8333']}};
+        if (command === 'atlas_prepare') {
+          const n = ++prepareCount;
+          if (n === 1) await prepGate.wait;
+          return {id: `op-${n}`};
+        }
+        if (command === 'atlas_cancel') {
+          cancelled.push(args.id);
+          return null;
+        }
+        return null;
+      },
+    },
+  };
+
+  await import(`../web/core/swapnet-invitation-entry.js?change-inflight=${Date.now()}`);
+  await settle();
+
+  const dialog = doc.body.children.find(n => n.tagName === 'DIALOG');
+  assert.ok(dialog);
+  fire(buttonNamed(dialog, 'Inspect signature and network'), 'click');
+  await settle();
+
+  const [select] = findAll(dialog, n => n.tagName === 'SELECT');
+  const reviewBtn = buttonNamed(dialog, 'Review one connection attempt');
+
+  select.value = '0';
+  fire(reviewBtn, 'click');
+  await settle();
+  assert.equal(reviewBtn.disabled, true);
+
+  // Change endpoint while op-1 prepare is still in-flight.
+  select.value = '1';
+  fire(select, 'change');
+  assert.equal(reviewBtn.disabled, false, 'changing options during in-flight prepare must re-enable Review');
+
+  // Now resolve stale in-flight prepare op-1.
+  prepGate.release();
+  await settle();
+
+  assert.deepEqual(cancelled, ['op-1'], 'stale in-flight prepare must be cancelled on resolution');
+  assert.equal(buttonNamed(dialog, 'Confirm the reviewed connection attempt'), undefined, 'stale prepare must not mount Confirm button');
+
+  fire(buttonNamed(dialog, 'Close'), 'click');
+  await settle();
+});
+
+
 test('swapnetWorkspace distinguishes unnamed wallet from Use node binding without collision', async t => {
   installQueryDom();
   const readWallets = [];
