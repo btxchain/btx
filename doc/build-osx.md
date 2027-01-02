@@ -246,6 +246,12 @@ To select inline runtime compilation, pass
 `-DBTX_MATMUL_METAL_PRECOMPILE_KERNELS=OFF`. This requires access to the runtime
 Metal compiler service, which may be unavailable to daemon services.
 
+For signed release archives, pass `-DBTX_MATMUL_METAL_EMBED_BUILD_PATHS=OFF` so
+CMake still precompiles the `.metallib` files without embedding absolute
+build-tree paths into `btxd` before `codesign`; the runtime loader resolves
+packaged kernels from `<directory of btxd>/metal/<name>.metallib` (and any
+explicit `BTX_*_METALLIB_PATH` environment override).
+
 Apple's `/usr/bin/openssl` is LibreSSL and cannot mint ML-DSA-44
 certificates. Native Model Network uses Homebrew `openssl@3` (or
 `BTX_OPENSSL`) for those files. `otool -L` on `btxd` / `btx-modeld` still

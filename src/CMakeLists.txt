@@ -1197,6 +1197,7 @@ if(APPLE AND BTX_ENABLE_METAL)
   find_btx_apple_framework(BTX_IOKIT_FRAMEWORK IOKit)
   find_btx_apple_framework(BTX_METAL_FRAMEWORK Metal)
   option(BTX_MATMUL_METAL_PRECOMPILE_KERNELS "Precompile MatMul Metal kernels with xcrun metallib at build time" ON)
+  option(BTX_MATMUL_METAL_EMBED_BUILD_PATHS "Embed build-tree .metallib paths into btx_matmul_backend (set OFF for signed release archives)" ON)
   find_program(BTX_XCRUN_EXECUTABLE xcrun)
   if(BTX_MATMUL_METAL_PRECOMPILE_KERNELS AND BTX_XCRUN_EXECUTABLE)
     # Pin language and deployment target. On a macOS 27 toolchain the default
@@ -1387,15 +1388,17 @@ if(APPLE AND BTX_ENABLE_METAL)
       message(STATUS "Metal 4 compiler unavailable; TensorOps stays runtime-compiled (${BTX_METAL4_COMPILER_ERROR})")
     endif()
     add_dependencies(btx_matmul_backend btx_matmul_metallib btx_oracle_metallib btx_matmul_v4_metallib btx_matmul_v4_bmx4_metallib btx_rc_rowleaf_metallib btx_rc_fp3_lde_metallib ${BTX_METAL4_METALLIB_TARGETS})
-    target_compile_definitions(btx_matmul_backend PRIVATE
-      BTX_MATMUL_METALLIB_PATH=\"${BTX_MATMUL_METALLIB}\"
-      BTX_ORACLE_METALLIB_PATH=\"${BTX_ORACLE_METALLIB}\"
-      BTX_MATMUL_V4_METALLIB_PATH=\"${BTX_MATMUL_V4_METALLIB}\"
-      BTX_MATMUL_V4_BMX4_METALLIB_PATH=\"${BTX_MATMUL_V4_BMX4_METALLIB}\"
-      BTX_RC_ROWLEAF_METALLIB_PATH=\"${BTX_RC_ROWLEAF_METALLIB}\"
-      BTX_RC_FP3_LDE_METALLIB_PATH=\"${BTX_RC_FP3_LDE_METALLIB}\"
-      ${BTX_METAL4_COMPILE_DEFINITIONS}
-    )
+    if(BTX_MATMUL_METAL_EMBED_BUILD_PATHS)
+      target_compile_definitions(btx_matmul_backend PRIVATE
+        BTX_MATMUL_METALLIB_PATH=\"${BTX_MATMUL_METALLIB}\"
+        BTX_ORACLE_METALLIB_PATH=\"${BTX_ORACLE_METALLIB}\"
+        BTX_MATMUL_V4_METALLIB_PATH=\"${BTX_MATMUL_V4_METALLIB}\"
+        BTX_MATMUL_V4_BMX4_METALLIB_PATH=\"${BTX_MATMUL_V4_BMX4_METALLIB}\"
+        BTX_RC_ROWLEAF_METALLIB_PATH=\"${BTX_RC_ROWLEAF_METALLIB}\"
+        BTX_RC_FP3_LDE_METALLIB_PATH=\"${BTX_RC_FP3_LDE_METALLIB}\"
+        ${BTX_METAL4_COMPILE_DEFINITIONS}
+      )
+    endif()
   else()
     if(BTX_MATMUL_METAL_PRECOMPILE_KERNELS)
       message(STATUS "xcrun not found; MatMul Metal backend will compile inline kernels at runtime")
@@ -1972,7 +1975,7 @@ if(WITH_MODELNET)
   endif()
   add_subdirectory(modelnet)
   # Model tools are created in that subdirectory (not via install_binary_component).
-  foreach(_btx_model_tool IN ITEMS btx-modeld btx-hcpd btx-hosted btx-open btx-capability btx-capabilityd btx-modelcheck)
+  foreach(_btx_model_tool IN ITEMS btx-modeld btx-hcpd btx-hosted btx-open btx-capability btx-capabilityd btx-modelcheck btx-native-qualify btx-modelnet-crypto btx-security)
     if(TARGET ${_btx_model_tool})
       btx_set_packaged_lib_runpath(${_btx_model_tool})
     endif()
@@ -2217,6 +2220,7 @@ if(WITH_MULTIPROCESS AND BUILD_DAEMON)
     )
   endif()
   install_binary_component(btx-node)
+  btx_set_packaged_lib_runpath(btx-node)
   add_legacy_binary_alias(btx-node bitcoin-node)
   add_legacy_target_alias(bitcoin-node btx-node)
 endif()
@@ -2332,6 +2336,7 @@ endif()
     target_link_libraries(btx-guardd bitcoin_common)
   endif()
   install_binary_component(btx-guardd)
+  btx_set_packaged_lib_runpath(btx-guardd)
 
   add_executable(btx-matmul-backend-info btx-matmul-backend-info.cpp)
   target_link_libraries(btx-matmul-backend-info
