@@ -64,11 +64,7 @@ void SignalWorker(worker::WorkerController* worker, const std::string& job_hex, 
 #ifdef __linux__
     if (!worker || job_hex.empty() || signo == 0) return;
     try {
-        const auto snap = worker->Get(job_hex);
-        if (snap.child_pid > 1 && !snap.physical_stop_confirmed) {
-            ::kill(-snap.child_pid, signo);
-            ::kill(snap.child_pid, signo);
-        }
+        worker->Signal(job_hex, signo);
     } catch (...) {}
 #else
     (void)worker; (void)job_hex; (void)signo;

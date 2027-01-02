@@ -275,6 +275,38 @@ int main(int argc,char** argv){
             std::this_thread::sleep_for(35ms);Require(c.Get(q.binding.job_id).active_ms==high,"no billing after stop");
             Require(kill(ready.child_pid,0)<0&&errno==ESRCH,"cancelled process must be absent");
         });
+        Test("signal_holds_controller_lock_and_rejects_reaped_or_unknown_jobs",[&]{
+            const auto o=Policy(p,executable,Temporary());WorkerController c(p,o,[](const JobRequest&){return true;});
+            Require(!c.Signal(Id(p,"unknown-job"),SIGSTOP),"unknown job must return false");
+            Require(!c.Signal("",SIGSTOP),"empty job id must return false");
+            auto q=Job(p,o,"signal");q.workload.iterations=1'000'000;q.binding.input_digest=InputDigest(p,q.workload);
+            const auto ready=c.Prepare(q);
+            Require(ready.child_pid>1,"live child has valid PID");
+            c.AuthorizeStart(q.binding.job_id);
+            Require(!c.Signal(q.binding.job_id,0),"zero signal number is rejected");
+            Require(c.Signal(q.binding.job_id,SIGSTOP),"SIGSTOP succeeds on live worker");
+            const auto stop_deadline=std::chrono::steady_clock::now()+2s;
+            bool observed_stopped=false;
+            while(std::chrono::steady_clock::now()<stop_deadline){
+                std::ifstream stat_file("/proc/"+std::to_string(ready.child_pid)+"/stat");
+                std::string line;
+                if(std::getline(stat_file,line)){
+                    const auto paren=line.rfind(')');
+                    if(paren!=std::string::npos&&paren+2<line.size()&&(line[paren+2]=='T'||line[paren+2]=='t')){
+                        observed_stopped=true;break;
+                    }
+                }
+                std::this_thread::sleep_for(5ms);
+            }
+            Require(observed_stopped,"SIGSTOP physically paused worker process");
+            Require(c.Signal(q.binding.job_id,SIGCONT),"SIGCONT succeeds on stopped live worker");
+            c.Cancel(q.binding.job_id);
+            const auto stopped=Wait(c,q.binding.job_id);
+            Require(stopped.physical_stop_confirmed&&stopped.child_pid==ready.child_pid,"snapshot retains child_pid evidence after reap");
+            Require(kill(ready.child_pid,0)<0&&errno==ESRCH,"reaped child PID is absent");
+            Require(!c.Signal(q.binding.job_id,SIGSTOP),"Signal must return false after worker is reaped");
+            Require(!c.Signal(q.binding.job_id,SIGCONT),"SIGCONT must return false after worker is reaped");
+        });
         Test("resource_governor_revocation_stops_active_work",[&]{
             const auto o=Policy(p,executable,Temporary());std::atomic<bool> allow{true};WorkerController c(p,o,[&](const JobRequest&){return allow.load();});
             auto q=Job(p,o,"governor");q.workload.iterations=1'000'000;q.binding.input_digest=InputDigest(p,q.workload);
