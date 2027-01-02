@@ -2251,22 +2251,22 @@ RPCHelpMan walletprocesspsbt()
                 {"min_refund_margin", UniValueType(UniValue::VNUM)},
             },
             true, true);
-        if (options.exists("sign")) {
+        if (options.exists("sign") && !options["sign"].isNull()) {
             sign = options["sign"].get_bool();
         }
-        if (options.exists("htlc_presign")) {
+        if (options.exists("htlc_presign") && !options["htlc_presign"].isNull()) {
             htlc_presign = options["htlc_presign"].get_bool();
         }
-        if (options.exists("bip32derivs")) {
+        if (options.exists("bip32derivs") && !options["bip32derivs"].isNull()) {
             bip32derivs = options["bip32derivs"].get_bool();
         }
-        if (options.exists("finalize")) {
+        if (options.exists("finalize") && !options["finalize"].isNull()) {
             finalize = options["finalize"].get_bool();
         }
         if (options.exists("sighashtype")) {
             nHashType = ParseSighashString(options["sighashtype"]);
         }
-        if (options.exists("adjust_timelocks")) {
+        if (options.exists("adjust_timelocks") && !options["adjust_timelocks"].isNull()) {
             adjust_timelocks = options["adjust_timelocks"].get_bool();
         }
         if (options.exists("p2mr_leaf")) {
@@ -2283,15 +2283,24 @@ RPCHelpMan walletprocesspsbt()
             // preimage redirect the claim or take part of it as fee.
             throw JSONRPCError(RPC_INVALID_PARAMETER, "htlc_presign requires sighashtype DEFAULT or ALL");
         }
-        const bool guard_option = options.exists("allow_unconfirmed_funding") || options.exists("allow_mempool_spent_funding") || options.exists("allow_late_claim") || options.exists("min_confirmations") || options.exists("min_refund_margin");
+        const bool has_allow_unconfirmed_funding = options.exists("allow_unconfirmed_funding") && !options["allow_unconfirmed_funding"].isNull();
+        const bool has_allow_mempool_spent_funding = options.exists("allow_mempool_spent_funding") && !options["allow_mempool_spent_funding"].isNull();
+        const bool has_allow_late_claim = options.exists("allow_late_claim") && !options["allow_late_claim"].isNull();
+        const bool has_min_confirmations = options.exists("min_confirmations") && !options["min_confirmations"].isNull();
+        const bool has_min_refund_margin = options.exists("min_refund_margin") && !options["min_refund_margin"].isNull();
+        const bool guard_option = has_allow_unconfirmed_funding || has_allow_mempool_spent_funding || has_allow_late_claim || has_min_confirmations || has_min_refund_margin;
         if (guard_option && !htlc_presign) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding, allow_mempool_spent_funding, allow_late_claim, min_confirmations and min_refund_margin apply only with htlc_presign");
         }
-        presign_guard.allow_unconfirmed_funding = options.exists("allow_unconfirmed_funding") && options["allow_unconfirmed_funding"].get_bool();
-        presign_guard.allow_mempool_spent_funding = options.exists("allow_mempool_spent_funding") && options["allow_mempool_spent_funding"].get_bool();
-        presign_guard.allow_late_claim = options.exists("allow_late_claim") && options["allow_late_claim"].get_bool();
-        if (options.exists("min_refund_margin")) {
-            presign_guard.min_refund_margin = options["min_refund_margin"].getInt<int64_t>();
+        presign_guard.allow_unconfirmed_funding = has_allow_unconfirmed_funding && options["allow_unconfirmed_funding"].get_bool();
+        presign_guard.allow_mempool_spent_funding = has_allow_mempool_spent_funding && options["allow_mempool_spent_funding"].get_bool();
+        presign_guard.allow_late_claim = has_allow_late_claim && options["allow_late_claim"].get_bool();
+        if (has_min_refund_margin) {
+            int64_t min_refund_margin{0};
+            if (!ParseInt64(options["min_refund_margin"].getValStr(), &min_refund_margin)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "min_refund_margin must be an integer");
+            }
+            presign_guard.min_refund_margin = min_refund_margin;
             if (presign_guard.min_refund_margin < 0) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "min_refund_margin must be non-negative");
             }
@@ -2299,11 +2308,15 @@ RPCHelpMan walletprocesspsbt()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "positive min_refund_margin cannot be combined with allow_late_claim");
             }
         }
-        if (options.exists("min_confirmations")) {
+        if (has_min_confirmations) {
             if (presign_guard.allow_unconfirmed_funding) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "allow_unconfirmed_funding cannot be combined with min_confirmations");
             }
-            presign_guard.min_confirmations = options["min_confirmations"].getInt<int64_t>();
+            int64_t min_confirmations{0};
+            if (!ParseInt64(options["min_confirmations"].getValStr(), &min_confirmations)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "min_confirmations must be an integer");
+            }
+            presign_guard.min_confirmations = min_confirmations;
             if (presign_guard.min_confirmations < 1) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "min_confirmations must be at least 1");
             }

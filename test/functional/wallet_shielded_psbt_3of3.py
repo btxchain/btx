@@ -119,11 +119,41 @@ class WalletShieldedPsbt3of3Test(BitcoinTestFramework):
         multisig_utxos = [u for u in utxos if u["address"] == multisig_address]
         assert len(multisig_utxos) >= 1, f"Expected multisig UTXO, got {multisig_utxos}"
 
-        self.log.info("Test z_fundpsbt: create unsigned shielded PSBT")
+        self.log.info("Test z_fundpsbt: shielding policy option validation")
         shield_amount = Decimal("2.0")
         z_dest = signer1.z_getnewaddress()
 
-        funded = multisig_wallet.z_fundpsbt(shield_amount, z_dest)
+        assert_raises_rpc_error(
+            -3,
+            "Unexpected key",
+            multisig_wallet.z_fundpsbt,
+            shield_amount,
+            z_dest,
+            None,
+            {"unknown_option": 1},
+        )
+        assert_raises_rpc_error(
+            -3,
+            "not of expected type number",
+            multisig_wallet.z_fundpsbt,
+            shield_amount,
+            z_dest,
+            None,
+            {"max_inputs_per_chunk": "4"},
+        )
+        for bad_max in (2.5, 2**31):
+            assert_raises_rpc_error(
+                -8,
+                "max_inputs_per_chunk must be an integer",
+                multisig_wallet.z_fundpsbt,
+                shield_amount,
+                z_dest,
+                None,
+                {"max_inputs_per_chunk": bad_max},
+            )
+
+        self.log.info("Test z_fundpsbt: create unsigned shielded PSBT with explicit null max_inputs_per_chunk")
+        funded = multisig_wallet.z_fundpsbt(shield_amount, z_dest, None, {"max_inputs_per_chunk": None})
         assert funded["psbt"]
         assert_equal(funded["fee_authoritative"], True)
         assert funded["estimated_vsize"] > 0

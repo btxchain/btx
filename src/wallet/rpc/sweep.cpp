@@ -121,29 +121,46 @@ RPCHelpMan sweeptoself()
 
             UniValue options{request.params[0].isNull() ? UniValue::VOBJ : request.params[0]};
             CheckDeprecatedOptionNames(options);
+            RPCTypeCheckObj(options,
+                {
+                    {"preferred_pq_algo", UniValueType(UniValue::VSTR)},
+                    {"fee_rate", UniValueType()}, // checked by AmountFromValue() below
+                    {"minconf", UniValueType(UniValue::VNUM)},
+                    {"maxconf", UniValueType(UniValue::VNUM)},
+                    {"include_unsafe", UniValueType(UniValue::VBOOL)},
+                    {"lock_unspents", UniValueType(UniValue::VBOOL)},
+                },
+                /*fAllowNull=*/true, /*fStrict=*/true);
 
             CCoinControl coin_control;
             coin_control.m_allow_other_inputs = false;
-            coin_control.m_include_unsafe_inputs = options.exists("include_unsafe") ? options["include_unsafe"].get_bool() : false;
+            coin_control.m_include_unsafe_inputs = options.exists("include_unsafe") && !options["include_unsafe"].isNull() ? options["include_unsafe"].get_bool() : false;
+            const bool lock_unspents{options.exists("lock_unspents") && !options["lock_unspents"].isNull() && options["lock_unspents"].get_bool()};
 
-            if (options.exists("minconf")) {
-                const int minconf{options["minconf"].getInt<int>()};
+            if (options.exists("minconf") && !options["minconf"].isNull()) {
+                int32_t minconf{0};
+                if (!ParseInt32(options["minconf"].getValStr(), &minconf)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid minconf: must be an integer");
+                }
                 if (minconf < 0) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid minconf (minconf cannot be negative): %d", minconf));
                 }
                 coin_control.m_min_depth = minconf;
             }
-            if (options.exists("maxconf")) {
-                const int maxconf{options["maxconf"].getInt<int>()};
+            if (options.exists("maxconf") && !options["maxconf"].isNull()) {
+                int32_t maxconf{0};
+                if (!ParseInt32(options["maxconf"].getValStr(), &maxconf)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid maxconf: must be an integer");
+                }
                 if (maxconf < coin_control.m_min_depth) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("maxconf can't be lower than minconf: %d < %d", maxconf, coin_control.m_min_depth));
                 }
                 coin_control.m_max_depth = maxconf;
             }
-            if (options.exists("preferred_pq_algo")) {
+            if (options.exists("preferred_pq_algo") && !options["preferred_pq_algo"].isNull()) {
                 coin_control.m_preferred_pq_signing_algo = ParsePreferredPQSigningAlgo(options["preferred_pq_algo"]);
             }
-            if (options.exists("fee_rate")) {
+            if (options.exists("fee_rate") && !options["fee_rate"].isNull()) {
                 coin_control.m_feerate = CFeeRate{AmountFromValue(options["fee_rate"], /*decimals=*/3)};
                 // Mirror explicit fee_rate behavior from send/sendall.
                 coin_control.m_signal_bip125_rbf = true;
@@ -218,15 +235,15 @@ RPCHelpMan sweeptoself()
                     throw JSONRPCError(RPC_WALLET_ERROR, TransactionErrorString(TransactionError::MAX_FEE_EXCEEDED).original);
                 }
 
-                const bool lock_unspents{options.exists("lock_unspents") && options["lock_unspents"].get_bool()};
-                if (lock_unspents) {
-                    for (const auto& outpoint : selected_inputs) {
-                        pwallet->LockCoin(outpoint);
-                    }
-                }
                 return *tx_result;
             }();
             pwallet->CommitTransaction(tx_result_val.tx, {}, /*orderForm=*/{});
+            if (lock_unspents) {
+                LOCK(pwallet->cs_wallet);
+                for (const auto& outpoint : selected_inputs) {
+                    pwallet->LockCoin(outpoint);
+                }
+            }
 
             UniValue result(UniValue::VOBJ);
             result.pushKV("txid", tx_result_val.tx->GetHash().GetHex());

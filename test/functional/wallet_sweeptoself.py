@@ -78,16 +78,48 @@ class WalletSweepToSelfTest(BitcoinTestFramework):
         pre_utxos = sweep.listunspent()
         assert_equal(len(pre_utxos), 3)
 
-        self.log.info("reject invalid preferred_pq_algo")
+        self.log.info("reject invalid preferred_pq_algo and malformed options")
         assert_raises_rpc_error(
             -8,
             "Invalid preferred_pq_algo",
             sweep.sweeptoself,
             {"preferred_pq_algo": "invalid"},
         )
+        assert_raises_rpc_error(
+            -8,
+            "Use preferred_pq_algo instead of preferredPQAlgo",
+            sweep.sweeptoself,
+            {"preferredPQAlgo": "slh_dsa_128s"},
+        )
+        assert_raises_rpc_error(
+            -3,
+            "Unexpected key",
+            sweep.sweeptoself,
+            {"unknown_option": True},
+        )
+        assert_raises_rpc_error(
+            -3,
+            "not of expected type bool",
+            sweep.sweeptoself,
+            {"lock_unspents": "yes"},
+        )
+        for bad_opt in ({"minconf": 1.5}, {"maxconf": 1.5}, {"minconf": 2**32}, {"maxconf": 2**32}):
+            assert_raises_rpc_error(
+                -8,
+                "must be an integer",
+                sweep.sweeptoself,
+                bad_opt,
+            )
 
-        self.log.info("sweep to a new internal destination using SLH-DSA preference")
-        result = sweep.sweeptoself({"preferred_pq_algo": "slh_dsa_128s"})
+        self.log.info("sweep to a new internal destination using SLH-DSA preference with explicit null options")
+        result = sweep.sweeptoself({
+            "preferred_pq_algo": "slh_dsa_128s",
+            "include_unsafe": None,
+            "minconf": None,
+            "maxconf": None,
+            "fee_rate": None,
+            "lock_unspents": None,
+        })
         assert "txid" in result
         assert "destination" in result
         assert_equal(result["inputs_swept"], 3)

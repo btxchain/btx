@@ -8045,9 +8045,13 @@ void ParseShieldingPolicyOptions(const UniValue& options,
 {
     if (options.isNull()) return;
     const UniValue& opts = options.get_obj();
-    if (opts.exists("max_inputs_per_chunk")) {
-        const int raw = opts["max_inputs_per_chunk"].getInt<int>();
-        if (raw < static_cast<int>(MIN_SHIELD_SWEEP_MAX_INPUTS_PER_CHUNK)) {
+    RPCTypeCheckObj(opts, {{"max_inputs_per_chunk", UniValueType(UniValue::VNUM)}}, /*fAllowNull=*/true, /*fStrict=*/true);
+    if (opts.exists("max_inputs_per_chunk") && !opts["max_inputs_per_chunk"].isNull()) {
+        int32_t raw{0};
+        if (!ParseInt32(opts["max_inputs_per_chunk"].getValStr(), &raw)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "max_inputs_per_chunk must be an integer");
+        }
+        if (raw < static_cast<int32_t>(MIN_SHIELD_SWEEP_MAX_INPUTS_PER_CHUNK)) {
             throw JSONRPCError(
                 RPC_INVALID_PARAMETER,
                 strprintf("max_inputs_per_chunk must be at least %u",
