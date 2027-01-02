@@ -48,6 +48,15 @@ type ReqInit = {
 };
 
 function pathId(id: string): string {
+  if (
+    typeof id !== "string" ||
+    id === "" ||
+    id === "." ||
+    id === ".." ||
+    /[\/\\?#%\x00-\x1f\x7f]/.test(id)
+  ) {
+    throw new RangeError("invalid path segment");
+  }
   return encodeURIComponent(id);
 }
 
@@ -109,6 +118,7 @@ export class HcpClient {
         method,
         headers: this.headers(init, hasJsonBody),
         body: hasJsonBody ? JSON.stringify(body) : undefined,
+        redirect: "manual",
         signal: AbortSignal.timeout(30_000),
       });
     } catch (err) {
@@ -117,6 +127,10 @@ export class HcpClient {
         throw new HcpError("UNKNOWN", "timeout", 0);
       }
       throw err;
+    }
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      await res.body?.cancel();
+      throw new HcpError("HTTP", "redirect refused", res.status);
     }
     return res;
   }
