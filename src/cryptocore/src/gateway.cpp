@@ -142,6 +142,27 @@ void serve_connection(std::shared_ptr<Gateway> gateway,int socket,std::atomic<in
     }catch(const std::exception&){/* Close without revealing provider/policy details to unauthenticated peers. */}
     if(handshake_slot)--(*handshakes);
 }
+template<class Launch,class Disarm,class Enqueue>
+bool dispatch_connection(std::atomic<int>& handshakes,Launch&& launch,Disarm&& disarm,Enqueue&& enqueue){
+    ++handshakes;
+    std::future<void> worker;
+    try{
+        worker=launch();
+    }catch(const std::exception&){
+        --handshakes;
+        return false;
+    }
+    // Ownership of both the socket and the handshake slot now belongs to the
+    // launched worker. Disarm the caller's handle before enqueuing so a failure
+    // while storing the future cannot double-close the FD or underflow handshakes.
+    disarm();
+    try{
+        enqueue(std::move(worker));
+    }catch(const std::exception&){
+        return false;
+    }
+    return true;
+}
 #if defined(_WIN32)
 std::string local_listener_path(const UniValue& config){
     const auto policy=utf8_path(str(config,"policy_socket"));
@@ -185,6 +206,7 @@ int main(int argc,char**argv){try{
     }
     require(bind(fd.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0&&listen(fd.n,16)==0,"listen failed");
     std::vector<std::future<void>> workers;
+    workers.reserve(16);
     std::atomic<int> handshakes{0};
     while(!stopped){
         for(auto it=workers.begin();it!=workers.end();)if(it->wait_for(std::chrono::milliseconds(0))==std::future_status::ready){it->get();it=workers.erase(it);}else ++it;
@@ -194,11 +216,11 @@ int main(int argc,char**argv){try{
         SetHandleInformation(reinterpret_cast<HANDLE>(client),HANDLE_FLAG_INHERIT,0);
         try{
             const int native=narrow_socket(accepted.n);
-            ++handshakes;
-            try{
-                workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
-                accepted.release();
-            }catch(const std::exception&){--handshakes;throw;}
+            dispatch_connection(
+                handshakes,
+                [&]{return std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);});},
+                [&]{accepted.release();},
+                [&](std::future<void>&& worker){workers.push_back(std::move(worker));});
         }catch(const std::exception&){}
     }
     for(auto& worker:workers)worker.get();return 0;
@@ -217,6 +239,7 @@ int main(int argc,char**argv){try{
     }
     int reuse=1;setsockopt(fd.n,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse));require(bind(fd.n,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0&&listen(fd.n,16)==0,"listen failed");
     std::vector<std::future<void>> workers;
+    workers.reserve(16);
     std::atomic<int> handshakes{0};
     while(!stopped){
         for(auto it=workers.begin();it!=workers.end();)if(it->wait_for(std::chrono::milliseconds(0))==std::future_status::ready){it->get();it=workers.erase(it);}else ++it;
@@ -225,11 +248,11 @@ int main(int argc,char**argv){try{
         if(handshakes.load()>=8||workers.size()>=16)continue;
         fcntl(accepted.n,F_SETFD,FD_CLOEXEC);
         const int native=accepted.n;
-        ++handshakes;
-        try{
-            workers.push_back(std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);}));
-            accepted.n=-1;
-        }catch(const std::exception&){--handshakes;}
+        dispatch_connection(
+            handshakes,
+            [&]{return std::async(std::launch::async,[gateway,native,&handshakes]{serve_connection(gateway,native,&handshakes);});},
+            [&]{accepted.n=-1;},
+            [&](std::future<void>&& worker){workers.push_back(std::move(worker));});
     }
     for(auto& worker:workers)worker.get();return 0;
 #endif

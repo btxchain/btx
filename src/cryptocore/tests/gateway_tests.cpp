@@ -55,9 +55,87 @@ template<class F> void connection(const std::shared_ptr<Gateway>& gateway,F&& pe
     {Fd fd(pair.f[1]);peer(fd.n);}
     served.get();check(handshakes==0,"handshake slot is released");
 }
+void test_dispatch_connection(){
+    struct TrackedFd{
+        int n;
+        std::atomic<int>* closes;
+        TrackedFd(int fd,std::atomic<int>* c):n(fd),closes(c){}
+        ~TrackedFd(){if(n>=0){++(*closes);::close(n);}}
+    };
+    // Case 1: launch succeeds (transferring FD and handshake slot ownership),
+    // then enqueuing the future throws std::bad_alloc. Must neither double-close
+    // the accepted FD nor underflow handshakes.
+    {
+        Sockets pair;Fd peer(pair.f[1]);
+        std::atomic<int> handshakes{0},closes{0};
+        {
+            TrackedFd accepted(pair.f[0],&closes);
+            const int native=accepted.n;
+            const bool queued=dispatch_connection(
+                handshakes,
+                [&]{return std::async(std::launch::async,[native,&handshakes,&closes]{
+                    TrackedFd owned(native,&closes);
+                    --handshakes;
+                });},
+                [&]{accepted.n=-1;},
+                [](std::future<void>&&){throw std::bad_alloc();});
+            check(!queued,"enqueue failure reports false");
+            check(accepted.n==-1,"caller handle is disarmed after launch ownership transfer");
+        }
+        check(closes.load()==1,"enqueue failure closes FD exactly once (no double-close)");
+        check(handshakes.load()==0,"enqueue failure does not underflow handshakes");
+    }
+    // Case 2: launch itself throws before ownership transfer. Caller handle must
+    // remain armed (closed once on scope exit) and handshakes must roll back.
+    {
+        Sockets pair;Fd peer(pair.f[1]);
+        std::atomic<int> handshakes{0},closes{0};
+        {
+            TrackedFd accepted(pair.f[0],&closes);
+            bool enqueue_called=false;
+            const bool queued=dispatch_connection(
+                handshakes,
+                []()->std::future<void>{throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));},
+                [&]{accepted.n=-1;},
+                [&](std::future<void>&&){enqueue_called=true;});
+            check(!queued,"launch failure reports false");
+            check(!enqueue_called,"launch failure skips enqueue");
+            check(accepted.n>=0,"caller handle stays armed when launch fails");
+            check(handshakes.load()==0,"launch failure rolls back handshakes");
+        }
+        check(closes.load()==1,"launch failure closes FD exactly once");
+        check(handshakes.load()==0,"launch failure leaves handshakes at zero");
+    }
+    // Case 3: normal success transfers ownership and enqueues the worker future.
+    {
+        Sockets pair;Fd peer(pair.f[1]);
+        std::atomic<int> handshakes{0},closes{0};
+        std::vector<std::future<void>> workers;
+        workers.reserve(16);
+        {
+            TrackedFd accepted(pair.f[0],&closes);
+            const int native=accepted.n;
+            const bool queued=dispatch_connection(
+                handshakes,
+                [&]{return std::async(std::launch::async,[native,&handshakes,&closes]{
+                    TrackedFd owned(native,&closes);
+                    --handshakes;
+                });},
+                [&]{accepted.n=-1;},
+                [&](std::future<void>&& worker){workers.push_back(std::move(worker));});
+            check(queued,"normal dispatch reports true");
+            check(accepted.n==-1,"normal dispatch disarms caller handle");
+        }
+        check(workers.size()==1,"worker future is queued");
+        workers.front().get();
+        check(closes.load()==1,"normal dispatch closes FD exactly once");
+        check(handshakes.load()==0,"normal dispatch releases handshake slot");
+    }
+}
 }
 int main(){try{
     std::signal(SIGPIPE,SIG_IGN);
+    test_dispatch_connection();
     auto provider=std::make_shared<Provider>(Config::public_test());
     auto generate=[&]{return provider->generate_key(Algorithm::MlDsa44);};
     auto rootkey=generate(),otherkey=generate(),gatewaykey=generate(),a=generate(),b=generate(),c=generate();
