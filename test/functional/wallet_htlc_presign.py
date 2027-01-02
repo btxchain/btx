@@ -200,6 +200,40 @@ class WalletHtlcPresignTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "apply only with htlc_presign", claimer.walletprocesspsbt, psbt,
                                 {"p2mr_leaf": claim_leaf, "min_refund_margin": 1})
 
+        self.log.info("Explicit null options are treated as omitted and non-integer guard numbers return -8")
+        null_opts_unsigned = claimer.walletprocesspsbt(psbt, {
+            "sign": False,
+            "htlc_presign": None,
+            "bip32derivs": None,
+            "finalize": None,
+            "adjust_timelocks": None,
+            "allow_unconfirmed_funding": None,
+            "allow_mempool_spent_funding": None,
+            "allow_late_claim": None,
+            "min_confirmations": None,
+            "min_refund_margin": None,
+            "p2mr_leaf": claim_leaf,
+        })
+        assert_equal(null_opts_unsigned["complete"], False)
+        null_opts_presign = claimer.walletprocesspsbt(psbt, {
+            "sign": None,
+            "htlc_presign": True,
+            "allow_unconfirmed_funding": None,
+            "allow_mempool_spent_funding": None,
+            "allow_late_claim": None,
+            "min_confirmations": None,
+            "min_refund_margin": None,
+            "p2mr_leaf": claim_leaf,
+        })
+        assert_equal(null_opts_presign["complete"], False)
+        for bad_num in (1.5, 2**63):
+            assert_raises_rpc_error(-8, "min_refund_margin must be an integer",
+                                    claimer.walletprocesspsbt, psbt,
+                                    {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_refund_margin": bad_num})
+            assert_raises_rpc_error(-8, "min_confirmations must be an integer",
+                                    claimer.walletprocesspsbt, psbt,
+                                    {"htlc_presign": True, "p2mr_leaf": claim_leaf, "min_confirmations": bad_num})
+
         self.log.info("Presign the claim leaf; the PSBT stays incomplete and holds no preimage")
         presigned = claimer.walletprocesspsbt(psbt, {"htlc_presign": True, "p2mr_leaf": claim_leaf})
         assert_equal(presigned["complete"], False)
