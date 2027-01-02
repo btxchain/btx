@@ -197,6 +197,9 @@ public:
     Snapshot AuthorizeStart(const std::string& job_id);
     /** Requests physical termination. DRAINING is never proof of cessation. */
     Snapshot Cancel(const std::string& job_id);
+    /** Sends a POSIX signal to a live worker process group under the controller
+     * lock so signaling is serialized against wait4() reaping and PID reuse. */
+    bool Signal(const std::string& job_id, int signo);
     Snapshot Get(const std::string& job_id) const;
     std::vector<Snapshot> List() const;
     std::vector<Event> Events(const std::string& job_id, std::uint64_t after_sequence = 0,

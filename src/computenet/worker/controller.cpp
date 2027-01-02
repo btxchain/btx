@@ -749,6 +749,17 @@ public:
         e.go_sent=true;e.snapshot.state=State::RUNNING;changed.notify_all();return e.snapshot;
     }
     Snapshot Cancel(const std::string& id){std::lock_guard lock(mutex);auto& e=Find(id);RequestStop(e,"CANCELLED");changed.notify_all();return e.snapshot;}
+    bool Signal(const std::string& id,int signo){
+        if(id.empty()||signo<=0)return false;
+        std::lock_guard lock(mutex);
+        const auto it=entries.find(id);
+        if(it==entries.end())return false;
+        const auto& e=*it->second;
+        if(e.pid<=1||e.snapshot.physical_stop_confirmed)return false;
+        const bool pg_ok=::kill(-e.pid,signo)==0;
+        const bool pid_ok=::kill(e.pid,signo)==0;
+        return pg_ok||pid_ok;
+    }
     Snapshot Get(const std::string& id)const{std::lock_guard lock(mutex);return Find(id).snapshot;}
     std::vector<Snapshot> List()const{std::lock_guard lock(mutex);std::vector<Snapshot> result;for(const auto& [id,e]:entries){(void)id;result.push_back(e->snapshot);}return result;}
     std::vector<Event> Events(const std::string& id,std::uint64_t after,std::size_t limit)const{
@@ -773,6 +784,7 @@ public:
     Snapshot Prepare(const JobRequest&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
     Snapshot Start(const std::string&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
     Snapshot Cancel(const std::string&){Refuse("SANDBOX_UNAVAILABLE","worker execution unsupported on this platform");}
+    bool Signal(const std::string&,int){return false;}
     Snapshot Get(const std::string&)const{Refuse("JOB_NOT_FOUND","worker execution unsupported on this platform");}
     std::vector<Snapshot> List()const{return {};}
     std::vector<Event> Events(const std::string&,std::uint64_t,std::size_t)const{return {};}
@@ -798,6 +810,7 @@ Event WorkerController::AbortUnstarted(const JobRequest& q){return m_impl->Abort
 Snapshot WorkerController::Prepare(const JobRequest& q){return m_impl->Prepare(q);}
 Snapshot WorkerController::AuthorizeStart(const std::string& id){return m_impl->Start(id);}
 Snapshot WorkerController::Cancel(const std::string& id){return m_impl->Cancel(id);}
+bool WorkerController::Signal(const std::string& id,int signo){return m_impl->Signal(id,signo);}
 Snapshot WorkerController::Get(const std::string& id)const{return m_impl->Get(id);}
 std::vector<Snapshot> WorkerController::List()const{return m_impl->List();}
 std::vector<Event> WorkerController::Events(const std::string& id,std::uint64_t after,std::size_t limit)const{return m_impl->Events(id,after,limit);}
